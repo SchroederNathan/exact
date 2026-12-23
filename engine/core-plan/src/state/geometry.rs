@@ -895,7 +895,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         Some(Reading {
             frame: Some(frame.rect.map(|v| v as f64 / 64.)),
             owner_size: frame.owner.map(|o| [o.size.width, o.size.height]),
-            safe: frame.owner.map(|o| clip(o, o.band)),
+            safe: frame.safe,
             minimum: frame
                 .owner
                 .and_then(|o| o.minimum_margins.map(|[l, r]| clip(o, [0, r, 0, l]))),

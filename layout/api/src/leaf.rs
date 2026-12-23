@@ -624,6 +624,7 @@ impl LeafConstraints {
         edges: [U; 2],
         calc: &CalcTable,
         intrinsic_query: bool,
+        content_block: Option<U>,
     ) -> Result<Self, UnitDiagnostic> {
         let resolve_axis = |values: [LengthValue; 2]| -> Result<_, UnitDiagnostic> {
             let mut out = [None; 2];
@@ -668,6 +669,14 @@ impl LeafConstraints {
         } else {
             resolve_axis(style.max_size)?.map(|v| v.unwrap_or(U::MAX))
         };
+        if let Some(content) = content_block {
+            if style.min_size[1].is_intrinsic_keyword() {
+                min[1] = content;
+            }
+            if style.max_size[1].is_intrinsic_keyword() {
+                max[1] = content;
+            }
+        }
         for a in 0..2 {
             if space.ignore_own_bounds[a] {
                 (min[a], max[a]) = (ZERO, U::MAX);
@@ -710,8 +719,12 @@ pub fn measure_simple_leaf(
     edges: [U; 2],
     memos: &mut Pages<LeafMemo>,
 ) -> Option<([U; 2], Option<U>, HeightProof)> {
+    let style = tree.style(node);
+    if style.has_intrinsic_bounds(1) && !space.ignore_own_bounds[1] {
+        return None;
+    }
     let LeafConstraints { min, max, known } =
-        LeafConstraints::new(tree.style(node), space, edges, tree.calc_table(), false).ok()?;
+        LeafConstraints::new(style, space, edges, tree.calc_table(), false, None).ok()?;
     let mut measure = |sizes| measure_leaf_cached(tree, node, src, space.env, sizes, memos);
     let (_, natural_width, mut natural_height, mut baseline) = measure(known)?;
     let width = natural_width.min(max[0]).max(min[0]);
@@ -840,8 +853,14 @@ fn answer(
     let calc = ctx.tree.calc_table();
     let padding = resolve_nonneg_edges(&style.padding, space.padding_basis(), calc)?;
     let edges = edge_extents(style.writing, padding, style.padding_edge_inset());
+    let content =
+        if style.has_content_block_limits() && !intrinsic_query && !space.ignore_own_bounds[1] {
+            Some(content_block(source, space, ctx, epoch, memos.as_deref_mut(), budget)? - edges[1])
+        } else {
+            None
+        };
     let LeafConstraints { min, max, known } =
-        LeafConstraints::new(style, space, edges, calc, intrinsic_query)?;
+        LeafConstraints::new(style, space, edges, calc, intrinsic_query, content)?;
     let clamp = |a: usize, v: U| v.min(max[a]).max(min[a]);
     let allow_definite_reuse = style.aspect_ratio.is_none() && !style.leaf_sizing.is_replaced();
     let authored = AspectRatio::preferred(style.aspect_ratio)?.filter(|_| {
@@ -984,6 +1003,32 @@ fn answer(
         measure(final_known)?.baseline
     };
     Ok(publish(size, baseline))
+}
+
+/// The border-box height of the leaf at its used width, which its `min-content` and other
+/// keyword limits in the block axis refer to (CSS Sizing 3 §5.2).
+#[cold]
+#[inline(never)]
+fn content_block(
+    source: Option<&dyn MeasureLeaf>,
+    space: &ConstraintSpace,
+    ctx: &StepContext<'_>,
+    epoch: Epoch,
+    memos: Option<&mut Pages<LeafMemo>>,
+    budget: &mut Budget,
+) -> Result<U, LayoutRefusal> {
+    let mut space = space.clone();
+    space.fixed[1] = None;
+    space.ignore_own_size[1] = true;
+    space.ignore_own_bounds[1] = true;
+    let natural = answer(source, &space, Query::Box, ctx, epoch, memos, budget)?;
+    let FrameAnswer::Layout(id) = natural else {
+        unreachable!("a box question returns a layout")
+    };
+    let vertical = ctx.tree.style(ctx.node).writing.mode.is_vertical();
+    let size = ctx.arena.with(id, |f| f.size);
+    ctx.arena.release(id);
+    Ok(if vertical { size.width } else { size.height })
 }
 
 #[cold]

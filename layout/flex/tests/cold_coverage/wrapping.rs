@@ -189,6 +189,37 @@ fn a_wrapping_column_with_a_negative_margin_breaks_at_its_content_height() {
     }
 }
 
+#[test]
+fn a_wrapping_column_keeps_its_lines_after_an_edit_gives_it_a_negative_margin() {
+    let page = BoxStyle {
+        flex_direction: FlexDirection::Column,
+        size: [LengthValue::Px(300.), LengthValue::Auto],
+        ..container()
+    };
+    let (mut tree, root) = flat(page, &[]);
+    let level = BoxStyle {
+        display: Display::Flex,
+        flex_direction: FlexDirection::Column,
+        flex_shrink: 0.,
+        ..Default::default()
+    };
+    let level = tree.insert(Some(root), level);
+    let column = tree.insert(Some(level), wrapping());
+    tree.insert(Some(column), sized(30., 16.));
+    tree.insert(Some(column), sized(0., 0.));
+    let last = tree.insert(Some(column), sized(0., 0.));
+    let mut style = tree.style(last).clone();
+    style.margin = [-3., 0., 0., 4.].map(LengthValue::Px);
+
+    let edited = edits::relaid_by(flex_factory, true, tree, root, &[(last, style)]);
+    let (_, size, offsets) = edited.iter().find(|s| s.0 == column).unwrap();
+    // Chromium 159's numbers. The first box is taller than the 13 px of content.
+    assert_eq!(size.height, px(13.));
+    let expected =
+        [(0., 0.), (0., 16.), (4., 13.)].map(|(x, y)| LayoutPoint { x: px(x), y: px(y) });
+    assert_eq!(offsets[..], expected);
+}
+
 /// The two items share one column at automatic height. A definite zero
 /// leaves each on its own line, even when padding makes the box taller.
 fn balanced_column(
@@ -411,6 +442,12 @@ fn a_content_basis_measures_wrapped_lines_at_the_preferred_height() {
     assert_eq!(
         in_column(container(), column.clone(), 10., 0.),
         [100., 20., 0.].map(px)
+    );
+    // The preferred height fits both empty items. At the assigned
+    // height of zero, balancing gives each item its own line.
+    assert_eq!(
+        in_column(container(), column.clone(), 0., 0.),
+        [100., 0., 50.].map(px)
     );
     column.flex_wrap = FlexWrap::Wrap;
     assert_eq!(

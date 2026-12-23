@@ -355,7 +355,7 @@ native screen parity.
 | Ignore | Full box reads the strip. Side and bottom probes read 84 and 34 respectively. The aligned 44-point child ends at 874. | The same Duo row test checks the full allocation, local readings and aligned child as the strip appears and disappears. The route narrows to 318 while the side row spans 402. |
 | Safe-area padding | Minimum 16 leaves 84 on the strip side. Parent and cleared child read zero. A child that reaches back sees 20. | Core checks reentry and a narrower strip in `owners::nested_padding_only_charges_the_strip_a_child_reenters`. |
 | Additional inset | Removing the addition leaves both boxes at 874 and both readings at 34. | Pending the removal and both readings. |
-| Attribute lowering | Keep keyboard-bottom/top alignment distinct from both regions/center. Expand the addition to 0 above and 20 below and padding to auto above and 0 left. | Pending the alignment and shorthand comparisons. |
+| Attribute lowering | Keep keyboard-bottom/top alignment distinct from both regions/center. Expand the addition to 0 above and 20 below and padding to auto above and 0 left. | The padding shorthand is covered by `box_padding_uses_the_session_default_only_on_auto_edges`. Compare alignment and addition separately. |
 | Keyboard variables | Lower docked, undocked and fallback forms. Refuse an unknown nested variable. | Core checks fallback substitution in `owners::keyboard_remains_live_after_environment_fallback_substitution`. The undocked and invalid forms remain pending. |
 | Outside overlay | Reads 62 above, then 62 on each side after rotation, with no bottom overlap. | Core compares the bar and page in `local_regions::outside_overlay_reads_only_the_session_edges_it_overlaps`. The bar follows the top and side insets through rotation and a strip change. Only the page reads the bottom inset. |
 | Owner segments | Endpoints 7/7 → 455.5/495.5 → 7/7 at fixed size. | `duo_uses_the_routes_own_regions_through_fixed_size_folds` checks the page probes in both orientations. `regions_follow_the_controller` compares the region list with UIKit. |
@@ -490,10 +490,55 @@ label stays 16 points inside both safe edges. The bottom fill grows.
 The aligned block moves to the window edge without growing. Repeat
 with each page visible while opening and closing the Duo.
 
-C32 and C36 still need separate coverage. An iOS build of a column with
-`-exact-safe-area-padding` set to `20px` or `auto 0` reports
-`lower-unknown-attr`, as does `-exact-additional-safe-area` set to
-`0 0 20px 0`. A matching frame alone would miss the child's local reading.
+## Padding on 2026-12-22 (C32 and part of C36)
+
+Open Padding in Combinations. The top row keeps at least 16 points
+on each side. The right gap was 84 on the Duo cover and inner display,
+and 16 on the SE. Remove the padding and add it back. The label box
+moves from (20, 20) to (0, 0) and back. The teal strip reaches the
+sides and bottom of the outer box in each state. Its height goes from
+44 to 24 and back to 44. The outer box and label box both report zero.
+Only the strip reads 20 on the sides and bottom when padding is active.
+
+On the SE, check the first box before touching the screen. The
+scroll view shrinks from 610 to 401 points as the bars appear.
+The 470.5-point document should still start at the top. The first
+box begins 16 points below the clip on opening and after both taps.
+
+Compare the layout against `duo_padding_is_local_and_reversible`.
+The scroll view consumes the controller band. Nested boxes can still
+reserve their own edges. The second box uses `auto 0`. Its label
+moves down 16 points with both horizontal edges unchanged. The iOS
+test compares all four gaps with a view using `safeAreaPadding(.vertical)`.
+The same modifier on macOS 27 gave 16 points above and below at
+both Large and Accessibility 3.
+
+## Signed native insets on 2026-12-22 (part of C36)
+
+In a child controller, set the additional top inset to 0, 20, 20,
+−20, −200 and 0 points. Read the view, its safe rectangle and the
+automatic scroll inset after each change. On iOS 27.2 all three read
+68, 88, 88, 48, 0 and 68 on the Duo simulator and 81, 101, 101, 61,
+0 and 81 on the SE simulator. On macOS the view and its safe rectangle
+read 39, 59, 59, 19, −161 and 39. The scroll view reached zero at −200.
+
+Keep signed AppKit measurements available to hierarchy readers. Check
+that the window, sheet and zoomed split column release the previous
+gap and recover on removal.
+
+## Additional Insets on 2026-12-22 (C36)
+
+Open Additional Insets under Safe Areas. Add 20 points, subtract 20
+and remove the adjustment. Compare the bottom values for the controller,
+the box and the child. Only the child changes. Its teal line ends
+8 points above its local bottom band. The box extends to the controller
+edge even when the child reads zero.
+
+The route still needs to write its contribution through the native
+controller. Start with an independent 9 points, add 20, then let another
+writer add 4. Replace the 20 with −20, then −200, then zero. The native
+additional inset must end at 13. Repeat the addition and removal and
+check that the same 13 points remain.
 
 ## Keyboard List and Resizes Content on 2026-12-22 (C25, C27–C29)
 

@@ -215,13 +215,10 @@ pub(super) fn solve_simple_flex(
             }
         }
     }
-    // A content measurement can still break lines at a preferred height or
-    // maximum, even when the parent ignores both for the flex basis.
+    let height = c_inner[1].map(|_| Definite(c_definite[1]));
     if s.flex_wrap == FlexWrap::Wrap
         && a == 1
-        && (!c_definite[0]
-            || c_inner[1].is_none()
-                && (s.size[1] != LengthValue::Auto || s.max_size[1] != LengthValue::Auto))
+        && !(c_definite[0] && height_sets_lines(tree, &info, c_size[1], height))
     {
         return None;
     }
@@ -367,4 +364,22 @@ fn solve_simple_flex_buf<const N: usize>(
         guard.keep(ctx.tree, cold);
     }
     id
+}
+
+/// Whether the lines of a wrapping column follow from the height it is given, if any, and
+/// from the one it asks for, `own`.
+fn height_sets_lines(
+    tree: &dyn LayoutTree,
+    info: &NodeInfo<'_>,
+    own: Option<U>,
+    given: Option<Definite>,
+) -> bool {
+    match given {
+        Some(Definite(true)) => true,
+        // At its content's height it keeps the lines it had, though a negative margin can
+        // make them overflow it on the way.
+        Some(_) => !crate::intrinsic::has_negative_margin(tree, info.children),
+        // Without a maximum there is a single line.
+        None => own.is_none() && info.style.max_size[1] == LengthValue::Auto,
+    }
 }

@@ -492,7 +492,15 @@ impl ItemGeometry {
         let ratio = AspectRatio::preferred(style.aspect_ratio)?;
         let orthogonal = parent.writing.mode.is_vertical() != style.writing.mode.is_vertical();
         let alignments = [0, 1].map(|axis| item_alignment(parent_style, style, axis));
-        let align = alignments.map(|(align, _)| align);
+        let mut align = alignments.map(|(align, _)| align);
+        // Row lanes stack their items along the inline axis, where one only fills the space
+        // past it once the lanes are full.
+        if matches!(align[0], AlignSelf::Normal | AlignSelf::Stretch)
+            && parent_style.display.is_grid_lanes()
+            && lanes::grid_axis_for(parent_style) == 1
+        {
+            align[0] = AlignSelf::Start;
+        }
         let margin = if all_zero_edges(&style.margin) {
             [[Some(LayoutUnit::ZERO); 2]; 2]
         } else {
@@ -588,18 +596,6 @@ impl ItemGeometry {
             size,
             fit_inline,
         })
-    }
-
-    /// The used margins on the item's physical sides, automatic ones as zero.
-    pub fn physical_margin(&self, writing: Writing) -> LayoutSides {
-        let sides = logical_edges(writing, [0, 1, 2, 3]);
-        let mut margin = [LayoutUnit::ZERO; 4];
-        for axis in 0..2 {
-            for end in 0..2 {
-                margin[sides[axis][end]] = self.margin[axis][end].unwrap_or_default();
-            }
-        }
-        physical_sides(margin)
     }
 
     fn keep_review_fit(
@@ -1189,31 +1185,6 @@ impl GridFrame {
         }
         Ok(content)
     }
-}
-
-pub(crate) fn clamp_stretch(
-    style: &BoxStyle,
-    axis: usize,
-    size: LayoutUnit,
-    basis: Option<LayoutUnit>,
-    inline: Option<LayoutUnit>,
-    calc: &CalcTable,
-) -> Result<LayoutUnit, UnitDiagnostic> {
-    let edges = box_edges(style, inline, calc)?[axis];
-    let min = if style.min_size[axis] == LengthValue::Auto || style.min_size[axis].is_zero_px() {
-        edges
-    } else {
-        resolve_length(style.min_size[axis], basis, calc)?
-            .map_or(edges, |v| style.specified_border_size(v, axis, edges))
-    };
-    let max = if style.max_size[axis] == LengthValue::Auto {
-        LayoutUnit::MAX
-    } else {
-        resolve_length(style.max_size[axis], basis, calc)?.map_or(LayoutUnit::MAX, |v| {
-            style.specified_border_size(v, axis, edges)
-        })
-    };
-    Ok(size.min(max).max(min))
 }
 
 pub(super) fn block_reads_percentage(style: &BoxStyle, calc: &CalcTable) -> bool {

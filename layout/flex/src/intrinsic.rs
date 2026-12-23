@@ -22,7 +22,7 @@ pub(crate) struct Intrinsic {
 /// Whether an item's margin can be negative. It can take a wrapping row's max-content sum
 /// below the min-content width of its widest item, which bounds it, so the row's max-content
 /// width then reads both.
-fn has_negative_margin(tree: &dyn LayoutTree, items: &[NodeKey]) -> bool {
+pub(crate) fn has_negative_margin(tree: &dyn LayoutTree, items: &[NodeKey]) -> bool {
     items.iter().any(|&item| {
         !tree.style(item).margin.iter().all(|m| match m {
             LengthValue::Auto => true,
@@ -225,7 +225,7 @@ impl Intrinsic {
             && self.count > 1
             && parent.flex_wrap != FlexWrap::Nowrap
             && (self.c.inner[1].is_some()
-                || self.c.column_limit().is_some()
+                || self.c.break_height.is_some()
                 || (self.has_baseline_item && !self.has_column_child))
         {
             if !self.measuring_columns {

@@ -693,7 +693,13 @@ session_jni!(Java_exact_android_Native_takeDelta(
     env, session: &mut Session
 ) -> JByteArray, fallback(ptr::null_mut()) {
     match session.take_delta() {
-        Some(bytes) => new_byte_array(env, bytes),
+        Some(bytes) => {
+            let arr = new_byte_array(env, bytes);
+            if arr.is_null() {
+                session.rollback_failed_take();
+            }
+            arr
+        }
         None => ptr::null_mut(),
     }
 });

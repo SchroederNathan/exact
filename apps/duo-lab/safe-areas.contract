@@ -1304,3 +1304,82 @@ component IgnoreEdges:
         column id="sa-ignore-bottom" flex=1 -exact-safe-area-ignore="container bottom" background-color="-exact-system-teal" padding-top=8 padding-left=16 padding-right=16 padding-bottom="calc(var(--exact-safe-area-inset-bottom) + 8px)" testId="sa-ignore-bottom":
           text "Extended fill" font-weight=600 color="black" testId="sa-ignore-bottom-text"
         column id="sa-ignore-aligned" align-self="flex-end" width=88 height=44 -exact-safe-area-ignore="container bottom align bottom" background-color="-exact-system-indigo" aria-hidden=true testId="sa-ignore-aligned"
+
+fn childOffset(parent: FirstRow, child: FirstRow) -> string = match parent.frame {
+  case some(p) => match child.frame { case some(c) => `${round(c.x - p.x)}  ${round(c.y - p.y)}`, case none => "Unavailable" },
+  case none => "Unavailable"
+}
+
+component PaddingScreen:
+  props:
+    routeKey: string
+  state reserve = true
+  action toggle:
+    reserve = !reserve
+  resource chain = exactNativeChain("sa-padding-row") as shape Hierarchy
+  resource box = exactGeometry("sa-padding-padded") as shape FirstRow
+  resource inner = exactGeometry("sa-padding-inner") as shape FirstRow
+  resource outer = exactGeometry("sa-padding-auto") as shape FirstRow
+  resource labelBox = exactGeometry("sa-padding-label") as shape FirstRow
+  resource taker = exactGeometry("sa-padding-taker") as shape FirstRow
+  view:
+    column navigationKey=routeKey position="absolute" inset=0 testId="screen-sa-padding":
+      header:
+        text "Padding" role="heading" aria-level=1
+      row id="sa-padding-row" -exact-safe-area-ignore="container left right" padding-top=8 padding-bottom=8 padding-left="max(16px, var(--exact-safe-area-inset-left))" padding-right="max(16px, var(--exact-safe-area-inset-right))" background-color="-exact-secondary-background" testId="sa-padding-row":
+        text "At least 16 points from either edge, clear of the bar." flex=1 testId="sa-padding-row-text"
+      scroll flex=1 min-height=0 testId="sa-padding-scroll":
+        column padding=16 gap=12:
+          column id="sa-padding-padded" -exact-safe-area-padding=(reserve ? "20px" : "0px") background-color="-exact-secondary-background" testId="sa-padding-padded":
+            column id="sa-padding-inner" padding=8 background-color="-exact-tertiary-background" testId="sa-padding-inner":
+              text "This label stays inside the safe area."
+            column id="sa-padding-taker" height=24 -exact-safe-area-ignore="container" background-color="-exact-system-teal" testId="sa-padding-taker"
+          button (reserve ? "Remove padding" : "Restore padding") press=toggle buttonStyle="bordered" testId="sa-padding-toggle"
+          column id="sa-padding-auto" -exact-safe-area-padding=(reserve ? "auto 0" : "0") background-color="-exact-secondary-background" testId="sa-padding-auto":
+            text "System padding above and below" id="sa-padding-label" background-color="-exact-tertiary-background" testId="sa-padding-label"
+          EdgeReading(label="System offset (left, top)", value=childOffset(outer, labelBox), name="sa-padding-system-offset")
+          EdgeReading(label="Child offset (left, top)", value=childOffset(box, inner), name="sa-padding-offset")
+          text "Insets (top, right, bottom, left)" font-weight=600
+          EdgeReading(label="Controller", value=reading(insets(entries(chain).at(0))), name="sa-padding-raw")
+          EdgeReading(label="Outer box", value=clearOfBars(box), name="sa-padding-own")
+          EdgeReading(label="Label box", value=clearOfBars(inner), name="sa-padding-child")
+          EdgeReading(label="Teal strip", value=clearOfBars(taker), name="sa-padding-band")
+
+style AddBottom:
+  -exact-additional-safe-area="0 0 20px 0"
+
+style TakeBottom:
+  -exact-additional-safe-area="0 0 -20px 0"
+
+component AdditionalScreen:
+  props:
+    routeKey: string
+  state change = 0
+  action add:
+    change = 20
+  action subtract:
+    change = -20
+  action clear:
+    change = 0
+  resource chain = exactNativeChain("sa-additional-box") as shape Hierarchy
+  resource box = exactGeometry("sa-additional-box") as shape FirstRow
+  resource child = exactGeometry("sa-additional-child") as shape FirstRow
+  view:
+    column navigationKey=routeKey position="absolute" inset=0 testId="screen-sa-additional":
+      header:
+        text "Additional Insets" role="heading" aria-level=1
+      scroll flex=1 min-height=0:
+        column padding=16 gap=12:
+          text "Change the bottom inset passed to the child. The box stays at the bottom of the screen."
+          button "Add 20 points" press=add buttonStyle="bordered" testId="sa-additional-add"
+          button "Subtract 20 points" press=subtract buttonStyle="bordered" testId="sa-additional-subtract"
+          button "Remove adjustment" press=clear buttonStyle="bordered" testId="sa-additional-reset"
+          text "Insets (top, right, bottom, left)" font-weight=600
+          EdgeReading(label="Controller", value=reading(insets(entries(chain).at(0))), name="sa-additional-raw")
+          EdgeReading(label="Box", value=clearOfBars(box), name="sa-additional-own")
+          EdgeReading(label="Child", value=clearOfBars(child), name="sa-additional-reading")
+      column id="sa-additional-box" height=112 -exact-safe-area-ignore="container bottom" class=(change == 20 ? AddBottom : change == -20 ? TakeBottom : none) background-color="-exact-secondary-background" testId="sa-additional-box":
+        column id="sa-additional-child" flex=1 -exact-safe-area-ignore="container bottom" padding-left=16 padding-right=16 padding-bottom="calc(var(--exact-safe-area-inset-bottom) + 8px)" background-color="-exact-tertiary-background" testId="sa-additional-child":
+          column flex=1
+          text `Bottom adjustment  ${change} pt` testId="sa-additional-title"
+          column height=4 background-color="-exact-system-teal" testId="sa-additional-mark"

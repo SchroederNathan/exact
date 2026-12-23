@@ -100,8 +100,8 @@ struct Resolved {
     grid_placement_raw: [[String; 2]; 2],
     track_lists: [Option<String>; 4],
     subgrid: Option<subgrid::SharedTracks>,
-    abspos_align_self: Option<String>,
-    abspos_justify_self: Option<String>,
+    abspos_align_self: Option<GridAlignment>,
+    abspos_justify_self: Option<GridAlignment>,
     replaced: Option<ReplacedInfo>,
     authored_aspect_ratio: Option<String>,
     svg_child: bool,
@@ -109,16 +109,11 @@ struct Resolved {
 
 mod trim;
 
-// The solver represents center and unsafe center alike. Keep explicit
-// unsafe preferences by element and logical axis for overflow checks.
-type UnsafeAxes = BTreeSet<(usize, usize)>;
-
 pub struct Case {
     tree: SimpleTree,
     quirks_percentage_heights: bool,
     buttons: BTreeMap<NodeKey, bool>,
     pub lines: flow::LineChecks,
-    pub unsafe_axes: UnsafeAxes,
     pub nodes: Vec<NodeKey>,
     pub hidden: Vec<bool>,
     pub verified_font: Vec<bool>,
@@ -135,9 +130,8 @@ fn compute(
     doc_path: &str,
     files: &Files,
     overrides: &BTreeMap<usize, BTreeMap<String, String>>,
-) -> Result<(Vec<Resolved>, UnsafeAxes), String> {
+) -> Result<Vec<Resolved>, String> {
     let mut styles: Vec<Resolved> = vec![];
-    let mut unsafe_axes = UnsafeAxes::new();
     let mut root_overflow = [Overflow::Visible; 2];
     for (index, cascade) in doc.cascades().enumerate() {
         let element = &doc.elements[index];
@@ -295,13 +289,6 @@ fn compute(
             return Err("visible metadata element".into());
         }
         let positioned = matches!(get("position"), Some("fixed" | "absolute"));
-        if positioned {
-            for (axis, name) in ["justify-self", "align-self"].into_iter().enumerate() {
-                if get(name).is_some_and(|v| v.starts_with("unsafe ")) {
-                    unsafe_axes.insert((index, axis));
-                }
-            }
-        }
         let float = match get("float") {
             Some("left") => FloatSide::Left,
             Some("right") => FloatSide::Right,
@@ -459,8 +446,8 @@ fn compute(
             ["auto".to_owned(), "auto".to_owned()],
         ];
         let mut track_lists: [Option<String>; 4] = [None, None, None, None];
-        let mut abspos_align_self: Option<String> = None;
-        let mut abspos_justify_self: Option<String> = None;
+        let mut abspos_align_self = None;
+        let mut abspos_justify_self = None;
         let mut reading_extras = table.reading(display, &rules);
         let mut vertical_align = VerticalAlign::Baseline;
         let viewport =
@@ -612,19 +599,19 @@ fn compute(
                     reading_extras.push_str(&format!("{name}:{canonical};"));
                     continue;
                 }
-                // The flex adapter drops justify-self because it assumes an in-flow item.
-                "align-self" | "justify-self"
-                    if positioned && !grid_parent && (name == "justify-self" || !flex_parent) =>
-                {
-                    let canonical = value
-                        .strip_prefix("first ")
-                        .filter(|v| *v == "baseline")
-                        .unwrap_or(value)
-                        .to_owned();
+                "align-self" | "justify-self" if positioned => {
+                    let canonical = values::alignment_keyword(value);
+                    let alignment = values::positioned_alignment(canonical)?;
+                    // A flex parent resolves self-start and self-end along
+                    // its cross axis when it supplies the static position.
+                    if grid_parent || flex_parent && name == "align-self" {
+                        emit(name, canonical);
+                        continue;
+                    }
                     if name == "align-self" {
-                        abspos_align_self = Some(canonical.clone());
+                        abspos_align_self = Some(alignment);
                     } else {
-                        abspos_justify_self = Some(canonical.clone());
+                        abspos_justify_self = Some(alignment);
                     }
                     reading_extras.push_str(&format!("{name}:{canonical};"));
                     continue;
@@ -635,7 +622,7 @@ fn compute(
                 continue;
             }
             let grid_alignment = (matches!(name.as_str(), "justify-self" | "align-self")
-                && (grid_parent || block_parent || positioned))
+                && (grid_parent || block_parent))
                 || (matches!(name.as_str(), "justify-items" | "align-items")
                     && (grid(display) || (name == "justify-items" && block_self)));
             let canonical = match name.as_str() {
@@ -653,18 +640,11 @@ fn compute(
                 | "justify-self" | "justify-items"
                     if grid_alignment =>
                 {
-                    value
-                        .strip_prefix("first ")
-                        .filter(|v| *v == "baseline")
-                        .unwrap_or(value)
-                        .to_owned()
+                    values::alignment_keyword(value).to_owned()
                 }
                 "justify-content" | "align-content" | "align-items" | "align-self"
                 | "justify-items" | "justify-self" => {
-                    let value = value
-                        .strip_prefix("first ")
-                        .filter(|v| *v == "baseline")
-                        .unwrap_or(value);
+                    let value = values::alignment_keyword(value);
                     let position = value.strip_prefix("unsafe ").unwrap_or(value);
                     if position.starts_with("safe ") {
                         return Err(format!("value {name}"));
@@ -844,7 +824,7 @@ fn compute(
             svg_child: false,
         });
     }
-    Ok((styles, unsafe_axes))
+    Ok(styles)
 }
 
 pub fn convert(
@@ -871,7 +851,7 @@ pub fn convert_with_overrides(
     overrides: &BTreeMap<usize, BTreeMap<String, String>>,
     faces: &mut FaceSizes,
 ) -> Result<Case, String> {
-    let (mut styles, unsafe_axes) = compute(doc, doc_path, files, overrides)?;
+    let mut styles = compute(doc, doc_path, files, overrides)?;
     grid_tracks::validate_placement_edits(doc, &styles)?;
     let mut tree = SimpleTree::default();
     let mut computed: Vec<parity::Computed> = Vec::new();
@@ -909,7 +889,36 @@ pub fn convert_with_overrides(
         {
             return Err("root placement".into());
         }
-        styles[index].apply_box_values(&mut style.style)?;
+        style.style.display = styles[index].display;
+        style.style.hypothetical_inline = styles[index].hypothetical_inline;
+        style.style.float = styles[index].float;
+        style.style.clear = styles[index].clear;
+        style.style.flex_item_keywords = styles[index].flex_item_keywords;
+        if let Some(kw) = styles[index].basis_keyword {
+            style.style.flex_basis = LengthValue::Keyword(kw);
+        }
+        for a in 0..2 {
+            if let Some(kw) = styles[index].size_keywords[a] {
+                style.style.size[a] = LengthValue::Keyword(kw);
+            }
+            if let Some(kw) = styles[index].min_size_keywords[a] {
+                style.style.min_size[a] = LengthValue::Keyword(kw);
+            }
+            if let Some(kw) = styles[index].max_size_keywords[a] {
+                style.style.max_size[a] = LengthValue::Keyword(kw);
+            }
+        }
+        if let Some(align) = styles[index].abspos_align_self {
+            style.style.grid_item.align_self = align;
+            if let GridAlignment::Standard(a) | GridAlignment::Safe(a) | GridAlignment::Unsafe(a) =
+                align
+            {
+                style.style.align_self = a;
+            }
+        }
+        if let Some(align) = styles[index].abspos_justify_self {
+            style.style.grid_item.justify_self = align;
+        }
         let font = styles[index].font;
         style.text.font.weight = font.weight;
         style.text.font.font = match (font.family, font.weight, styles[index].writing.mode) {
@@ -1059,7 +1068,6 @@ pub fn convert_with_overrides(
         quirks_percentage_heights: doc.quirks,
         buttons,
         lines,
-        unsafe_axes,
         nodes,
         hidden,
         verified_font,
@@ -1400,7 +1408,6 @@ pub struct LaidOut {
     pub job: LayoutSession,
     pub root: FragmentId,
     pub lines: flow::LineChecks,
-    pub unsafe_axes: UnsafeAxes,
 }
 
 impl Case {
@@ -1441,7 +1448,6 @@ impl Case {
             job,
             root: root_frag,
             lines: self.lines,
-            unsafe_axes: self.unsafe_axes,
         })
     }
 }

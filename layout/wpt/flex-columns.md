@@ -77,20 +77,18 @@ block at each call, including scripted calls. A pixel block size with
 automatic or pixel limits stays fixed. An intrinsic minimum can let
 the body grow even when its preferred block size is zero.
 
-Between opposing insets, check the placed margin box against the
-containing block's padding edges. When it overflows, the solver
-cannot distinguish default overflow alignment from explicit `unsafe`.
-Check the preference that won on that axis after each script edit,
-including changes to `place-self`. In a 10 px container, changing
-`align-self:unsafe center` to `align-self:center` moves a 20 px row
-with zero insets from −5 px to 0 px. Refuse the unqualified position
-when a check can observe the shift.
+Between opposing insets, default alignment can shift an overflowing
+margin box toward the containing block's padding edges. In a 10 px
+container with zero insets, changing `align-self:unsafe center` to
+`align-self:center` moves a 20 px row from −5 px to 0 px. Resolve the
+preference again after each style edit, including `place-self`.
 
-A stretched box can overflow when a width or minimum constrains it.
-With 4 px insets in a 10 px container, the browser moves an 8 px box
-from 4 px to 2 px. A 2 px box stays at 4 px. A static call can still
-check bounding rectangle sizes and whole-pixel border-box sizes alone.
-Those measurements stay the same when the origin moves.
+With 4 px insets in that container, a stretched box starts at 4 px
+when it fits the 2 px space. An 8 px width moves it to 2 px and a
+20 px minimum moves it to 0 px. Refuse explicit `unsafe` with `left`,
+`right`, `self-start` or `self-end` on positioned boxes. These edge
+values store only whether alignment is safe, so they lose the
+distinction between default and unsafe overflow.
 [CSS Align 3 §4.4.1.2](https://drafts.csswg.org/css-align-3/#auto-safety-position)
 
 ## Nested flex columns

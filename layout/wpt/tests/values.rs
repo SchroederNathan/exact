@@ -736,9 +736,15 @@ fn pair<'a>(words: &[&'a str]) -> Option<(&'a str, &'a str)> {
 }
 
 const ALIGN: &str = "start end center flex-start flex-end";
+pub fn alignment_keyword(value: &str) -> &str {
+    match value {
+        "first baseline" => "baseline",
+        _ => value,
+    }
+}
+
 fn alignment(value: &str, position: &str, keywords: &str) -> bool {
-    let normalized = value.strip_prefix("first ").filter(|v| *v == "baseline");
-    let value = normalized.unwrap_or(value);
+    let value = alignment_keyword(value);
     if value == "last baseline" {
         return one_of("baseline", keywords);
     }
@@ -1222,35 +1228,16 @@ impl LineHeight {
     }
 }
 
-pub fn parse_grid_alignment(value: &str) -> Result<exact_layout::GridAlignment, String> {
-    use exact_layout::{AlignSelf, GridAlignment};
-    let safe = value.starts_with("safe ");
-    let value = value
-        .strip_prefix("safe ")
-        .or_else(|| value.strip_prefix("unsafe "))
-        .unwrap_or(value);
-    let align = match value {
-        "self-start" => return Ok(GridAlignment::SelfStart { safe }),
-        "self-end" => return Ok(GridAlignment::SelfEnd { safe }),
-        "left" => return Ok(GridAlignment::Left { safe }),
-        "right" => return Ok(GridAlignment::Right { safe }),
-        "auto" => AlignSelf::Auto,
-        "normal" => AlignSelf::Normal,
-        "stretch" => AlignSelf::Stretch,
-        "start" => AlignSelf::Start,
-        "end" => AlignSelf::End,
-        "flex-start" => AlignSelf::FlexStart,
-        "flex-end" => AlignSelf::FlexEnd,
-        "center" => AlignSelf::Center,
-        "baseline" | "first baseline" => AlignSelf::Baseline,
-        "last baseline" => AlignSelf::LastBaseline,
-        _ => return Err("style adapter alignment-keyword".into()),
-    };
-    Ok(if safe {
-        GridAlignment::Safe(align)
-    } else {
-        GridAlignment::Standard(align)
-    })
+pub fn positioned_alignment(value: &str) -> Result<exact_layout::GridAlignment, String> {
+    let alignment =
+        crate::parity::grid_alignment(value).map_err(|reason| format!("style adapter {reason}"))?;
+    // The edge variants store only a safe flag. Default alignment can
+    // limit overflow where an explicit unsafe preference would not.
+    if value.starts_with("unsafe ") && !matches!(alignment, exact_layout::GridAlignment::Unsafe(_))
+    {
+        return Err("positioned alignment".into());
+    }
+    Ok(alignment)
 }
 
 pub fn parse_track_list(

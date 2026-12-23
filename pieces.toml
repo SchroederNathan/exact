@@ -2275,6 +2275,8 @@ grow = [
   [1, "Select the shared Markdown label producer independently of the Apple host (LLP 1186.005 D1)."],
   [5, "Include standalone rows when comparing restored scenes and select Markdown labels within the integrated engine budget (LLP 1186.005 D1)."],
   [38, "Mount new rows in one order and keep the rows under a condition that still holds (LLP 1190)."],
+  [54, "Direct item-0 key evaluation, pre-sized std duplicate numbering, and SizeIndex ReplaceSummary for keyed virtualized list filtering."],
+  [22, "Resolve automatic safe-area padding for Apple and share it with the style inspector (LLP 1123 D11)."],
 ]
 
 [[piece]]

@@ -150,31 +150,17 @@ impl BoxMetrics {
     }
 }
 
-/// A column can break at its preferred or maximum height while its content
-/// still determines the basis. Percentages inside it remain indefinite.
-#[derive(Clone, Copy)]
-enum BlockSize {
-    Indefinite,
-    ColumnLimit(U),
-    Definite(U),
-}
-
-impl BlockSize {
-    fn basis(self) -> Option<U> {
-        match self {
-            Self::Definite(n) => Some(n),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(crate) struct Container {
     pub metrics: BoxMetrics,
     pub content_limits: ContentBlockLimits,
     pub inner: [Option<U>; 2],
-    block_size: BlockSize,
+    block_basis: Option<U>,
     pub definite: [bool; 2],
+    /// The border-box height at which a column breaks its lines: its own height, or else its
+    /// maximum. It holds even while the column is measured for its content height, without
+    /// them.
+    pub break_height: Option<U>,
     pub ratio_axis: Option<usize>,
     pub main: usize,
     pub reverse: [bool; 2], // physical reversal by logical axis
@@ -213,15 +199,19 @@ impl Container {
             calc,
             Some(space),
         )?;
-        // Flexbox §9.2 ignores the bounds on the basis itself. A single
-        // item taller than the line limit still contributes its full height.
-        let column_limit = if space.ignore_own_size[1] && crate::intrinsic::wraps_as_column(s) {
-            metrics.size[1]
-                .or(metrics.max[1])
-                .map(|n| metrics.clamp(1, n))
-        } else {
-            None
+        // A percentage does not resolve while the content is measured.
+        let measuring = space.ignore_own_size[1] || space.ignore_own_bounds[1];
+        let resolves = |v: LengthValue| {
+            !measuring
+                || match v {
+                    LengthValue::Calc(id) => !calc.get(id).reads_basis(),
+                    v => !v.is_percentage(),
+                }
         };
+        let height = metrics.size[1]
+            .filter(|_| resolves(s.size[1]))
+            .or(metrics.max[1].filter(|_| resolves(s.max_size[1])));
+        let break_height = height.map(|v| metrics.clamp(1, v));
         for a in 0..2 {
             if space.ignore_own_bounds[a] {
                 metrics.min[a] = metrics.edges[a];
@@ -303,13 +293,10 @@ impl Container {
         Ok(Self {
             metrics,
             content_limits,
-            block_size: match (block_basis, column_limit) {
-                (Some(n), _) => BlockSize::Definite(n),
-                (_, Some(n)) => BlockSize::ColumnLimit(n),
-                _ => BlockSize::Indefinite,
-            },
+            block_basis,
             inner,
             definite,
+            break_height,
             ratio_axis,
             main,
             reverse,
@@ -387,26 +374,17 @@ impl Container {
                 self.ratio_axis = Some(1);
             }
             self.inner[1] = Some(block);
-            self.block_size = BlockSize::Definite(block);
+            self.block_basis = Some(block);
             self.definite[1] = true;
         }
         self.gap = gaps(style, self.item_basis(), calc)?;
         Ok(())
     }
-    pub fn column_limit(&self) -> Option<U> {
-        match self.block_size {
-            BlockSize::ColumnLimit(limit) => Some(limit),
-            _ => self.metrics.max[1],
-        }
-    }
     pub fn basis(&self) -> [Option<U>; 2] {
-        [
-            self.inner[0].filter(|_| self.definite[0]),
-            self.block_size.basis(),
-        ]
+        [self.inner[0].filter(|_| self.definite[0]), self.block_basis]
     }
     pub fn item_basis(&self) -> [Option<U>; 2] {
-        [self.inner[0], self.block_size.basis()]
+        [self.inner[0], self.block_basis]
     }
     pub fn sides(&self, axis: usize) -> [usize; 2] {
         let mut sides = self.writing.axis_sides(axis);

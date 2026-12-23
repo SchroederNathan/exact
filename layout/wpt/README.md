@@ -484,8 +484,7 @@ refuse lost matches by name, and the ordinary replay names new matches.
   insets and checks unaffected by the harness log. A table needs four
   automatic margins so overflow alignment cannot move it. For other
   absolute boxes without four automatic margins, require `auto`, `normal`
-  or an explicit `safe` or `unsafe` alignment on each axis. The solver
-  cannot yet distinguish `center` from `unsafe center` on overflow.
+  or an explicit `safe` or `unsafe` alignment on each axis.
   [CSS Position 3 §4.2](https://www.w3.org/TR/css-position-3/#abspos-margins)
   An HTML `table` can contain unstyled `tbody` groups and `tr` rows with
   equal counts of unspanned, automatically sized `td` cells. It defaults

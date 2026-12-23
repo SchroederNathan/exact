@@ -347,6 +347,14 @@ impl Item {
             shrink: s.flex_shrink,
         }
     }
+    pub fn main_extras(&self, c: &Container) -> i64 {
+        self.margin_sum(c, c.main) + i64::from(self.metrics.edges[self.axis].raw())
+    }
+
+    pub fn outer(&self, c: &Container, target: &crate::distribution::Target) -> i64 {
+        self.main_extras(c) + i64::from(target.hypothetical().raw())
+    }
+
     pub fn margin_sum(&self, c: &Container, a: usize) -> i64 {
         let [i, j] = c.sides(a);
         i64::from(self.margin[i].raw()) + i64::from(self.margin[j].raw())
@@ -484,7 +492,9 @@ impl Item {
         } else {
             match space.available[0] {
                 Available::Definite(offer) => offer,
-                Available::MaxContent if intrinsic_main => U::MAX,
+                Available::MaxContent if intrinsic_main || self.widens_before_line(c, ctx.tree) => {
+                    U::MAX
+                }
                 _ => return None,
             }
         };
@@ -522,6 +532,16 @@ impl Item {
             }
         }
         self.metrics.size[0].unwrap_or_else(|| self.inline_preference(offer, sizes))
+    }
+    /// Whether a wrapping column that finds its max-content width lays this item out at
+    /// the item's own (CSS Flexbox 1 §9.9.2): its height reads its width through a maximum
+    /// or a percentage.
+    fn widens_before_line(&self, c: &Container, tree: &dyn LayoutTree) -> bool {
+        c.main == 1
+            && !self.single_line
+            && c.inner[0].is_none()
+            && self.metrics.size[0].is_none()
+            && (self.metrics.max[0].is_some() || tree.deps(self.node).reads_basis(0, false))
     }
     fn orthogonal_main_keyword(&self, s: &BoxStyle, c: &Container) -> bool {
         self.axis == 1
@@ -917,6 +937,14 @@ impl Item {
             && self.width_reads_height(tree)
     }
 
+    /// Whether the item's own height, once definite, can break a wrapping column in it that
+    /// resolves a percentage, which changes the width found before.
+    pub fn refits_to_percentages(&self, c: &Container, tree: &dyn LayoutTree) -> bool {
+        self.definite_main(c)
+            && tree.hints(self.node).intrinsic_depends_on_block != 0
+            && tree.deps(self.node).reads_basis(1, false)
+    }
+
     /// The hypothetical cross size of a flex item (Flexbox §9.4).
     pub fn cross_fit(
         &self,
@@ -945,7 +973,12 @@ impl Item {
         } else if style.aspect_ratio.is_none()
             && (self.needs_inline_fit
                 || self.fits_column_at_height()
-                || !self.stretch && style.size[0] == LengthValue::Auto)
+                || style.size[0] == LengthValue::Auto
+                    // The widest item sizes its line before that line stretches it.
+                    && (!self.stretch
+                        || !self.single_line
+                            && self.definite_main(c)
+                            && self.width_reads_height(tree)))
         {
             let offer = match self.cross_offer(c) {
                 Some(room) => Available::Definite(room),
@@ -971,11 +1004,6 @@ impl Item {
             *kind = QuestionKind::Measure(*space);
             return Some(offer);
         }
-        // The hypothetical width reads the distributed height even when
-        // the flex basis does not make descendant percentages definite.
-        if let Some((_, definite)) = &mut space.fixed[1] {
-            *definite = Definite(true);
-        }
         // Keep the unconstrained fit for placement. The line can relax a
         // maximum that constrained this first measurement.
         space.ignore_own_bounds[0] |= self.stretch_bound;
@@ -994,7 +1022,7 @@ impl Item {
             FrameAnswer::Intrinsic(sizes) => self.column_sizes(style, c, sizes),
             FrameAnswer::Layout(id) => {
                 let CrossLimit::ColumnMinimum(min_content) = self.cross_limit else {
-                    unreachable!()
+                    unreachable!("only a column refit measures the cross size by layout")
                 };
                 let width = logical_size(style.writing, ctx.arena.with(id, |f| f.size))[0];
                 MinMaxSizes {
@@ -1120,26 +1148,13 @@ impl Item {
         let mut space = self.base_space(s, c, env);
         let a = self.axis;
         let b = 1 - a;
-        // A negative margin can leave a line shorter than its first items.
-        // Feeding that height back as a limit would split the line. At zero
-        // even a line of empty balanced items would split.
-        let definite = self.definite_main(c);
-        let natural_column = a == 1
-            && !definite
-            && !self.fits_column_at_height()
-            && crate::intrinsic::wraps_as_column(s)
-            && self.metrics.size[1].is_none()
-            && self
-                .base
-                .is_some_and(|base| base.max(self.metrics.min[1] - self.metrics.edges[1]) == main);
         let main = main + self.metrics.edges[a];
-        if !natural_column {
-            space.fixed[a] = Some((main, Definite(definite)));
-        }
+        space.fixed[a] = Some((main, Definite(self.definite_main(c))));
         space.available[a] = Available::Definite(main);
         let transferred_min = self.transfers_inline_minimum(s);
-        // A stretched line must not change limits already used for distribution.
-        space.ignore_own_bounds[a] = s.has_intrinsic_bounds(a);
+        // The parent enforced these bounds before stretching the line
+        // or fitting the column again at its assigned height.
+        space.ignore_own_bounds[a] = s.has_intrinsic_bounds(a) || self.fits_column_at_height();
         if a == 1 && c.main == 0 && s.has_content_block_limits() {
             // Replay the original basis only when the intrinsic limit
             // determined the distributed size. Flexing can change it.

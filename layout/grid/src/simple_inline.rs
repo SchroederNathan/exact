@@ -666,15 +666,6 @@ pub(crate) fn try_answer_cold_grid(
         proved &= child.proof != HeightProof::Unproved;
 
         if let Some(scroll) = &mut scroll_content {
-            let margin = LayoutSides {
-                top: fgeo.margin[1][0].unwrap_or_default(),
-                right: fgeo.margin[0][1].unwrap_or_default(),
-                bottom: fgeo.margin[1][1].unwrap_or_default(),
-                left: fgeo.margin[0][0].unwrap_or_default(),
-            };
-            let [x, y] = flow.map(unit);
-            let flow = LayoutPoint { x, y };
-            scroll.include_flow(flow, child.size, margin, geom.padding, [false, false]);
             scroll.include_in_flow(
                 child.overflow,
                 offset,

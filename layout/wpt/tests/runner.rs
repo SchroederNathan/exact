@@ -268,7 +268,6 @@ pub fn evaluate_scripted(
         }
         *hidden = updated.hidden;
         laid.lines = updated.lines;
-        laid.unsafe_axes = updated.unsafe_axes;
         *rtl = updated.rtl;
         Ok(())
     }

@@ -1320,7 +1320,7 @@ fn a_fixed_height_row_can_still_need_the_viewport_for_its_offset() {
 }
 
 #[test]
-fn overflowing_positioned_flex_boxes_need_explicit_alignment_safety() {
+fn default_alignment_keeps_an_overflowing_flex_box_at_the_start_edge() {
     for (property, axis) in [("align-self", "y"), ("justify-self", "x")] {
         let page = |alignment: &str, offset: i32| {
             format!(
@@ -1330,16 +1330,46 @@ fn overflowing_positioned_flex_boxes_need_explicit_alignment_safety() {
                 </div>"#
             )
         };
-        refuse(&page("center", -5), CHECK, "positioned alignment");
-        refuse(&page("end", -10), CHECK, "positioned alignment");
-        refuse(
-            &page("start", 4).replace("inset:0", "inset:4px"),
-            CHECK,
-            "positioned alignment",
-        );
+        for (alignment, inset, wrong) in [("center", 0, -5), ("end", 0, -10), ("start", 4, 4)] {
+            let placed =
+                |offset| page(alignment, offset).replace("inset:0", &format!("inset:{inset}px"));
+            admit(&placed(0), CHECK);
+            assert!(matches!(
+                fixture(&placed(wrong), CHECK, HARNESS).outcome,
+                Outcome::Differs(d) if d.got == "0"
+            ));
+        }
         admit(&page("unsafe center", -5), CHECK);
         admit(&page("safe end", 0), CHECK);
         admit(&page("center", 10).replace("10px", "40px"), CHECK);
+    }
+}
+
+#[test]
+fn a_positioned_edge_cannot_lose_its_unsafe_preference() {
+    for parent in ["block", "flex", "grid"] {
+        for (property, edge, axis) in [
+            ("justify-self", "left", "x"),
+            ("justify-self", "right", "x"),
+            ("justify-self", "self-start", "x"),
+            ("align-self", "self-end", "y"),
+        ] {
+            let page = format!(
+                r#"<div style="display:{parent};position:relative;width:10px;height:10px">
+                <div id="t" style="position:absolute;inset:4px;display:flex;flex-wrap:balance;
+                    width:20px;height:20px;{property}:unsafe {edge}" data-offset-{axis}="0"></div>
+                </div>"#
+            );
+            // The containing block limits the default position to zero.
+            // An unsafe edge would instead place the box at 4 or −14 px.
+            let default = page.replace("unsafe ", "");
+            admit(&default, CHECK);
+            refuse(&page, CHECK, "positioned alignment");
+            if edge == "right" {
+                let edit = "<script>document.getElementById('t').style.justifySelf = 'unsafe right'; checkLayout('#t');</script>";
+                refuse(&default, edit, "positioned alignment");
+            }
+        }
     }
 }
 
@@ -1363,16 +1393,14 @@ fn positioned_flex_alignment_uses_the_overflow_preference_at_each_check() {
                 "<script>{before}document.getElementById('t').style.{setter} = '{value}'; checkLayout('#t');</script>"
             )
         };
-        refuse(
-            &page("unsafe center"),
-            &edit("", "center"),
-            "positioned alignment",
-        );
-        refuse(
-            &page("unsafe center"),
-            &edit("checkLayout('#t', false); ", "center"),
-            "positioned alignment",
-        );
+        let original = page("unsafe center");
+        admit(&original.replace("\"-5\"", "\"0\""), &edit("", "center"));
+        for before in ["", "checkLayout('#t', false); "] {
+            assert!(matches!(
+                fixture(&original, &edit(before, "center"), HARNESS).outcome,
+                Outcome::Differs(d) if d.got == "0"
+            ));
+        }
         admit(&page("center"), &edit("", "unsafe center"));
     }
 }
@@ -1383,18 +1411,22 @@ fn stretching_a_positioned_flex_box_can_move_it_inside_the_padding_edges() {
         ("justify-self", "x", "width"),
         ("align-self", "y", "height"),
     ] {
-        let page = |bounds: &str| {
+        let page = |bounds: &str, offset| {
             format!(
                 r#"<div style="position:relative;width:10px;height:10px">
                 <div id="t" style="position:absolute;inset:4px;display:flex;flex-wrap:balance;
-                    {bounds};{property}:stretch" data-offset-{axis}="4"></div>
+                    {bounds};{property}:stretch" data-offset-{axis}="{offset}"></div>
                 </div>"#
             )
         };
-        admit(&page(""), CHECK);
-        admit(&page(&format!("{size}:2px")), CHECK);
-        for bound in [format!("{size}:8px"), format!("min-{size}:20px")] {
-            refuse(&page(&bound), CHECK, "positioned alignment");
+        admit(&page("", 4), CHECK);
+        admit(&page(&format!("{size}:2px"), 4), CHECK);
+        for (bound, offset) in [(format!("{size}:8px"), 2), (format!("min-{size}:20px"), 0)] {
+            admit(&page(&bound, offset), CHECK);
+            assert!(matches!(
+                fixture(&page(&bound, 4), CHECK, HARNESS).outcome,
+                Outcome::Differs(d) if d.got == offset.to_string()
+            ));
         }
     }
     let width = r#"<div style="position:relative;width:10px;height:10px">
@@ -1406,11 +1438,10 @@ fn stretching_a_positioned_flex_box_can_move_it_inside_the_padding_edges() {
         fixture(&wrong, CHECK, HARNESS).outcome,
         Outcome::Differs(d) if d.got == "8"
     ));
-    refuse(
-        &width.replace("8px", "8.5px"),
-        CHECK,
-        "positioned alignment",
-    );
+    assert!(matches!(
+        fixture(&width.replace("8px", "8.5px"), CHECK, HARNESS).outcome,
+        Outcome::Differs(d) if d.got == "9"
+    ));
     let viewport = r#"<div id="t" style="position:absolute;inset:4px;display:flex;
         flex-wrap:balance;height:8px;align-self:stretch" data-offset-y="4"></div>"#;
     refuse(viewport, CHECK, "flex viewport height");
