@@ -31,6 +31,7 @@ fn images() -> crate::Files {
         ("tall", 30, 60),
         ("too-wide", 1 << 25, 30),
         ("too-tall", 30, 1 << 25),
+        ("rounded", (1 << 24) + 1, 30),
     ] {
         let mut bytes = header.to_vec();
         bytes.extend(w.to_be_bytes());
@@ -70,6 +71,8 @@ fn check(page: &str, counts: (usize, usize)) {
 #[test]
 fn an_indefinite_percentage_height_uses_the_loaded_ratio() {
     check(PERCENTAGE, (1, 1));
+    // The selector's combinator does not end the late body tag.
+    check(&PERCENTAGE.replace("'img'", "'div > #photo'"), (1, 1));
     let taller = PERCENTAGE.replace("wide.png", "tall.png");
     assert!(matches!(
         run(&taller).outcome,
@@ -88,7 +91,7 @@ fn unsupported(page: &str) {
 
 #[test]
 fn an_unrepresentable_natural_size_is_refused_before_publication() {
-    for name in ["too-wide.png", "too-tall.png"] {
+    for name in ["too-wide.png", "too-tall.png", "rounded.png"] {
         for page in [
             ROW.replace("wide.png", name),
             format!(

@@ -630,9 +630,15 @@ fn implied_body_load(html: &Html, source: &str) -> bool {
     let Some((prefix, tag)) = rest.split_once("<body onload=") else {
         return false;
     };
-    let Some((value, tail)) = tag.split_once('>') else {
+    // A quoted handler can hold a child combinator.
+    let quoted = match tag.chars().next() {
+        Some(quote @ ('"' | '\'')) => tag[1..].find(quote).map_or(tag.len(), |end| end + 2),
+        _ => 0,
+    };
+    let Some(end) = tag[quoted..].find('>') else {
         return false;
     };
+    let (value, tail) = (&tag[..quoted + end], &tag[quoted + end + 1..]);
     let explicit = Html::parse_document(&format!("{head}<body onload={value}><p>{prefix}{tail}"));
     explicit.errors.is_empty()
         && explicit.quirks_mode == html.quirks_mode

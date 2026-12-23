@@ -110,7 +110,7 @@ pub fn load_png(
     let (dimensions, ratio) = related(files, path, src)
         .and_then(parse_png_size)
         .map(raster)
-        .ok_or("img png")?;
+        .ok_or("img png")??;
     let image = ReplacedInfo {
         dimensions,
         ratio,
@@ -373,11 +373,14 @@ fn parse_svg_image(bytes: &[u8]) -> Result<(Dimensions, Option<(f64, f64)>), Str
     ))
 }
 
-fn raster((w, h): (u32, u32)) -> (Dimensions, Option<(f64, f64)>) {
-    (
-        Dimensions::Natural([w as f32, h as f32]),
-        Some((f64::from(w), f64::from(h))),
-    )
+/// Refuse a side that `f32` rounds: the leaf and its ratio would disagree.
+fn raster(sides: (u32, u32)) -> Result<(Dimensions, Option<(f64, f64)>), String> {
+    let ratio = (f64::from(sides.0), f64::from(sides.1));
+    let size = [sides.0 as f32, sides.1 as f32];
+    if size.map(f64::from) != [ratio.0, ratio.1] {
+        return Err("length out of range".into());
+    }
+    Ok((Dimensions::Natural(size), Some(ratio)))
 }
 
 fn resolve_img_data(
@@ -395,19 +398,15 @@ fn resolve_img_data(
             decode_percent(payload).ok_or_else(|| "img data".to_owned())?
         };
         return match mime.as_str() {
-            "image/png" => parse_png_size(&bytes)
-                .map(raster)
-                .ok_or_else(|| "img png".into()),
-            "image/gif" => parse_gif_size(&bytes)
-                .map(raster)
-                .ok_or_else(|| "img gif".into()),
+            "image/png" => parse_png_size(&bytes).ok_or("img png").map(raster)?,
+            "image/gif" => parse_gif_size(&bytes).ok_or("img gif").map(raster)?,
             "image/svg+xml" => parse_svg_image(&bytes),
             _ => Err("img data mime".into()),
         };
     }
     let bytes = related(files, doc_path, src).ok_or_else(|| "img src".to_owned())?;
     if let Some(size) = parse_png_size(bytes).or_else(|| parse_gif_size(bytes)) {
-        return Ok(raster(size));
+        return raster(size);
     }
     if src.ends_with(".svg") {
         return parse_svg_image(bytes);
