@@ -196,6 +196,7 @@ const PLACES: &[(&str, Place, &[&str])] = &[
             "answer_generally",
             "hold_general",
             "keep_layout",
+            "unrecorded",
             "start_run",
             "reuse_child",
             "ask_child",
@@ -238,6 +239,7 @@ const PLACES: &[(&str, Place, &[&str])] = &[
             "glyph_lines",
             "glyph_lines_styled",
             "button_symbol_missing",
+            "inset_changes",
         ],
     ),
     (

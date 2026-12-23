@@ -386,7 +386,7 @@ fn the_fieldset_repositions_its_legend_when_only_text_alignment_changes() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, block());
     let mut style = common::sized(30., 10.);
-    style.rendered_legend = true;
+    style.part = Some(BoxPart::RenderedLegend);
     let legend = tree.insert(Some(root), style.clone());
     let mut job = new_session(tree);
     for (text_align, legacy, x) in [
@@ -422,7 +422,7 @@ fn a_fieldset_patch_never_exports_baselines_from_an_unchanged_legend() {
         let legend = tree.insert(
             Some(root),
             BoxStyle {
-                rendered_legend: true,
+                part: Some(BoxPart::RenderedLegend),
                 padding: [lpx(2.); 4],
                 ..common::sized(40., 30.)
             },

@@ -57,7 +57,7 @@ pub(super) fn plain_justify_items(s: &BoxStyle) -> bool {
 /// Placement inputs shared by cold block layout and incremental row reuse.
 #[inline]
 pub(super) fn plain_placement(s: &BoxStyle) -> bool {
-    !s.rendered_legend
+    s.part != Some(BoxPart::RenderedLegend)
         && s.float == FloatSide::None
         && s.clear == ClearSide::None
         && s.writing == Writing::default()
@@ -89,7 +89,7 @@ pub fn positioned(s: &BoxStyle) -> bool {
 /// floats. The parent can also isolate it, for example as a flex item.
 pub fn separate(s: &BoxStyle) -> bool {
     positioned(s)
-        || s.rendered_legend
+        || s.part == Some(BoxPart::RenderedLegend)
         || s.float != FloatSide::None
         // CSS Box Alignment 3 §5.1: a block container with content
         // alignment establishes an independent formatting context.
@@ -365,12 +365,6 @@ impl Metrics {
             self.inline_transfer(style)?
                 .map_or(content_border, |fit| fit.apply(content_border))
         };
-        let limits = content_border.inline_limits(
-            style,
-            [self.min[0], self.max[0]],
-            None,
-            space.ignore_own_bounds[0],
-        );
         let preferred = if space.ignore_own_size[0] {
             None
         } else {
@@ -381,7 +375,13 @@ impl Metrics {
         } else {
             space.border_size(style, 0, style.size[0], self.edges[0], calc)?
         };
-        Ok(content_border.constrained(limits, preferred, specified))
+        Ok(content_border.contribution(
+            style,
+            [self.min[0], self.max[0]],
+            space.ignore_own_bounds[0],
+            preferred,
+            specified,
+        ))
     }
     pub(super) fn width_without_content(&self) -> Option<U> {
         self.size[0].filter(|_| !self.grows[0])
@@ -574,7 +574,7 @@ impl crate::MeasuredBlockFrame {
         }
         let mut outer = self.intrinsic_child_contribution(ctx, n, v)?;
         let parent = ctx.tree.style(ctx.node);
-        if style.rendered_legend && self.metrics.size[0].is_none() {
+        if style.part == Some(BoxPart::RenderedLegend) && self.metrics.size[0].is_none() {
             // The anonymous content box measures percentage padding against
             // zero. Only the legend uses the fieldset's resolved padding.
             let fixed_edges = box_edges(parent, Some(Z), ctx.tree.calc_table())?[0];

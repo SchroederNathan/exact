@@ -3,7 +3,7 @@ use super::*;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
-use crate::{own_reads_block_basis, row_basis_independent};
+use crate::{may_read_basis, own_reads_block_basis};
 use admission::BitmapEdit;
 use alloc::rc::Rc;
 
@@ -36,7 +36,7 @@ impl BoxStyle {
             && self.leaf_sizing == other.leaf_sizing
             && self.position == other.position
             && self.hypothetical_inline == other.hypothetical_inline
-            && self.rendered_legend == other.rendered_legend
+            && self.part == other.part
             && self.size == other.size
             && self.min_size == other.min_size
             && self.max_size == other.max_size
@@ -111,7 +111,7 @@ fn self_only_style_change(
     if old_s.leaf_sizing == crate::LeafSizing::Button
         || old_s.aspect_ratio.is_some()
         // A fieldset reads the legend's alignment when placing it.
-        || (old_s.rendered_legend
+        || (old_s.part == Some(BoxPart::RenderedLegend)
             && old_s.grid_container.legacy_text_align != new_s.grid_container.legacy_text_align)
         || (old_s.display != Display::Block && !old_s.display.is_flex_or_grid())
         || !old_s.same_outer(new_s, false)
@@ -153,11 +153,14 @@ fn self_only_style_change(
             return false;
         }
         // Edges count in the flex base size of an item, which growing or shrinking hides,
-        // unless its basis or size holds them.
+        // unless its basis or size holds them. They always count in how far it shrinks.
         if parent_s.display == Display::Flex
             && a == usize::from(is_flex_column(parent_s))
             && old_e[a] != new_e[a]
         {
+            if old_s.flex_shrink != 0. {
+                return false;
+            }
             let basis = match old_s.flex_basis {
                 LengthValue::Auto => old_s.size[a],
                 basis => basis,
@@ -166,6 +169,15 @@ fn self_only_style_change(
             {
                 return false;
             }
+        }
+        // A grid reads the edges of an item without a content minimum as its smallest size,
+        // unless its size holds them.
+        if parent_s.display.is_grid_like()
+            && old_e[a] != new_e[a]
+            && !matches!(old_s.overflow[a], Overflow::Visible | Overflow::Clip)
+            && !matches!(resolve_length(old_s.size[a], None, calc), Ok(Some(_)))
+        {
+            return false;
         }
         for len in [old_s.size[a], old_s.min_size[a]] {
             if let Ok(Some(bound)) = resolve_length(len, None, calc) {
@@ -348,8 +360,29 @@ impl SimpleTree {
             && !matches!(n.style.position, Position::Absolute | Position::Fixed);
         [
             in_flow && own_reads_block_basis(&n.style, true, &self.calc),
-            in_flow && !self.has_given_height(k) && !row_basis_independent(&n.deps),
+            in_flow && !self.has_given_height(k) && may_read_basis(self, k, 1),
         ]
+    }
+
+    /// Whether `k` is an item whose flex basis gives its height, so that its natural height
+    /// was taken not to depend on a length in it (`natural_box`).
+    fn has_basis_height(&self, k: NodeKey) -> bool {
+        let s = self.style(k);
+        s.flex_basis.is_nonneg_finite_px()
+            && !s.automatic_content_minimum(1)
+            && self
+                .parent(k)
+                .is_some_and(|p| is_flex_column(self.style(p)))
+    }
+
+    /// Whether an item of `k` has a flex basis that decides, by the direction of `k`, whether
+    /// a length reads the height of `k`.
+    fn direction_decides_readers(&self, k: NodeKey) -> bool {
+        self.children(k).iter().any(|&c| {
+            let basis = self.style(c).flex_basis;
+            basis != LengthValue::Auto
+                && (basis.reads_basis(&self.calc) || may_read_basis(self, c, 1))
+        })
     }
 
     /// Whether `k`'s percentage heights inside resolve without the boxes above it.
@@ -360,7 +393,7 @@ impl SimpleTree {
     /// Tells the boxes above `k`, up to the first with a given height, that a length in its
     /// flow began to read their heights. One may have kept a layout at its content height,
     /// which the length now changes. The counts of [`Self::adjust_crossed_with`] miss this
-    /// where a hidden box already counts.
+    /// where a hidden box already counts, and where a flex basis stops giving a height.
     fn notify_block_reader(
         &self,
         k: NodeKey,
@@ -571,6 +604,10 @@ impl SimpleTree {
         let style = computed(style);
         let local = crossed.is_some();
         let readers = self.block_readers(k);
+        let basis_height = local && self.has_basis_height(k);
+        let turned = local
+            && is_flex_column(self.style(k)) != is_flex_column(&style)
+            && self.direction_decides_readers(k);
         let old = self.previous_box_deps(k);
         let cached_meta = (alloc::rc::Rc::strong_count(&style) > 1
             && self.calc.expressions.is_empty())
@@ -629,7 +666,12 @@ impl SimpleTree {
             self.notify_ancestors(self.parent(k), crossed.as_deref_mut());
         }
         self.adjust_maybe_crossed(Some(k), old, new, old_h, new_h, crossed.as_deref_mut());
-        self.notify_block_reader(k, readers, crossed);
+        let before = if turned || basis_height && !self.has_basis_height(k) {
+            [false; 2]
+        } else {
+            readers
+        };
+        self.notify_block_reader(k, before, crossed);
         match cached_meta {
             Some((_, h, _)) if plain_no_text && !self.node(k).has_leaf => {
                 self.node_mut(k).hints.node_flags = h.node_flags;
@@ -677,7 +719,9 @@ impl SimpleTree {
         let visible = self.unsupported_boxes(k);
         let n = self.node_mut(k);
         // The fieldset reads this alignment even when the legend keeps its size.
-        if n.style.rendered_legend && n.text_style.text_align != style.text_align {
+        if n.style.part == Some(BoxPart::RenderedLegend)
+            && n.text_style.text_align != style.text_align
+        {
             if let (Some(p), Some(on_crossed)) = (n.parent, crossed.as_deref_mut()) {
                 on_crossed(p);
             }
@@ -1013,8 +1057,16 @@ impl SimpleTree {
             && !matches!(s.max_size[0], LengthValue::Keyword(_))
             && s.flex_item_keywords == FlexItemKeywords::default()
             && s.aspect_ratio.is_none();
+        let no_own_block_basis = s.display == Display::Flex
+            && s.position != Position::Sticky
+            && s.writing.mode == WritingMode::HorizontalTb
+            && s.size_containment().is_none()
+            && !s.uses_stretch(1)
+            && box_deps.percentage[1] == 0
+            && box_deps.calc[1] == 0;
         (u8::from(no_own_inline_basis) * SubtreeHints::NODE_NO_OWN_INLINE_BASIS)
             | (u8::from(fixed_px_inline) * SubtreeHints::NODE_FIXED_PX_INLINE)
+            | (u8::from(no_own_block_basis) * SubtreeHints::NODE_NO_OWN_BLOCK_BASIS)
     }
 
     /// Read before a style edit, while the subtree totals still describe the old box.

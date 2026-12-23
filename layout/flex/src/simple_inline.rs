@@ -117,7 +117,7 @@ fn solve_simple_flex_items(
             if cs.min_size[axis] != LengthValue::Auto && !cs.min_size[axis].is_zero_px() {
                 min[axis] = resolve_border_axis(
                     cs.min_size[axis],
-                    item_basis[axis],
+                    item_basis[axis].or(Some(ZERO)),
                     cs.box_sizing,
                     edges[axis],
                     calc,
@@ -389,7 +389,7 @@ fn solve_simple_flex_items(
                 } else {
                     None
                 };
-                if c_definite[a] && measured.is_none() && may_read_basis(tree, ch, a) {
+                if c_definite[a] && measured.is_none() && info_may_read_basis(&cinfo, a) {
                     it.set_reads_definite_main(true);
                 }
                 if stretch
@@ -453,7 +453,7 @@ fn solve_simple_flex_items(
                 it.prebuilt_overflow = ov;
                 it.baselines = bl;
                 it.prebuilt_proof = pr;
-                if a == 1 && automatic_min && pref_ratio.is_none() && !cold.recording_obs() {
+                if a == 1 && automatic_min && pref_ratio.is_none() {
                     let sugg = sz[1]
                         .min(size[1].unwrap_or(U::MAX))
                         .min(max[1].unwrap_or(U::MAX));
@@ -860,7 +860,6 @@ fn solve_simple_flex_items(
             );
             let became_definite = |it: &SimpleItem| {
                 !it.cross_known.is_some()
-                    && may_read_basis(tree, it.node, b)
                     && reads_incoming_percent(tree, it.node, b, b == 1 && !it.max[1].is_some(), 8)
             };
             if final_cross == it.prebuilt_size[b]
@@ -872,10 +871,18 @@ fn solve_simple_flex_items(
             cold_path();
             // A column item's height was measured at its own max-content width. At the line's
             // width its content can be shorter, which changes the line: `None` leaves it.
-            let content_height =
-                b == 0 && !it.basis_definite() && it.prebuilt_size[1] == it.target + it.edges[1];
+            // The sole growing item was never measured: its height is the column's.
+            let content_height = b == 0
+                && it.obs_content_main()
+                && !it.basis_definite()
+                && it.prebuilt_size[1] == it.target + it.edges[1];
             let reads_height = content_height && reads_main(it, a, tree);
-            if reads_height || (b == 0 && !single_line && it.holds_taken_answer()) {
+            // A wrapping column in it can break its lines again at its new width.
+            let relines = b == 0
+                && !single_line
+                && (it.holds_taken_answer() && cold.answers_generally()
+                    || crate::intrinsic::breaks_at_content_height(tree, it.node));
+            if reads_height || relines {
                 return None;
             }
             let child_space =
@@ -1030,10 +1037,17 @@ fn solve_simple_flex_items(
                 let child_baseline =
                     if it.is_leaf() && a == 0 && it.stretch() && final_cross != it.cross_used {
                         let content_h = (h - it.edges[1]).max(ZERO);
-                        it.baselines.first.map(|bl| {
-                            let top_inset = it.padding.top + it.border.top;
-                            (bl - top_inset).min(content_h) + top_inset
-                        })
+                        let bottom = content_h + it.padding.top + it.border.top;
+                        let held = it.baselines.first > Some(bottom)
+                            && tree
+                                .leaf_source(it.node)
+                                .flatten()
+                                .is_none_or(|src| src.baseline_stays_in_box());
+                        if held {
+                            Some(bottom)
+                        } else {
+                            it.baselines.first
+                        }
                     } else {
                         it.baselines.first
                     };
