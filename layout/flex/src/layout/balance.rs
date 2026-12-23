@@ -36,9 +36,8 @@ impl Balance {
         self.boundaries.clear();
         self.boundaries.reserve_exact(count + 1);
         self.boundaries.push(Boundary::default());
-        // Prefix differences include a gap after the last item.
         self.gap = i64::from(gap.raw());
-        self.limit = i64::from(limit.raw()) + self.gap;
+        self.limit = i64::from(limit.raw());
         self.group = count..count + 1;
         self.start = count;
     }
@@ -63,6 +62,11 @@ impl Balance {
 
     /// Charge one prefix, one greedy extension or one possible break per step.
     pub(super) fn step(&mut self, outer: impl FnOnce(usize) -> i64) -> bool {
+        let remaining = |start: usize, end: usize| {
+            // Prefix differences include a gap after the last item.
+            let used = self.boundaries[end].position - self.boundaries[start].position - self.gap;
+            self.limit - used
+        };
         let n = self.boundaries.len() - 1;
         if n < self.start {
             let position = self.boundaries[n].position + outer(n).max(0) + self.gap;
@@ -73,7 +77,7 @@ impl Balance {
         } else if let Some(search) = self.pending.last_mut() {
             let i = search.starts.start + search.starts.len() / 2;
             let j = search.candidate;
-            let slack = self.limit - (self.boundaries[j].position - self.boundaries[i].position);
+            let slack = remaining(i, j);
             if slack >= 0 || j == i + 1 {
                 let cost = self.boundaries[j].cost + i128::from(slack).pow(2);
                 let best = &mut self.boundaries[i];
@@ -96,11 +100,8 @@ impl Balance {
         } else if self.start > 0
             && (self.start == self.group.start
                 // At zero inner size the pinned browser puts even zero-sized
-                // items on separate balanced lines. The limit includes a gap.
-                || self.limit > self.gap
-                    && self.boundaries[self.group.start].position
-                        - self.boundaries[self.start - 1].position
-                        <= self.limit)
+                // items on separate balanced lines.
+                || self.limit > 0 && remaining(self.start - 1, self.group.start) >= 0)
         {
             self.start -= 1;
         } else if self.start < self.group.start {

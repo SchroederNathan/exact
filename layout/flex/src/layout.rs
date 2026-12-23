@@ -51,7 +51,7 @@ impl Line {
 const INITIAL_LINE_CAPACITY: usize = 9;
 
 /// Both flex paths keep a single line inline. A second line moves
-/// the first to the reusable buffer so all lines form one slice.
+/// the first into the buffer so all lines form one slice.
 #[derive(Default)]
 pub(crate) struct SmallLines<T> {
     single: Option<T>,
