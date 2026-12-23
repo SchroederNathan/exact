@@ -456,7 +456,6 @@ pub fn tree_gaps(
     role_paint: bool,
     mut gap: impl FnMut(&str),
 ) {
-    use super::MAX_LAYOUT_DEPTH;
     use alloc::{vec, vec::Vec};
     for id in repeated_parents {
         if boxes[id].has(LEAF) {
@@ -493,9 +492,6 @@ pub fn tree_gaps(
         }
         if !role_paint && !colours[i] && style.has(CURRENT_BORDER) {
             gap("paint.border-current-colour");
-        }
-        if depths[i] > MAX_LAYOUT_DEPTH {
-            gap("layout.depth");
         }
     }
 }

@@ -758,7 +758,7 @@ fn video_nested_below_depth_64_mounts_and_emits_exvd() {
     use exact_android::{FixedMeasure, Session};
     use exact_engine_api::{SafeAreaInsets, Viewport};
 
-    // Nest a video 68 columns deep (exceeding the legacy 64-level cap, within core's 128-level layout depth).
+    // Nest a video 68 columns deep (exceeding the legacy 64-level cap, within core's 256-level layout depth).
     let mut src = String::from("component App\n  view\n");
     for d in 0..68 {
         let indent = "  ".repeat(d + 2);

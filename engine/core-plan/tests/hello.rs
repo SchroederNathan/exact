@@ -831,11 +831,9 @@ fn layout_depth_boundary_is_admitted_before_boot() {
     for count in 2..=256 {
         node.parent = Some(exact_plan::NodesId(count - 2));
         plan.nodes.to_mut().push(node);
-        if count == 256 {
-            assert!(admit(&plan).unwrap().missing.is_empty());
-            assert_eq!(layout(&plan).len(), 256);
-        }
     }
+    assert!(admit(&plan).unwrap().missing.is_empty());
+    assert_eq!(layout(&plan).len(), 256);
 }
 
 #[path = "hello/scroll_overflow.rs"]

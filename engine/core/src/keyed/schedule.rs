@@ -1,5 +1,9 @@
 //! Place a repeated child interval in a validated, acyclic declaration tree.
 use alloc::{collections::BTreeMap, vec, vec::Vec};
+
+/// Keyed region rendering remains recursive, so keep its admitted depth below
+/// the native stack limit until the renderer has an iterative walk.
+const MAX_KEYED_DEPTH: u16 = 128;
 #[derive(Clone, Copy)]
 pub struct Interval<I> {
     pub parent: I,
@@ -428,33 +432,37 @@ impl Topology {
         depth_err: impl FnOnce() -> E,
         mut visit: impl FnMut(u32) -> Result<(), E>,
     ) -> Result<(), E> {
-        let mut stack = vec![(self.root, 0u16)];
-        let mut visited_arms: Vec<u64> = Vec::new();
-        while let Some((group, depth)) = stack.pop() {
-            if depth > 128 {
+        let mut stack = vec![(self.root, 0u16, true)];
+        let mut visited_arms = BTreeMap::<u32, u16>::new();
+        while let Some((group, depth, emit)) = stack.pop() {
+            if depth >= MAX_KEYED_DEPTH {
                 return Err(depth_err());
             }
             for &packed in self.children(group) {
                 match packed.unpack() {
                     Site::Node(id) => {
-                        visit(id)?;
-                        stack.push((Group::Node(id), depth + 1));
+                        if emit {
+                            visit(id)?;
+                        }
+                        stack.push((Group::Node(id), depth + 1, emit));
                     }
                     Site::Branch(id) => {
-                        stack.extend(arms(id).map(|id| (Group::Arm(id), depth + 1)))
+                        stack.extend(arms(id).map(|id| (Group::Arm(id), depth + 1, emit)))
                     }
                     Site::Use(id) => {
                         let (def_arm, slot_arm) = use_arms(id);
                         for arm in [def_arm, slot_arm].into_iter().flatten() {
-                            let idx = arm as usize;
-                            let word = idx >> 6;
-                            if word >= visited_arms.len() {
-                                visited_arms.resize(word + 1, 0u64);
-                            }
-                            let bit = 1u64 << (idx & 63);
-                            if visited_arms[word] & bit == 0 {
-                                visited_arms[word] |= bit;
-                                stack.push((Group::Arm(arm), depth + 1));
+                            let next = depth + 1;
+                            match visited_arms.get(&arm).copied() {
+                                None => {
+                                    visited_arms.insert(arm, next);
+                                    stack.push((Group::Arm(arm), next, emit));
+                                }
+                                Some(seen) if next > seen => {
+                                    visited_arms.insert(arm, next);
+                                    stack.push((Group::Arm(arm), next, false));
+                                }
+                                _ => {}
                             }
                         }
                     }
