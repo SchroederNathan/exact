@@ -1175,11 +1175,13 @@ fn a_nested_flow_root_uses_the_inherited_alignment_beside_a_float() {
 
 #[test]
 fn aligned_blocks_collapse_margins_only_where_the_flow_root_fits() {
-    for (sizing, x) in [
-        ("width:30%", 140),
-        ("max-width:60px", 140),
-        ("width:max-content", 170),
-        ("height:10px;aspect-ratio:2/1", 170),
+    let right = "text-align:-webkit-right";
+    for (alignment, sizing, x) in [
+        (right, "width:30%", 140),
+        (right, "max-width:60px", 140),
+        (right, "width:max-content", 170),
+        (right, "height:10px;aspect-ratio:2/1", 170),
+        ("direction:rtl", "width:60px", 140),
     ] {
         for (side, margin, outer, inner) in [
             ("left", 5, 17, 17),
@@ -1188,7 +1190,7 @@ fn aligned_blocks_collapse_margins_only_where_the_flow_root_fits() {
         ] {
             let page = format!(
                 r#"<div id="t" style="position:relative;display:flow-root;width:200px">
-                <div style="text-align:-webkit-right">
+                <div style="{alignment}">
                 <div style="float:{side};width:50px;height:50px"></div>
                 <div style="{sizing};margin-top:{margin}px" data-offset-x="{x}" data-offset-y="{outer}">
                 <div style="display:flow-root;width:30px;height:20px;margin-top:17px"

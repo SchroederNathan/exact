@@ -501,7 +501,6 @@ fn check_edits(with_legacy: bool) {
     );
 }
 
-/// Only a frame built with the alignment rules can place these children.
 #[test]
 fn a_frame_without_alignment_refuses_an_aligned_child() {
     let check = |tree: SimpleTree, root, limit| {

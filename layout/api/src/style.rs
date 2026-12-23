@@ -324,8 +324,8 @@ pub struct GridContainerStyle {
     pub auto_tracks: [Vec<GridTrackSize>; 2],
     pub auto_repeat: [Option<GridAutoRepeat>; 2],
     pub justify_items: GridAlignment,
-    /// In block flow only, the container's text alignment also places
-    /// normally aligned blocks (`-webkit-left`, `-webkit-center`, `-webkit-right`).
+    /// Pair with `Left`, `Center` or `Right` in `TextStyle::text_align` for
+    /// the `-webkit-` values that also place normally aligned blocks.
     pub legacy_text_align: bool,
     pub align_items: GridAlignment,
     pub flow_tolerance: GridFlowTolerance,
