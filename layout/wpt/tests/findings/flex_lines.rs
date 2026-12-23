@@ -912,6 +912,28 @@ fn an_inline_flex_ratio_resolves_both_the_line_gap_and_item_height() {
 }
 
 #[test]
+fn inline_flex_height_limits_constrain_the_width_before_breaking_lines() {
+    for (limit, width, x, y) in [
+        ("min-height:80px", 160, 112, 0),
+        ("max-height:50px", 100, 0, 28),
+        ("height:50px", 100, 0, 28),
+    ] {
+        let row = format!(
+            r#"<style>
+            #t {{display:inline-flex;position:relative;aspect-ratio:2/1;gap:10%;
+                 flex-wrap:balance;{limit}}}
+            #t > div {{width:40px;height:25%;flex:none}}
+            </style>
+            <div id="t" data-expected-width="{width}">
+                <div></div><div></div><div data-offset-x="{x}" data-offset-y="{y}"></div>
+            </div>"#
+        );
+        admit(&row, CHECK);
+        admit(&row.replace("balance", "wrap"), CHECK);
+    }
+}
+
+#[test]
 fn balanced_flex_lines_move_the_third_item_before_distributing_space() {
     for rule in [
         "flex-wrap:balance",

@@ -248,7 +248,12 @@ impl Intrinsic {
             min_content: min,
             max_content: max.max(min),
         };
-        if !parent.uses_intrinsic_keyword(0) {
+        // The containing line takes its inline-flex width from this range.
+        // Transfer the ratio before the parent fixes the width.
+        let inline_fit = parent.display == Display::InlineFlex
+            && parent.size[0] == LengthValue::Auto
+            && metrics.has_ratio();
+        if !inline_fit && !parent.uses_intrinsic_keyword(0) {
             let sizes = raw.constrained(limits, None, None);
             return FrameStep::Finish(FrameAnswer::Intrinsic(sizes));
         }
