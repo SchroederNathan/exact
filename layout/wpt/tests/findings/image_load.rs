@@ -72,7 +72,15 @@ fn check(page: &str, counts: (usize, usize)) {
 fn an_indefinite_percentage_height_uses_the_loaded_ratio() {
     check(PERCENTAGE, (1, 1));
     // The selector's combinator does not end the late body tag.
-    check(&PERCENTAGE.replace("'img'", "'div > #photo'"), (1, 1));
+    let child = PERCENTAGE.replace("'img'", "'div > #photo'");
+    for (from, to) in [
+        ("", ""),
+        ("onload=", "onload = "),
+        ("<body onload", "<BODY\n onload"),
+        ("<p>", "<P id='label'>"),
+    ] {
+        check(&child.replace(from, to), (1, 1));
+    }
     let taller = PERCENTAGE.replace("wide.png", "tall.png");
     assert!(matches!(
         run(&taller).outcome,
@@ -162,10 +170,13 @@ fn image_size_checks_exclude_the_position_and_metrics_of_sibling_text() {
     let explicit = PERCENTAGE.replace("<p>Picture</p>", "");
     check(&explicit, (1, 1));
     check(&explicit.replace("?\" + Math.random()", "\""), (1, 1));
-    check(
-        &explicit.replace("<div>", "<div style='height:60px'>"),
-        (1, 1),
-    );
+    // A definite height is the percentage basis whatever the loaded ratio.
+    let definite = explicit.replace("<div>", "<div style='height:80px'>");
+    assert!(matches!(
+        run(&definite).outcome,
+        Outcome::Differs(d) if d.got == "80"
+    ));
+    check(&definite.replace("height=\"60\"", "height=\"80\""), (1, 1));
     for page in [
         PERCENTAGE.replace("data-expected-height", "data-offset-y"),
         PERCENTAGE.replace("<p>", "<p data-expected-height='18'>"),

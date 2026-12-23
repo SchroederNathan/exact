@@ -636,22 +636,29 @@ fn redundant_tag(html: &Html, source: &str) -> bool {
 // HTML §13.2.6.4.7 copies missing attributes onto the implied body.
 // Moving its start tag must preserve the entire tree, including whitespace.
 fn implied_body_load(html: &Html, source: &str) -> bool {
-    let Some((head, rest)) = source.split_once("<p>") else {
+    static PARAGRAPH: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)<p[\t\n\x0c\r >]").unwrap());
+    // A quoted handler can hold the character that ends a tag.
+    static BODY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?ix) <body [\t\n\x0c\r\x20]+ onload [\t\n\x0c\r\x20]* = [\t\n\x0c\r\x20]*
+            (?: "[^"]*" | '[^']*' | [^\t\n\x0c\r\x20"'<=>`]+ ) [\t\n\x0c\r\x20]* >"#,
+        )
+        .unwrap()
+    });
+    let (Some(first), Some(tag)) = (PARAGRAPH.find(source), BODY.find(source)) else {
         return false;
     };
-    let Some((prefix, tag)) = rest.split_once("<body onload=") else {
+    if tag.start() < first.start() {
         return false;
-    };
-    // A quoted handler can hold a child combinator.
-    let quoted = match tag.chars().next() {
-        Some(quote @ ('"' | '\'')) => tag[1..].find(quote).map_or(tag.len(), |end| end + 2),
-        _ => 0,
-    };
-    let Some(end) = tag[quoted..].find('>') else {
-        return false;
-    };
-    let (value, tail) = (&tag[..quoted + end], &tag[quoted + end + 1..]);
-    let explicit = Html::parse_document(&format!("{head}<body onload={value}><p>{prefix}{tail}"));
+    }
+    let explicit = Html::parse_document(&format!(
+        "{}{}{}{}",
+        &source[..first.start()],
+        tag.as_str(),
+        &source[first.start()..tag.start()],
+        &source[tag.end()..]
+    ));
     explicit.errors.is_empty()
         && explicit.quirks_mode == html.quirks_mode
         && preorder(&explicit).eq(preorder(html))
