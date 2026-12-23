@@ -82,6 +82,15 @@ pub(super) fn resolve_flex_child_container(
     depth: u8,
 ) -> Option<FragmentId> {
     let ch = it.node;
+    // Its lines break at its maximum, which does not resolve while its content is measured.
+    let cs = ctx.tree.style(ch);
+    if cs.max_size[1] != LengthValue::Auto
+        && child_space.fixed[1].is_none()
+        && crate::intrinsic::wraps_as_column(cs)
+        && cs.max_size[1].reads_basis(ctx.tree.calc_table())
+    {
+        return None;
+    }
     it.set_obs_reused_prev(false);
     if prev.is_some() || cold.has_caches() {
         let earlier = earlier_layout(it, idx, child_space, prev, ctx, cold);

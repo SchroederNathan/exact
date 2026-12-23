@@ -52,6 +52,10 @@ impl NativeBand {
     }
 
     pub fn valid_chain(entries: &[Self]) -> bool {
+        Self::validate(entries, false)
+    }
+
+    fn validate(entries: &[Self], appkit: bool) -> bool {
         let mut seen = 0u32;
         for (index, e) in entries.iter().enumerate() {
             if e.relation == 0 {
@@ -102,7 +106,9 @@ impl NativeBand {
                 || !e.frame.iter().all(|n| n.is_finite())
                 || e.frame[2] < 0.
                 || e.frame[3] < 0.
-                || !e.insets.iter().all(|n| n.is_finite() && *n >= 0.)
+                || !e.insets.iter().all(|n| {
+                    n.is_finite() && (*n >= 0. || (appkit && e.available == 1 && e.relation < 5))
+                })
             {
                 return false;
             }
@@ -251,7 +257,17 @@ impl<'a> NativeReport<'a> {
     }
 
     pub fn valid(self) -> bool {
-        NativeBand::valid_chain(self.bands)
+        self.validate(false)
+    }
+
+    /// AppKit views can report negative safe area. Screen and content-layout
+    /// obstructions still describe nonnegative distances.
+    pub fn valid_appkit(self) -> bool {
+        self.validate(true)
+    }
+
+    fn validate(self, appkit: bool) -> bool {
+        NativeBand::validate(self.bands, appkit)
             && self.auxiliary.is_none_or(|areas| {
                 areas
                     .iter()

@@ -1,23 +1,23 @@
-# Grid-lanes layouts that differ from Chromium in both solvers
+# Layouts that differ from Chromium by choice
 
 **Status** Open · 2026-12-23
 
-**Systems** Layout (`layout/grid/src/lanes.rs`)
+**Systems** Layout (`layout/grid/src/lanes.rs`, `layout/grid/src/lib.rs`)
 
 **Related** LLP 1186
 
-The cold and general solvers agree on each case. Chromium 156 differs from them.
+The cold and general solvers agree on each case, and follow the specification where Chromium 156
+does not.
 
-- [ ] A fixed track grows to its items when the container's size in the grid axis is not definite.
-  With `grid-template-rows: 20px` and an item that holds a 50px by 10px block, the row is 20px
-  tall in Chromium. Here it is 50px: the item's inline size also stands in for its block size.
-  With `grid-template-columns: 20px` in a flex row, and a 50px wide item, the container is 20px
-  wide in Chromium and 50px here.
-- [ ] Text in a row lane does not wrap. In a container 100px wide with `grid-template-rows: 20px`,
-  text whose words fill 200px is 100px wide in Chromium and 200px here.
-- [ ] An absolutely positioned child ignores `right` and `bottom`. With both at 0 in a 100px square
-  container, a 10px square child is at (90, 90) in Chromium. Here it is at (0, 0).
-
-A percentage `left` or `right` of a relatively positioned item differs by choice. Chromium resolves
-it against the container's width, but resolves the item's `width` against its lane. Here both use the
-lane, which is the item's containing block in that axis (CSS Grid 3 §4.4).
+- A percentage `left` or `right` of a relatively positioned item in a lane resolves against the lane,
+  which is the item's containing block in that axis (CSS Grid 3 §4.4). Chromium resolves it against
+  the container's width, but the item's `width` against its lane.
+- A percentage padding or height in an item that stretches along its lanes resolves against the
+  item's containing block (CSS Box 4 §4, CSS Sizing 3 §5.1). Chromium lays the item out again with
+  the item's own size in place of its containing block.
+- The static position of an absolute box in an item moves with the item when the item aligns along
+  its lanes (CSS Position 3 §4.1). In Chromium it stays where the item was before.
+- `auto-fit` keeps the repeated tracks that items can fill (CSS Grid 2 §7.2.3.2). With implicit
+  tracks before the first line, Chromium keeps tracks at the end of the repetition instead.
+- An item with `justify-self: baseline` in a right-to-left container is measured at its used width
+  (CSS Grid 2 §11.5). Chromium measures it at its max-content width.

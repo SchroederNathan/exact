@@ -236,8 +236,249 @@ fn a_relative_offset_moves_only_the_overflow_a_grid_item_has() {
     assert_root(scrolled(5.), height, units(7));
 }
 
-/// A grid-lanes scroll container scrolls what a grid does: the lanes, the items' margin
-/// boxes and its end padding (CSS Overflow 3 §2.2).
+/// In the block axis `min-content` and `max-content` are the height of the content at the
+/// used width (CSS Sizing 3 §5.2).
+#[test]
+fn a_texts_keyword_height_limits_are_its_content_height() {
+    let boxes = |display| {
+        let sized = |size, min, max| {
+            let mut s = style(Display::Block);
+            s.align_self = AlignSelf::Start;
+            (s.size[1], s.min_size[1], s.max_size[1]) = (px(size), min, max);
+            text(s)
+        };
+        let keyword = LengthValue::Keyword;
+        let mut root = style(display);
+        root.size[0] = px(100.);
+        root.flex_direction = FlexDirection::Column;
+        let low = sized(5., keyword(SizeKeyword::MaxContent), LengthValue::Auto);
+        let high = sized(70., LengthValue::Auto, keyword(SizeKeyword::MinContent));
+        let both = sized(70., keyword(SizeKeyword::MinContent), px(20.));
+        node(root, vec![low, high, both])
+    };
+    for display in [Display::Block, Display::Flex, Display::Grid] {
+        assert_boxes(
+            boxes(display),
+            &[
+                [0., 0., 100., 144.],
+                [0., 0., 100., 48.],
+                [0., 48., 100., 48.],
+                [0., 96., 100., 48.],
+            ],
+        );
+    }
+}
+
+/// Rows with a flex factor below one take their share of the height they gave the grid
+/// (CSS Grid 2 §12.7.1), but at least their automatic minimum.
+#[test]
+fn fractional_rows_share_the_height_they_give_the_grid() {
+    let boxes = |overflow| {
+        let mut content = style(Display::Block);
+        content.size[1] = px(20.);
+        let mut item = style(Display::Block);
+        item.overflow = [overflow; 2];
+        let mut grid = style(Display::Grid);
+        grid.grid.rows = vec![GridTrackSize::Fr(0.5)];
+        node(grid, vec![node(item, vec![node(content, vec![])])])
+    };
+    let inside = [0., 0., 320., 20.];
+    let hidden = [[0., 0., 320., 10.], [0., 0., 320., 5.], inside];
+    assert_boxes(boxes(Overflow::Hidden), &hidden);
+    assert_boxes(boxes(Overflow::Visible), &[inside; 3]);
+}
+
+/// A grid without explicit tracks ends at its last item, even before the first explicit
+/// line, and an item that names only its row starts at the first implicit column.
+#[test]
+fn implicit_tracks_before_the_first_line_end_at_the_last_item() {
+    let grid = |lines: &[[Option<i32>; 2]]| {
+        let mut grid = style(Display::Grid);
+        grid.grid_container.auto_tracks[1] = vec![GridTrackSize::Length(px(10.))];
+        let items = lines.iter().map(|lines| {
+            let mut item = style(Display::Block);
+            for (axis, line) in lines.iter().enumerate() {
+                if let Some(line) = line {
+                    item.grid_item.placement[axis][0] = GridLine::Line(*line);
+                }
+            }
+            node(item, vec![])
+        });
+        node(grid, items.collect())
+    };
+    assert_boxes(
+        grid(&[[None, Some(-3)]]),
+        &[[0., 0., 320., 10.], [0., 0., 320., 10.]],
+    );
+    assert_boxes(
+        grid(&[[None, Some(-4)], [None, Some(-2)]]),
+        &[
+            [0., 0., 320., 30.],
+            [0., 0., 320., 10.],
+            [0., 20., 320., 10.],
+        ],
+    );
+    assert_boxes(
+        grid(&[[None, Some(3)]]),
+        &[[0., 0., 320., 30.], [0., 20., 320., 10.]],
+    );
+    assert_boxes(
+        grid(&[[None, Some(1)], [Some(-3), None]]),
+        &[
+            [0., 0., 320., 20.],
+            [0., 0., 320., 10.],
+            [0., 10., 320., 10.],
+        ],
+    );
+    assert_boxes(
+        grid(&[[Some(-3), None], [None, None]]),
+        &[
+            [0., 0., 320., 10.],
+            [0., 0., 160., 10.],
+            [160., 0., 160., 10.],
+        ],
+    );
+}
+
+/// What a spanning item needs past the limits of its content-sized tracks goes to those
+/// tracks again, not to the others (CSS Grid 2 §12.5.1, without step 2.2, as in Chromium).
+#[test]
+fn a_spanning_item_grows_the_tracks_it_was_measured_for() {
+    let grid = |first, empty| {
+        let mut grid = style(Display::Grid);
+        grid.grid.columns = vec![first, GridTrackSize::MinContent];
+        grid.justify_content = JustifyContent::FlexStart;
+        let mut wide = style(Display::Block);
+        wide.grid_item.placement[0] = [GridLine::Line(1), GridLine::Line(3)];
+        let mut items = vec![text(wide)];
+        if empty {
+            items.insert(0, node(style(Display::Block), vec![]));
+        }
+        node(grid, items)
+    };
+    assert_boxes(
+        grid(GridTrackSize::Auto, true),
+        &[[0., 0., 320., 16.], [0., 0., 160., 0.], [0., 0., 200., 16.]],
+    );
+    assert_boxes(
+        grid(GridTrackSize::FitContent(px(21.)), false),
+        &[[0., 0., 320., 80.], [0., 0., 41., 80.]],
+    );
+}
+
+/// A row's automatic minimum is its items' minimum contribution, even in a grid of
+/// automatic height (CSS Grid 2 §12.5): 6px, and half of what the first text still needs.
+#[test]
+fn an_automatic_row_starts_at_its_items_minimum_height() {
+    let mut spanning = style(Display::Block);
+    spanning.grid_item.placement[1] = [GridLine::Line(1), GridLine::Line(3)];
+    let mut low = style(Display::Block);
+    low.min_size[1] = px(6.);
+    assert_boxes(
+        node(
+            columns(Display::Grid, &[100., 100.]),
+            vec![text(spanning), text(low)],
+        ),
+        &[
+            [0., 0., 320., 69.],
+            [0., 0., 100., 69.],
+            [100., 0., 100., 48.],
+        ],
+    );
+}
+
+/// An item over two rows shares its baseline with its first row, or with its last row for
+/// `last baseline` (CSS Align 3 §9.1), and the shared baseline adds to the row's height.
+#[test]
+fn an_item_over_two_rows_shares_its_baseline() {
+    let grid = |align, items: [(f32, f32, [GridLine; 2]); 2]| {
+        let mut grid = columns(Display::Grid, &[100., 100.]);
+        grid.align_items = align;
+        let items = items.map(|(height, margin, rows)| {
+            let mut s = style(Display::Block);
+            s.size[1] = px(height);
+            s.margin[2] = px(margin);
+            s.grid_item.placement[1] = rows;
+            node(s, vec![])
+        });
+        node(grid, items.into())
+    };
+    let both = [GridLine::Line(1), GridLine::Line(3)];
+    assert_boxes(
+        grid(
+            AlignItems::Baseline,
+            [(0., 8., [GridLine::Auto; 2]), (46., 0., both)],
+        ),
+        &[
+            [0., 0., 320., 54.],
+            [100., 46., 100., 0.],
+            [0., 0., 100., 46.],
+        ],
+    );
+    assert_boxes(
+        grid(
+            AlignItems::LastBaseline,
+            [
+                (46., 0., [GridLine::Line(2), GridLine::Auto]),
+                (5., 8., both),
+            ],
+        ),
+        &[
+            [0., 0., 320., 54.],
+            [0., 0., 100., 46.],
+            [100., 41., 100., 5.],
+        ],
+    );
+}
+
+/// The last child's bottom margin adjoins the box's own only while the box ends where its
+/// content does: a `max-height` below the content keeps the margin in (CSS 2 §8.3.1).
+#[test]
+fn a_maximum_height_that_cuts_the_content_keeps_the_last_margin_in() {
+    for (max, outer, next) in [(25., 30., 25.), (32., 47., 42.), (50., 47., 42.)] {
+        let mut last = style(Display::Block);
+        (last.size[1], last.margin[2]) = (px(32.), px(10.));
+        let mut cut = style(Display::Block);
+        cut.max_size[1] = px(max);
+        let mut after = style(Display::Block);
+        after.size[1] = px(5.);
+        let tree = node(
+            style(Display::Block),
+            vec![node(cut, vec![node(last, vec![])]), node(after, vec![])],
+        );
+        assert_boxes(
+            tree,
+            &[
+                [0., 0., 320., outer],
+                [0., 0., 320., max.min(32.)],
+                [0., 0., 320., 32.],
+                [0., next, 320., 5.],
+            ],
+        );
+    }
+}
+
+/// `auto-fill` repeats until the tracks reach the minimum height (CSS Grid 2 §7.2.3.2).
+/// Chromium counts the copies in units of 1/64.
+#[test]
+fn rows_fill_a_minimum_height() {
+    let height = |minimum: f32, row: f32| {
+        let mut grid = style(Display::Grid);
+        grid.min_size[1] = px(minimum);
+        grid.grid_container.auto_repeat[1] = Some(GridAutoRepeat {
+            at: 0,
+            fit: false,
+            tracks: vec![GridTrackSize::Length(px(row))],
+        });
+        node(grid, vec![])
+    };
+    let read = |f: &Fragment| f.size.height;
+    assert_root(height(150., 40.), read, units(160));
+    assert_root(height(143., 71.), read, units(143));
+}
+
+/// A grid-lanes scroll container scrolls what a grid does: the lanes, the items' boxes
+/// and its end padding (CSS Overflow 3 §2.2).
 #[test]
 fn a_grid_lanes_scroll_container_has_scroll_geometry() {
     let lanes = |tracks: &[f32], child: Vec<Node>| {
@@ -649,4 +890,141 @@ fn right_to_left_grid_lanes_scroll_to_the_left() {
         };
         assert_eq!(scroll.unwrap().overflow, expected);
     }
+}
+
+/// The tracks and the items' boxes can be scrolled to, not the items' margins past their
+/// tracks (CSS Overflow 3 §2.2 leaves those to the browser).
+#[test]
+fn a_grid_does_not_scroll_to_margins_past_its_tracks() {
+    let grid = |display, rows: Vec<GridTrackSize>| {
+        let mut item = style(Display::Block);
+        item.size = [px(20.); 2];
+        (item.margin[1], item.margin[2]) = (px(20.), px(20.));
+        let mut grid = columns(display, &[20.]);
+        grid.size = [px(30.); 2];
+        grid.overflow = [Overflow::Hidden; 2];
+        grid.grid.rows = rows;
+        node(grid, vec![node(item, vec![])])
+    };
+    let extent = |f: &Fragment| {
+        let overflow = f.scroll.as_ref().unwrap().overflow;
+        [overflow.width, overflow.height]
+    };
+    let fixed = vec![GridTrackSize::Length(px(20.))];
+    assert_root(grid(Display::Grid, fixed), extent, [30, 30].map(units));
+    assert_root(grid(Display::Grid, vec![]), extent, [30, 40].map(units));
+    assert_root(
+        grid(Display::GridLanes, vec![]),
+        extent,
+        [30, 40].map(units),
+    );
+}
+
+/// Fixed tracks keep their size whatever their items hold, a text in a row lane fits the
+/// container, and an absolute child moves to its insets (CSS Grid 3 §3, §4).
+#[test]
+fn grid_lanes_size_their_tracks_and_items_as_a_grid() {
+    let sized = |width, height| {
+        let mut s = style(Display::Block);
+        s.size = [px(width), px(height)];
+        s
+    };
+    let rows = |track| {
+        let mut s = style(Display::GridLanes);
+        s.grid.rows = vec![GridTrackSize::Length(px(track))];
+        s
+    };
+    let item = node(style(Display::Block), vec![node(sized(50., 10.), vec![])]);
+    assert_boxes(
+        node(rows(20.), vec![item]),
+        &[[0., 0., 320., 20.], [0., 0., 50., 20.], [0., 0., 50., 10.]],
+    );
+    let lanes = node(
+        columns(Display::GridLanes, &[20.]),
+        vec![node(sized(50., 10.), vec![])],
+    );
+    assert_boxes(
+        node(style(Display::Flex), vec![lanes]),
+        &[[0., 0., 320., 10.], [0., 0., 20., 10.], [0., 0., 50., 10.]],
+    );
+    let mut narrow = rows(20.);
+    narrow.size[0] = px(100.);
+    assert_boxes(
+        node(
+            style(Display::Block),
+            vec![node(narrow, vec![text(BoxStyle::default())])],
+        ),
+        &[
+            [0., 0., 320., 20.],
+            [0., 0., 100., 20.],
+            [0., 0., 100., 20.],
+        ],
+    );
+    let mut square = style(Display::GridLanes);
+    square.position = Position::Relative;
+    square.size = [px(100.); 2];
+    let mut corner = sized(10., 10.);
+    corner.position = Position::Absolute;
+    (corner.inset[1], corner.inset[2]) = (px(0.), px(0.));
+    let square = node(square, vec![node(corner, vec![])]);
+    assert_boxes(
+        node(style(Display::Block), vec![square]),
+        &[
+            [0., 0., 320., 100.],
+            [0., 0., 100., 100.],
+            [90., 90., 10., 10.],
+        ],
+    );
+}
+
+/// An item aligns in the space up to the next one in its lanes, or up to the container's
+/// end. `stretch` ignores the maximum size, as in Chromium.
+#[test]
+fn a_grid_lanes_item_aligns_in_the_space_after_it() {
+    let lanes = |align, item: BoxStyle| {
+        let mut lanes = columns(Display::GridLanes, &[100.]);
+        lanes.size[1] = px(90.);
+        lanes.grid_container.align_items = GridAlignment::Standard(align);
+        node(lanes, vec![text(item)])
+    };
+    let mut low = style(Display::Block);
+    low.max_size[1] = px(20.);
+    assert_boxes(
+        lanes(AlignSelf::Stretch, low),
+        &[[0., 0., 320., 90.], [0., 0., 100., 90.]],
+    );
+    assert_boxes(
+        lanes(AlignSelf::Center, style(Display::Block)),
+        &[[0., 0., 320., 90.], [0., 21., 100., 48.]],
+    );
+}
+
+/// A negative margin takes room from the gap after its item, but does not move the next
+/// item up past the start of this one.
+#[test]
+fn a_negative_margin_takes_the_gap_after_a_grid_lanes_item() {
+    let lanes = |heights: &[(f32, f32)]| {
+        let mut lanes = columns(Display::GridLanes, &[100.]);
+        lanes.gap[1] = px(2.);
+        let items = heights.iter().map(|&(margin, height)| {
+            let mut item = style(Display::Block);
+            item.margin[0] = px(margin);
+            item.size[1] = px(height);
+            node(item, vec![])
+        });
+        node(lanes, items.collect())
+    };
+    assert_boxes(
+        lanes(&[(-4., 3.), (0., 0.)]),
+        &[[0., 0., 320., 1.], [0., -4., 100., 3.], [0., 1., 100., 0.]],
+    );
+    assert_boxes(
+        lanes(&[(0., 10.), (-4., 1.), (0., 0.)]),
+        &[
+            [0., 0., 320., 12.],
+            [0., 0., 100., 10.],
+            [0., 8., 100., 1.],
+            [0., 12., 100., 0.],
+        ],
+    );
 }

@@ -483,9 +483,10 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     presses and key events. Resolve its key after applying the revision
     that changes the rows. Use the vertical start, center, end, nearest
     or explicit offset. The preview moves immediately and ignores
-    inline alignment. After a seek moves the list, resolve the key
-    once more against the measured window. Correct the offset only
-    for the same list node and generation. A later scroll on that
+    inline alignment. A seek inside the measured quiet interval finishes
+    in place, including a following focus request. Only a seek that posts
+    a scroll report resolves the key again after measurement. Correct
+    the offset only for the same list node and generation. A later scroll on that
     list [cancels the correction](../host/linux/src/host/stage_tests.rs).
     A fixed-height row at its destination needs no further scroll.
     To focus a distant control, give it the same id as its row's
@@ -6482,7 +6483,7 @@ Windows text uses DirectWrite beneath the kernel's line breaker (`LLP 1172.004` 
      focus inversion. Draw from a separate thread and
      [resize both buffers](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgiswapchain-resizebuffers)
      twice. These are preview checks. The W1a and W1b decisions remain open.
-   - On static frames, reuse the presented control positions for simple scrolling rows under the bounds in LLP 1231 D3. Skip the editor check only when the painter has proved that every input row has no field. Compare the visible row steps and the following press against a full paint across jumps and reversals. After a failed presentation, keep the previous targets for retry (`seeded_clipped_rows_only_reuse_a_successful_static_presentation`).
+   - For static bitmap frames and hardware batches, reuse the presented control positions of nested rows under the bounds in LLP 1231 D3. On a full-window bitmap scroll, repaint only the exposed strip. Check two successive steps against a complete paint, including every offscreen control (`seeded_nested_scroll_matches_a_full_frame_and_preserves_input`). Skip the editor check only when the painter has proved that every input row has no field. Compare the visible row steps and the following press against a full paint across jumps and reversals. After a failed presentation, keep the previous targets for retry (`seeded_clipped_rows_only_reuse_a_successful_static_presentation`).
    - For a Windows target built on Windows, compile the strip vertex and fill pixel programs from the same HLSL during the `quads` build. Embed both bytecode blobs and reuse them on device recovery. A failed compilation stops the build. Check both blobs against the executable and reject a runtime compiler import (`seeded_native_tally_embeds_both_shaders_without_runtime_compilation`). A build from another host retains runtime compilation with the same entry points and profiles. Compare the first two visible steps, frame gaps and resident memory on a 120 Hz display with 1,000 and 5,000 moving fills, six launches per build and count.
    - A nonempty hardware batch supplies the frame dimensions and clears the target on the device. Retain zero CPU pixel capacity for its ground, including on expose. An empty batch requires a complete checked upload. On a failed transition to an upload, keep the displayed commands for replay until presentation succeeds (`seeded_hardware_retries_a_mixed_frame_without_losing_the_old_batch`).
    - Choose the swap chain’s alpha mode once per window and keep it across device replacement. Both painters write opaque pixels. On hardware, declare premultiplied alpha when the window starts without an animation or an armed timer. This limits long gaps during rapid input. Ignore alpha for clocked windows to preserve steady animation, and for WARP. Check that the choice leaves the deadline intact (`seeded_animation_and_timer_keep_clocked_presentation`). Compare row arrival and the longest gap across 96 wheel events in each direction at 120 Hz. Check the same gaps during continuous animation.

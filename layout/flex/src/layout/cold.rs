@@ -245,6 +245,12 @@ impl Layout {
                         self.phase = Self::first_phase(inline_size, empty, self.resume.is_some());
                     }
                 }
+                Phase::Rebreak => {
+                    if self.rebreak(ctx.tree, parent) {
+                        self.main = self.used_inner(a, self.natural_main);
+                        self.phase = Phase::Line;
+                    }
+                }
                 Phase::ResumeCheck => {
                     self.fast = false;
                     match self.resume.as_mut().unwrap().check(

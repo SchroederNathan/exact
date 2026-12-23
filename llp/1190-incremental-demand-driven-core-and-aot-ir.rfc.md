@@ -215,8 +215,11 @@ A frame or membership query checks the slot generation and borrows
 the reader row without retaining its text or properties
 (`resolving_a_reused_slot_leaves_the_text_pool_alone`).
 
-Rows keep the full measurement epoch. The size tree stores four-byte
-differences from a common base. Zero marks a stale measurement and
+Membership stores each key and its generation. Only the size tree
+stores heights and measurement epochs. A leaf holds the height and
+a four-byte epoch difference from a common base. Reordering keys
+copies the surviving leaves with the same base. Undo restores a
+rebased tree before it reinstalls an older leaf. Zero marks a stale measurement and
 the largest difference marks an unused leaf. Before an invalidation
 would reach that sentinel, advance the base and mark all rows stale.
 A refused turn restores the previous base and minima with the tree
@@ -1836,6 +1839,22 @@ Share mounted rows and slot generations with the staged list until placement cha
 Commit the offset, measurements and edge feedback in the same Core turn so a refusal rolls back the index. Check measurement coverage over the window's overscan. Compute the reach margin only to deliver an event or rearm a consumed edge. Preparation can rearm an edge but cannot consume it. `a_small_step_can_cross_a_reach_margin_without_changing_rows` checks both cases.
 
 In a 288-point port with 24-point rows, `scrolling_one_row_does_not_copy_the_retained_window_keys` bounds a single-row refill with short keys at 100 KiB. In a 96-point port with 200 five-point rows, `matching_measurements_leave_mounted_keys_alone` bounds a confirming report and a quarter-point step at 8 KiB each. The step visits at most 512 index entries. The test checks refusal and retry and allows at most 512 extra bytes on confirmation when key prefixes grow from 8 to 1,024 bytes. `changed_row_heights_still_refill_a_nested_window_at_rest` halves the row height without moving the clip and checks the new rows and extent.
+
+Standard-library builds expose the desktop move. Without `WINDOWS`,
+`CoreEngine` returns false before looking up the node.
+On a desktop with no input or presentation pending, record travel inside
+the measured quiet interval in both the row anchor and the observed offset.
+Keep the mounted rows and the same revision. Measure travel for jump detection,
+directional lead and retention from the last measured window. Use that same
+origin to exclude retained rows from the quiet interval. Preparing the current
+position on resize counts as zero travel and resets the origin. Check visible rows
+and offsets in both directions against reporting every step
+(`quiet_steps_keep_the_reader_and_refill_from_the_last_report`).
+A listener, pending measurement, end following or travel outside the physical
+range takes the ordinary report.
+Check that a buffered step keeps its revision and a scroll handler sees every step
+(`seeded_nested_scroll_matches_a_full_frame_and_preserves_input`,
+`buffered_steps_still_dispatch_scroll_handlers`).
 
 At the first AppKit viewport report, a list at either document edge can spend one eighth of the clipped viewport on the other side. Count a clip in the leading or trailing padding at the corresponding row edge for both mounting and the quiet interval. Keep its reported offset in document coordinates. The first movement can then exceed one viewport before the worker replies. Require the extra space to fit at least one estimated row. Keep the declared initial item count until the port is known. Lists that follow the end or handle either reach event keep the usual buffer. When the reported position is at either edge, exclude up to one eighth of a viewport of excess lead from the quiet interval. Count only lead beyond the usual viewport. This keeps the reserve from delaying a refill on gradual acceleration. `first_clip_step_has_a_bounded_reserve_at_either_mac_list_edge` checks both directions, the initial count, the exclusions and the refill threshold. With four points of leading padding and eight of trailing padding, `mac_opening_reserve_counts_the_padding_at_both_edges` checks an 819-point first movement of a 728-point viewport with 36-point rows. It mounts 43 rows without a scroll handler and 54 with one.
 

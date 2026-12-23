@@ -237,7 +237,10 @@ impl StylePropId {
                     || (!p.scroll_margin() && matches!(v, Percent(_)))
             }
             Self::SCROLL_SNAP_TYPE => matches!(v, Keyword(0..=6)),
-            Self::SAFE_AREA => matches!(v, Keyword(0..=63)),
+            Self::SAFE_AREA => matches!(
+                v,
+                Keyword(0..=63) | SafePadding(_) | SafeAdjustment(0..=63, _)
+            ),
             Self::SCROLL_SNAP_STOP => matches!(v, Keyword(0..=1)),
             Self::SCROLL_SNAP_ALIGN => matches!(v, Keyword(0..=15)),
             Self::SCROLLBAR_WIDTH | Self::OVERFLOW_WRAP | Self::HYPHENS => {
@@ -400,6 +403,9 @@ pub enum StyleValue {
     Direction(Direction),
     Calc(CalcExpr),
     Keyword(u16),
+    SafePadding([u16; 4]),
+    /// Incoming edge waivers and a signed adjustment passed to children.
+    SafeAdjustment(u16, [i16; 4]),
     Factor(u32),
     NamedFont(u16),
     /// A named size capped in points (positive, finite f32 bits).
@@ -1192,6 +1198,22 @@ impl ComputedStyle {
             Some(StyleValue::Ratio(pair)) => (false, Some(pair.map(f32::from_bits))),
             Some(StyleValue::AutoRatio(pair)) => (true, Some(pair.map(f32::from_bits))),
             _ => (true, None),
+        }
+    }
+
+    pub fn safe_area_policy(&self) -> (u16, Option<[u16; 4]>) {
+        match self.extension(StylePropId::SAFE_AREA) {
+            Some(StyleValue::Keyword(bits) | StyleValue::SafeAdjustment(bits, _)) => (bits, None),
+            Some(StyleValue::SafePadding(edges)) if edges != [0; 4] => (0, Some(edges)),
+            _ => (0, None),
+        }
+    }
+
+    pub fn safe_area_reservation(&self) -> Option<[i32; 4]> {
+        match self.extension(StylePropId::SAFE_AREA)? {
+            StyleValue::SafePadding(edges) if edges != [0; 4] => Some(edges.map(i32::from)),
+            StyleValue::SafeAdjustment(_, edges) if edges != [0; 4] => Some(edges.map(i32::from)),
+            _ => None,
         }
     }
 

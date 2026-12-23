@@ -1099,3 +1099,110 @@ fn duo_art_and_edge_choices_follow_the_page() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "compares local padding and its removal with mounted UIKit frames"]
+fn duo_padding_is_local_and_reversible() -> Result<()> {
+    let steps = [
+        json!({"check-edge-art":"yes","wait-for-clock":"settle"}),
+        json!({"press":"Remove padding","wait-for-clock":"settle"}),
+        json!({"press":"Restore padding","wait-for-clock":"settle"}),
+        json!({"wait-for-clock":"settle","observe-wake-pair":"yes"}),
+    ];
+    let states = duo_presentations("Padding", "/safe-areas/padding", &steps)?;
+    assert_eq!(states.len(), 5);
+    for (i, state) in states.iter().enumerate().skip(1) {
+        let layout = &state["artLayout"];
+        let get = |id: &str| frame(&layout[id]);
+        let [x, y, w, h] = get("owner");
+        let [left, top, width, height] = get("safe");
+        let raw = [
+            top - y,
+            x + w - left - width,
+            y + h - top - height,
+            left - x,
+        ];
+        let row = get("sa-padding-row-text");
+        assert!(close(row[0] - x, raw[3].max(16.)));
+        assert!(close(x + w - row[0] - row[2], raw[1].max(16.)));
+        let [x0, y0, w0, h0] = get("sa-padding-auto");
+        let [x1, y1, w1, h1] = get("sa-padding-label");
+        let native = get("verticalPadding");
+        assert!(native[0] > 0. && native[2] > 0.);
+        let [above, right, below, left] = if i == 2 { [0.; 4] } else { native };
+        assert!(close(x1 - x0, left) && close(x0 + w0 - x1 - w1, right));
+        assert!(close(y1 - y0, above) && close(y0 + h0 - y1 - h1, below));
+        let pad = if i == 2 { 0. } else { 20. };
+        let [a, b, c, d] = get("sa-padding-padded");
+        let port = get("sa-padding-scroll");
+        assert!(close(b - port[1], 16.), "first box {b} in {port:?}");
+        let inner = get("sa-padding-inner");
+        let strip = get("sa-padding-taker");
+        assert!(close(inner[0] - a, pad) && close(inner[1] - b, pad));
+        assert!(close(inner[2], c - pad * 2.));
+        assert!(close(strip[0], a) && close(strip[2], c));
+        assert!(close(strip[1] + strip[3], b + d) && close(strip[3], 24. + pad));
+        for (name, expected) in [
+            ("sa-padding-own", [0.; 4]),
+            ("sa-padding-child", [0.; 4]),
+            ("sa-padding-band", [0., pad, pad, pad]),
+            ("sa-padding-raw", raw),
+        ] {
+            let actual = label(state, name)["text"].as_str().unwrap();
+            assert!(
+                matches_edges(actual, expected),
+                "{name} {actual} vs {expected:?}"
+            );
+        }
+        assert_eq!(layout["safe"], states[1]["artLayout"]["safe"]);
+    }
+    assert_eq!(states[3]["clockRevision"], states[4]["clockRevision"]);
+    assert_eq!(states[4]["clockWakes"], 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "compares signed local adjustments with the mounted controller and child"]
+fn duo_additional_insets_leave_the_box_on_the_controller_edge() -> Result<()> {
+    let steps = [
+        json!({"check-edge-art":"yes","wait-for-clock":"settle"}),
+        json!({"press":"Add 20 points","wait-for-clock":"settle"}),
+        json!({"press":"Subtract 20 points","wait-for-clock":"settle"}),
+        json!({"press":"Remove adjustment","wait-for-clock":"settle"}),
+        json!({"wait-for-clock":"settle","observe-wake-pair":"yes"}),
+    ];
+    let states = duo_presentations("Additional", "/safe-areas/additional", &steps)?;
+    assert_eq!(states.len(), 6);
+    for (state, delta) in states.iter().skip(1).zip([0., 20., -20., 0., 0.]) {
+        let layout = &state["artLayout"];
+        let get = |id: &str| frame(&layout[id]);
+        let [x, y, w, h] = get("owner");
+        let [left, top, width, height] = get("safe");
+        let bottom = y + h - top - height;
+        let expected = (bottom + delta).max(0.);
+        let [_, by, _, bh] = get("sa-additional-box");
+        let [_, my, _, mh] = get("sa-additional-mark");
+        assert!(close(by + bh, y + h));
+        assert!(close(y + h - my - mh, expected + 8.));
+        assert_eq!(layout["safe"], states[1]["artLayout"]["safe"]);
+        assert_eq!(
+            layout["sa-additional-box"],
+            states[1]["artLayout"]["sa-additional-box"]
+        );
+        assert_eq!(get("sa-additional-child"), get("sa-additional-box"));
+        for (name, edges) in [
+            (
+                "sa-additional-raw",
+                [top - y, x + w - left - width, bottom, left - x],
+            ),
+            ("sa-additional-own", [0., 0., bottom, 0.]),
+            ("sa-additional-reading", [0., 0., expected, 0.]),
+        ] {
+            let actual = label(state, name)["text"].as_str().unwrap();
+            assert!(matches_edges(actual, edges), "{name} {actual} vs {edges:?}");
+        }
+    }
+    assert_eq!(states[4]["clockRevision"], states[5]["clockRevision"]);
+    assert_eq!(states[5]["clockWakes"], 0);
+    Ok(())
+}

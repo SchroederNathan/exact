@@ -327,7 +327,7 @@ pub(super) fn auto_col_h_margin(cs: &BoxStyle, calc: &CalcTable) -> Option<Layou
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn check_auto_min_col(
+pub(crate) fn check_auto_min_col(
     tree: &dyn LayoutTree,
     ch: NodeKey,
     c0: usize,
@@ -812,7 +812,23 @@ pub(super) fn upper_min_content_inline(
         || (s.size[1] == LengthValue::Auto
             && s.min_size[1] == LengthValue::Auto
             && s.max_size[1] == LengthValue::Auto);
-    if !matches!(s.display, Display::Block | Display::Flex)
+    let one_column = matches!(s.display, Display::Grid | Display::GridLanes);
+    let solvable = match s.display {
+        Display::Block | Display::Flex => true,
+        // The minimum of a grid without items is its edges unless it has columns. One
+        // flexible or automatic column is no wider than its widest item, as a block's
+        // content is.
+        Display::Grid | Display::GridLanes if info.children.is_empty() => !sized_by_tracks(s)[0],
+        Display::Grid | Display::GridLanes => {
+            matches!(
+                &s.grid.columns[..],
+                [GridTrackSize::Fr(_) | GridTrackSize::Auto]
+            ) && s.grid_container.auto_repeat[0].is_none()
+                && s.grid_container.auto_flow.axis == GridFlowAxis::Row
+        }
+        _ => false,
+    };
+    if !solvable
         || s.writing != Writing::default()
         || !ratio_neutral
         || s.block.is_some()
@@ -855,6 +871,9 @@ pub(super) fn upper_min_content_inline(
         let cs = cinfo.style;
         if cs.display == Display::None || cs.position == Position::Absolute {
             continue;
+        }
+        if one_column && cs.grid_item.placement[0] != [GridLine::Auto; 2] {
+            return None;
         }
         let mut cw = upper_min_content_inline(tree, ch, &cinfo, None, env, leaf_memos, depth - 1)?;
         if is_nowrap_row && cs.flex_basis != LengthValue::Auto {

@@ -1356,13 +1356,26 @@ Count every row at the width of the widest row. One column can hold
 all 26 fit 236 rows. Press End to reach the last cell even when
 its column starts outside the view.
 Omit null characters. The original file stays unchanged.
-When you edit K512, the worker can return just row 512 even if
-every row has a running total. [Contract](../../apps/sheet/app.contract)
-keeps the earlier rows up to the first formula that reads a later
-row. For example, a total in B3 that reads A512 needs a new result
-when you change A512. [TypeScript](../../apps/sheet/app.ts) still
-replays the complete input and edit history. It skips retained rows
-with only literal cells before evaluating every formula in order.
+
+[Sheet](../../apps/sheet/app.contract) can keep rows above an edit
+when no formula in those rows reads across the boundary. Try this
+four-row CSV. Change A4 to 10.
+
+```csv
+1,=SUM(A1:A2)
+2,
+3,=SUM(A3:A4)
+4,
+```
+
+The second total rises from 7 to 13. The first stays at 3.
+
+The worker returns rows 3 and 4 together because B3 reads A4.
+The first pair stays in the grid. Change B1 to `=SUM(A1:A2)+B3`.
+Now editing A4 returns all four rows. [TypeScript](../../apps/sheet/app.ts)
+replays the input and applied edits and evaluates every formula in
+order. This preserves the same read limit and error results even
+when the [reply contains only two rows](tests/sheet/history.rs).
 
 For a packaged app that needs to copy text, enable `copy-text` and
 embed [app.json](../../apps/sheet/app.json) in `Sources::MANIFEST`.

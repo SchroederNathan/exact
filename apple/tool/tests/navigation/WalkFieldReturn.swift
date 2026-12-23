@@ -1,4 +1,24 @@
+import SwiftUI
 import UIKit
+
+// Compare with the native modifier on the same display, outside the measured page.
+@available(iOS 17.0, *)
+@MainActor private func verticalPadding(in window: UIWindow) -> [CGFloat]? {
+  var insets: EdgeInsets?
+  let content = GeometryReader { proxy in
+    let _ = insets = proxy.safeAreaInsets
+    Color.clear
+  }.safeAreaPadding(.vertical)
+  let reference = UIHostingController(rootView: content)
+  reference.safeAreaRegions = []
+  reference.view.frame = window.bounds
+  reference.view.isUserInteractionEnabled = false
+  window.insertSubview(reference.view, at: 0)
+  defer { reference.view.removeFromSuperview() }
+  reference.view.layoutIfNeeded()
+  guard let insets else { return nil }
+  return [insets.top, insets.trailing, insets.bottom, insets.leading]
+}
 
 #if FIELD
   final class FieldWriteProbe {
@@ -455,20 +475,25 @@ extension FrameObserver {
       var layout: [String: Any] = [:]
       for (key, view) in h.views where view.window === window {
         guard let id = h.testIdentifier(key),
-          id.hasPrefix("sa-art-") || id.hasPrefix("sa-ignore-")
+          id.hasPrefix("sa-art-") || id.hasPrefix("sa-ignore-") || id.hasPrefix("sa-padding-")
+            || id.hasPrefix("sa-additional-")
         else { continue }
         layout[id] = rect(view.convert(view.bounds, to: window))
         if let picture = view as? UIImageView, id == "sa-art-hero" {
           layout["loaded"] = picture.image != nil
           layout["cover"] = picture.contentMode == .scaleAspectFill
         }
-        if id == "sa-art-hero" || id == "sa-ignore-top-text",
+        if id == "sa-art-hero" || id == "sa-ignore-top-text" || id == "sa-padding-row-text"
+          || id == "sa-additional-title",
           let page = sequence(first: view as UIResponder, next: { $0.next })
             .compactMap({ $0 as? UIViewController }).first?.viewIfLoaded
         {
           layout["safe"] = rect(page.convert(page.safeAreaLayoutGuide.layoutFrame, to: window))
           layout["owner"] = rect(page.convert(page.bounds, to: window))
         }
+      }
+      if #available(iOS 17.0, *), layout["sa-padding-auto"] != nil {
+        layout["verticalPadding"] = verticalPadding(in: window)
       }
       reading["artLayout"] = layout
     }
