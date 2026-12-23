@@ -46,6 +46,11 @@ when measuring that width and 10 px when breaking lines. Ordinary and
 balanced wrapping use the fitted width whether the parent supplies it
 or the row fits itself.
 
+A 2∶1 ratio turns a fitted 120 px width into a 60 px height. With
+three 40 px items at 25% height and a 10% gap on each axis, the last
+item starts the second line. The 6 px line gap leaves 54 px to divide
+between the two lines, so that item starts 33 px from the top.
+
 The harness counts checks across the whole call. A single call during
 parsing can select every in-flow item in document order and check
 border-box sizes on just some of them. Require one flex container,

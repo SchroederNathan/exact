@@ -895,6 +895,23 @@ fn a_capped_column_fits_the_tallest_line_after_wrapping() {
 }
 
 #[test]
+fn an_inline_flex_ratio_resolves_both_the_line_gap_and_item_height() {
+    let row = r#"<style>
+        #t {display:inline-flex;position:relative;aspect-ratio:2/1;gap:10%;flex-wrap:balance}
+        #t > div {width:40px;height:25%;flex:none}
+        </style>
+        <div id="t" data-expected-width="120" data-expected-height="60">
+            <div></div><div></div><div data-offset-y="33" data-expected-height="15"></div>
+        </div>"#;
+    admit(row, CHECK);
+    let cyclic = row.replace("aspect-ratio:2/1;", "");
+    assert!(matches!(
+        fixture(&cyclic, CHECK, HARNESS).outcome,
+        Outcome::Differs(_)
+    ));
+}
+
+#[test]
 fn balanced_flex_lines_move_the_third_item_before_distributing_space() {
     for rule in [
         "flex-wrap:balance",

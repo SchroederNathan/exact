@@ -229,7 +229,9 @@ impl Container {
                     inner[1 - a].and_then(|v| metrics.ratio(s, a, v + metrics.edges[1 - a]))
                 {
                     inner[a] = Some(metrics.clamp(a, v) - metrics.edges[a]);
-                    definite[a] = definite[1 - a];
+                    // A parent can fit the inline size without making the flex
+                    // basis definite. The ratio still gives items a block basis.
+                    definite[a] = a == 1 || definite[1 - a];
                     ratio_axis = Some(a);
                 } else if a == 0 && s.display == Display::Flex && !space.orthogonal_flow {
                     if let Available::Definite(offer) = space.available[a] {

@@ -106,6 +106,44 @@ fn a_percentage_gap_uses_the_fitted_width_when_breaking_lines() {
 }
 
 #[test]
+fn a_fitted_width_supplies_the_ratio_height_for_items_and_line_gaps() {
+    let card = BoxStyle {
+        flex_basis: LengthValue::Auto,
+        size: [Px(40.), LengthValue::Percent(0.25)],
+        flex_shrink: 0.,
+        ..item(0.)
+    };
+    let cards = vec![card; 3];
+    for fitted in [None, Some((px(120.), Definite(false)))] {
+        let space = ConstraintSpace {
+            fixed: [fitted, None],
+            ..Default::default()
+        };
+        for wrap in [FlexWrap::Nowrap, FlexWrap::Wrap, FlexWrap::Balance] {
+            let style = BoxStyle {
+                display: Display::InlineFlex,
+                size: [LengthValue::Auto; 2],
+                aspect_ratio: Some(AspectRatio::new(2., 1.)),
+                flex_wrap: wrap,
+                gap: [LengthValue::Percent(0.1); 2],
+                ..container()
+            };
+            for slice in [1, u32::MAX] {
+                let (tree, root) = flat(style.clone(), &cards);
+                let (laid, _) = run(tree, root, space, flex_factory, slice);
+                let (at, size) = children(&laid)[2];
+                let y = if wrap == FlexWrap::Nowrap { 0. } else { 33. };
+                assert_eq!(
+                    [size.height, at.y],
+                    [15., y].map(px),
+                    "{wrap:?} {fitted:?} at {slice}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn balance_preserves_signed_margins_for_the_freeze_loop() {
     let parent = BoxStyle {
         flex_wrap: FlexWrap::Balance,
