@@ -42,7 +42,8 @@ enum FlexMode {
 struct Links {
     mode: FlexMode,
     children: fn(NodeKey) -> BoxChildren,
-    /// The search for `flex-wrap: balance`. A frame without it refuses that value.
+    /// The search for `flex-wrap: balance`. A frame without it refuses two or more items
+    /// that have a size to break at; no other question needs the search.
     balance: Option<fn() -> Box<dyn layout::Balancing>>,
 }
 
@@ -89,15 +90,6 @@ impl FlexFrame {
         {
             return Some(FrameStep::Refuse(LayoutRefusal::UnsupportedFragmentation(
                 "forced breaks inside nested baseline-aligned scrolling rows",
-            )));
-        }
-        // An empty container has no lines, and the fast paths of its parent lay it out.
-        if parent.flex_wrap.is_balanced()
-            && self.links.balance.is_none()
-            && !ctx.tree.children(ctx.node).is_empty()
-        {
-            return Some(FrameStep::Refuse(LayoutRefusal::UnlinkedSolver(
-                "balanced flex lines",
             )));
         }
         match kind {
@@ -239,7 +231,7 @@ pub fn flex_factory(
     )))
 }
 
-/// `flex_factory` for a tree that can hold `flex-wrap: balance`, which the factories
+/// `flex_factory` for a tree that can hold `flex-wrap: balance`, whose lines the factories
 /// without the search refuse.
 pub fn balanced_flex_factory(
     _: NodeKey,

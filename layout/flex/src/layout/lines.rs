@@ -122,22 +122,27 @@ impl Layout {
 
     fn start_rebreak(&mut self, start: usize) {
         if let Breaks::Balanced(limit) = self.breaks {
-            let search = self.links.balance.expect("a frame without it refuses");
-            self.balance.get_or_insert_with(search).reset(
-                self.items.len(),
-                limit,
-                self.c.gap[self.c.main],
-            );
+            if let Some(search) = self.links.balance {
+                let gap = self.c.gap[self.c.main];
+                let balance = self.balance.get_or_insert_with(search);
+                balance.reset(self.items.len(), limit, gap);
+            }
         }
         self.i = start;
         self.phase = Phase::Rebreak;
     }
 
-    pub(super) fn rebreak(&mut self, tree: &dyn LayoutTree, parent: &BoxStyle) {
+    pub(super) fn rebreak(
+        &mut self,
+        tree: &dyn LayoutTree,
+        parent: &BoxStyle,
+    ) -> Result<(), LayoutRefusal> {
         if matches!(self.breaks, Breaks::Balanced(_)) {
-            let balance = self.balance.as_mut().unwrap();
+            let Some(balance) = &mut self.balance else {
+                return Err(LayoutRefusal::UnlinkedSolver("balanced flex lines"));
+            };
             if !balance.step(&|i| self.items[i].outer(&self.c, &self.targets[i])) {
-                return;
+                return Ok(());
             }
         }
         self.join_line(self.i, tree.style(self.items[self.i].node));
@@ -146,6 +151,7 @@ impl Layout {
             self.i = 0;
             self.finish_lines(parent);
         }
+        Ok(())
     }
 
     fn finish_lines(&mut self, parent: &BoxStyle) {

@@ -248,25 +248,29 @@ fn changing_wrap_and_resizing_repartition_a_kept_row() {
 }
 
 #[test]
-fn only_a_factory_with_the_search_lays_out_balanced_lines() {
+fn only_a_factory_with_the_search_breaks_balanced_lines() {
     use exact_layout_flex::{
         measured_flex_factory, quirks_flex_factory, register_flex, row_factory,
     };
-    let refused = |link: fn(&mut SolverRegistry), wrap| {
+    // The refusal of the lines of a container with these items, or its height in pixels.
+    let laid = |link: fn(&mut SolverRegistry), wrap, items: &[BoxStyle], slice| {
         let mut registry = SolverRegistry::new(|_, _| Err(LayoutRefusal::UnlinkedSolver("block")));
         link(&mut registry);
         let parent = BoxStyle {
             flex_wrap: wrap,
             ..container()
         };
-        let (tree, root) = flat(parent, &[item(60.), item(60.)]);
+        let (tree, root) = flat(parent, items);
         let releases = LayoutReleases::default();
         let mut job = releases.job(1, 1, tree, registry);
         job.start(root, ConstraintSpace::default(), Solver::Flex)
             .unwrap();
-        match job.step(&mut Budget::new(u32::MAX)) {
-            Poll::Refused(refusal) => Some(refusal),
-            _ => None,
+        loop {
+            match job.step(&mut Budget::new(slice)) {
+                Poll::Refused(refusal) => return Err(refusal),
+                Poll::Done(answer) => return Ok(job.arena().get(answer.root).size.height),
+                _ => (),
+            }
         }
     };
     let unlinked: [fn(&mut SolverRegistry); 4] = [
@@ -275,31 +279,94 @@ fn only_a_factory_with_the_search_lays_out_balanced_lines() {
         |r| r.flex = quirks_flex_factory,
         |r| r.flex = measured_flex_factory,
     ];
-    let named = Some(LayoutRefusal::UnlinkedSolver("balanced flex lines"));
-    for wrap in [FlexWrap::Balance, FlexWrap::BalanceReverse] {
-        for link in unlinked {
-            assert_eq!(refused(link, wrap), named);
-        }
-        assert_eq!(refused(|r| r.flex = flex_factory, wrap), None);
-    }
-    for link in unlinked {
-        assert_eq!(refused(link, FlexWrap::Wrap), None);
-    }
-
-    // Without items there are no lines to balance, at any budget.
-    let empty = BoxStyle {
-        flex_wrap: FlexWrap::Balance,
-        size: [Px(20.), Px(10.)],
-        ..container()
+    let named = Err(LayoutRefusal::UnlinkedSolver("balanced flex lines"));
+    let (one, two) = ([item(60.)], [item(60.), item(60.)]);
+    let hidden = BoxStyle {
+        display: Display::None,
+        ..item(60.)
     };
     for slice in [1, u32::MAX] {
-        let (tree, root) = flat(container(), &[empty.clone()]);
-        let space = ConstraintSpace::default();
-        let (laid, _) = run(tree, root, space, exact_layout_flex::flex_factory, slice);
-        let size = LayoutSize {
-            width: px(20.),
-            height: px(10.),
-        };
-        assert_eq!(children(&laid)[0].1, size);
+        for wrap in [FlexWrap::Balance, FlexWrap::BalanceReverse] {
+            for link in unlinked {
+                assert_eq!(laid(link, wrap, &two, slice), named);
+                // One item has no line to choose.
+                assert_eq!(laid(link, wrap, &one, slice), Ok(px(10.)));
+                let hides = [hidden.clone(), item(60.)];
+                assert_eq!(laid(link, wrap, &hides, slice), Ok(px(10.)));
+                assert_eq!(laid(link, wrap, &[], slice), Ok(px(0.)));
+            }
+            let linked = laid(|r| r.flex = flex_factory, wrap, &two, slice);
+            assert_eq!(linked, Ok(px(20.)));
+        }
+        for link in unlinked {
+            assert_eq!(laid(link, FlexWrap::Wrap, &two, slice), Ok(px(20.)));
+        }
+    }
+}
+
+#[test]
+fn a_percentage_limit_that_leaves_no_height_puts_each_balanced_item_on_a_line() {
+    let half = LengthValue::Percent(0.5);
+    // Whether the limit is the maximum, the wrapping, the height of an item, and the width
+    // of the column with the offset of its second item.
+    let cases = [
+        (false, FlexWrap::Balance, 0., 80., [40., 0.]),
+        (false, FlexWrap::Balance, 10., 40., [0., 10.]),
+        (false, FlexWrap::Wrap, 0., 40., [0., 0.]),
+        (true, FlexWrap::Balance, 0., 80., [40., 0.]),
+        (true, FlexWrap::Balance, 10., 40., [0., 10.]),
+        (true, FlexWrap::Wrap, 0., 40., [0., 0.]),
+    ];
+    for (maximum, wrap, height, width, second) in cases {
+        for slice in [1, u32::MAX] {
+            let mut tree = SimpleTree::default();
+            let row = BoxStyle {
+                flex_wrap: FlexWrap::WrapReverse,
+                align_items: AlignItems::FlexStart,
+                ..container()
+            };
+            let root = tree.insert(None, row.clone());
+            let column = BoxStyle {
+                flex_direction: FlexDirection::Column,
+                flex_wrap: FlexWrap::Nowrap,
+                ..row.clone()
+            };
+            let outer = tree.insert(Some(root), column.clone());
+            let mut balanced = BoxStyle {
+                flex_wrap: wrap,
+                size: [LengthValue::Auto; 2],
+                align_items: AlignItems::Normal,
+                ..column
+            };
+            if maximum {
+                balanced.max_size[1] = half;
+            } else {
+                balanced.min_size[1] = half;
+            }
+            let balanced = tree.insert(Some(outer), balanced);
+            for _ in 0..2 {
+                let style = BoxStyle {
+                    size: [Px(40.), Px(height)],
+                    flex_shrink: 0.,
+                    ..item(0.)
+                };
+                let style = BoxStyle {
+                    flex_basis: LengthValue::Auto,
+                    ..style
+                };
+                tree.insert(Some(balanced), style);
+            }
+            let (laid, _) = run(tree, root, ConstraintSpace::default(), flex_factory, slice);
+            let child = |parent: usize, i: usize| {
+                let child = laid.fragments[parent].children.get(i).unwrap();
+                (child.fragment.0 as usize, child.offset)
+            };
+            let (outer, _) = child(laid.root.0 as usize, 0);
+            let (balanced, _) = child(outer, 0);
+            let case = format!("{maximum} {wrap:?} {height} at {slice}");
+            assert_eq!(laid.fragments[balanced].size.width, px(width), "{case}");
+            let (_, at) = child(balanced, 1);
+            assert_eq!([at.x, at.y], second.map(px), "{case}");
+        }
     }
 }

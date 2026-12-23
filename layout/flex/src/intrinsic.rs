@@ -528,6 +528,15 @@ pub(crate) fn wraps_as_column(s: &BoxStyle) -> bool {
         && s.flex_direction.is_column()
 }
 
+/// Whether the lines of a wrapping column, measured while its percentages do not resolve,
+/// can break elsewhere at the height it is given: by a percentage maximum or, balanced, at
+/// the zero height that a percentage minimum leaves an item without content.
+pub(crate) fn breaks_by_percentage(s: &BoxStyle, calc: &CalcTable) -> bool {
+    (s.max_size[1].reads_basis(calc)
+        || s.flex_wrap.is_balanced() && s.min_size[1].reads_basis(calc))
+        && wraps_as_column(s)
+}
+
 /// Whether a wrapping column that `counts` is in the flow of `node`, itself included. A box
 /// with more than 64 candidates counts as one that holds it.
 fn finds_wrapping_column(

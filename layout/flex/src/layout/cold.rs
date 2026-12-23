@@ -252,7 +252,11 @@ impl Layout {
                         self.phase = Self::first_phase(inline_size, empty, self.resume.is_some());
                     }
                 }
-                Phase::Rebreak => self.rebreak(ctx.tree, parent),
+                Phase::Rebreak => {
+                    if let Err(refusal) = self.rebreak(ctx.tree, parent) {
+                        return Some(FrameStep::Refuse(refusal));
+                    }
+                }
                 Phase::ResumeCheck => {
                     self.fast = false;
                     match self.resume.as_mut().unwrap().check(

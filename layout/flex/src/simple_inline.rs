@@ -277,8 +277,8 @@ fn solve_simple_flex_items(
             grower = Some(n);
             min_content_main
         } else if has_kids {
-            // Measure the tallest line before applying a percentage maximum.
-            if a == 1 && cs.max_size[1].reads_basis(calc) && crate::intrinsic::wraps_as_column(cs) {
+            // Measure the tallest line before applying a percentage limit.
+            if a == 1 && crate::intrinsic::breaks_by_percentage(cs, calc) {
                 return None;
             }
             it.set_obs_content_main(true);
