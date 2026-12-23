@@ -215,3 +215,25 @@ fn rows_do_not_shrink_to_a_height_from_an_automatic_flex_column() {
         );
     }
 }
+
+/// The given height of a wrapping column breaks its lines, whose widths add up.
+#[test]
+fn a_track_holds_every_line_of_a_wrapping_column() {
+    let mut grid = style(Display::Grid);
+    grid.grid.columns = vec![GridTrackSize::Auto, GridTrackSize::Fr(1.)];
+    let mut column = style(Display::Flex);
+    column.flex_direction = FlexDirection::Column;
+    column.flex_wrap = FlexWrap::Wrap;
+    column.size[1] = px(88.);
+    let item = |width, height| {
+        let mut item = style(Display::Block);
+        item.size = [px(width), px(height)];
+        node(item, vec![])
+    };
+    let column = node(column, vec![item(35., 80.), item(100., 16.)]);
+    assert_root(
+        node(grid, vec![column, node(style(Display::Block), vec![])]),
+        |f| f.children[1].x,
+        units(135),
+    );
+}

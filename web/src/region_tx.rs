@@ -457,8 +457,11 @@ fn split_tx(
             let val_install = optional(!reg_vals.is_empty(), || {
                 format!("regionRegisterValidators([{}]);", reg_vals.join(","))
             });
-            let mut_install =
-                crate::tx_opt::emit_sibling_mutation_registration(&selected_plan, &mut local)?;
+            let mut_install = crate::tx_opt::emit_sibling_mutation_registration(
+                &selected_plan,
+                &mut local,
+                &common_bound,
+            )?;
             any_hoisted_mutations |= !mut_install.is_empty();
             let rows = selected_plan.facts.live_rows.take();
             if rows.has_artwork() {

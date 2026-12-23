@@ -928,3 +928,23 @@ fn a_percentage_of_a_definite_height_breaks_a_wrapping_column_in_two() {
         ],
     );
 }
+
+#[test]
+fn a_wrapping_column_stretched_to_another_width_breaks_its_lines_at_its_height() {
+    let raised = |s: &mut BoxStyle| s.margin[0] = px(-14.);
+    // The 16 px text does not fit below the empty box in the column's 2 px.
+    let items = vec![flex(|_| {}, vec![]), words(1, |_| {}), flex(raised, vec![])];
+    let inner = wrapping(|_| {}, items);
+    check(
+        "",
+        wrapping(|s| s.size[0] = px(300.), vec![words(5, |_| {}), inner]),
+        &[
+            [300., 18., 0., 0.],
+            [200., 16., 0., 0.],
+            [200., 2., 0., 16.],
+            [0., 0., 0., 16.],
+            [40., 16., 0., 16.],
+            [40., 0., 0., 18.],
+        ],
+    );
+}
