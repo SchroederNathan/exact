@@ -45,7 +45,6 @@ pub(super) fn resolve_flex_child_container(
     it: &mut SimpleItem,
     idx: usize,
     child_space: &ConstraintSpace,
-    provisional: Option<EstimateRevision>,
     prev: Option<FragmentId>,
     again: Option<FragmentId>,
     ctx: &StepContext<'_>,
@@ -95,7 +94,6 @@ pub(super) fn resolve_flex_child_container(
         ch,
         it.child_display,
         child_space,
-        provisional,
         ctx,
         cold,
         child_prev,
@@ -211,7 +209,6 @@ pub(super) fn try_patch_prev_flex(
     key: Option<(SpaceId, Epoch)>,
     info: &NodeInfo<'_>,
     pf: FragmentId,
-    provisional: Option<EstimateRevision>,
     ctx: &StepContext<'_>,
     cold: &mut ColdContext<'_>,
     budget: &mut Budget,
@@ -268,7 +265,7 @@ pub(super) fn try_patch_prev_flex(
             && f.border == m.c_border
             && f.size.width == target_w
             && f.proof == HeightProof::Measured
-            && f.provisional == provisional
+            && f.provisional.is_none()
             && f.out_of_flow.is_empty()
             && f.overflow == border_box(f.size);
         (ok.then_some(f.key.0), f.size.height, f.baselines)
@@ -315,7 +312,6 @@ pub(super) fn try_patch_prev_flex(
         space,
         key,
         info,
-        provisional,
         depth,
         m,
         width: target_w,
@@ -375,7 +371,6 @@ struct FlexPatch<'a, 'c> {
     space: &'a ConstraintSpace,
     key: Option<(SpaceId, Epoch)>,
     info: &'a NodeInfo<'c>,
-    provisional: Option<EstimateRevision>,
     depth: u8,
     m: ContainerMetrics,
     width: U,
@@ -410,7 +405,6 @@ impl<'a> FlexPatch<'a, '_> {
                 ch,
                 cs.display,
                 space,
-                self.provisional,
                 self.ctx,
                 cold,
                 Some(old),
@@ -497,7 +491,6 @@ impl<'a> FlexPatch<'a, '_> {
             border: self.m.c_border,
             baselines,
             children: list,
-            provisional: self.provisional,
             ..Default::default()
         };
         let arena = self.ctx.arena;
@@ -970,7 +963,6 @@ pub(super) fn solve_child_container(
     child: NodeKey,
     display: Display,
     child_space: &ConstraintSpace,
-    provisional: Option<EstimateRevision>,
     ctx: &StepContext<'_>,
     cold: &mut ColdContext<'_>,
     child_prev: Option<FragmentId>,
@@ -992,7 +984,6 @@ pub(super) fn solve_child_container(
                     child,
                     child_space,
                     None,
-                    provisional,
                     ctx,
                     cold,
                     budget,
@@ -1022,18 +1013,7 @@ pub(super) fn solve_child_container(
                     Display::Grid | Display::GridLanes => Solver::Grid,
                     _ => break 'cold None,
                 };
-                let child_ctx = StepContext {
-                    prior: None,
-                    tree: ctx.tree,
-                    arena: ctx.arena,
-                    node: child,
-                    key: None,
-                    child: None,
-                    child_proof: None,
-                    provisional,
-                    shaping: &[],
-                    inline_cache: None,
-                };
+                let child_ctx = ctx.cold_child(child);
                 let qk = QuestionKind::Layout(*child_space);
                 match cold.try_answer(solver, &qk, &child_ctx, child_prev, budget) {
                     Some(Ok(FrameAnswer::Layout(id))) => Some(id),

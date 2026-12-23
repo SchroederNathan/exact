@@ -25,7 +25,7 @@ use exact_layout::*;
 use grower::{lay_out_grower, lays_out_once};
 use leaf_cross::measure_leaf_cross;
 use patch::{resolve_flex_child_container, try_patch_prev_flex};
-use record::{flex_prev_keep_serial, record_flex_child_obs};
+use record::record_flex_child_obs;
 use support::{
     block_has_only_abs_children, child_layout_space, cold_child_intrinsic, content_minimum,
     fill_deferred_minimums, fill_minimum, held_max_content_width, item_max_content_width,
@@ -42,7 +42,6 @@ fn solve_simple_flex_items(
     info: &NodeInfo<'_>,
     space: &ConstraintSpace,
     key: Option<(SpaceId, Epoch)>,
-    provisional: Option<EstimateRevision>,
     ctx: &StepContext<'_>,
     cold: &mut ColdContext<'_>,
     budget: &mut Budget,
@@ -305,8 +304,7 @@ fn solve_simple_flex_items(
                         max_content_only: true,
                         ..Default::default()
                     };
-                    cold_child_intrinsic(ctx, ch, Display::Grid, input, provisional, cold, budget)?
-                        .max_content
+                    cold_child_intrinsic(ctx, ch, Display::Grid, input, cold, budget)?.max_content
                 } else {
                     return None;
                 };
@@ -353,16 +351,8 @@ fn solve_simple_flex_items(
                             max_content_only: true,
                             ..Default::default()
                         };
-                        cold_child_intrinsic(
-                            ctx,
-                            ch,
-                            Display::Grid,
-                            input,
-                            provisional,
-                            cold,
-                            budget,
-                        )?
-                        .max_content
+                        cold_child_intrinsic(ctx, ch, Display::Grid, input, cold, budget)?
+                            .max_content
                     } else {
                         item_max_content_width(ch, m, space.env, ctx, cold, budget, depth)?
                     })
@@ -411,7 +401,6 @@ fn solve_simple_flex_items(
                     it,
                     n,
                     &probe_space,
-                    provisional,
                     prev,
                     None,
                     ctx,
@@ -616,20 +605,8 @@ fn solve_simple_flex_items(
         let line = lines.last_mut().unwrap();
         let it = &mut items[idx];
         let env = space.env;
-        lay_out_grower(
-            idx,
-            it,
-            line,
-            guard,
-            m,
-            env,
-            provisional,
-            ctx,
-            cold,
-            budget,
-            depth,
-        )?
-        .then(|| settled = Some(idx));
+        lay_out_grower(idx, it, line, guard, m, env, ctx, cold, budget, depth)?
+            .then(|| settled = Some(idx));
     }
 
     let first_hyp = lines[0].hyp_sum;
@@ -742,7 +719,6 @@ fn solve_simple_flex_items(
                         it,
                         idx,
                         &child_space,
-                        provisional,
                         prev,
                         guard.ids[idx],
                         ctx,
@@ -877,7 +853,6 @@ fn solve_simple_flex_items(
                 it,
                 idx,
                 &child_space,
-                provisional,
                 prev,
                 guard.ids[idx],
                 ctx,
@@ -909,17 +884,7 @@ fn solve_simple_flex_items(
         cold_path();
         s.scrollport(size)
     });
-    let prev_keep_serial = if cold.recording_obs() {
-        cold_path();
-        flex_prev_keep_serial(node, space, &info, n + m.abs_count, provisional, ctx, cold)
-    } else {
-        None
-    };
-    let my_serial = if cold.recording_obs() {
-        prev_keep_serial.unwrap_or_else(|| cold.alloc_serial())
-    } else {
-        0
-    };
+    let (my_serial, keeps_run) = cold.start_run(ctx, (node, &info), space, n + m.abs_count);
     let mut placed = PlacedChildren::with_hint(ctx.arena, n + m.abs_count);
     let mut bounds = ScrollContent::default();
     let mut baselines = Baselines::default();
@@ -1099,7 +1064,7 @@ fn solve_simple_flex_items(
                 record_flex_child_obs(
                     node,
                     my_serial,
-                    prev_keep_serial,
+                    keeps_run,
                     a,
                     b,
                     single_line,
@@ -1168,7 +1133,6 @@ fn solve_simple_flex_items(
             size,
             [physical_sides(c_pad), c_border],
             kids,
-            provisional,
             ctx,
             cold,
             budget,
@@ -1208,7 +1172,6 @@ fn solve_simple_flex_items(
         border: c_border,
         baselines,
         children: placed.finish(),
-        provisional,
         ..Default::default()
     };
     let id = if key.is_some() {
