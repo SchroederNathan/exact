@@ -20,7 +20,7 @@ impl Item {
         c.main == 1
             && c.inner[0].is_some()
             && !self.definite_main(c)
-            && crate::intrinsic::wraps_as_column(s)
+            && wraps_as_column(s)
             && (s.min_size[1].reads_basis(calc) || s.max_size[1].reads_basis(calc))
     }
 

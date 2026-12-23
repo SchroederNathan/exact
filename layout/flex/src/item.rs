@@ -36,14 +36,6 @@ pub(crate) fn intrinsic_input(
     }
 }
 
-/// Before `Item::new` merges preferred sizes with flex-specific keywords,
-/// both representations can require intrinsic measurement.
-pub(crate) fn has_item_keywords(s: &BoxStyle) -> bool {
-    s.flex_item_keywords != FlexItemKeywords::default()
-        || s.uses_intrinsic_keyword(0)
-        || s.size[1].is_intrinsic_keyword()
-}
-
 pub(crate) struct Item {
     pub node: NodeKey,
     pub mode: WritingMode,
@@ -326,9 +318,10 @@ impl Item {
         } else if self.minimum.is_none() {
             let replaced = s.leaf_sizing.is_replaced();
             let cross = 1 - a;
-            // A percentage width makes a replaced item's least contribution zero, not its
-            // automatic minimum.
-            let mut suggestion = if replaced && a == 0 && !s.size[0].is_non_basis() {
+            // A percentage width or maximum makes a replaced item's least contribution zero,
+            // not its automatic minimum.
+            let cyclic = !s.size[0].is_non_basis() || !s.max_size[0].is_non_basis();
+            let mut suggestion = if replaced && a == 0 && cyclic {
                 max
             } else {
                 min
@@ -542,7 +535,7 @@ impl Item {
         // size the content used to measure that minimum or the basis.
         space.ignore_own_size[1] = c.main == 1 && (minimum_only || self.needs_base_measurement(s));
         // A deferred minimum needs the same line breaks as a content basis.
-        if c.main == 1 && (self.base.is_none() || probe) && crate::intrinsic::wraps_as_column(s) {
+        if c.main == 1 && (self.base.is_none() || probe) && wraps_as_column(s) {
             space.percent_basis[1] = None;
         }
         space.ignore_own_bounds[0] = measure_minimum || self.needs_inline_fit;
@@ -754,14 +747,13 @@ impl Item {
                 inline = inline.min(max).max(min);
                 // A wrapping column can fit several lines across the offer.
                 // Their combined width transfers to its automatic minimum.
-                self.cross_size_suggestion =
-                    Some(if c.main == 1 && crate::intrinsic::wraps_as_column(s) {
-                        inline
-                    } else if self.transfers_inline_minimum(s) {
-                        min
-                    } else {
-                        sizes.min_content.min(max).max(min)
-                    });
+                self.cross_size_suggestion = Some(if c.main == 1 && wraps_as_column(s) {
+                    inline
+                } else if self.transfers_inline_minimum(s) {
+                    min
+                } else {
+                    sizes.min_content.min(max).max(min)
+                });
             }
             if let Some(content) = self.fit_block_limits(s, inline) {
                 // A ratio can give descendants a definite height even
@@ -875,7 +867,7 @@ impl Item {
             space.ignore_own_size[1] = true;
             // A definite basis can still need the content minimum.
             // Break its lines before the parent applies percentage limits.
-            if c.main == 1 && crate::intrinsic::wraps_as_column(s) {
+            if c.main == 1 && wraps_as_column(s) {
                 space.percent_basis[1] = None;
             } else if c.main == 0 {
                 if let Some(size) = self.metrics.size[1] {
@@ -1352,7 +1344,7 @@ fn natural_width_flex(
             || cs.float != FloatSide::None
             || cs.writing.mode != WritingMode::HorizontalTb
             || cs.aspect_ratio.is_some()
-            || has_item_keywords(cs)
+            || cs.has_item_keywords()
             || !non_scrolling_overflow(cs)
             || cs.block.is_some()
             || (is_row && cs.flex_basis != LengthValue::Auto)

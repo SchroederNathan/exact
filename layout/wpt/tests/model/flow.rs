@@ -576,6 +576,18 @@ fn independent_text(
                 Child::Element(id) => Some(id),
                 Child::Text(_) => None,
             });
+            let mut elements = inlines.clone();
+            if let (Some(id), None) = (elements.next(), elements.next()) {
+                let child = &doc.elements[id];
+                if child.name == "br"
+                    && node.attrs.is_empty()
+                    && child.attrs.is_empty()
+                    && styles[id].unstyled
+                {
+                    labels.insert(i);
+                    continue;
+                }
+            }
             let plain_strong = |id: usize| {
                 doc.elements[id].name == "strong"
                     && styles[id].unstyled
