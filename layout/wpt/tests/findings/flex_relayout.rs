@@ -26,6 +26,16 @@ pub(crate) const RESIZED_COLUMN: &str = r##"<style>
       }
     </script>"##;
 
+pub(crate) fn unclipped_column() -> String {
+    // The last word can wrap. The 125 px outer column leaves room to
+    // observe an extra line beyond the list's natural 86 px height.
+    RESIZED_COLUMN
+        .replace("One row.", &format!("{} W", "W".repeat(44)))
+        .replace("'70px'", "'125px'")
+        .replacen(r#"height="70""#, r#"height="125""#, 1)
+        .replace(r#"height="70""#, r#"height="86""#)
+}
+
 #[test]
 fn a_resized_column_caps_its_inner_column_at_the_current_height() {
     let run = fixture(RESIZED_COLUMN, "", HARNESS);
@@ -39,14 +49,11 @@ fn a_resized_column_caps_its_inner_column_at_the_current_height() {
     let stale = RESIZED_COLUMN.replace("'70px'", "'24px'");
     assert!(matches!(fixture(&stale, "", HARNESS).outcome, Outcome::Differs(d) if d.got == "24"));
 
-    let tall = RESIZED_COLUMN.replace("'70px'", "'125px'").replacen(
-        "data-expected-height=\"70\"",
-        "data-expected-height=\"125\"",
-        1,
-    );
-    let run = fixture(&tall, "", HARNESS);
+    let tall = unclipped_column();
+    let run = fixture(&tall.replace("=\"86\"", "=\"70\""), "", HARNESS);
     assert!(matches!(run.outcome, Outcome::Differs(d) if d.got == "86"));
-    admit(&tall.replace("=\"70\"", "=\"86\""), "");
+    admit(&tall, "");
+    refuse(&tall.replace(" W</li>", " WW</li>"), "", "list context");
 }
 
 #[test]

@@ -360,6 +360,7 @@ mod seeds {
                 ..same("stale-flex-height", auto_height, "reading-differs")
             },
             same("resized-column", resized_column.clone(), "pass"),
+            same("unclipped-column", scripted(&crate::findings::flex_relayout::unclipped_column()), "pass"),
             Seed {
                 edit: Some(("'70px'", "'24px'")),
                 ..same("stale-column-height", resized_column.clone(), "reading-differs")
