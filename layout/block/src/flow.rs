@@ -536,8 +536,8 @@ impl Child {
         let bottom = y + height.max(U::from_raw(1));
         let [left, right] = bands.edges(y, bottom);
         (self.l, self.r) = clip([left, right]);
-        self.band_closed = false;
-        if !self.float && self.l > self.r {
+        self.band_closed = left.zip(right).is_some_and(|(l, r)| l > r);
+        if !self.float && !self.band_closed && self.l > self.r {
             #[cfg(debug_assertions)]
             {
                 f.exclusion_visits += 1;
@@ -546,6 +546,7 @@ impl Child {
             self.band_closed = edges[0].zip(edges[1]).is_some_and(|(l, r)| l > r);
             (self.l, self.r) = clip(edges);
         } else if !self.float
+            && !self.band_closed
             && (left.is_some() && ex.clear_bottom[1].is_some_and(|b| b >= bottom)
                 || right.is_some() && ex.clear_bottom[0].is_some_and(|b| b >= bottom))
         {

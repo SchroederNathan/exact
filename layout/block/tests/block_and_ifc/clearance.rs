@@ -1,5 +1,25 @@
 use super::*;
 
+fn aligned_job(tree: SimpleTree) -> LayoutSession {
+    let mut solvers = registry();
+    solvers.block = exact_layout_block::block_factory_with_measured_leaves_and_alignment;
+    LayoutReleases::default().into_job(1, 1, tree, solvers)
+}
+
+fn centered_root(tree: &mut SimpleTree) -> NodeKey {
+    let mut style = block();
+    style.grid_container.legacy_text_align = true;
+    let root = tree.insert(None, style);
+    tree.set_text_style(
+        root,
+        TextStyle {
+            text_align: TextAlign::Center,
+            ..Default::default()
+        },
+    );
+    root
+}
+
 #[test]
 fn an_inherited_float_must_narrow_the_aligned_box_to_limit_its_child() {
     for (direction, side, start) in [
@@ -56,9 +76,7 @@ fn an_inline_end_float_leaves_the_start_edge_of_a_zero_width_block_available() {
             inner.display = Display::FlowRoot;
             inner.margin[0] = LengthValue::Px(17.);
             tree.insert(Some(wrapper), inner);
-            let mut solvers = registry();
-            solvers.block = exact_layout_block::block_factory_with_measured_leaves_and_alignment;
-            let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers);
+            let mut job = aligned_job(tree);
             let id = run(&mut job, root, 200, budget).root;
             let (at, wrapper) = child(&job, id, 1);
             let offset = wrapper.children.get(0).unwrap().offset;
@@ -111,6 +129,33 @@ fn an_overflowing_start_float_leaves_a_point_for_an_end_float() {
             let (_, wrapper) = child(&job, root, 1);
             let offset = wrapper.children.get(0).unwrap().offset;
             assert_eq!([offset.x, offset.y], [px(x), px(y)], "margin {margin}");
+        }
+    }
+}
+
+#[test]
+fn crossing_floats_close_even_the_point_inside_a_centered_empty_wrapper() {
+    for (width, x, y) in [(110., 40, 0), (111., 39, 10)] {
+        for budget in [1, u32::MAX] {
+            let mut tree = SimpleTree::default();
+            let root = centered_root(&mut tree);
+            tree.insert(Some(root), float(40., 50., FloatSide::Left));
+            let mut outer = block();
+            outer.size[0] = LengthValue::Px(90.);
+            outer.margin[3] = LengthValue::Px(10.);
+            let outer = tree.insert(Some(root), outer);
+            tree.insert(Some(outer), float(width, 10., FloatSide::Right));
+            let mut empty = block();
+            empty.size[0] = LengthValue::Px(0.);
+            let empty = tree.insert(Some(root), empty);
+            tree.insert(Some(empty), float(10., 20., FloatSide::Right));
+            let mut job = aligned_job(tree);
+            let id = run(&mut job, root, 200, budget).root;
+            let (at, outer) = child(&job, id, 1);
+            assert_eq!(at.x + outer.children.get(0).unwrap().offset.x, px(x));
+            let (at, empty) = child(&job, id, 2);
+            let offset = empty.children.get(0).unwrap().offset;
+            assert_eq!([at.x + offset.x, at.y + offset.y], [px(90), px(y)]);
         }
     }
 }
