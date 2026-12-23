@@ -417,6 +417,24 @@ impl<'p> DisplayScope<'p> {
             .map(|c| c.borrow())
     }
 
+    pub(super) fn settled_inputs(&self, code: &[u8]) -> impl Iterator<Item = usize> + '_ {
+        let mut needed = BTreeSet::new();
+        for step in exact_plan::bytecode::input_instructions(self.plan, code).flatten() {
+            if step.op == Opcode::LoadDerive {
+                let index = step.args[0] as usize;
+                if !self.plan.derives[index].unsettled {
+                    needed.insert(index);
+                }
+            }
+        }
+        let count = needed.len();
+        self.order
+            .iter()
+            .copied()
+            .filter(move |i| needed.contains(i))
+            .take(count)
+    }
+
     pub(super) fn available<const COMPONENTS: bool>(
         &self,
         arm: Option<ArmsId>,

@@ -43,6 +43,32 @@ component Card(query: string, effect: enum<"none", "blur(4px)">):
 }
 
 #[test]
+fn a_named_empty_slice_does_not_raise_the_concatenation_bound() {
+    for (input, reads_prefix) in [
+        ("names.slice(0, 0)", false),
+        ("prefix", true),
+        ("alias", true),
+    ] {
+        let mut p = plan(&format!(
+            r#"component App:
+  state names: string[2] = ["Lake"]
+  derive prefix = names.slice(0, 0)
+  derive alias = prefix
+  derive rows = {input}.concat(names)
+  view:
+    column:
+      for name, i in rows key=i:
+        text name filter=(i == 0 ? "none" : "blur(2px)")
+"#
+        ));
+        assert_eq!(p.list_maximum(p.derives[2].ty).unwrap().get(), 2);
+        check_filter_mount(&p, true);
+        p.derives[0].body = p.slots[0].init;
+        check_filter_mount(&p, !reads_prefix);
+    }
+}
+
+#[test]
 fn a_filter_keeps_the_item_type_of_a_zero_length_slice() {
     for end in [0, 1] {
         for call in ["", " && query.trim().isEmpty()"] {
