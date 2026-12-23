@@ -304,6 +304,11 @@ mod seeds {
         let pair = r#"<div class="t" style="height:10px" data-expected-height="10"></div><div class="t" id="u" data-expected-height="0"></div>"#;
         vec![
             same("control", control.clone(), "pass"),
+            same(
+                "late-body",
+                format!("<!doctype html>{HARNESS}{}", crate::findings::LATE_BODY),
+                "pass",
+            ),
             same("loaded-ratio", percentage.clone(), "pass"),
             Seed {
                 edit: Some((WIDE, SQUARE)),

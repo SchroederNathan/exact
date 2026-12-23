@@ -45,10 +45,11 @@ Both browser documents start without `src` and run the original script.
   unchanged. The script reads `offsetTop` before the body checks layout
   at load.
 - A zero-delay `step_timeout` can call a function that assigns the source
-  by `getElementById`. The image's own load handler calls a second function
-  to check layout. The bare callback name must be `loaded` or end in
-  `Loaded` and be distinct from document IDs. Inline handlers look on
-  the element and document before the window. Neither object supplies
+  by `getElementById`. The function's name cannot start with `on` because
+  it could replace a window event handler. The image's own load handler
+  calls a second function to check layout. That name must be `loaded` or
+  end in `Loaded` and be distinct from document IDs. Inline handlers look
+  on the element and document before the window. Neither object supplies
   these names in the pinned browser.
 
 Run layout once with no natural dimensions or ratio. Read the PNG

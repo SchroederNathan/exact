@@ -231,6 +231,7 @@ fn a_later_source_write_requires_its_own_image_load_handler() {
         row.replace("loaded()", "loaded(1)"),
         row.replace("change", "loaded"),
         row.replace("change", "document"),
+        row.replace("change", "onload"),
         row.replace("change", "step_timeout"),
         row.replace("change, 0", "other, 0"),
         row.replace("change, 0", "change, 1"),

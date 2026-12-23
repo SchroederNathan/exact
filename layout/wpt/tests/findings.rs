@@ -933,6 +933,33 @@ fn redundant_body_start_must_leave_the_parsed_document_unchanged() {
 }
 
 #[test]
+fn a_late_body_start_is_read_as_the_explicit_body_it_parses_to() {
+    let page = LATE_BODY;
+    admit(page, "");
+    let run = fixture(
+        &page.replace("=\"20\"", "=\"21\""),
+        "",
+        crate::seeds::HARNESS,
+    );
+    assert!(
+        matches!(&run.outcome, Outcome::Differs(d) if d.got == "20"),
+        "{:?}",
+        run.outcome
+    );
+    for (from, to) in [
+        ("<body onload", "<body style='margin:0' onload"),
+        ("<body onload", "</span><body onload"),
+        ("<div ", "<body><div "),
+    ] {
+        refuse(&page.replace(from, to), "", "HTML parse error");
+    }
+}
+
+/// The body start tag follows a paragraph that has already implied the body.
+pub(crate) const LATE_BODY: &str = r#"<p>Label</p><body onload="checkLayout('#t')">
+    <div id="t" style="width:20px" data-expected-width="20"></div>"#;
+
+#[test]
 fn seeded_aspect_ratio_requires_a_ratio_after_auto() {
     let tokens = ["auto", "1", "2/1", "2 / 1", "0", "1/0", "-1", "x"];
     let mut values: Vec<String> = tokens.iter().map(|t| (*t).to_owned()).collect();
