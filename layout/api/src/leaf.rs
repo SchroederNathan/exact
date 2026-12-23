@@ -728,10 +728,11 @@ fn read_memoized(
     allow_definite_reuse: bool,
     memos: Option<&mut Pages<LeafMemo>>,
 ) -> Result<LeafMetrics, LayoutRefusal> {
-    let can_memo = !matches!(
-        ctx.tree.style(ctx.node).leaf_sizing,
-        LeafSizing::Block { .. }
-    ) && source.is_some_and(|s| s.natural_block_is_final());
+    let style = ctx.tree.style(ctx.node);
+    // A memo holds what the host said, which is not the size of a contained object.
+    let can_memo = !matches!(style.leaf_sizing, LeafSizing::Block { .. })
+        && source.is_some_and(|s| s.natural_block_is_final())
+        && contained_object(style).is_none();
     let Some(memos) = memos.filter(|_| can_memo) else {
         return read(source, ctx, known);
     };
@@ -761,6 +762,15 @@ fn read_em_block(
     Ok(answer)
 }
 
+/// The size overrides of a replaced object under size containment.
+#[inline]
+fn contained_object(style: &BoxStyle) -> Option<&SizeContainment> {
+    if !style.leaf_sizing.is_replaced() {
+        return None;
+    }
+    style.size_containment()
+}
+
 #[inline(never)]
 fn read(
     source: Option<&dyn MeasureLeaf>,
@@ -772,14 +782,16 @@ fn read(
         return read_em_block(em, ctx, known);
     }
     // CSS Containment 2 §3.1 removes the object's natural ratio as well as
-    // its dimensions. A constrained read must still echo the offered sizes.
-    if let (LeafSizing::Replaced { .. }, Some(size)) = (style.leaf_sizing, style.size_containment())
-    {
-        let inner = [size.inline.unwrap_or(ZERO), size.block.unwrap_or(ZERO)];
-        return LeafMetrics::fixed(inner)
-            .measure(known)
-            .map_err(LayoutRefusal::Leaf);
-    }
+    // its dimensions. The host is still asked, at the size this leaves, for
+    // the object's baseline.
+    let contained = contained_object(style)
+        .map(|size| {
+            let inner = [size.inline, size.block].map(|size| size.unwrap_or(ZERO));
+            LeafMetrics::fixed(inner).measure(known)
+        })
+        .transpose()
+        .map_err(LayoutRefusal::Leaf)?;
+    let known = contained.map_or(known, |object| object.size.map(Some));
     let answer = source
         .ok_or(LeafFailure::Unavailable)
         .and_then(|source| source.measure(known))
@@ -787,7 +799,10 @@ fn read(
     if !answer.valid(known) {
         return Err(LayoutRefusal::Leaf(LeafFailure::InvalidReply));
     }
-    Ok(answer)
+    Ok(contained.map_or(answer, |object| LeafMetrics {
+        baseline: answer.baseline,
+        ..object
+    }))
 }
 
 #[cold]
