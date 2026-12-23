@@ -4,6 +4,20 @@ use alloc::{collections::BTreeMap, vec, vec::Vec};
 /// The renderer recurses once per group below the interval parent.
 pub const MAX_KEYED_DEPTH: u16 = 128;
 
+/// Returns true on the first visit. A known count lets the first visit
+/// reserve the whole set. Pass zero when the walk discovers ids as it goes.
+#[inline]
+pub fn mark_visited(bits: &mut Vec<u64>, count: usize, id: usize) -> bool {
+    let word = id >> 6;
+    if word >= bits.len() {
+        bits.resize((word + 1).max(count.div_ceil(64)), 0);
+    }
+    let bit = 1u64 << (id & 63);
+    let fresh = bits[word] & bit == 0;
+    bits[word] |= bit;
+    fresh
+}
+
 #[derive(Clone, Copy)]
 pub struct Interval<I> {
     pub parent: I,
@@ -450,14 +464,7 @@ impl Topology {
                     Site::Use(id) => {
                         let (def_arm, slot_arm) = use_arms(id);
                         for arm in [def_arm, slot_arm].into_iter().flatten() {
-                            let idx = arm as usize;
-                            let word = idx >> 6;
-                            if word >= visited_arms.len() {
-                                visited_arms.resize(word + 1, 0u64);
-                            }
-                            let bit = 1u64 << (idx & 63);
-                            if visited_arms[word] & bit == 0 {
-                                visited_arms[word] |= bit;
+                            if mark_visited(&mut visited_arms, 0, arm as usize) {
                                 stack.push((Group::Arm(arm), depth + 1));
                             }
                         }
@@ -490,6 +497,20 @@ impl Topology {
             },
         )?;
         Ok(nodes)
+    }
+}
+
+#[test]
+fn growing_the_visited_set_preserves_earlier_arms() {
+    for count in [0, 130] {
+        let mut seen = Vec::new();
+        let arms = [1, 64, 129, 63];
+        for id in arms {
+            assert!(mark_visited(&mut seen, count, id));
+        }
+        for id in arms {
+            assert!(!mark_visited(&mut seen, count, id));
+        }
     }
 }
 
