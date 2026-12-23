@@ -2210,9 +2210,20 @@ For owned bytecode of at least 64 KiB, the decoder tries independent
 16 KiB LZ4 blocks. Pages that do not shrink stay raw. The payload, offsets
 and at least one decoded page must fit in seven eighths of the original
 byte count. The remaining budget holds up to 16 decoded pages, evicting
-the least recently used first. Editing a clone detaches its bytecode into
-one writable buffer. Appending preserves every existing offset. Replacing
-the pool discards the old pages without decoding them.
+the least recently used first. A turn reads the literals of each node it
+renders, and the plan stores a literal where the app first uses it, so one
+screen can read a few bytes from each of many pages. After the first
+eviction the pool therefore also keeps bodies of at most 11 bytes on one
+page by their offset, in a table of up to 64 KiB. The table takes only
+budget that no page can use. While it holds the short bodies a turn reads,
+those reads decode no page again
+(`short_bodies_on_more_pages_than_the_cache_holds_are_read_again_without_decompressing`).
+In total, the reads of one thread decode no more pages in any order than
+the pages alone would
+(`no_order_of_reads_decompresses_more_than_whole_pages_alone_would`).
+Editing a clone detaches its bytecode into one writable buffer. Appending
+preserves every existing offset. Replacing the pool discards the old pages
+without decoding them.
 
 The engine and script workers copy transient plans of at least 1 MiB
 into private anonymous mappings. Dropping the copy after decoding
