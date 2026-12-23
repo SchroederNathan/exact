@@ -895,6 +895,21 @@ fn a_capped_column_fits_the_tallest_line_after_wrapping() {
 }
 
 #[test]
+fn a_column_keeps_the_fixed_part_of_a_cyclic_minimum() {
+    for (height, minimum) in [("auto", 5), ("60px", 17)] {
+        let page = format!(
+            r#"<div id="t" style="display:flex;flex-direction:column;height:{height}">
+                <div style="display:flex;flex-flow:column balance;
+                    min-height:calc(5px + 20%);max-height:2px" data-expected-height="{minimum}">
+                    <div style="height:0"></div><div style="height:0"></div>
+                </div>
+            </div>"#
+        );
+        admit(&page, CHECK);
+    }
+}
+
+#[test]
 fn a_negative_margin_can_shorten_a_column_without_breaking_it() {
     for wrap in ["wrap", "wrap-reverse", "balance", "wrap-reverse balance"] {
         let page = format!(

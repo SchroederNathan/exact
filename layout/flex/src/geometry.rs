@@ -69,24 +69,28 @@ impl BoxMetrics {
         let mut size = [None; 2];
         let mut max = [None; 2];
         for a in 0..2 {
-            let resolve = |value: LengthValue| {
+            let resolve = |value: LengthValue, percent_basis| {
                 if value.is_stretch() {
                     if let Some(space) = container {
                         return space.border_size(s, a, value, edges[a], calc);
                     }
                     return resolve_stretch(s, a, basis[a], inline_basis, edges[a], calc);
                 }
-                Ok(resolve_length(value, basis[a], calc)?
+                Ok(resolve_length(value, percent_basis, calc)?
                     .map(|n| s.box_sizing.border_size(n, authored_edges[a]).max(edges[a])))
             };
             if s.min_size[a] != LengthValue::Auto && !s.min_size[a].is_zero_px() {
-                min[a] = resolve(s.min_size[a])?.unwrap_or(edges[a]);
+                // A wrapping column's cyclic minimum keeps the fixed terms
+                // of a calculation. The maximum drops out (Sizing 3 §5.2.1).
+                let minimum_basis = basis[a]
+                    .or_else(|| (a == 1 && crate::intrinsic::wraps_as_column(s)).then_some(ZERO));
+                min[a] = resolve(s.min_size[a], minimum_basis)?.unwrap_or(edges[a]);
             }
             if s.size[a] != LengthValue::Auto {
-                size[a] = resolve(s.size[a])?;
+                size[a] = resolve(s.size[a], basis[a])?;
             }
             if s.max_size[a] != LengthValue::Auto {
-                max[a] = resolve(s.max_size[a])?;
+                max[a] = resolve(s.max_size[a], basis[a])?;
             }
         }
         let ratio = AspectRatio::preferred(s.aspect_ratio)?;
@@ -180,7 +184,6 @@ pub(crate) struct Container {
     pub text_orientation: TextOrientation,
 }
 
-// The style table indexes each gap by the logical axis it occupies.
 // A fitted inline size resolves that gap even with an indefinite flex basis.
 pub(crate) fn gaps(
     style: &BoxStyle,
