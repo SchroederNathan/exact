@@ -115,10 +115,9 @@ pub(crate) fn filter_choice<const COMPONENTS: bool, const ROWS: u8>(
     scope: &DisplayScope<'_>,
     arm: Option<ArmsId>,
     b: &BindingsRow,
-    calls: bool,
 ) -> bool {
     let check = choice::<COMPONENTS, { crate::GUARD_CALLS }, true, ROWS>;
-    check(scope.plan, arm, b, Some(scope), calls) == Some(String)
+    check(scope.plan, arm, b, Some(scope), true) == Some(String)
 }
 
 #[cfg(not(exact_core_no_std))]
@@ -168,19 +167,14 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
     // Direct calls use the guard table. A call inside a typed input still
     // lets a call-free condition use arithmetic on the result.
     let code = plan.code_at(b.expr);
-    let direct = FILTER
-        && guard
-        && guard_calls
-        && match resume.as_deref().and_then(Resume::mode) {
-            Some(mode) => mode == Expression::TypedGuard,
-            None => super::Scan::instructions(&code).any(|s| s.op == Op::Call),
-        };
     let producer = || computed() && !guard;
-    let mode = if producer() {
-        Expression::Producer
-    } else if !FILTER {
+    let mode = if !FILTER {
         Expression::Guard
-    } else if direct {
+    } else if producer() {
+        Expression::Producer
+    } else if let Some(mode) = resume.as_deref().and_then(Resume::mode) {
+        mode
+    } else if super::Scan::instructions(&code).any(|s| s.op == Op::Call) {
         Expression::TypedGuard
     } else {
         Expression::Arithmetic
@@ -224,14 +218,13 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
             } else {
                 Goal::Input(ty, at_mount)
             };
-            let child = Body {
+            checked.pending.push(Body {
                 arm,
                 expr,
                 goal,
                 depth,
                 save,
-            };
-            checked.pending.push(child);
+            });
         };
         if slot {
             let local = &plan.slots[id as usize];
@@ -308,14 +301,13 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
                                     Op::LoadItem => Goal::Payload(List),
                                     _ => Goal::Payload(Optional),
                                 };
-                                let child = Body {
+                                checked.pending.push(Body {
                                     arm: owner,
                                     expr,
                                     goal,
                                     depth: subject_depth,
                                     save: (!count).then_some(at),
-                                };
-                                checked.pending.push(child);
+                                });
                                 if !count {
                                     return Some(Pending);
                                 }

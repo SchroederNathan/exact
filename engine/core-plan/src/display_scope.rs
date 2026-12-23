@@ -355,7 +355,7 @@ pub fn style_in_scope<const COMPONENTS: bool, const DISPLAY: bool, const ROWS: u
     use crate::{vocab::StyleId, BindingKey};
     if binding.is_style(StyleId::Filter) {
         inputs_in_scope::<COMPONENTS>(scope, node, binding)
-            && crate::code::filter_choice::<COMPONENTS, ROWS>(scope, node.arm, binding, true)
+            && crate::code::filter_choice::<COMPONENTS, ROWS>(scope, node.arm, binding)
     } else {
         DISPLAY && display_in_scope::<COMPONENTS>(scope, node, binding)
     }
@@ -391,16 +391,6 @@ pub fn inputs_in_scope<const COMPONENTS: bool>(
 }
 
 impl<'p> DisplayScope<'p> {
-    /// Conditions without calls can use arithmetic and need no guard reader after linking.
-    pub fn preflight(&mut self, node: &exact_plan::NodesRow, binding: &BindingsRow) -> bool {
-        if binding.id != crate::vocab::StyleId::Filter as u16 {
-            return display_in_scope::<true>(self, node, binding);
-        }
-        let calls = crate::paint::filter_calls(self.plan, binding);
-        inputs_in_scope::<true>(self, node, binding)
-            && crate::code::filter_choice::<true, 2>(self, node.arm, binding, calls)
-    }
-
     pub(super) fn new(plan: &'p Plan, order: &'p [usize]) -> Self {
         Self {
             plan,

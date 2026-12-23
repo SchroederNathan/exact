@@ -143,17 +143,6 @@ pub(crate) struct FilterChecks {
     ) -> bool,
 }
 
-impl FilterChecks {
-    pub const fn new<const COMPONENTS: bool>(
-        inputs: Option<fn(&Plan, &BindingsRow) -> Option<bool>>,
-    ) -> Self {
-        Self {
-            inputs,
-            label: foreground_text::<COMPONENTS>,
-        }
-    }
-}
-
 impl crate::paint::PaintUnit {
     /// A literal needs only the label check. A choice can call a function
     /// through a derive or local state initializer, which needs the input walk.
@@ -166,11 +155,14 @@ impl crate::paint::PaintUnit {
     ) -> Self {
         self.filter = Some(
             &const {
-                FilterChecks::new::<COMPONENTS>(if CHOICES {
-                    Some(crate::paint::filter_inputs::<INDIRECT>)
-                } else {
-                    None
-                })
+                FilterChecks {
+                    label: foreground_text::<COMPONENTS>,
+                    inputs: match (CHOICES, INDIRECT) {
+                        (false, _) => None,
+                        (true, false) => Some(crate::paint::direct_filter_calls),
+                        (true, true) => Some(|p, b| Some(crate::paint::filter_calls(p, b))),
+                    },
+                }
             },
         );
         self

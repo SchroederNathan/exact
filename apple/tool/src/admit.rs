@@ -94,11 +94,8 @@ pub fn collect_paint_refusals(
     let gaps: BTreeSet<_> = gaps.into_iter().collect();
     return_if!(gaps.is_empty() => false);
     // A literal choice cannot repair a declaration the host cannot present.
-    let covered: BTreeSet<_> = refusals
-        .iter()
-        .flat_map(IosAdmissionRefusal::sites)
-        .chain(reported)
-        .collect();
+    let mut covered: BTreeSet<_> = reported.into_iter().collect();
+    covered.extend(refusals.iter().flat_map(IosAdmissionRefusal::sites));
     let uses = gaps.iter().map(|&(_, s)| s).collect();
     for (node, id) in binding_declarations(plan, uses) {
         let site = node.map_or(Binding(id), |node| NodeBinding(node, id));

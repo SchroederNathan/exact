@@ -1024,14 +1024,6 @@ pub fn direct_filter_calls(p: &Plan, b: &BindingsRow) -> Option<bool> {
     direct.then_some(false)
 }
 
-pub(super) fn filter_inputs<const INDIRECT: bool>(p: &Plan, b: &BindingsRow) -> Option<bool> {
-    if INDIRECT {
-        Some(filter_calls(p, b))
-    } else {
-        direct_filter_calls(p, b)
-    }
-}
-
 pub const FIXED: PaintUnit = fixed_with::<0>();
 pub const BOUND: PaintUnit = bound_with::<0>();
 /// [`FIXED`] for a plan that declares the rows with no unit `ROWS` names
