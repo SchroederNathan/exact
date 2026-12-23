@@ -10,5 +10,5 @@ component App:
         for row in rows key=row:
           row height=32 width="100%":
             text "Left" width="30%"
-            text `Row ${row}` height=32 width="40%" filter=(row < 30 || blurred ? "blur(2px)" : "")
+            text `Lake ${row}` aria-label=`Row for Lake ${row}` height=32 width="40%" filter=(row < 30 || blurred ? "blur(2px)" : "")
             text "Right" width="30%"
