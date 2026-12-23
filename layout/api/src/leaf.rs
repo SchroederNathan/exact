@@ -771,19 +771,22 @@ fn read(
     if let LeafSizing::Block { em } = style.leaf_sizing {
         return read_em_block(em, ctx, known);
     }
-    // CSS Containment 2 §3.1 removes the object's natural ratio as well as
-    // its dimensions. A constrained read must still echo the offered sizes.
-    if let (LeafSizing::Replaced { .. }, Some(size)) = (style.leaf_sizing, style.size_containment())
-    {
-        let inner = [size.inline.unwrap_or(ZERO), size.block.unwrap_or(ZERO)];
-        return LeafMetrics::fixed(inner)
-            .measure(known)
-            .map_err(LayoutRefusal::Leaf);
+    // A contained object waits for its host like any leaf, though its own
+    // dimensions are not used.
+    let source = source.ok_or(LayoutRefusal::Leaf(LeafFailure::Unavailable))?;
+    let contained = style
+        .size_containment()
+        .filter(|_| style.leaf_sizing.is_replaced());
+    let answer = match contained {
+        // CSS Containment 2 §3.1 removes the object's natural ratio as well as
+        // its dimensions. A constrained read must still echo the offered sizes.
+        Some(size) => {
+            let inner = [size.inline, size.block].map(|size| size.unwrap_or(ZERO));
+            LeafMetrics::fixed(inner).measure(known)
+        }
+        None => source.measure(known),
     }
-    let answer = source
-        .ok_or(LeafFailure::Unavailable)
-        .and_then(|source| source.measure(known))
-        .map_err(LayoutRefusal::Leaf)?;
+    .map_err(LayoutRefusal::Leaf)?;
     if !answer.valid(known) {
         return Err(LayoutRefusal::Leaf(LeafFailure::InvalidReply));
     }

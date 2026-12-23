@@ -320,6 +320,38 @@ fn size_containment_replaces_both_natural_dimensions_and_the_host_ratio() {
 }
 
 #[test]
+fn a_contained_object_waits_for_its_host() {
+    let mut tree = SimpleTree::default();
+    let mut style = BoxStyle {
+        leaf_sizing: LeafSizing::Replaced {
+            ratio_from_host: true,
+        },
+        ..Default::default()
+    };
+    *style.size_containment_mut() = SizeContainment {
+        inline: Some(px(37)),
+        block: Some(px(23)),
+    };
+    let node = tree.insert(None, style);
+    let image = Rc::new(LeafMetrics::fixed([px(80), px(40)]));
+    post(&mut tree, node, image.clone());
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry());
+    assert_eq!(width(&mut job, node), px(37));
+    job.write(move |tree| {
+        let mut text = TextStyle::default();
+        text.font.size = 20.;
+        tree.set_text_style(node, text);
+    });
+    assert_eq!(
+        layout(&mut job, node),
+        Err(LayoutRefusal::Leaf(LeafFailure::Unavailable))
+    );
+    job.write(move |tree| post(tree, node, image));
+    assert_eq!(width(&mut job, node), px(37));
+}
+
+#[test]
 fn a_leaf_answers_intrinsic_offers_on_both_axes() {
     let mut tree = SimpleTree::default();
     let node = tree.insert(None, BoxStyle::default());
