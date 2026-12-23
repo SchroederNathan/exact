@@ -309,6 +309,13 @@ impl FloatIndex {
         self.bands.edges(top, U::MAX) == self.bands.edges(top, bottom)
     }
 
+    /// Whether a line from `top` to `bottom` had only one gap to take at its height, so that
+    /// it passed over none.
+    pub fn is_only_gap(&self, rects: &[ExclusionRect], top: U, bottom: U) -> bool {
+        rects.last().is_none_or(|e| e.rect.y < bottom)
+            && self.bands.edges(top, top + U::from_raw(1)) == self.bands.edges(top, bottom)
+    }
+
     /// The gaps a line can take from `top` to `bottom`, in the order it tries them. Each is
     /// wider than the one before.
     pub fn line_gaps(

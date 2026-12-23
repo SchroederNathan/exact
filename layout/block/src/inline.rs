@@ -1067,14 +1067,17 @@ impl Paragraph {
                             Z
                         };
                         // The gaps outlast a line only if it took the first of them.
-                        let gaps = |bottom: U| bands(line.block, bottom).first().copied();
-                        let kept = rects.is_empty()
-                            || !moved
-                                && gaps(line.block + U::from_raw(1)).is_some_and(|gap| {
-                                    gap.0 <= line.origin
-                                        && line.origin + line.used <= gap.1
-                                        && gaps(line.block + line.height) == Some(gap)
-                                });
+                        let (top, bottom) = (line.block, line.block + line.height);
+                        let first = |bottom: U| bands(top, bottom).first().copied();
+                        let kept = !moved
+                            && floats.is_none_or(|(index, _)| {
+                                index.is_only_gap(rects, origin.y + top, origin.y + bottom)
+                                    || first(top + U::from_raw(1)).is_some_and(|gap| {
+                                        gap.0 <= line.origin
+                                            && line.origin + line.used <= gap.1
+                                            && first(bottom) == Some(gap)
+                                    })
+                            });
                         // Only positioned boxes' places: no glyph, no forced
                         // break, no box of its own on the line.
                         let placeholders = f.applies(BlockRule::PlaceholderPhantomLine)
