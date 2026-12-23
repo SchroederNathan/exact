@@ -178,7 +178,7 @@ fn a_named_empty_prefix_does_not_raise_the_concatenation_bound() {
 }
 
 #[test]
-fn an_empty_map_still_has_a_callback_result_type() {
+fn an_empty_row_source_keeps_the_type_supplied_by_a_callback_or_match() {
     for (rows, guard) in [
         (r#"[].map(x => "Lake")"#, r#"name == """#),
         (r#"[].map(x => x == "Lake")"#, "name"),
@@ -187,6 +187,24 @@ fn an_empty_map_still_has_a_callback_result_type() {
             "name.isEmpty()",
         ),
         ("[].map(x => x == x)", "name"),
+        ("[].map(x => x > x)", "name"),
+        ("[].map(x => -x > 0)", "name"),
+        ("[].map(x => x + x).concat([1])", "name == 0"),
+        (
+            r#"[].map(x => x + "Hill").concat(["Lake"])"#,
+            r#"name == """#,
+        ),
+        ("[].map(x => !x).concat([true])", "name"),
+        ("[].map(x => x && true)", "name"),
+        ("[].map(x => x && x)", "name"),
+        (
+            r#"(match none { case some(x) => ["Hill"], case none => [] })"#,
+            r#"name == """#,
+        ),
+        (
+            r#"(match first([]) { case some(x) => ["Lake"], case none => [] }).map(s => s.trim())"#,
+            "name.isEmpty()",
+        ),
         (r#"[].map(x => x).concat(["Lake"])"#, r#"name == """#),
         ("[].map((x, i) => i)", "name == 0"),
         (r#"[].map(x => ["Lake"]).flat()"#, "name.trim().isEmpty()"),
@@ -202,6 +220,12 @@ fn an_empty_map_still_has_a_callback_result_type() {
         );
         let mut p = plan(&source);
         check_filter_mount(&p, true);
+        p.regions[0].subject = p.derives[0].body;
+        check_filter_mount(&p, false);
+
+        let mut units = exact_plan::asm::Asm::new();
+        units.simple(Opcode::Unit).list(1);
+        replace_row_source(&mut p, units);
         p.regions[0].subject = p.derives[0].body;
         check_filter_mount(&p, false);
     }

@@ -91,8 +91,9 @@ fn locals_in_scope(code: &[u8]) -> Option<()> {
 /// An operand's outer kind and the type information needed by its consumer.
 pub type Operand = (Kind, Detail);
 
-// An empty literal supplies no item to a map, but the callback can still
-// determine the output type. A real unit value always has Plain detail.
+// A callback over [] or the present arm of a match on none has no input.
+// Its result can still determine the type of the enclosing expression.
+// A real unit value always has Plain detail.
 const NO_ITEM: Operand = (Kind::Unit, Empty);
 
 /// A refinement of a scalar or record, or the payload of a list or option.
@@ -338,7 +339,6 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
         // uses or drops it. Both paths must return to the same local scope.
         let mut locals = Locals::default();
         let mut falls_through = true;
-        let mut skip_to = 0;
         let mut callbacks = Vec::<Callback>::new();
         let mut prefix = None;
         let mut pc = 0;
@@ -356,9 +356,6 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
         let mut ops = super::instructions_at(code, pc).peekable();
         while let Some(step) = ops.next() {
             let step = step.ok()?;
-            if step.pc < skip_to {
-                continue;
-            }
             let target = loop {
                 let key = (Reverse(step.pc), callbacks.len());
                 let mut target = false;
@@ -385,16 +382,19 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                 prefix = cb.keys.then_some(Prefix::Keys);
                 stack = cb.stack;
                 let item = if cb.filter {
-                    (output.0 == Bool).then_some(())?;
+                    (output.0 == Bool || output == NO_ITEM).then_some(())?;
                     cb.input
                 } else {
                     self.mapped(plan, cb.input, output)
                 };
                 stack.push((List, item));
             };
-            let mut pair = |stack: &mut Vec<Operand>, producer| {
+            let mut pair = |stack: &mut Vec<Operand>| {
                 let (a, b) = (stack.pop()?, stack.pop()?);
-                Some(self.common(plan, a, b, producer)?.0)
+                if a == NO_ITEM || b == NO_ITEM {
+                    return Some(NO_ITEM);
+                }
+                self.common(plan, a, b, producer)
             };
             let arg = step.args[0];
             // A jump into the sequence bypasses its proof.
@@ -495,16 +495,8 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                 Op::Map | Op::Filter if producer && stack.last()?.0 == List => {
                     let end = arg as usize;
                     let keys = step.op == Op::Map && prior == Some(Prefix::Copies);
-                    if step.op == Op::Filter && stack.last()?.1 == Empty {
-                        skip_to = end;
-                        continue;
-                    }
                     let input = stack.pop()?.1;
-                    let item = if input == Empty {
-                        NO_ITEM
-                    } else {
-                        self.element(plan, input)?
-                    };
+                    let item = self.element(plan, input)?;
                     locals.typed.extend([item, (Number, Plain)]);
                     callbacks.push(Callback {
                         end,
@@ -536,20 +528,29 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                     } else {
                         Number
                     };
-                    (pair(&mut stack, producer)? == kind).then_some((kind, Plain))?
+                    match pair(&mut stack)? {
+                        NO_ITEM => NO_ITEM,
+                        (found, _) if found == kind => (kind, Plain),
+                        _ => return None,
+                    }
                 }
-                Op::Neg => (stack.pop()?.0 == Number).then_some((Number, Plain))?,
-                Op::Not => stack.pop().filter(|v| v.0 == Bool)?,
+                Op::Neg | Op::Not => match stack.pop()? {
+                    NO_ITEM => NO_ITEM,
+                    (Number, _) if step.op == Op::Neg => (Number, Plain),
+                    (Bool, _) if step.op == Op::Not => (Bool, Plain),
+                    _ => return None,
+                },
                 Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge => {
-                    let kind = pair(&mut stack, producer)?;
-                    (matches!(step.op, Op::Eq | Op::Ne) || matches!(kind, Number | String))
-                        .then_some((Bool, Plain))?
+                    let value = pair(&mut stack)?;
+                    (matches!(step.op, Op::Eq | Op::Ne)
+                        || matches!(value, (Number | String, _) | NO_ITEM))
+                    .then_some((Bool, Plain))?
                 }
                 Op::JumpIfFalse | Op::JumpIfNone | Op::Jump => {
                     // List literals leave earlier items on the stack. Bound the
                     // total work of saving branches independently of guard depth.
                     falls_through = step.op != Op::Jump;
-                    if step.op == Op::JumpIfFalse && stack.pop()?.0 != Bool
+                    if step.op == Op::JumpIfFalse && !matches!(stack.pop()?, (Bool, _) | NO_ITEM)
                         || step.op == Op::JumpIfNone && (!producer || stack.last()?.0 != Optional)
                         || !producer && stack.len() > GUARD_DEPTH
                     {
@@ -565,12 +566,6 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                         stack: stack.clone(),
                         locals: locals.clone(),
                     });
-                    if step.op == Op::JumpIfNone && stack.last()?.1 == Empty {
-                        // Only another incoming branch can reach the present arm.
-                        let (Reverse(next), _) = joins.peek()?.target;
-                        skip_to = next;
-                        falls_through = false;
-                    }
                     continue;
                 }
                 Op::Return => {
@@ -678,9 +673,10 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
         Nested(self.nested.len() - 1)
     }
 
-    /// Recover the element of a list or the value of a present option.
+    /// Recover an element or the absent input of a statically empty container.
     pub fn element(&self, p: &Plan, detail: Detail) -> Option<Operand> {
         Some(match detail {
+            Empty => NO_ITEM,
             Nested(i) => self.nested.get(i)?.element,
             Failure => (Record, Failure),
             Bounded(ty) => declared(p, p.type_(ty).elem?),
