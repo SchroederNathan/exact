@@ -188,3 +188,75 @@ fn a_wrapping_column_with_a_negative_margin_breaks_at_its_content_height() {
         assert_eq!(edited, shapes(&reference), "edited to stretch");
     }
 }
+
+/// The two items share one column at automatic height. A definite zero
+/// leaves each on its own line, even when padding makes the box taller.
+fn balanced_column(
+    direction: FlexDirection,
+    wrap: FlexWrap,
+    nested: bool,
+    align: AlignItems,
+) -> (SimpleTree, NodeKey, NodeKey, NodeKey) {
+    use LengthValue::{Auto, Px};
+    let mut tree = SimpleTree::default();
+    let row = |width, align_items| BoxStyle {
+        size: [Px(width), Auto],
+        align_items,
+        ..container()
+    };
+    let page = nested.then(|| tree.insert(None, row(300., AlignItems::Stretch)));
+    let row = tree.insert(page, row(200., align));
+    let mut style = BoxStyle {
+        flex_direction: direction,
+        flex_wrap: wrap,
+        flex_grow: 1.,
+        min_size: [Px(0.), Auto],
+        ..wrapping()
+    };
+    if nested {
+        style.padding[0] = Px(2.);
+    }
+    let column = tree.insert(Some(row), style);
+    for _ in 0..2 {
+        tree.insert(Some(column), sized(40., 0.));
+    }
+    let mut sibling = sized(0., 0.);
+    sibling.flex_grow = 1.;
+    tree.insert(Some(row), sibling);
+    (tree, page.unwrap_or(row), row, column)
+}
+
+#[test]
+fn stretching_to_zero_can_split_a_balanced_column() {
+    for direction in [FlexDirection::Column, FlexDirection::ColumnReverse] {
+        for wrap in [FlexWrap::Balance, FlexWrap::BalanceReverse] {
+            for nested in [true, false] {
+                let build = |align| balanced_column(direction, wrap, nested, align);
+                let (fast, reference, _) = solve(|| {
+                    let (tree, root, _, _) = build(AlignItems::Stretch);
+                    (tree, root)
+                });
+                let (tree, root, row, column) = build(AlignItems::FlexStart);
+                let mut stretch = tree.style(row).clone();
+                stretch.align_items = AlignItems::Stretch;
+                let edited = edits::relaid_by(flex_factory, true, tree, root, &[(row, stretch)]);
+                let expected = shapes(&reference);
+                // A nested row gets a definite height before sharing free space.
+                // Its 80 px basis leaves 60 px for each growing item. The outermost
+                // row uses a 40 px basis and shares the remaining 160 px.
+                let width = if nested { 140. } else { 120. };
+                let (_, size, offsets) = expected.iter().find(|s| s.0 == column).unwrap();
+                assert_eq!(size.width, px(width));
+                let (first, second) = if wrap.is_reverse() {
+                    (width - 40., width / 2. - 40.)
+                } else {
+                    (0., width / 2.)
+                };
+                assert_eq!([offsets[0].x, offsets[1].x], [px(first), px(second)]);
+                let case = format!("{direction:?} {wrap:?} nested {nested}");
+                assert_eq!(shapes(&fast), expected, "cold {case}");
+                assert_eq!(edited, expected, "edited {case}");
+            }
+        }
+    }
+}

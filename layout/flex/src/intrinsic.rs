@@ -545,7 +545,11 @@ pub(crate) fn simple_max_content_width(
 
 #[inline]
 pub(crate) fn wraps_as_column(s: &BoxStyle) -> bool {
-    s.flex_wrap != FlexWrap::Nowrap && s.flex_direction == FlexDirection::Column
+    s.flex_wrap != FlexWrap::Nowrap
+        && matches!(
+            s.flex_direction,
+            FlexDirection::Column | FlexDirection::ColumnReverse
+        )
 }
 
 /// Whether a wrapping column that `counts` is in the flow of `node`, itself included. A box
@@ -554,14 +558,14 @@ fn finds_wrapping_column(
     tree: &dyn LayoutTree,
     node: NodeKey,
     left: &mut u8,
-    counts: fn(&dyn LayoutTree, &[NodeKey]) -> bool,
+    counts: fn(&dyn LayoutTree, &NodeInfo<'_>) -> bool,
 ) -> bool {
     let info = tree.node_info(node);
     // The hint includes every wrapping column.
     if info.hints.unproven_natural_height == 0 || info.style.display == Display::None {
         return false;
     }
-    if *left == 0 || wraps_as_column(info.style) && counts(tree, info.children) {
+    if *left == 0 || wraps_as_column(info.style) && counts(tree, &info) {
         return true;
     }
     *left -= 1;
@@ -573,11 +577,14 @@ pub(crate) fn holds_wrapping_column(tree: &dyn LayoutTree, node: NodeKey) -> boo
     finds_wrapping_column(tree, node, &mut 64, |_, _| true)
 }
 
-/// Whether a wrapping column in the flow of `node` can break at its own content height once
-/// that is definite: a negative margin takes room back from the items before it.
+/// A column can break when its own content height becomes definite. Negative
+/// margins can make that height smaller than an earlier prefix. At zero
+/// inner height, balanced wrapping puts each item on its own line.
 #[inline(never)]
 pub(crate) fn breaks_at_content_height(tree: &dyn LayoutTree, node: NodeKey) -> bool {
-    finds_wrapping_column(tree, node, &mut 64, has_negative_margin)
+    finds_wrapping_column(tree, node, &mut 64, |tree, info| {
+        info.style.flex_wrap.is_balanced() || has_negative_margin(tree, info.children)
+    })
 }
 
 /// Whether a box in the flow of `node` can be taller once `node` has a definite height: one
