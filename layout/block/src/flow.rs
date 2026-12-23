@@ -180,11 +180,14 @@ pub(super) fn alignment_offset((position, safe): (SelfPosition, bool), spare: U)
 
 /// A frame without alignment rules refuses a box that requests an inline
 /// position or a positioned box that requests a block-axis position.
+/// A scan of authored edges must also see the container across a boxless
+/// child whose own position and float have no effect on its descendants.
 #[inline(never)]
 pub fn requests_alignment(child: &BoxStyle, parent: &BoxStyle) -> bool {
     !child.rendered_legend
         && (!plain_align(child.grid_item.justify_self)
             || !plain_align(parent.grid_container.justify_items)
+            || child.display == Display::Contents && parent.grid_container.legacy_text_align
             || in_flow(child) && legacy_alignment(resolved_alignment(child, parent), parent)
             || positioned(child) && !plain_align(child.grid_item.align_self))
 }
@@ -211,8 +214,7 @@ fn text_position(align: TextAlign, direction: Direction) -> SelfPosition {
 }
 
 /// Resolve `auto` against the parent's `justify-items` before applying
-/// legacy text alignment to normally aligned blocks. Auto inline margins
-/// take precedence and `baseline` falls back to `start`.
+/// legacy text alignment to normally aligned blocks.
 fn block_justify(ctx: &StepContext<'_>, child: &BoxStyle, parent: &BoxStyle) -> Justify {
     if !in_flow(child) {
         return Justify::Normal;

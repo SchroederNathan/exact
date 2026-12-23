@@ -529,7 +529,9 @@ over alignment. `normal` and `stretch` keep the box's width.
 
 The fast paths and the check for linked alignment use box style alone.
 Record legacy `text-align` beside `justify-items` so both can recognize a
-container that positions blocks. When `justify-self` resolves to `normal`,
+container that positions blocks. A scan of the authored tree links the rule
+at a `display: contents` child because its descendants can be placed
+directly by that container. When `justify-self` resolves to `normal`,
 read the edge from the container's text style and keep overflow at
 inline-start (LLP 1186.000 S7.2).
 

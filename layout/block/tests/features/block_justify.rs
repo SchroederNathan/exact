@@ -501,6 +501,51 @@ fn check_edits(with_legacy: bool) {
     );
 }
 
+fn legacy_right() -> (SimpleTree, NodeKey) {
+    let mut tree = SimpleTree::default();
+    let mut parent = block();
+    parent.grid_container.legacy_text_align = true;
+    let root = tree.insert(None, parent);
+    tree.set_text_style(
+        root,
+        TextStyle {
+            text_align: TextAlign::Right,
+            ..Default::default()
+        },
+    );
+    (tree, root)
+}
+
+#[test]
+fn a_scan_of_authored_edges_links_alignment_through_display_contents() {
+    let (mut tree, root) = legacy_right();
+    let wrapper = tree.insert(
+        Some(root),
+        BoxStyle {
+            display: Display::Contents,
+            float: FloatSide::Left,
+            ..block()
+        },
+    );
+    let child = tree.insert(Some(wrapper), sized(30., 5.));
+    let linked = [(wrapper, root), (child, wrapper)]
+        .iter()
+        .any(|&(node, parent)| {
+            exact_layout_block::requests_alignment(tree.style(node), tree.style(parent))
+        });
+    let solvers = if linked {
+        aligned_registry()
+    } else {
+        registry()
+    };
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers);
+    let id = run(&mut job, root, 300, 1).root;
+    assert_eq!(
+        job.arena().get(id).children.get(0).unwrap().offset.x,
+        px(270)
+    );
+}
+
 #[test]
 fn a_frame_without_alignment_refuses_an_aligned_child() {
     let check = |tree: SimpleTree, root, limit| {
@@ -521,17 +566,7 @@ fn a_frame_without_alignment_refuses_an_aligned_child() {
         );
     };
     let legacy = || {
-        let mut tree = SimpleTree::default();
-        let mut parent = block();
-        parent.grid_container.legacy_text_align = true;
-        let root = tree.insert(None, parent);
-        tree.set_text_style(
-            root,
-            TextStyle {
-                text_align: TextAlign::Right,
-                ..Default::default()
-            },
-        );
+        let (mut tree, root) = legacy_right();
         tree.insert(Some(root), sized(30., 5.));
         (tree, root)
     };
@@ -541,6 +576,7 @@ fn a_frame_without_alignment_refuses_an_aligned_child() {
         let (tree, root) = legacy();
         check(tree, root, limit);
 
+        // Linking the rules alone must make both trees lay out.
         let releases = LayoutReleases::default();
         let Built { tree, root, .. } = build(2, AlignSelf::Center);
         let mut job = releases.job(1, 1, tree, aligned_registry());
