@@ -1,7 +1,7 @@
 //! Reuse of earlier layouts and chunk-shared incremental patching for `simple_inline` flex.
 use super::solve_simple_flex;
 use super::support::{
-    height_sets_width, needs_general_sizing, prebuilt_info, ContainerMetrics, SimpleBox, SimpleItem,
+    height_sets_width, needs_general_sizing, prebuilt_info, ContainerMetrics, SimpleItem,
 };
 use crate::geometry::*;
 #[cfg(exact_core_no_std)]

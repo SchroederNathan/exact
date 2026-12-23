@@ -1,4 +1,5 @@
 use super::*;
+use exact_layout_flex::balanced_flex_factory as flex_factory;
 use LengthValue::Px;
 
 fn lines(widths: &[f32], limit: f32, gap: f32, expected: &[usize]) {
@@ -208,7 +209,7 @@ fn changing_wrap_and_resizing_repartition_a_kept_row() {
     for slice in [1, u32::MAX] {
         let (tree, root) = flat(container(), &vec![item(25.); 4]);
         let mut registry = SolverRegistry::new(exact_layout_block::block_factory);
-        exact_layout_flex::register_flex(&mut registry);
+        registry.flex = flex_factory;
         let mut job = LayoutReleases::default().into_job(1, 1, tree, registry);
         for (wrap, width, x, y) in [
             (FlexWrap::Wrap, 75., 50., 0.),
@@ -243,5 +244,45 @@ fn changing_wrap_and_resizing_repartition_a_kept_row() {
                 "{wrap:?} {width} at {slice}"
             );
         }
+    }
+}
+
+#[test]
+fn only_a_factory_with_the_search_lays_out_balanced_lines() {
+    use exact_layout_flex::{
+        measured_flex_factory, quirks_flex_factory, register_flex, row_factory,
+    };
+    let refused = |link: fn(&mut SolverRegistry), wrap| {
+        let mut registry = SolverRegistry::new(|_, _| Err(LayoutRefusal::UnlinkedSolver("block")));
+        link(&mut registry);
+        let parent = BoxStyle {
+            flex_wrap: wrap,
+            ..container()
+        };
+        let (tree, root) = flat(parent, &[item(60.), item(60.)]);
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, registry);
+        job.start(root, ConstraintSpace::default(), Solver::Flex)
+            .unwrap();
+        match job.step(&mut Budget::new(u32::MAX)) {
+            Poll::Refused(refusal) => Some(refusal),
+            _ => None,
+        }
+    };
+    let unlinked: [fn(&mut SolverRegistry); 4] = [
+        register_flex,
+        |r| r.flex = row_factory,
+        |r| r.flex = quirks_flex_factory,
+        |r| r.flex = measured_flex_factory,
+    ];
+    let named = Some(LayoutRefusal::UnlinkedSolver("balanced flex lines"));
+    for wrap in [FlexWrap::Balance, FlexWrap::BalanceReverse] {
+        for link in unlinked {
+            assert_eq!(refused(link, wrap), named);
+        }
+        assert_eq!(refused(|r| r.flex = flex_factory, wrap), None);
+    }
+    for link in unlinked {
+        assert_eq!(refused(link, FlexWrap::Wrap), None);
     }
 }

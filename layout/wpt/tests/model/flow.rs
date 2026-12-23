@@ -67,11 +67,7 @@ pub(super) fn only_child(doc: &Document<'_>, i: usize) -> Option<usize> {
     Some(*id)
 }
 
-pub(super) fn local_absolute(
-    doc: &Document<'_>,
-    computed: &[parity::Computed],
-    i: usize,
-) -> bool {
+pub(super) fn local_absolute(doc: &Document<'_>, computed: &[parity::Computed], i: usize) -> bool {
     let item = &computed[i].style;
     item.position == Position::Absolute
         && item.inset.into_iter().all(LengthValue::is_nonneg_finite_px)

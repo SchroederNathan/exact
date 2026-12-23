@@ -577,7 +577,7 @@ impl Layout {
             parent,
             self.space.clone(),
             ctx,
-            self.mode,
+            self.links,
             None,
             self.children.restarted(ctx.node),
             scratch,

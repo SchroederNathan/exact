@@ -1,8 +1,8 @@
 //! CSS Flexbox 2 §9.7. A boundary holds the best partition of the suffix
 //! starting there. A greedy pass from the end groups suffixes by minimum
 //! line count. Each first break must land in the preceding group.
-use super::U;
-use alloc::vec::Vec;
+use super::{Balancing, U};
+use alloc::{boxed::Box, vec::Vec};
 use core::ops::Range;
 
 #[derive(Default)]
@@ -28,8 +28,24 @@ pub(super) struct Balance {
     pending: Vec<Search>,
 }
 
+pub(crate) fn balance() -> Box<dyn Balancing> {
+    Box::<Balance>::default()
+}
+
 impl Balance {
-    pub(super) fn reset(&mut self, count: usize, limit: U, gap: U) {
+    fn search(&mut self, starts: Range<usize>, ends: Range<usize>) {
+        if !starts.is_empty() {
+            self.pending.push(Search {
+                starts,
+                candidate: ends.start,
+                ends,
+            });
+        }
+    }
+}
+
+impl Balancing for Balance {
+    fn reset(&mut self, count: usize, limit: U, gap: U) {
         self.pending.clear();
         // Each split leaves at most one sibling pending and halves the range.
         self.pending.reserve_exact(count.bit_width() as usize);
@@ -42,26 +58,16 @@ impl Balance {
         self.start = count;
     }
 
-    pub(super) fn fits_scratch(&self) -> bool {
+    fn fits_scratch(&self) -> bool {
         self.boundaries.capacity() <= super::MAX_SCRATCH_CAP + 1
     }
 
-    pub(super) fn end(&self, start: usize) -> usize {
+    fn end(&self, start: usize) -> usize {
         self.boundaries[start].end
     }
 
-    fn search(&mut self, starts: Range<usize>, ends: Range<usize>) {
-        if !starts.is_empty() {
-            self.pending.push(Search {
-                starts,
-                candidate: ends.start,
-                ends,
-            });
-        }
-    }
-
     /// Charge one prefix, one greedy extension or one possible break per step.
-    pub(super) fn step(&mut self, outer: impl FnOnce(usize) -> i64) -> bool {
+    fn step(&mut self, outer: &dyn Fn(usize) -> i64) -> bool {
         let remaining = |start: usize, end: usize| {
             // Prefix differences include a gap after the last item.
             let used = self.boundaries[end].position - self.boundaries[start].position - self.gap;

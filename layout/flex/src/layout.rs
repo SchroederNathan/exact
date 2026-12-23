@@ -6,7 +6,7 @@ use crate::item::*;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
-use crate::FlexMode;
+use crate::{FlexMode, Links};
 use alloc::collections::{BTreeMap, VecDeque};
 use exact_layout::*;
 use exact_layout_block::positioned::{PositionedBox, PositionedStep};
@@ -16,6 +16,8 @@ mod balance;
 mod balance_tests;
 mod cold;
 mod lines;
+pub(crate) use balance::balance;
+pub(crate) use lines::Balancing;
 
 #[derive(Default)]
 struct Line {
@@ -146,12 +148,12 @@ pub(crate) struct Layout {
     in_source_order: SourceOrder,
     admission: Admission,
     fast: bool,
-    mode: FlexMode,
+    links: &'static Links,
     items: Vec<Item>,
     targets: Vec<Target>,
     lines: SmallLines<Line>,
     breaks: lines::Breaks,
-    balance: Option<Box<balance::Balance>>,
+    balance: Option<Box<dyn Balancing>>,
     line: usize,
     i: usize,
     natural_main: U,
@@ -186,7 +188,7 @@ pub(crate) struct FlexScratch {
     pub targets: Vec<Target>,
     pub source_order: Vec<NodeKey>,
     lines: Vec<Line>,
-    balance: Option<Box<balance::Balance>>,
+    balance: Option<Box<dyn Balancing>>,
 }
 
 /// A frame holds a fragment for each unplaced item it laid out: if the frame is
@@ -256,7 +258,7 @@ impl Layout {
         s: &BoxStyle,
         space: ConstraintSpace,
         ctx: &StepContext<'_>,
-        mode: FlexMode,
+        links: &'static Links,
         resume: Option<Box<dyn crate::resume::Resuming>>,
         children: BoxChildren,
         scratch: FlexScratch,
@@ -288,7 +290,7 @@ impl Layout {
             && !s.gap[0].reads_basis(ctx.tree.calc_table())
             && Self::can_skip_row_inline(node, ctx);
         let independent =
-            mode == FlexMode::Fast && ctx.prior.is_some() && crate::resume::column(&c, s);
+            links.mode == FlexMode::Fast && ctx.prior.is_some() && crate::resume::column(&c, s);
         let check_text =
             (empty || independent || resume.is_some()) && children.has_raw_text(ctx.tree, node);
         let inline_size = intrinsic_inline
@@ -312,8 +314,8 @@ impl Layout {
             children,
             in_source_order: SourceOrder::from_scratch(scratch.source_order),
             admission,
-            fast: mode == FlexMode::Fast,
-            mode,
+            fast: links.mode == FlexMode::Fast,
+            links,
             items: scratch.items,
             targets: scratch.targets,
             lines: SmallLines {
@@ -1346,7 +1348,7 @@ impl Layout {
         };
         let definite = c.stretches_definitely(b);
         let stretch = known.filter(|_| item.stretch).map(|v| (v, definite));
-        item.quirks_bound = self.mode == FlexMode::Quirks
+        item.quirks_bound = self.links.mode == FlexMode::Quirks
             && b == 1
             && item.axis == 0
             && c.writing.mode == WritingMode::HorizontalTb

@@ -38,18 +38,24 @@ enum FlexMode {
     Quirks,
 }
 
-pub struct FlexFrame {
-    state: State,
+/// What a factory gives its frames.
+struct Links {
     mode: FlexMode,
     children: fn(NodeKey) -> BoxChildren,
+    /// The search for `flex-wrap: balance`. A frame without it refuses that value.
+    balance: Option<fn() -> Box<dyn layout::Balancing>>,
+}
+
+pub struct FlexFrame {
+    state: State,
+    links: &'static Links,
 }
 
 impl FlexFrame {
-    fn new(kind: &QuestionKind, mode: FlexMode, children: fn(NodeKey) -> BoxChildren) -> Self {
+    fn new(kind: &QuestionKind, links: &'static Links) -> Self {
         Self {
             state: State::Initial(kind.clone(), layout::FlexScratch::default(), None),
-            mode,
-            children,
+            links,
         }
     }
 
@@ -85,6 +91,11 @@ impl FlexFrame {
                 "forced breaks inside nested baseline-aligned scrolling rows",
             )));
         }
+        if parent.flex_wrap.is_balanced() && self.links.balance.is_none() {
+            return Some(FrameStep::Refuse(LayoutRefusal::UnlinkedSolver(
+                "balanced flex lines",
+            )));
+        }
         match kind {
             QuestionKind::Layout(space) | QuestionKind::Measure(space) => {
                 let space = *space;
@@ -94,9 +105,9 @@ impl FlexFrame {
                     parent,
                     space,
                     ctx,
-                    self.mode,
+                    self.links,
                     resume.take(),
-                    (self.children)(ctx.node),
+                    (self.links.children)(ctx.node),
                     scratch,
                 ) {
                     Ok(layout) => self.state = State::Layout(layout),
@@ -105,7 +116,12 @@ impl FlexFrame {
             }
             QuestionKind::Intrinsic(input) => {
                 let input = *input;
-                match intrinsic::Intrinsic::new(ctx.node, input, ctx, (self.children)(ctx.node)) {
+                match intrinsic::Intrinsic::new(
+                    ctx.node,
+                    input,
+                    ctx,
+                    (self.links.children)(ctx.node),
+                ) {
                     Ok(frame) => self.state = State::Intrinsic(Box::new(frame)),
                     Err(error) => return Some(error.into()),
                 }
@@ -171,7 +187,7 @@ impl SolverFrame for FlexFrame {
         resume.is_some()
     }
     fn allows_cold_inline_dispatch(&self) -> bool {
-        self.mode == Fast
+        self.links.mode == Fast
     }
     fn try_answer_cold_inline(
         &self,
@@ -180,7 +196,7 @@ impl SolverFrame for FlexFrame {
         cold: &mut ColdContext<'_>,
         budget: &mut Budget,
     ) -> Option<Result<FrameAnswer, LayoutRefusal>> {
-        if self.mode != Fast {
+        if self.links.mode != Fast {
             return None;
         }
         simple_inline::try_answer_simple_flex(kind, ctx, cold, budget)
@@ -209,7 +225,30 @@ pub fn flex_factory(
     _: NodeKey,
     kind: &QuestionKind,
 ) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
-    Ok(Box::new(FlexFrame::new(kind, Fast, BoxChildren::new)))
+    Ok(Box::new(FlexFrame::new(
+        kind,
+        &Links {
+            mode: Fast,
+            children: BoxChildren::new,
+            balance: None,
+        },
+    )))
+}
+
+/// `flex_factory` for a tree that can hold `flex-wrap: balance`, which the factories
+/// without the search refuse.
+pub fn balanced_flex_factory(
+    _: NodeKey,
+    kind: &QuestionKind,
+) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
+    Ok(Box::new(FlexFrame::new(
+        kind,
+        &Links {
+            mode: Fast,
+            children: BoxChildren::new,
+            balance: Some(layout::balance),
+        },
+    )))
 }
 
 /// Horizontal flex layout with quirks mode percentage bounds on replaced items.
@@ -217,7 +256,14 @@ pub fn quirks_flex_factory(
     _: NodeKey,
     kind: &QuestionKind,
 ) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
-    Ok(Box::new(FlexFrame::new(kind, Quirks, BoxChildren::new)))
+    Ok(Box::new(FlexFrame::new(
+        kind,
+        &Links {
+            mode: Quirks,
+            children: BoxChildren::new,
+            balance: None,
+        },
+    )))
 }
 
 /// Flex layout for a store that supplies text as measured leaves.
@@ -225,7 +271,14 @@ pub fn measured_flex_factory(
     _: NodeKey,
     kind: &QuestionKind,
 ) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
-    Ok(Box::new(FlexFrame::new(kind, Fast, BoxChildren::measured)))
+    Ok(Box::new(FlexFrame::new(
+        kind,
+        &Links {
+            mode: Fast,
+            children: BoxChildren::measured,
+            balance: None,
+        },
+    )))
 }
 
 /// A frame that neither keeps a layout nor resumes one, and links nothing that does.
@@ -259,8 +312,11 @@ impl SolverFrame for Whole {
 pub fn row_factory(_: NodeKey, kind: &QuestionKind) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
     Ok(Box::new(Whole(FlexFrame::new(
         kind,
-        Fast,
-        BoxChildren::new,
+        &Links {
+            mode: Fast,
+            children: BoxChildren::new,
+            balance: None,
+        },
     ))))
 }
 
@@ -271,8 +327,11 @@ pub fn measured_row_factory(
 ) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
     Ok(Box::new(Whole(FlexFrame::new(
         kind,
-        Fast,
-        BoxChildren::measured,
+        &Links {
+            mode: Fast,
+            children: BoxChildren::measured,
+            balance: None,
+        },
     ))))
 }
 
@@ -281,7 +340,14 @@ pub fn general_flex_factory(
     _: NodeKey,
     kind: &QuestionKind,
 ) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
-    Ok(Box::new(FlexFrame::new(kind, General, BoxChildren::new)))
+    Ok(Box::new(FlexFrame::new(
+        kind,
+        &Links {
+            mode: General,
+            children: BoxChildren::new,
+            balance: Some(layout::balance),
+        },
+    )))
 }
 
 pub fn register_flex(registry: &mut SolverRegistry) {

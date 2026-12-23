@@ -1,11 +1,11 @@
-use super::{balance::Balance, U};
+use super::{balance::Balance, Balancing, U};
 use alloc::vec::Vec;
 
 fn breaks(sizes: &[i64], limit: i32, gap: i32) -> Vec<usize> {
     let mut job = Balance::default();
     job.reset(sizes.len(), U::from_raw(limit), U::from_raw(gap));
     let mut steps = 0;
-    while !job.step(|i| sizes[i]) {
+    while !job.step(&|i| sizes[i]) {
         steps += 1;
         assert!(steps <= sizes.len() * (8 + sizes.len().ilog2() as usize * 2));
     }
@@ -89,11 +89,11 @@ fn a_reused_search_discards_each_interrupted_partition() {
     let mut job = Balance::default();
     for budget in 0.. {
         job.reset(6, U::from_raw(3), U::ZERO);
-        if (0..budget).any(|_| job.step(|_| 1)) {
+        if (0..budget).any(|_| job.step(&|_| 1)) {
             break;
         }
         job.reset(3, U::from_raw(4), U::from_raw(1));
-        while !job.step(|_| 1) {}
+        while !job.step(&|_| 1) {}
         assert_eq!((job.end(0), job.end(2)), (2, 3));
     }
 }

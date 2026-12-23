@@ -300,6 +300,12 @@ fn lay_out(
     let panicking = seeds.panicking_solver;
     let mut registry = SolverRegistry::new(exact_layout_block::block_factory);
     exact_layout_flex::register_flex(&mut registry);
+    if keys
+        .iter()
+        .any(|&node| tree.style(node).flex_wrap.is_balanced())
+    {
+        registry.flex = exact_layout_flex::balanced_flex_factory;
+    }
     exact_layout_grid::register_grid(&mut registry);
     let columns = keys
         .iter()

@@ -1376,10 +1376,11 @@ impl Case {
         let mut registry = SolverRegistry::new(exact_layout_block::block_factory);
         registry.register_measured_leaves();
         exact_layout_columns::register_columns(&mut registry);
-        exact_layout_flex::register_flex(&mut registry);
-        if self.quirks_percentage_heights {
-            registry.flex = exact_layout_flex::quirks_flex_factory;
-        }
+        registry.flex = if self.quirks_percentage_heights {
+            exact_layout_flex::quirks_flex_factory
+        } else {
+            exact_layout_flex::balanced_flex_factory
+        };
         exact_layout_grid::register_grid(&mut registry);
         registry.table = registry.grid;
         let (flex, grid) = (registry.flex, registry.grid);

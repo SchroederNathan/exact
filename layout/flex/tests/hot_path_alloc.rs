@@ -1,6 +1,6 @@
 //! Allocation and wall-time benchmarks for simple flex containers.
 use exact_layout::*;
-use exact_layout_flex::{general_flex_factory, register_flex};
+use exact_layout_flex::{balanced_flex_factory, general_flex_factory};
 
 #[path = "../../api/tests/support/allocations.rs"]
 mod allocations;
@@ -44,7 +44,7 @@ fn make_registry(general: bool) -> SolverRegistry {
     if general {
         reg.flex = general_flex_factory;
     } else {
-        register_flex(&mut reg);
+        reg.flex = balanced_flex_factory;
     }
     reg
 }

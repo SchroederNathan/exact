@@ -1,6 +1,18 @@
 //! Collecting items into flex lines (CSS Flexbox 1 §9.3 and Flexbox 2 §9.7).
 use super::*;
 
+/// Chooses the breaks of balanced lines, behind a trait so that only a factory that
+/// names a search links one.
+pub(crate) trait Balancing {
+    fn reset(&mut self, count: usize, limit: U, gap: U);
+    /// Takes one step, reading the outer size of an item from `outer`. Returns whether
+    /// every break is chosen.
+    fn step(&mut self, outer: &dyn Fn(usize) -> i64) -> bool;
+    /// The end of the line that starts at an item.
+    fn end(&self, start: usize) -> usize;
+    fn fits_scratch(&self) -> bool;
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Breaks {
     Single,
@@ -110,7 +122,8 @@ impl Layout {
 
     fn start_rebreak(&mut self, start: usize) {
         if let Breaks::Balanced(limit) = self.breaks {
-            self.balance.get_or_insert_with(Box::default).reset(
+            let search = self.links.balance.expect("a frame without it refuses");
+            self.balance.get_or_insert_with(search).reset(
                 self.items.len(),
                 limit,
                 self.c.gap[self.c.main],
@@ -123,7 +136,7 @@ impl Layout {
     pub(super) fn rebreak(&mut self, tree: &dyn LayoutTree, parent: &BoxStyle) {
         if matches!(self.breaks, Breaks::Balanced(_)) {
             let balance = self.balance.as_mut().unwrap();
-            if !balance.step(|i| self.items[i].outer(&self.c, &self.targets[i])) {
+            if !balance.step(&|i| self.items[i].outer(&self.c, &self.targets[i])) {
                 return;
             }
         }
