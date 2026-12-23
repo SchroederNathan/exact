@@ -455,3 +455,59 @@ fn a_content_basis_measures_wrapped_lines_at_the_preferred_height() {
         [100., 30., 50.].map(px)
     );
 }
+
+#[test]
+fn a_wrapping_column_keeps_the_fixed_part_of_a_cyclic_minimum() {
+    use LengthValue::{Auto, Calc, Px};
+    for flex_wrap in [FlexWrap::Wrap, FlexWrap::Balance] {
+        for (nested, empty, minimum, maximum) in [
+            (false, false, 50., Auto),
+            (true, true, 5., Px(2.)),
+            (true, false, 50., Auto),
+        ] {
+            let build = || {
+                let mut tree = SimpleTree::default();
+                let calc = tree.calc.insert(CalcExpression {
+                    px: f64::from(minimum),
+                    fraction: 0.2,
+                    ..Default::default()
+                });
+                let parent = BoxStyle {
+                    flex_direction: FlexDirection::Column,
+                    ..container()
+                };
+                let page = nested.then(|| tree.insert(None, parent));
+                let style = BoxStyle {
+                    size: [Px(100.), Auto],
+                    min_size: [Auto, Calc(calc)],
+                    max_size: [Auto, maximum],
+                    flex_basis: if nested && !empty { Px(0.) } else { Auto },
+                    flex_wrap,
+                    ..wrapping()
+                };
+                let column = tree.insert(page, style);
+                if !empty {
+                    tree.insert(Some(column), sized(40., 10.));
+                }
+                (tree, page.unwrap_or(column), column)
+            };
+            let (tree, root, _) = build();
+            let expected = shapes(&turn(tree, root, general_flex_factory, false));
+            let case = format!("{flex_wrap:?} nested {nested} empty {empty}");
+            for whole in [true, false] {
+                let (tree, root, _) = build();
+                let fast = turn(tree, root, flex_factory, whole);
+                assert_eq!(shapes(&fast), expected, "whole {whole} {case}");
+            }
+            let (mut tree, root, column) = build();
+            let style = tree.style(column).clone();
+            let mut before = style.clone();
+            before.min_size[1] = Auto;
+            tree.set_style(column, before);
+            let edited = edits::relaid_by(flex_factory, true, tree, root, &[(column, style)]);
+            let (_, size, _) = expected.iter().find(|s| s.0 == column).unwrap();
+            assert_eq!(size.height, px(minimum), "{case}");
+            assert_eq!(edited, expected, "edited {case}");
+        }
+    }
+}

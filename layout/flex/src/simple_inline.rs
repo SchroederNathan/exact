@@ -116,7 +116,7 @@ fn solve_simple_flex_items(
             if cs.min_size[axis] != LengthValue::Auto && !cs.min_size[axis].is_zero_px() {
                 min[axis] = resolve_border_axis(
                     cs.min_size[axis],
-                    item_basis[axis],
+                    minimum_basis(cs, axis, item_basis[axis]),
                     cs.box_sizing,
                     edges[axis],
                     calc,
