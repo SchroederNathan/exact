@@ -80,31 +80,7 @@ fn probes(n: usize, seeded: bool) -> (u32, U) {
         let rescan = Rescan { frame, seeded };
         (q.solver == Solver::Block).then(|| Ok(Box::new(rescan) as Box<dyn SolverFrame>))
     });
-    let releases = LayoutReleases::default();
-    let mut job = releases.job(1, 1, tree, registry);
-    let available = [
-        Available::Definite(U::from_raw(100 * 64)),
-        Available::MaxContent,
-    ];
-    job.start(
-        root,
-        ConstraintSpace::root(available, EnvRevision(1)),
-        Solver::Block,
-    )
-    .unwrap();
-    let mut visits = 0;
-    loop {
-        let mut budget = Budget::new(8);
-        let poll = job.step(&mut budget);
-        visits += budget.layout_work.exclusion_visits;
-        match poll {
-            Poll::Done(accepted) => {
-                return (visits, job.arena().get(accepted.root).size.height);
-            }
-            Poll::Yielded => (),
-            other => panic!("{other:?}"),
-        }
-    }
+    work_tests::measure(tree, root, 100, registry, |w| w.exclusion_visits)
 }
 
 /// Each float and each measured block probes the index at most twice,

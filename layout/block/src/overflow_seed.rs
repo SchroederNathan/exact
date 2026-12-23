@@ -33,53 +33,21 @@ impl SolverFrame for Duplicate {
 }
 
 fn visits(n: usize, seeded: bool) -> u32 {
-    let mut tree = SimpleTree::default();
-    let px = |v: f32| LengthValue::Px(v);
-    let root = tree.insert(
-        None,
+    let (tree, root) = work_tests::stack(
+        n,
         BoxStyle {
             display: Display::Block,
             overflow: [Overflow::Hidden; 2],
-            size: [px(200.), px(20.)],
+            size: [LengthValue::Px(200.), LengthValue::Px(20.)],
             ..Default::default()
         },
     );
-    for _ in 0..n {
-        let child = BoxStyle {
-            display: Display::Block,
-            size: [px(2.), px(1.)],
-            ..Default::default()
-        };
-        tree.insert(Some(root), child);
-    }
     let registry = SolverRegistry::new(block_factory).with_configured_factory(move |q| {
         let frame = BlockFrame::new(&q.kind);
         (q.solver == Solver::Block && seeded && q.node.index == 0)
             .then(|| Ok(Box::new(Duplicate { frame, folded: 0 }) as Box<dyn SolverFrame>))
     });
-    let releases = LayoutReleases::default();
-    let mut job = releases.job(1, 1, tree, registry);
-    let available = [
-        Available::Definite(U::from_raw(200 * 64)),
-        Available::MaxContent,
-    ];
-    job.start(
-        root,
-        ConstraintSpace::root(available, EnvRevision(1)),
-        Solver::Block,
-    )
-    .unwrap();
-    let mut visits = 0;
-    loop {
-        let mut budget = Budget::new(8);
-        let poll = job.step(&mut budget);
-        visits += budget.layout_work.scroll_rectangles;
-        match poll {
-            Poll::Done(_) => return visits,
-            Poll::Yielded => (),
-            other => panic!("{other:?}"),
-        }
-    }
+    work_tests::measure(tree, root, 200, registry, |w| w.scroll_rectangles).0
 }
 
 /// Two rectangles per in-flow child (its visual and its flow contribution),
