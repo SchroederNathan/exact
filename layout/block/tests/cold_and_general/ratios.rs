@@ -247,3 +247,55 @@ fn an_item_stretches_to_the_height_that_another_gives_the_box() {
         ],
     );
 }
+
+/// CSS Grid 2 §12.1 sizes the columns again once the rows are known, if that changes what an
+/// item needs. Firefox does not: it leaves the column at the 40px of the text.
+#[test]
+fn a_column_is_sized_again_for_a_ratio_inside_its_item() {
+    let mut narrow = style(Display::Block);
+    narrow.size[0] = px(40.);
+    let item = || {
+        let square = node(ratio(Display::Block, 1., 1.), vec![]);
+        node(style(Display::Flex), vec![square, text(narrow.clone())])
+    };
+    let mut grid = style(Display::Grid);
+    grid.justify_content = JustifyContent::Start;
+    let first = [[0., 0., 120., 80.], [0., 0., 80., 80.], [80., 0., 40., 80.]];
+    assert_boxes(
+        node(grid.clone(), vec![item()]),
+        &[&[[0., 0., 320., 80.]], &first[..]].concat(),
+    );
+    // The rows then share the height that the maximum leaves the grid.
+    grid.max_size[1] = px(100.);
+    let mut clipped = narrow.clone();
+    clipped.overflow = [Overflow::Hidden; 2];
+    assert_boxes(
+        node(grid, vec![item(), text(clipped)]),
+        &[&[[0., 0., 320., 100.]], &first[..], &[[0., 80., 40., 20.]]].concat(),
+    );
+}
+
+/// Before the rows are known, an item's percentage height is automatic. It refers to the
+/// row after that, never to the grid.
+#[test]
+fn a_column_does_not_read_an_items_height_from_the_grid() {
+    let mut item = style(Display::Flex);
+    item.size[1] = LengthValue::Percent(1.);
+    let mut grid = style(Display::Grid);
+    grid.size = [px(161.), px(218.)];
+    grid.grid_container.auto_tracks[1] = vec![GridTrackSize::Length(px(53.))];
+    assert_boxes(
+        node(
+            grid,
+            vec![node(
+                item,
+                vec![node(ratio(Display::Block, 1., 1.), vec![])],
+            )],
+        ),
+        &[
+            [0., 0., 161., 218.],
+            [0., 0., 161., 53.],
+            [0., 0., 53., 53.],
+        ],
+    );
+}

@@ -398,9 +398,12 @@ pub(crate) fn apply_block_offer(
 /// Whether a leaf's automatic inline size fills its offer, as a block's does in block flow.
 fn fills_block(tree: &dyn LayoutTree, node: NodeKey, style: &BoxStyle) -> bool {
     (style.leaf_sizing != LeafSizing::BlockText || style.float == FloatSide::None)
-        && tree
-            .parent(node)
-            .is_none_or(|p| matches!(tree.style(p).display, Display::Block | Display::InlineBlock))
+        && tree.parent(node).is_none_or(|p| {
+            matches!(
+                tree.style(p).display,
+                Display::Block | Display::FlowRoot | Display::InlineBlock
+            )
+        })
 }
 
 pub(crate) fn frame(kind: &QuestionKind, source: Option<Source>) -> Box<dyn SolverFrame> {
