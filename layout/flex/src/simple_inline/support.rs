@@ -580,8 +580,7 @@ impl SimpleBox {
         ignore_bounds: [bool; 2],
         calc: &CalcTable,
     ) -> Option<Self> {
-        let padding = padding_for(s, inline, calc).ok()?;
-        let edges = edge_extents(s.writing, padding, s.border);
+        let (padding, edges) = pad_and_edges(&s.padding, s.border, inline, calc).ok()?;
         let mut min = edges;
         let mut max = [None; 2];
         let mut size = [None; 2];
@@ -735,6 +734,12 @@ fn read_stands(
         (m.a == 1 && !m.c_definite[1] && wraps_as_column(s))
             || natural_height_item(ctx.tree, ctx.arena, node, s)
     }
+}
+
+/// The indices of a box's sides along `axis`, from its low edge.
+#[inline(always)]
+pub(super) fn sides_along(axis: usize) -> [usize; 2] {
+    [3 * (1 - axis), 1 + axis]
 }
 
 /// The physical axes a scroll container scrolls from their end.

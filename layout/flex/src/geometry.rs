@@ -41,19 +41,6 @@ pub(crate) fn side_array(s: LayoutSides) -> [U; 4] {
     [s.top, s.right, s.bottom, s.left]
 }
 
-#[inline]
-pub(crate) fn padding_for(
-    s: &BoxStyle,
-    basis: Option<U>,
-    calc: &CalcTable,
-) -> Result<[U; 4], UnitDiagnostic> {
-    if all_zero_edges(&s.padding) {
-        Ok([ZERO; 4])
-    } else {
-        resolve_nonneg_edges(&s.padding, basis, calc)
-    }
-}
-
 /// A keyword needs the general solver. An unresolved percentage has no definite size.
 #[inline]
 pub(crate) fn resolve_border_axis(

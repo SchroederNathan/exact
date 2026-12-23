@@ -30,9 +30,9 @@ use support::{
     block_has_only_abs_children, child_layout_space, cold_child_intrinsic, content_minimum,
     fill_deferred_minimums, fill_minimum, held_max_content_width, item_max_content_width,
     leaf_widths, ratio_minimum, ratio_transfer, reads_incoming_percent, reads_main,
-    resolve_line_flex, root_container_is_simple, stands_at_its_size, validate_flex_children,
-    ContainerMetrics, OptU, PrebuiltGuard, SimpleBox, SimpleItem, SimpleLine, ALLOW_BLOCK,
-    ALLOW_GRID, ALLOW_LEAF, MAX_INLINE_ITEMS, MAX_VEC_INLINE_ITEMS,
+    resolve_line_flex, root_container_is_simple, sides_along, stands_at_its_size,
+    validate_flex_children, ContainerMetrics, OptU, PrebuiltGuard, SimpleBox, SimpleItem,
+    SimpleLine, ALLOW_BLOCK, ALLOW_GRID, ALLOW_LEAF, MAX_INLINE_ITEMS, MAX_VEC_INLINE_ITEMS,
 };
 
 #[inline(never)]
@@ -72,6 +72,7 @@ fn solve_simple_flex_items(
     let mut grower = None;
     // Whether a definite height would leave every item as it is laid out here.
     let mut proved = true;
+    let mut stretches_container = false;
 
     for &ch in kids {
         let cinfo = tree.node_info(ch);
@@ -148,6 +149,7 @@ fn solve_simple_flex_items(
         it.obs_serial = 0;
         it.sides = auto_margin;
         it.set_stretch(stretch);
+        stretches_container |= stretch && has_kids;
         it.set_is_leaf(leaf_src.is_some());
         it.set_is_container(has_kids);
         it.set_has_ratio(pref_ratio.is_some());
@@ -598,7 +600,7 @@ fn solve_simple_flex_items(
         if cs.flex_shrink > 0. {
             cur.any_shrink = true;
         }
-        let [m_before, m_after] = if a == 0 { [3, 1] } else { [0, 2] };
+        let [m_before, m_after] = sides_along(a);
         cur.auto_main_margins +=
             usize::from(it.auto_side(m_before)) + usize::from(it.auto_side(m_after));
         n += 1;
@@ -813,7 +815,8 @@ fn solve_simple_flex_items(
     }
 
     // Re-layout any stretched container whose cross size changed.
-    for line in lines.iter() {
+    let refitted = lines.iter().filter(|_| stretches_container);
+    for line in refitted {
         let final_line_cross = line.cross;
         for idx in line.start..line.end {
             let it = &mut items[idx];
@@ -895,9 +898,14 @@ fn solve_simple_flex_items(
     let mut placed = PlacedChildren::with_hint(ctx.arena, n + m.abs_count);
     let mut bounds = ScrollContent::default();
     let mut baselines = Baselines::default();
-    let mut can_bookmark = cold.recording_obs() && patch::can_bookmark_flex_column(s, m, inner[1]);
-    let [m_before, m_after] = [[3, 1], [0, 2], [1, 3], [2, 0]][a + 2 * usize::from(reversed)];
-    let [c_before, c_after] = if b == 0 { [3, 1] } else { [0, 2] };
+    // One item is laid out again whatever changed in it, so there is no place to resume at.
+    let mut can_bookmark =
+        n > 1 && cold.recording_obs() && patch::can_bookmark_flex_column(s, m, inner[1]);
+    let [mut m_before, mut m_after] = sides_along(a);
+    if reversed {
+        core::mem::swap(&mut m_before, &mut m_after);
+    }
+    let [c_before, c_after] = sides_along(b);
 
     for (li, line) in lines.iter().enumerate() {
         let final_line_cross = line.cross;
