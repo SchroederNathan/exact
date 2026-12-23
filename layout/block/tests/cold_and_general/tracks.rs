@@ -190,3 +190,28 @@ fn a_flex_row_contributes_its_items_and_their_negative_margins() {
         );
     }
 }
+
+/// A flex column of automatic height gives its items no definite height (CSS Flexbox 1 §9.8),
+/// so the rows of a grid in it size to their items even past its `max-height`. A definite
+/// column height caps them.
+#[test]
+fn rows_do_not_shrink_to_a_height_from_an_automatic_flex_column() {
+    for (height, row) in [(LengthValue::Auto, 80.), (px(200.), 50.)] {
+        let mut item = style(Display::Block);
+        item.min_size[1] = px(50.);
+        let mut grid = style(Display::Grid);
+        grid.max_size[1] = px(50.);
+        grid.grid.columns = vec![GridTrackSize::Length(px(50.))];
+        let mut column = style(Display::Flex);
+        column.flex_direction = FlexDirection::Column;
+        column.size[1] = height;
+        assert_boxes(
+            node(column, vec![node(grid, vec![text(item)])]),
+            &[
+                [0., 0., 320., if row == 80. { 50. } else { 200. }],
+                [0., 0., 320., 50.],
+                [0., 0., 50., row],
+            ],
+        );
+    }
+}

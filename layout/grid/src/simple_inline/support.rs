@@ -855,6 +855,10 @@ pub(super) fn upper_min_content_inline(
     } else {
         let (edges, min_b, max_b) = intrinsic_inline_bounds(s, calc)?;
         if s.size[0] != LengthValue::Auto {
+            // Its smallest content width is its largest.
+            if s.size[0] == LengthValue::Keyword(SizeKeyword::MaxContent) {
+                return None;
+            }
             if let Some(v) = resolve_length(s.size[0], None, calc).ok()? {
                 return Some(s.specified_border_size(v, 0, edges).min(max_b).max(min_b));
             }

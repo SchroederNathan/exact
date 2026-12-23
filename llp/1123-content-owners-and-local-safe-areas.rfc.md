@@ -103,6 +103,14 @@ Bound feedback. A box that moves itself out of the band it reads must
 never expose the oscillating intermediate frames. A later independent
 change can start evaluation again.
 
+When development tools report `layout.unstable-insets`, identify the
+readers whose computed layout still changed on the last pass. Report
+only the local edges they read that changed. Give both measurements
+in points. Use the test identifier of the same mounted generation
+after rollback, or the slot and generation if the reader has no name
+or never committed. Clear the evidence when the next turn begins.
+Keep this diagnostic out of mobile release builds.
+
 ### D7 — Presentations and keyboards
 
 Document dialogs and banners keep their logical parent for actions
@@ -310,6 +318,13 @@ edge while keeping its first item clear. A composer or another pane
 between the scroller and the edge breaks that adjacency. Check drawing,
 hit testing and the visible accessibility frame separately.
 
+For a button at the foot of a page, give the background its own
+noninteractive box. Let that box ignore the container’s bottom inset
+where the button meets the guide. A gap breaks the connection. Keep
+the caption above the paint and the button inside the guide. Read
+geometry from the button. In Duo Lab, Reach checks the pixels on
+both sides of the edge, native hits and the frames exposed to XCTest.
+
 For a photo at a safe edge, extend only its paint (LLP 1263.001 D2).
 Keep its frame and the sharp bitmap inside the guide. In Duo Lab,
 `duo_extension_keeps_the_photo_inside_the_safe_guide` checks the top
@@ -421,11 +436,11 @@ animation, focus or pixels.
 | C33, C33a, C40 | Adjacent and contained scrollers keep content, tracks and effects independent. | Duo Lab Carousel and Composer, D13–D14 and LLP 1245.000 S3–S4. Only the list reaches under the side strip. Its text and accessibility frame stay clear. |
 | C34 | Each view reports its own margins, corners, readable region and guide. | Duo Lab Margins and `view_margins` compare readings and text edges with UIKit within half a point before and after exchanging directional margins and restoring them. |
 | C35, C36 | Logic and reservations follow the reader’s own column. | LLP 1263.000 D5. Change only the column minimum, then withdraw it. |
-| C37, C39 | Edge bars and surface reach have distinct effects. | D11–D13. Check adjoining and separated surfaces with opaque and transparent bars. |
+| C37, C39 | Edge bars and surface reach have distinct effects. | D11–D13. Duo Lab Reach checks adjoining and separated surfaces under system chrome. Check opaque and transparent edge bars separately. |
 | C38 | Extending the controller under translucent bars preserves the first line’s window position. | D12. `duo_extended_edges_keep_the_first_line_at_the_guide` changes the edges and opaque-bar flag on the same controller and checks the frame, guide, scroll view and line. |
 | C41 | Controller numbers stop at the top of the containment chain. Named relationships can cross a presentation. | Duo Lab Ancestors and `check_ancestors` compare the mounted views and layout lengths with UIKit within half a point. Change the sheet container’s extra insets, restore them and dismiss. In Captures, change the presenting navigation controller’s inset while the sheet stays open. See LLP 1245.000 S3. |
 | C42, C43 | Embedded views and split columns follow native containment. | LLP 1263.000 D6 and LLP 1263.001. Collapse a column and check for stale ancestors. |
-| C44 | Feedback settles or refuses without an intermediate frame. | D6. Retry with an independent input. |
+| C44 | Feedback settles or refuses without an intermediate frame. | D6. Duo Lab Feedback exercises both stable positions. `inset_feedback_names_the_wrapping_reader_after_rollback` checks the unstable spacing, two refusals and a successful retry after an independent input. |
 | C45, C46 | Aspect fit and television overscan leave the document independent. | Measure the standalone guide and focused control on their respective hosts. |
 | C47 | Window chrome and screen exclusions can change independently. | `window_content_and_display_do_not_follow_view_clearance`, `window_content_and_screen_insets` and the D14 AppKit check. |
 | C48 | Mobile browser viewport, local overrides and segments follow the browser. | D17. Compare computed edges on the cover and inner screens with a dialog open. |

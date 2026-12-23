@@ -393,7 +393,8 @@ fn natural_box(
             && matches!(cs.display, Display::Block | Display::Flex | Display::Grid);
         let child_ok = if tree.has_measured_leaf(c) {
             tree.leaf_source(c).flatten().is_some_and(|src| {
-                cs.aspect_ratio.is_none()
+                !own_reads_block_basis(cs, col_flex, calc)
+                    && cs.aspect_ratio.is_none()
                     && (cs.size[1] == LengthValue::Auto
                         || matches!(resolve_length(cs.size[1], None, calc), Ok(Some(v)) if v >= LayoutUnit::ZERO))
                     && (cs.min_size[1] == LengthValue::Auto

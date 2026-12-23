@@ -220,10 +220,17 @@ impl BoxGeometry {
                     limits[axis] = repeat_limits[axis];
                 }
             }
-            let [min, max] = limits[axis];
             let size = if let Some((size, fixed)) = space.fixed[axis] {
                 definite[axis] = fixed.0;
-                Some((size - edges[axis]).max(LayoutUnit::ZERO))
+                let size = (size - edges[axis]).max(LayoutUnit::ZERO);
+                // A height that a flex container assigns without a definite height of its own
+                // leaves the rows to size to their items first (CSS Flexbox 1 §9.8).
+                if axis == 1 && !fixed.0 {
+                    limits[1] = [size; 2];
+                    None
+                } else {
+                    Some(size)
+                }
             } else if !space.ignore_own_size[axis] {
                 let specified = resolve(style.size[axis])?;
                 definite[axis] = specified.is_some();
@@ -231,6 +238,7 @@ impl BoxGeometry {
             } else {
                 None
             };
+            let [min, max] = limits[axis];
             basis[axis] = size.map(|v| v.max(min).min(max));
         }
         let ratio = AspectRatio::preferred(style.aspect_ratio)?;

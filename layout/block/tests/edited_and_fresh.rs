@@ -551,3 +551,95 @@ fn a_positioned_box_in_a_grid_is_no_item_of_its_rows() {
         &[Edit::Text(2, 4)],
     );
 }
+
+/// A text moved down by a percentage of its container reads the height that the container's
+/// content gives it.
+#[test]
+fn a_text_moved_by_a_percentage_reads_the_content_height_of_a_flex_item() {
+    let moved = BoxStyle {
+        position: Position::Relative,
+        inset: [
+            LengthValue::Percent(0.1),
+            LengthValue::Auto,
+            LengthValue::Auto,
+            LengthValue::Auto,
+        ],
+        ..style(Display::Block)
+    };
+    let root = |width| BoxStyle {
+        size: [px(width), px(200.)],
+        ..column()
+    };
+    let inside = vec![
+        text(moved, 1),
+        node(sized(LengthValue::Auto, px(84.)), vec![]),
+    ];
+    assert_fresh(
+        node(root(100.), vec![node(column(), inside)]),
+        &[Edit::Style(0, root(150.))],
+    );
+}
+
+/// An item that keeps its layout in a fixed lane still widens the flexible one for the
+/// `max-content` box inside it.
+#[test]
+fn a_flexible_lane_holds_a_max_content_box_after_a_resize() {
+    let lanes = |width| {
+        let mut s = grid(Display::GridLanes, 0);
+        s.grid.columns = vec![GridTrackSize::Length(px(60.)), GridTrackSize::Fr(1.)];
+        s.size[0] = px(width);
+        s
+    };
+    let wide = sized(LengthValue::Keyword(SizeKeyword::MaxContent), px(8.));
+    let item = node(style(Display::Block), vec![text(wide, 5)]);
+    let row = sized(LengthValue::Auto, px(8.));
+    assert_fresh(
+        node(lanes(100.), vec![item, node(row, vec![])]),
+        &[Edit::Style(0, lanes(200.))],
+    );
+}
+
+/// A flexible column is no narrower than the padding of an item that clips its content.
+#[test]
+fn padding_of_an_item_that_clips_its_content_changes_a_flexible_column() {
+    for display in [Display::Grid, Display::GridLanes] {
+        for width in [LengthValue::Auto, LengthValue::Percent(1.)] {
+            let item = |padding| {
+                let mut s = BoxStyle {
+                    box_sizing: BoxSizing::BorderBox,
+                    overflow: [Overflow::Hidden; 2],
+                    ..sized(width, px(8.))
+                };
+                s.padding[3] = px(padding);
+                s.margin[1] = px(3.);
+                s
+            };
+            let mut columns = grid(display, 0);
+            columns.grid.columns = vec![GridTrackSize::Fr(1.); 2];
+            columns.size[0] = px(100.);
+            assert_fresh(
+                node(columns, vec![node(item(80.), vec![])]),
+                &[Edit::Style(1, item(60.))],
+            );
+        }
+    }
+}
+
+/// A grid that its own row stretched is measured again at the height of its content.
+#[test]
+fn a_stretched_grid_whose_item_grows_is_measured_at_its_content_height() {
+    let mut inner = grid(Display::Grid, 1);
+    inner.size[1] = LengthValue::Auto;
+    let empty = || node(style(Display::Block), vec![]);
+    let items = vec![empty(), empty(), text(style(Display::Block), 1), empty()];
+    let rows = vec![
+        empty(),
+        empty(),
+        node(sized(LengthValue::Auto, px(25.)), vec![]),
+        node(inner, items),
+    ];
+    assert_fresh(
+        node(grid(Display::Grid, 2), rows),
+        &[Edit::Style(6, sized(LengthValue::Auto, px(4.)))],
+    );
+}

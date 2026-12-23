@@ -167,6 +167,15 @@ fn self_only_style_change(
                 return false;
             }
         }
+        // A grid reads the edges of an item without a content minimum as its smallest size,
+        // unless its size holds them.
+        if parent_s.display.is_grid_like()
+            && old_e[a] != new_e[a]
+            && !matches!(old_s.overflow[a], Overflow::Visible | Overflow::Clip)
+            && !matches!(resolve_length(old_s.size[a], None, calc), Ok(Some(_)))
+        {
+            return false;
+        }
         for len in [old_s.size[a], old_s.min_size[a]] {
             if let Ok(Some(bound)) = resolve_length(len, None, calc) {
                 if old_e[a] > bound || new_e[a] > bound {
