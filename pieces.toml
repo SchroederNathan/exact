@@ -2309,7 +2309,7 @@ grow = [
   [273, "Android apps can keep a drag on its original control across sheet movement and finish it once when a dialog covers that control."],
   [111, "Host/macos: 167 lines hand files and pictures pasted into a text field to the app's paste handler, copy them off the main thread, keep one field's pastes in order, and offer the Paste command for them."],
   [93, "Native apps can use Forma number tokens for opacity, flex growth and press feedback even when a conditional action or component argument supplies the token."],
-  [45, "UIKit blur follows named inputs and component arguments through their evaluation frames, and a replaced label gets its frame, order and accessible name back in a recycled row."],
+  [47, "UIKit blur follows named inputs and component arguments through their evaluation frames, and a replaced label gets its frame, order and accessible name back in a recycled row."],
   [4, "The engine decides from the node a style is mounted at whether the host needs a size that moves no layout box, so that launching an app does not search its whole plan for each computed width and height."],
   [17, "Hold a reload's visits and the send counter of development engines in one named allocation, so that an engine without them stays within the terminal host's size (LLP 1172.006)."],
   [124, "Apps can distinguish provisional text from a confirmed word on UIKit and get a build-time remedy on hosts without a completion signal."],
