@@ -1302,6 +1302,22 @@ pub(super) fn block_reads_percentage(style: &BoxStyle, calc: &CalcTable) -> bool
         .any(|v| v.reads_basis(calc))
 }
 
+/// Whether a descendant can make the item's width depend on its height, as one with a ratio
+/// or a column that wraps does.
+pub(super) fn holds_row_dependent(ctx: &StepContext<'_>, item: Item) -> bool {
+    !ctx.tree.children(item.node).is_empty()
+        && ctx.tree.hints(item.node).intrinsic_depends_on_block != 0
+}
+
+/// Whether an image's width depends on the height of its rows.
+pub(super) fn replaced_reads_row(grid: &BoxStyle, style: &BoxStyle, calc: &CalcTable) -> bool {
+    style.leaf_sizing.is_replaced()
+        && (block_reads_percentage(style, calc)
+            || style.size[1] == LengthValue::Auto
+                && item_alignment(grid, style, 1).0 == AlignSelf::Stretch
+                && !logical_edges(grid.writing, style.margin)[1].contains(&LengthValue::Auto))
+}
+
 pub(crate) fn row_dependent_ratio(
     style: &BoxStyle,
     calc: &CalcTable,

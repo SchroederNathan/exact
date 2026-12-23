@@ -742,24 +742,30 @@ where
         *self.window.fold()
     }
 
-    /// Project only the primary scroll views referenced by the published route bars.
+    /// Publish primary scrolls and multiline fields with matching inset reads.
+    /// A zero credit still needs a slot for a later same-revision update.
     #[cfg(exact_native)]
     pub fn navigation_scroll_clearances(&self) -> Vec<(u32, NavigationClearance)> {
         let snapshot = self.view.scene.snapshot();
-        // A named scroll also needs its local clearance with the default window fit.
-        snapshot
+        let measured = |node| self.navigation_clearance(snapshot.header.revision, node);
+        let primary = snapshot
             .rows::<exact_scene::Chrome>()
             .values()
+            .filter_map(|(row, _)| (row.scroll != 0).then_some(row.scroll));
+        let editors = snapshot
+            .rows::<exact_scene::FieldHints>()
+            .values()
             .filter_map(|(row, _)| {
-                let node = row.scroll;
-                if node == 0 {
+                let item = snapshot.item(row.node)?;
+                if item.node.flags & exact_scene::flag::FIELDMULTILINE == 0 {
                     return None;
                 }
-                Some((
-                    node,
-                    self.navigation_clearance(snapshot.header.revision, node)?,
-                ))
-            })
+                let value = measured(row.node)?;
+                (value.edges != 0).then_some((row.node, value))
+            });
+        primary
+            .filter_map(|node| Some((node, measured(node)?)))
+            .chain(editors)
             .collect()
     }
 

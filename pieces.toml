@@ -3271,6 +3271,7 @@ grow = [
   [186, "Keep in a box's record what every run of its parent asked, so an edit stops at a box whose answers hold (LLP 1186.006)."],
   [10, "Keep a resize's records until an edit needs them, so that a drag records only its last frame (LLP 1186.006 D6)."],
   [6, "Lay out reversed and scrolling flex containers on the fast path, which a resize then keeps to (LLP 1186.000)."],
+  [120, "Lay the only growing item of a column out once, at its final height, so that a resize does not repeat the chain of such items (LLP 1186.007 E10)."],
 ]
 
 [[piece]]
@@ -4778,6 +4779,7 @@ grow = [
   [-110, "Share Swift source selection with UIKit and reserve 250 recovered lines for AppKit changes (LLP 1252 D1)."],
   [5, "Five lines let a click in an empty toolbar strip under a transparent title bar reach the content that draws there."],
   [10, "Gives a Mac app the standard Hide, Hide Others and Show All commands and returns their shortcuts when an app's own command for the same keys cannot act."],
+  [17, "18 lines draw the focus ring in the shape a button shows, read a glass button's radius, and ask AppKit for a new ring when a focused button changes shape."],
 ]
 
 [[piece]]

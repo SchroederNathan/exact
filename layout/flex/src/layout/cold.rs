@@ -352,10 +352,7 @@ impl Layout {
                         };
                         let width = if let Some(inline) = self.c.inner[0] {
                             let width = inline + metrics.edges[0];
-                            if parent.aspect_ratio.is_some()
-                                && metrics.size[0].is_none()
-                                && parent.ratio_can_grow_to_content(0)
-                            {
+                            if self.c.ratio_axis == Some(0) && parent.ratio_can_grow_to_content(0) {
                                 width.max(sizes.min_content)
                             } else {
                                 width

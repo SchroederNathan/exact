@@ -679,9 +679,8 @@ fn try_patch_grid_lanes(
                     y: unit(i64::from(old_placed.offset.y.raw()) + dy),
                 };
                 // An item wider than its lane can stay inside the box in one lane only.
-                if dx > 0
-                    && new_off.x + ctx.arena.with(old_placed.fragment, |f| f.size.width) > width
-                {
+                let end = new_off.x + ctx.arena.with(old_placed.fragment, |f| f.size.width);
+                if new_off.x < ZERO || end > width {
                     return None;
                 }
                 run.list.replace(

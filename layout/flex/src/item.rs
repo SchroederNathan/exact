@@ -436,7 +436,8 @@ impl Item {
         env: EnvRevision,
         minimum_only: bool,
     ) -> Option<(U, Question, bool)> {
-        if self.axis != 1 || leaf_fits_bounds(s, 0) {
+        // A replaced leaf fits its own width, which can follow its flexed height.
+        if self.axis != 1 || s.leaf_sizing.is_replaced() {
             return None;
         }
         let fixed =
@@ -459,7 +460,7 @@ impl Item {
                 || c.main == 1 && fit
                 || s.has_intrinsic_bounds(1)
                 || self.needs_base_measurement(s);
-            if s.leaf_sizing.is_replaced() || !needed {
+            if !needed {
                 return None;
             }
         } else if minimum_only {
@@ -876,7 +877,13 @@ impl Item {
             }
             FrameAnswer::Layout(id) => {
                 let a = self.axis;
-                let measured = logical_size(s.writing, ctx.arena.with(id, |f| f.size))[a];
+                let border = logical_size(s.writing, ctx.arena.with(id, |f| f.size));
+                let mut measured = border[a];
+                if a == 1 && !s.leaf_sizing.is_replaced() {
+                    // The item was measured without the height its ratio gives.
+                    let transferred = self.metrics.ratio(s, 1, border[0]);
+                    measured = measured.max(transferred.unwrap_or(ZERO));
+                }
                 let mut size = measured;
                 if let Some(base) = self
                     .base
@@ -1176,7 +1183,7 @@ impl Item {
         let cross = 1 - self.axis;
         s.aspect_ratio.is_some()
             && !self.transfers_flexed_height(s)
-            && s.size[cross] == LengthValue::Auto
+            && s.size[cross].is_auto_or_intrinsic()
             && s.automatic_content_minimum(cross)
     }
 

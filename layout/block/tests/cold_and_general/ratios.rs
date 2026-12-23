@@ -108,8 +108,15 @@ fn a_lane_holds_the_width_that_a_percentage_height_gives() {
     lanes.grid.columns = vec![GridTrackSize::Auto; 3];
     lanes.size[1] = px(186.);
     assert_boxes(
-        node(lanes, vec![item(0.5)]),
+        node(lanes.clone(), vec![item(0.5)]),
         &[[0., 0., 320., 186.], [0., 0., 139.5, 93.]],
+    );
+    let mut half = style(Display::Block);
+    half.size[1] = LengthValue::Percent(0.5);
+    lanes.grid_container.justify_items = GridAlignment::Standard(AlignSelf::Stretch);
+    assert_boxes(
+        node(lanes, vec![image(half)]),
+        &[[0., 0., 320., 186.], [0., 0., 186., 93.]],
     );
     let mut row = style(Display::Flex);
     row.size[1] = px(68.);
@@ -141,4 +148,154 @@ fn a_percentage_height_without_a_basis_has_no_content_minimum() {
             &[[0., 0., 320., 58.], [0., 0., 87., 58.], [0., 0., 61., line]],
         );
     }
+}
+
+/// Such a height is `auto` once the item is laid out, so its content is its minimum too.
+#[test]
+fn an_item_with_a_ratio_and_a_content_height_grows_to_its_content() {
+    let mut item = ratio(Display::Block, 2., 1.);
+    item.size = [px(40.), LengthValue::Keyword(SizeKeyword::MinContent)];
+    let mut narrow = style(Display::Block);
+    narrow.size[0] = px(20.);
+    let mut row = style(Display::Flex);
+    row.size[1] = px(100.);
+    assert_boxes(
+        node(row, vec![node(item, vec![text(narrow)])]),
+        &[[0., 0., 320., 100.], [0., 0., 40., 80.], [0., 0., 20., 80.]],
+    );
+}
+
+/// A column measures the content of its item for the automatic minimum. The height that
+/// the item's ratio gives is no basis for a percentage in that measure (CSS Sizing 4 §4.3).
+/// Firefox reads the percentage from that height, except in a grid.
+#[test]
+fn a_column_measures_an_item_without_the_height_of_its_ratio() {
+    for display in [Display::Block, Display::Flex, Display::Grid] {
+        for (percentage, height) in [(0.5, 40.), (2., 160.)] {
+            let mut item = ratio(display, 2., 1.);
+            item.size[0] = px(120.);
+            let mut half = style(Display::Block);
+            half.size = [px(20.), LengthValue::Percent(percentage)];
+            let mut column = style(Display::Flex);
+            column.flex_direction = FlexDirection::Column;
+            assert_boxes(
+                node(column, vec![node(item, vec![text(half)])]),
+                &[
+                    [0., 0., 320., 80.],
+                    [0., 0., 120., 80.],
+                    [0., 0., 20., height],
+                ],
+            );
+        }
+    }
+}
+
+/// The width of such an item is its height's through the ratio, and no less than its content.
+#[test]
+fn a_columns_item_with_a_keyword_width_is_no_narrower_than_its_content() {
+    let mut item = ratio(Display::Block, 1., 2.);
+    item.size = [MIN_CONTENT, px(21.)];
+    let mut column = style(Display::Flex);
+    column.flex_direction = FlexDirection::Column;
+    let line = [0., 0., 320., 21.];
+    let fitted = [0., 0., 40., 21.];
+    assert_boxes(
+        node(column.clone(), vec![text(item.clone())]),
+        &[line, fitted],
+    );
+    assert_boxes(
+        node(column, vec![node(item, vec![text(style(Display::Block))])]),
+        &[line, fitted, [0., 0., 40., 80.]],
+    );
+}
+
+/// The row gives the item its width before it stretches the height.
+#[test]
+fn a_stretched_height_does_not_widen_an_item_with_a_keyword_width() {
+    for display in [Display::Block, Display::Flex, Display::Grid] {
+        let mut item = ratio(display, 1., 3.);
+        item.size[0] = MIN_CONTENT;
+        assert_boxes(
+            node(
+                style(Display::Flex),
+                vec![text(style(Display::Block)), node(item, vec![])],
+            ),
+            &[
+                [0., 0., 320., 16.],
+                [0., 0., 200., 16.],
+                [200., 0., 0., 16.],
+            ],
+        );
+    }
+}
+
+/// Firefox leaves the second item at the 50px of the ratio.
+#[test]
+fn an_item_stretches_to_the_height_that_another_gives_the_box() {
+    let mut row = ratio(Display::Flex, 2., 1.);
+    row.size[0] = px(100.);
+    let mut tall = style(Display::Block);
+    tall.size[1] = px(73.);
+    let empty = node(style(Display::Block), vec![]);
+    assert_boxes(
+        block(node(row, vec![node(tall, vec![]), empty])),
+        &[
+            [0., 0., 320., 73.],
+            [0., 0., 100., 73.],
+            [0., 0., 0., 73.],
+            [0., 0., 0., 73.],
+        ],
+    );
+}
+
+/// CSS Grid 2 §12.1 sizes the columns again once the rows are known, if that changes what an
+/// item needs. Firefox does not: it leaves the column at the 40px of the text.
+#[test]
+fn a_column_is_sized_again_for_a_ratio_inside_its_item() {
+    let mut narrow = style(Display::Block);
+    narrow.size[0] = px(40.);
+    let item = || {
+        let square = node(ratio(Display::Block, 1., 1.), vec![]);
+        node(style(Display::Flex), vec![square, text(narrow.clone())])
+    };
+    let mut grid = style(Display::Grid);
+    grid.justify_content = JustifyContent::Start;
+    let first = [[0., 0., 120., 80.], [0., 0., 80., 80.], [80., 0., 40., 80.]];
+    assert_boxes(
+        node(grid.clone(), vec![item()]),
+        &[&[[0., 0., 320., 80.]], &first[..]].concat(),
+    );
+    // The rows then share the height that the maximum leaves the grid.
+    grid.max_size[1] = px(100.);
+    let mut clipped = narrow.clone();
+    clipped.overflow = [Overflow::Hidden; 2];
+    assert_boxes(
+        node(grid, vec![item(), text(clipped)]),
+        &[&[[0., 0., 320., 100.]], &first[..], &[[0., 80., 40., 20.]]].concat(),
+    );
+}
+
+/// Before the rows are known, an item's percentage height is automatic. It refers to the
+/// row after that, never to the grid.
+#[test]
+fn a_column_does_not_read_an_items_height_from_the_grid() {
+    let mut item = style(Display::Flex);
+    item.size[1] = LengthValue::Percent(1.);
+    let mut grid = style(Display::Grid);
+    grid.size = [px(161.), px(218.)];
+    grid.grid_container.auto_tracks[1] = vec![GridTrackSize::Length(px(53.))];
+    assert_boxes(
+        node(
+            grid,
+            vec![node(
+                item,
+                vec![node(ratio(Display::Block, 1., 1.), vec![])],
+            )],
+        ),
+        &[
+            [0., 0., 161., 218.],
+            [0., 0., 161., 53.],
+            [0., 0., 53., 53.],
+        ],
+    );
 }
