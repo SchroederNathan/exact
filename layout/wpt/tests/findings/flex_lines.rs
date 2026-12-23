@@ -1193,6 +1193,40 @@ fn overflowing_positioned_flex_boxes_need_explicit_alignment_safety() {
 }
 
 #[test]
+fn positioned_flex_alignment_uses_the_overflow_preference_at_each_check() {
+    for (property, setter, axis) in [
+        ("justify-self", "justifySelf", "x"),
+        ("align-self", "alignSelf", "y"),
+        ("place-self", "placeSelf", "x"),
+    ] {
+        let page = |value: &str| {
+            format!(
+                r#"<div style="position:relative;width:10px;height:10px">
+                <div id="t" style="position:absolute;inset:0;display:flex;flex-wrap:balance;
+                    width:20px;height:20px;{property}:{value}" data-offset-{axis}="-5"></div>
+                </div>"#
+            )
+        };
+        let edit = |before: &str, value: &str| {
+            format!(
+                "<script>{before}document.getElementById('t').style.{setter} = '{value}'; checkLayout('#t');</script>"
+            )
+        };
+        refuse(
+            &page("unsafe center"),
+            &edit("", "center"),
+            "positioned alignment",
+        );
+        refuse(
+            &page("unsafe center"),
+            &edit("checkLayout('#t', false); ", "center"),
+            "positioned alignment",
+        );
+        admit(&page("center"), &edit("", "unsafe center"));
+    }
+}
+
+#[test]
 fn stretching_a_positioned_flex_box_can_move_it_inside_the_padding_edges() {
     for (property, axis, size) in [
         ("justify-self", "x", "width"),

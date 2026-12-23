@@ -109,11 +109,16 @@ struct Resolved {
 
 mod trim;
 
+// The solver represents center and unsafe center alike. Keep explicit
+// unsafe preferences by element and logical axis for overflow checks.
+type UnsafeAxes = BTreeSet<(usize, usize)>;
+
 pub struct Case {
     tree: SimpleTree,
     quirks_percentage_heights: bool,
     buttons: BTreeMap<NodeKey, bool>,
     pub lines: flow::LineChecks,
+    pub unsafe_axes: UnsafeAxes,
     pub nodes: Vec<NodeKey>,
     pub hidden: Vec<bool>,
     pub verified_font: Vec<bool>,
@@ -130,8 +135,9 @@ fn compute(
     doc_path: &str,
     files: &Files,
     overrides: &BTreeMap<usize, BTreeMap<String, String>>,
-) -> Result<Vec<Resolved>, String> {
+) -> Result<(Vec<Resolved>, UnsafeAxes), String> {
     let mut styles: Vec<Resolved> = vec![];
+    let mut unsafe_axes = UnsafeAxes::new();
     let mut root_overflow = [Overflow::Visible; 2];
     for (index, cascade) in doc.cascades().enumerate() {
         let element = &doc.elements[index];
@@ -289,6 +295,13 @@ fn compute(
             return Err("visible metadata element".into());
         }
         let positioned = matches!(get("position"), Some("fixed" | "absolute"));
+        if positioned {
+            for (axis, name) in ["justify-self", "align-self"].into_iter().enumerate() {
+                if get(name).is_some_and(|v| v.starts_with("unsafe ")) {
+                    unsafe_axes.insert((index, axis));
+                }
+            }
+        }
         let float = match get("float") {
             Some("left") => FloatSide::Left,
             Some("right") => FloatSide::Right,
@@ -831,7 +844,7 @@ fn compute(
             svg_child: false,
         });
     }
-    Ok(styles)
+    Ok((styles, unsafe_axes))
 }
 
 pub fn convert(
@@ -858,7 +871,7 @@ pub fn convert_with_overrides(
     overrides: &BTreeMap<usize, BTreeMap<String, String>>,
     faces: &mut FaceSizes,
 ) -> Result<Case, String> {
-    let mut styles = compute(doc, doc_path, files, overrides)?;
+    let (mut styles, unsafe_axes) = compute(doc, doc_path, files, overrides)?;
     grid_tracks::validate_placement_edits(doc, &styles)?;
     let mut tree = SimpleTree::default();
     let mut computed: Vec<parity::Computed> = Vec::new();
@@ -1046,6 +1059,7 @@ pub fn convert_with_overrides(
         quirks_percentage_heights: doc.quirks,
         buttons,
         lines,
+        unsafe_axes,
         nodes,
         hidden,
         verified_font,
@@ -1386,6 +1400,7 @@ pub struct LaidOut {
     pub job: LayoutSession,
     pub root: FragmentId,
     pub lines: flow::LineChecks,
+    pub unsafe_axes: UnsafeAxes,
 }
 
 impl Case {
@@ -1426,6 +1441,7 @@ impl Case {
             job,
             root: root_frag,
             lines: self.lines,
+            unsafe_axes: self.unsafe_axes,
         })
     }
 }

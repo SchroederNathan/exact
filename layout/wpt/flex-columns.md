@@ -76,9 +76,12 @@ the body grow even when its preferred height is zero.
 Between opposing insets, check the placed margin box against the
 containing block's padding edges. When it overflows, the solver
 cannot distinguish default overflow alignment from explicit `unsafe`.
-Require explicit safety for positional alignment on that axis. In a
-10 px container, a 20 px row with zero insets starts at 0 px with
-`align-self:center` and at −5 px with `align-self:unsafe center`.
+Check the preference that won on that axis after each script edit,
+including changes to `place-self`. In a 10 px container, changing
+`align-self:unsafe center` to `align-self:center` moves a 20 px row
+with zero insets from −5 px to 0 px. Refuse the unqualified position
+when a check can observe the shift.
+
 A stretched box can overflow when a width or minimum constrains it.
 With 4 px insets in a 10 px container, the browser moves an 8 px box
 from 4 px to 2 px. A 2 px box stays at 4 px. A static call can still

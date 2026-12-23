@@ -1,4 +1,4 @@
-use super::{only_metrics, BoxGeometry, Metric};
+use super::{only_metrics, BoxGeometry, LaidOut, Metric};
 use crate::{document::Document, model_names::flex};
 use exact_layout::*;
 use std::collections::HashMap;
@@ -84,17 +84,18 @@ fn sizes_independent_of_placement(
 
 pub(super) fn check_flex(
     doc: &Document<'_>,
-    tree: &SimpleTree,
+    laid: &LaidOut,
     nodes: &[NodeKey],
     hidden: &[bool],
     frames: &HashMap<NodeKey, BoxGeometry>,
 ) -> Result<(), String> {
+    let tree = laid.job.tree();
     let visible = |i: usize| !hidden[i] && tree.contains(nodes[i]);
     let style = |i: usize| tree.style(nodes[i]);
     let is_flex = |i| visible(i) && flex(style(i).display);
     // A positioned wrapper can pass its height on to a flex box. A positioned
     // descendant can read the same height even if the flex box is static.
-    let mut overflow = Vec::new();
+    let mut implicit_overflow = false;
     let mut contains_flex = vec![false; nodes.len()];
     for i in (0..nodes.len()).rev().filter(|&i| visible(i)) {
         let s = style(i);
@@ -114,10 +115,10 @@ pub(super) fn check_flex(
         let index = parent.unwrap_or(0);
         let containing = style(index);
         if let (Some(item), Some(block)) = (frames.get(&nodes[i]), frames.get(&nodes[index])) {
-            let axes = [0, 1].map(|axis| overflows(tree, item, &block.fragment, axis));
-            if axes.contains(&true) {
-                overflow.push((i, axes));
-            }
+            implicit_overflow |= (0..2).any(|axis| {
+                overflows(tree, item, &block.fragment, axis)
+                    && !laid.unsafe_axes.contains(&(i, axis))
+            });
         }
         if !reads_positioned_height(s, containing.writing, tree.calc_table()) {
             continue;
@@ -138,20 +139,10 @@ pub(super) fn check_flex(
             return Err("harness log".into());
         }
     }
-    if overflow.is_empty() || sizes_independent_of_placement(doc, nodes, frames) {
-        return Ok(());
-    }
     // CSS Align 3 §4.4.1.2 can move an overflowing box back into its
-    // containing block. Only the cascade distinguishes center from unsafe center.
-    let mut rules = doc.cascades().enumerate();
-    for (i, axes) in overflow.into_iter().rev() {
-        let (_, cascade) = rules.find(|&(j, _)| i == j).ok_or("positioned alignment")?;
-        let cascade = cascade?;
-        for (axis, name) in ["justify-self", "align-self"].into_iter().enumerate() {
-            if axes[axis] && !cascade.get(name).is_some_and(|v| v.starts_with("unsafe ")) {
-                return Err("positioned alignment".into());
-            }
-        }
+    // containing block unless the current alignment explicitly allows overflow.
+    if implicit_overflow && !sizes_independent_of_placement(doc, nodes, frames) {
+        return Err("positioned alignment".into());
     }
     Ok(())
 }
