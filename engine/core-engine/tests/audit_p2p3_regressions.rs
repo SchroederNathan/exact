@@ -1097,15 +1097,9 @@ fn pan_deltas_preserve_the_scroll_axis_and_release_velocity() {
 "#,
     )
     .unwrap();
-    let mut engine = CoreEngine::new(
-        &plan,
-        1,
-        HostInputs {
-            column: exact_core_plan::StyleColumn::Ios,
-            ..host(VIEWPORT)
-        },
-    )
-    .unwrap();
+    let mut inputs = host(VIEWPORT);
+    inputs.column = exact_core_plan::StyleColumn::Ios;
+    let mut engine = CoreEngine::new(&plan, 1, inputs).unwrap();
     engine.open("/").unwrap();
     let revision = engine.take_revision().unwrap().unwrap();
     let mut snap = Snapshot::default();
@@ -1120,11 +1114,8 @@ fn pan_deltas_preserve_the_scroll_axis_and_release_velocity() {
     );
     let pan = NativeEvent::named("pan").unwrap();
     let mut send = |node, kind, value: &str| {
-        let target = Target::new(
-            snap.header.revision,
-            node,
-            snap.item(node).unwrap().node.generation,
-        );
+        let generation = snap.item(node).unwrap().node.generation;
+        let target = Target::new(snap.header.revision, node, generation);
         let posted = engine.post(Event::Native {
             target,
             kind,
@@ -1145,7 +1136,7 @@ fn pan_deltas_preserve_the_scroll_axis_and_release_velocity() {
     );
     #[cfg(exact_canvas_pans)]
     {
-        // Android owns a single terminal per contact. Begin another before cancelling.
+        // Android ends a contact once. Start a second drag before cancelling.
         assert_eq!(send(drag, NativeEvent::PanCancel, ""), Verdict::Dropped);
         assert_eq!(send(drag, pan, "0,0"), Verdict::Accepted);
     }

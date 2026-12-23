@@ -916,31 +916,15 @@ for f in "$host_dir"/*.kt; do
     if [ "$has_layout_motion" = "1" ] && [ "$base" = "LayoutMotionStub.kt" ]; then
         f="$host_dir/layout/LayoutMotion.kt"
     fi
-    if [ "$has_transforms" = "1" ] && [ "$base" = "ExactTransformsStub.kt" ]; then
-        continue
-    fi
-    if [ "$has_gradients" = "1" ] && [ "$base" = "ExactGradientsStub.kt" ]; then
-        continue
-    fi
-    if [ "$has_hrefs" = "1" ] && [ "$base" = "ExactExternalLinkStub.kt" ]; then
-        continue
-    fi
-    if [ "$has_ibc" = "1" ] && [ "$base" = "ExactIbexBootStub.kt" ]; then
-        continue
-    fi
-    if [ "$has_video" = "1" ] && [ "$base" = "ExactVideoHostStub.kt" ]; then
-        continue
-    fi
-    if [ "$has_fonts" = "1" ] && [ "$base" = "ExactFontRegistryStub.kt" ]; then
-        continue
-    fi
-    if [ "$has_dialogs" = "1" ] && [ "$base" = "ExactDialogHostStub.kt" ]; then
-        continue
-    fi
-    if [ "$has_field_sizing" = "1" ] && [ "$base" = "GrowingFieldStub.kt" ]; then
-        continue
-    fi
-    if [ "$has_routes" = "1" ] && [ "$base" = "ExactPredictiveBackStub.kt" ]; then
+    if [ "$has_transforms:$base" = "1:ExactTransformsStub.kt" ] ||
+        [ "$has_gradients:$base" = "1:ExactGradientsStub.kt" ] ||
+        [ "$has_hrefs:$base" = "1:ExactExternalLinkStub.kt" ] ||
+        [ "$has_ibc:$base" = "1:ExactIbexBootStub.kt" ] ||
+        [ "$has_video:$base" = "1:ExactVideoHostStub.kt" ] ||
+        [ "$has_fonts:$base" = "1:ExactFontRegistryStub.kt" ] ||
+        [ "$has_dialogs:$base" = "1:ExactDialogHostStub.kt" ] ||
+        [ "$has_field_sizing:$base" = "1:GrowingFieldStub.kt" ] ||
+        [ "$has_routes:$base" = "1:ExactPredictiveBackStub.kt" ]; then
         continue
     fi
     if [ -f "$nv_stage/src/ExactProtocol.kt" ] && [ "$base" = ExactProtocolStub.kt ]; then

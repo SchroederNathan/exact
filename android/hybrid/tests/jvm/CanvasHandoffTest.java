@@ -609,6 +609,9 @@ final class CanvasHandoffTest {
         var ends = sent.stream().filter(ListReport::getCompleted).map(ListReport::getOffset).toList();
         expect(epochs.equals(List.of(1, 1)) && ends.equals(List.of(40f)) && canvas.frameForTest == null,
                 "the hidden list must settle once before the next frame " + sent);
+        var rest = sent.get(sent.size() - 1);
+        expect(rest.getResting() && list.getScrollY() == 40, "correction before the owner reply");
+        scene.getPlacements$main().delivered(scene, rest);
         var answers = sent.stream().filter(r -> Integer.valueOf(7).equals(r.getSequence())).toList();
         expect(answers.size() == 1 && !answers.get(0).getCancelled() && answers.get(0).getRun() == 11
                 && answers.get(0).getApplied() == 12f && answers.get(0).getOffset() == 52f
