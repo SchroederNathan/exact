@@ -1,0 +1,155 @@
+use super::*;
+
+#[test]
+fn a_group_cannot_skip_over_the_last_fitting_gap() {
+    let u = U::from_raw;
+    let mut starts = FloatStarts::default();
+    let mut bands = Bands::default();
+    let mut rects = Vec::new();
+    let mut add = |side, x, y, width, height| {
+        let rect = LayoutRect {
+            x: u(x),
+            y: u(y),
+            width: u(width),
+            height: u(height),
+        };
+        let e = ExclusionRect {
+            rect,
+            side,
+            first_probe: FloatProbe::AtPreviousTop,
+        };
+        rects.push(e);
+        bands.add(e);
+        starts.append(&rects);
+    };
+    add(FloatSide::Left, 0, 0, 20, 50);
+    for _ in 1..SMALL_LIMIT {
+        add(FloatSide::Right, 190, 0, 10, 0);
+    }
+    add(FloatSide::Right, 180, 50, 20, 10);
+    add(FloatSide::Left, 0, 60, 90, 10);
+    for _ in 2..SMALL_LIMIT {
+        add(FloatSide::Right, 60, 70, 10, 0);
+    }
+    let area = LayoutRect {
+        x: Z,
+        y: u(1),
+        width: u(200),
+        height: u(10),
+    };
+    let active = bands.edges(area.y, area.y + area.height);
+    let gap = starts.opening(&bands, &rects, area, u(10), active).unwrap();
+    assert_eq!((gap.left, gap.right), (u(20), u(180)));
+}
+
+#[test]
+fn equal_tops_keep_the_first_narrowing_float_across_index_levels() {
+    let u = U::from_raw;
+    let mut starts = FloatStarts::default();
+    let mut rects = Vec::new();
+    for i in 0..513 {
+        let x = match i {
+            15 | 241 | 512 => 5,
+            111 | 242 | 510 => 25,
+            _ => 30,
+        };
+        rects.push(ExclusionRect {
+            side: FloatSide::Right,
+            first_probe: FloatProbe::Clear,
+            rect: LayoutRect {
+                x: u(x),
+                y: u(i / 8),
+                width: u(10),
+                height: Z,
+            },
+        });
+        starts.append(&rects);
+        for bottom in [0, 2, 14, 31, 64, 65] {
+            let first = rects
+                .iter()
+                .position(|e| e.rect.y >= u(bottom) && e.rect.x < u(30))
+                .unwrap_or(rects.len());
+            let band = Edges {
+                left: u(20),
+                right: u(30),
+            };
+            let from = rects.partition_point(|e| e.rect.y < u(bottom));
+            let (found, _) = starts.prefix(&rects, from, band, |next| next == band);
+            assert_eq!(found, first, "{i} {bottom}");
+        }
+    }
+}
+
+fn naive_free(rects: &[ExclusionRect], width: U, top: U, bottom: U) -> Vec<(U, U)> {
+    let mut left = Z;
+    let mut right = width;
+    for e in rects {
+        let r = e.rect;
+        if r.y < bottom && r.y + r.height > top {
+            match e.side {
+                FloatSide::Left => left = left.max(r.x + r.width),
+                FloatSide::Right => right = right.min(r.x),
+                _ => {}
+            }
+        }
+    }
+    vec![(left, right)]
+}
+
+#[test]
+fn small_vec_and_promoted_band_arena_match_naive_scan() {
+    let width = U::from_raw(600 * 64);
+    let mut rects = Vec::new();
+    for count in [1usize, 8, 16, 17, 32, 48] {
+        while rects.len() < count {
+            let i = rects.len() as i32;
+            let side = if i % 2 == 0 {
+                FloatSide::Left
+            } else {
+                FloatSide::Right
+            };
+            let y = U::from_raw((i * 15) * 64);
+            let height = U::from_raw(40 * 64);
+            let span = U::from_raw(((i % 5) * 35 + 40) * 64);
+            let x = if side == FloatSide::Left {
+                Z
+            } else {
+                width - span
+            };
+            rects.push(ExclusionRect {
+                side,
+                first_probe: FloatProbe::Clear,
+                rect: LayoutRect {
+                    x,
+                    y,
+                    width: span,
+                    height,
+                },
+            });
+        }
+        let mut bands = Bands::default();
+        for &r in &rects {
+            bands.add(r);
+        }
+        assert_eq!(bands.using_tree, count > SMALL_LIMIT);
+        for y in (0..count as i32 * 15 + 60).step_by(7) {
+            let top = U::from_raw(y * 64);
+            let bottom = U::from_raw((y + 20) * 64);
+            assert_eq!(
+                bands.free(LayoutPoint::default(), top, bottom, width, Direction::Ltr),
+                naive_free(&rects, width, top, bottom),
+                "count={count} y={y}"
+            );
+            let expected_next = rects
+                .iter()
+                .map(|e| e.rect.y + e.rect.height)
+                .filter(|&b| b > top)
+                .min();
+            assert_eq!(
+                bands.next_bottom(top),
+                expected_next,
+                "next count={count} y={y}"
+            );
+        }
+    }
+}
