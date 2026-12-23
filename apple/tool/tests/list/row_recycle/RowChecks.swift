@@ -423,7 +423,9 @@ final class RowRecycleChecks: NSObject {
     case "press": tickPress(host, snapshot, scroll)
     case "scroll": tickScroll(host, snapshot, scroll)
     case "field": tickField(host, snapshot, scroll)
-    case "malformed": tickMalformed(host)
+    case "malformed":
+      let url = documents.appendingPathComponent("malformed.json")
+      checkRevisions(host, try? Data(contentsOf: url))
     default:
       failures.append("unknown recycle check \(check)")
       finish()
@@ -855,7 +857,7 @@ final class RowRecycleChecks: NSObject {
     } else {
       failures.append("missing blur button")
     }
-    finish()
+    checkRevisions(host, rowRecycleArgument("--paired-row")?.data(using: .utf8))
   }
 
   // MARK: - Surface 6: Accessibility children and identifiers
@@ -1164,16 +1166,13 @@ final class RowRecycleChecks: NSObject {
     }
   }
 
-  // MARK: - A malformed paired revision is refused before any view moves
-
-  private func tickMalformed(_ host: SessionView) {
-    let url = documents.appendingPathComponent("malformed.json")
-    guard let data = try? Data(contentsOf: url),
+  private func checkRevisions(_ host: SessionView, _ data: Data?) {
+    defer { finish() }
+    guard let data,
       let cases = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
       let whole = cases["whole"], let delta = cases["delta"]
     else {
-      failures.append("missing malformed.json")
-      finish()
+      failures.append("missing paired revisions for \(check)")
       return
     }
     func revision(_ value: Any) -> Revision? {
@@ -1188,13 +1187,31 @@ final class RowRecycleChecks: NSObject {
     host.addSubview(mounted)
     defer { mounted.removeFromSuperview() }
     guard let whole = revision(whole), let delta = revision(delta) else {
-      failures.append("malformed.json does not parse as revisions")
-      finish()
+      failures.append("cannot decode the paired revisions for \(check)")
       return
     }
     do { try mounted.apply(whole) } catch {
       failures.append("the whole revision was refused: \(error)")
-      finish()
+      return
+    }
+    if check == "blur" {
+      guard let row = mounted.views[2], let before = mounted.views[4] else {
+        failures.append("missing paired row or label")
+        return
+      }
+      do { try mounted.apply(delta) } catch {
+        failures.append("the paired row was refused: \(error)")
+        return
+      }
+      guard row === mounted.views[2], let label = mounted.views[4],
+        type(of: label) != type(of: before)
+      else {
+        failures.append("the recycled row did not replace its label")
+        return
+      }
+      let order = row.subviews.map(\.tag)
+      evidence["pairedOrder"] = order
+      if order != [3, 4, 5] { failures.append("the paired row changed child order") }
       return
     }
     evidence["replacesCount"] = delta.replaces.count
@@ -1202,7 +1219,6 @@ final class RowRecycleChecks: NSObject {
     evidence["records"] = delta.nodes.count
     guard let before = HostStateSnapshot.capture(mounted) else {
       failures.append("no snapshot after the whole revision")
-      finish()
       return
     }
     var refusal = ""
@@ -1212,7 +1228,6 @@ final class RowRecycleChecks: NSObject {
     if HostStateSnapshot.capture(mounted) != before {
       failures.append("the refused revision moved a view")
     }
-    finish()
   }
 
   private func finish(extra: [String: Any] = [:]) {
