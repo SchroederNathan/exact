@@ -177,7 +177,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
             let key = ((index as u128) << 64) | ((depth as u128) << 2) | mode;
             checked.seen.get_or_insert_with(key, || None)
         };
-    let checked_input = |checked: &mut Checked<'_>, reader, op, id, next| {
+    let checked_input = |checked: &mut Checked<'_>, reader, op, id, next, depth| {
         let ty = input_type::<COMPONENTS>(plan, reader, op, id, rotation, mounted)?;
         let slot = op == Op::LoadSlot;
         if slot && (!mounted || plan.slots[id as usize].owner.is_none()) {
@@ -242,7 +242,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
             let primitive = |kind| Some(Known((kind, Plain)));
             match step.op {
                 Op::LoadSlot | Op::LoadDerive => {
-                    checked_input(checked, arm, step.op, arg as u32, next)
+                    checked_input(checked, arm, step.op, arg as u32, next, depth)
                 }
                 Op::LoadResource
                     if producer() || SELECT & super::VIEWPORT_GUARD != 0 && rotation =>
@@ -260,11 +260,12 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
                 Op::LoadItem | Op::LoadBound | Op::LoadIndex if ROWS != 0 => {
                     let payload = guard_payload::<COMPONENTS, false>;
                     let source = payload(plan, inputs, arm, arg as usize, step.op)?;
+                    // The renderer evaluates the subject before entering the row.
+                    let subject_depth = if FILTER { 0 } else { depth };
                     let input = |checked: &mut Checked<'_>, op, id| {
-                        checked_input(checked, source.arm, op, id, next)
+                        checked_input(checked, source.arm, op, id, next, subject_depth)
                     };
                     if FILTER {
-                        // The renderer evaluates the subject before entering the row.
                         let (owner, expr) = (source.arm, source.subject);
                         let index =
                             plan.derives.len() + plan.slots.len() + source.arms.start as usize;
@@ -282,7 +283,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
                                     arm: owner,
                                     expr,
                                     goal,
-                                    depth: 0,
+                                    depth: subject_depth,
                                     save: (!count).then_some(at),
                                 };
                                 checked.pending.push((child, Resume::default()));

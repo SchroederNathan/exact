@@ -365,6 +365,31 @@ fn an_unrelated_display_condition_does_not_select_a_filter_reader() {
 }
 
 #[test]
+fn a_direct_row_reader_counts_subject_and_label_calls_separately() {
+    let aliases = |prefix: &str, first: &str, indent: &str| {
+        let mut chain = format!("{indent}let {prefix}0 = {first}\n");
+        for i in 1..40 {
+            chain.push_str(&format!("{indent}let {prefix}{i} = {prefix}{}\n", i - 1));
+        }
+        chain
+    };
+    let lists = aliases("list", "places", "      ");
+    let labels = aliases("label", "place", "        ");
+    let source = format!(
+        r#"component App:
+  state places = ["Lake"]
+  view:
+    column:
+{lists}      for place in list39 key=place:
+{labels}        text place filter=(label39.trim().isEmpty() ? "none" : "blur(2px)")
+"#
+    );
+    let plan = contract::compile(&source).unwrap();
+    let links = exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
+    assert!(links.contains("style_in_scope::<false, false, 1>"));
+}
+
+#[test]
 fn a_blur_selects_only_the_row_inputs_its_condition_reads() {
     use exact_core_plan::{native_tables::NativeTables, style_in_scope, StyleColumn, StyleUnit};
 
