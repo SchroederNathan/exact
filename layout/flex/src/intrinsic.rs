@@ -562,18 +562,57 @@ fn finds_wrapping_column(
     kids.any(|&ch| in_flow(tree.style(ch)) && finds_wrapping_column(tree, ch, left, counts))
 }
 
-pub(crate) fn holds_wrapping_column(tree: &dyn LayoutTree, node: NodeKey) -> bool {
-    finds_wrapping_column(tree, node, &mut 64, |_, _| true)
+/// Kept for the tree under `slot` of [`FragmentArena::natural_flag`].
+#[inline]
+fn wrapping_column(
+    tree: &dyn LayoutTree,
+    arena: &FragmentArena,
+    node: NodeKey,
+    slot: u8,
+    counts: fn(&dyn LayoutTree, &NodeInfo<'_>) -> bool,
+) -> bool {
+    let find = || finds_wrapping_column(tree, node, &mut 64, counts);
+    tree.hints(node).intrinsic_depends_on_block != 0 && arena.known(tree, node, slot, find)
 }
 
-/// Can a wrapping column in this flow break again once its content height
-/// becomes definite? A negative margin can shorten the column below an
-/// earlier prefix. Count every balanced column because a zero inner
-/// height puts each item on its own line.
+pub(crate) fn holds_wrapping_column(
+    tree: &dyn LayoutTree,
+    arena: &FragmentArena,
+    node: NodeKey,
+) -> bool {
+    wrapping_column(tree, arena, node, 6, |_, _| true)
+}
+
+/// Whether a wrapping column in the flow of `node` can break at its own content height once
+/// that is definite. A balanced column can, because a zero inner height puts each item on its
+/// own line.
 #[inline(never)]
-pub(crate) fn breaks_at_content_height(tree: &dyn LayoutTree, node: NodeKey) -> bool {
-    finds_wrapping_column(tree, node, &mut 64, |tree, info| {
-        info.style.flex_wrap.is_balanced() || has_negative_margin(tree, info.children)
+pub(crate) fn breaks_at_content_height(
+    tree: &dyn LayoutTree,
+    arena: &FragmentArena,
+    node: NodeKey,
+) -> bool {
+    wrapping_column(tree, arena, node, 7, |tree, info| {
+        info.style.flex_wrap.is_balanced()
+            || has_negative_margin(tree, info.children)
+            || has_percentage_minimum(tree, info.children)
+    })
+}
+
+/// Whether an item can be taller while its content width is found, which counts a percentage
+/// as nothing, than in its layout, where a percentage minimum widens it or a box inside. A
+/// minimum inside counts only under an item whose own width is a percentage, as in Chromium.
+pub(crate) fn has_percentage_minimum(tree: &dyn LayoutTree, items: &[NodeKey]) -> bool {
+    fn inside(tree: &dyn LayoutTree, node: NodeKey) -> bool {
+        may_read_basis(tree, node, 0)
+            && tree.children(node).iter().any(|&ch| {
+                tree.style(ch).min_size[0].reads_basis(tree.calc_table()) || inside(tree, ch)
+            })
+    }
+    let calc = tree.calc_table();
+    items.iter().any(|&item| {
+        let s = tree.style(item);
+        s.min_size[0].reads_basis(calc) || s.size[0].reads_basis(calc) && inside(tree, item)
     })
 }
 
@@ -727,7 +766,7 @@ fn simple_flex_intrinsic(
             || cs.gutter_extent(0) != ZERO
             || cinfo.has_text
             || cinfo.deps.nan_lengths != 0
-            || (bounds_height && holds_wrapping_column(tree, ch))
+            || (bounds_height && holds_wrapping_column(tree, ctx.arena, ch))
             || (!is_row
                 && s.flex_wrap != FlexWrap::Nowrap
                 && matches!(

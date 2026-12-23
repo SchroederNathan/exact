@@ -80,6 +80,7 @@ pub fn element_defaults(
         ],
         "button" => &[("padding", "1px 6px"), ("border", "2px outset")],
         "input" => &[("padding", "1px 2px"), ("border", "2px inset")],
+        "iframe" => &[("border", "2px inset")],
         "select" => &[("border", "1px solid")],
         "textarea" => &[("padding", "2px"), ("border", "1px solid")],
         "legend" => &[("padding-inline", "2px")],
@@ -205,17 +206,6 @@ pub fn clear_name(value: ClearSide) -> &'static str {
         ClearSide::InlineStart => "inline-start",
         ClearSide::InlineEnd => "inline-end",
         _ => "none",
-    }
-}
-
-pub fn align_name(value: TextAlign) -> &'static str {
-    match value {
-        TextAlign::End => "end",
-        TextAlign::Left => "left",
-        TextAlign::Right => "right",
-        TextAlign::Center => "center",
-        TextAlign::Justify => "justify",
-        _ => "start",
     }
 }
 
