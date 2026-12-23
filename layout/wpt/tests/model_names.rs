@@ -23,6 +23,7 @@ pub fn display_name(name: &str, display: Display) -> &'static str {
     match display {
         Display::None => "none",
         Display::Block if name == "caption" => "table-caption",
+        // List admission requires an unstyled li, whose outside marker stays in replay.
         Display::Block if name == "li" => "list-item",
         Display::Block => "block",
         Display::FlowRoot => "flow-root",

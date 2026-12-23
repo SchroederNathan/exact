@@ -123,10 +123,10 @@ refuse lost matches by name, and the ordinary replay names new matches.
   1 em block margins. The default family on `pre` and `code` is monospace.
   The browser profile uses 16 px proportional and 13 px fixed defaults.
   The converter does not measure monospace glyphs. For lists with markers,
-  see [resizing a column](flex-columns.md#resizing-a-column).
-  Replaced elements with verified dimensions or ratios use measured leaves.
-  A matching `::before` rule stays in the browser reading and generates
-  no layout child on a replaced element.
+  see [resizing a column](flex-columns.md#resizing-a-column). Replaced
+  elements with verified dimensions or ratios use measured leaves. A matching
+  `::before` rule stays in the browser reading and adds no layout child
+  on a replaced element.
   [HTML §15.3.3–15.3.7](https://html.spec.whatwg.org/multipage/rendering.html#flow-content)
 
   HTML elements named with two or more lowercase ASCII words joined by
@@ -931,10 +931,11 @@ refuse lost matches by name, and the ordinary replay names new matches.
   lets an item with a zero basis keep a zero client height even when its
   content needs an 18 px line.
 
-  [Nested flex columns](flex-columns.md#nested-flex-columns) can use an intrinsic
-  minimum with a zero basis. Preserve each one-character item's baseline
-  and require every row to fit the body. Replay the construction script
-  in both browser documents and check every generated rule.
+  [Nested flex columns](flex-columns.md#nested-flex-columns) can use an intrinsic minimum
+  with a zero basis. Preserve the text baseline of each one-character
+  item and require every row to fit the body. A final body script can
+  construct the columns before one synchronous class check. Replay
+  the script in both browser documents and check every generated rule.
 
   In an auto-sized inline flex row, a single vertical item can supply
   the row's width from its line height. Require automatic sizes, no size

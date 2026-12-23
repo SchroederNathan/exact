@@ -177,8 +177,7 @@ pub(super) fn list_lines(
                     && matches!(style.font.line_height, LineHeight::Normal)
                     && computed[i].text.white_space == WhiteSpace::Normal =>
             {
-                // An outside marker leaves the full content width to the line
-                // after the list's own padding (CSS Lists §3.5).
+                // An outside marker takes no space from the line after the list's padding.
                 let LengthValue::Px(indent) = parent(p).padding[3] else {
                     return None;
                 };

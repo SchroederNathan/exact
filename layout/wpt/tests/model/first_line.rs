@@ -156,10 +156,10 @@ pub(super) fn prepare(
             .rules
             .iter()
             .any(|r| r.reads_later_siblings() || r.reads_attributes());
+    // Only a stretched flex item proves the line width after the marker indent.
     if doc.elements.iter().any(|e| e.name == "ul") {
-        return flex_items::list_lines(doc, styles, computed)
-            .filter(|_| stable && !pseudo)
-            .ok_or_else(|| "list context".into());
+        let lines = (stable && !pseudo).then(|| flex_items::list_lines(doc, styles, computed));
+        return lines.flatten().ok_or_else(|| "list context".into());
     }
     if !stable || !styles[0].unstyled || !doc.actions.is_empty() {
         return if pseudo {
