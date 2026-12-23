@@ -823,7 +823,7 @@ final class CanvasHandoffTest {
         pending.registerSheet(false);
         LayoutPanTestKt.testScrollFlagBeforeSlop(pending.canvas, pending.scene);
         pending.expect(pending.presses == 1, "lost tap or accidental press on scroll loss");
-        pending.expect(pending.commits.equals(List.of(29, 16)), "lost layout pan " + pending.commits);
+        pending.expect(pending.commits.equals(List.of(29, 37, 29, 16)), "lost layout pan " + pending.commits);
         new CanvasHandoffTest().topListRetiresBeforeSlop(false);
         new CanvasHandoffTest().topListRetiresBeforeSlop(true);
         new CanvasHandoffTest().sheetKeepsClaimAfterRetirement();

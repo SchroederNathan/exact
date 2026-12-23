@@ -55,12 +55,12 @@ internal fun testCanvasMotion() {
     clip.children = intArrayOf(2)
     photo.children = intArrayOf(3)
     fun apply(id: Int, kind: Int = 0, depth: Int = 0, touch: Int = 0, scale: Float = 1f,
-              bezier: List<Float>? = null) {
+              bezier: List<Float>? = null, tx: Float = 0f) {
         val buf = ByteBuffer.allocate(160).order(ByteOrder.LITTLE_ENDIAN)
         buf.putLong(1).putInt(1).put(0.toByte()).put(ByteArray(16))
         buf.putInt(0x4e544f4d).putInt(1)
         buf.putInt(id).putInt(kind).putInt(depth).putInt(touch)
-        buf.putFloat(0f).putFloat(0f).putFloat(scale)
+        buf.putFloat(tx).putFloat(0f).putFloat(scale)
         if (bezier == null) buf.put(ByteArray(28)) else {
             buf.putInt(1).putInt(6).putFloat(1f).putFloat(0f)
             for (value in bezier) buf.putFloat(value)
@@ -69,9 +69,21 @@ internal fun testCanvasMotion() {
         scene.applyDelta(buf.array().copyOf(buf.position()))
     }
     requireThrows("negative depth") { apply(3, 12, -1) }
+    scene.enableAccessibilityTracking()
     for (policy in listOf(4, 7, 13, 22, 31)) {
-        apply(3, touch = policy)
+        apply(3, touch = policy, tx = 1f)
+        check(handle.motion?.policy == policy)
         check(handle.motion?.touch == (policy and 3))
+        handle.renderDirty = false
+        photo.renderDirty = false
+        apply(3, touch = policy, tx = 1f)
+        check(!scene.gesturesChanged && !scene.axTopologyChanged && !photo.renderDirty)
+        apply(3, touch = policy, tx = 2f)
+        check(handle.motion?.tx == 2f && !handle.renderDirty && photo.renderDirty)
+        check(!scene.gesturesChanged && !scene.axTopologyChanged)
+        apply(3, touch = policy and 3, tx = 2f)
+        check(handle.motion?.policy == (policy and 3))
+        check(scene.gesturesChanged && scene.axTopologyChanged && handle.renderDirty)
     }
     for (policy in listOf(8, 16, 36, -1)) {
         requireThrows("invalid pan policy $policy") { apply(3, touch = policy) }
@@ -217,7 +229,16 @@ internal fun testScrollFlagBeforeSlop(canvas: ExactCanvasView, scene: SceneState
     check(list.scrollY == 0f && outer.scrollY == 40f) { "the original outer list must take the drag" }
 
     outer.flags = 0
-    outer.motion = CanvasMotion(0, 0, 12, 0f, 0f, 1f, null)
+    outer.motion = CanvasMotion(0, 0, 28, 0f, 0f, 1f, null)
+    begin()
+    touch(MotionEvent.ACTION_MOVE, 260)
+    check(scene.activePan != null)
+    canvas.onSurfaceActivityChanged(false)
+    touch(MotionEvent.ACTION_MOVE, 210)
+    val dragging = ExactCanvasView::class.java.getDeclaredField("dragging").apply { isAccessible = true }
+    check(!dragging.getBoolean(canvas)) { "An interrupted pan started a canvas drag" }
+    touch(MotionEvent.ACTION_CANCEL, 210)
+    canvas.onSurfaceActivityChanged(true)
     begin()
     drag()
 }
@@ -379,4 +400,12 @@ internal fun testLayoutPan(pan: Int, release: Int, cancel: Int) {
     list.contentHeight = 400f
     shelf.contentWidth = shelf.width
     check(target(30f, 2f)?.id == sheet.id)
+
+    val button = node(5, list.id).apply { flags = FLAG_PRESSABLE }
+    list.children = intArrayOf(button.id, chart.id)
+    chart.flags = FLAG_DISABLED
+    chart.motion = motion(4)
+    check(hit().pressableId == button.id) { "A disabled pan blocked the button underneath" }
+    chart.motion = motion(7)
+    check(hit().pressableId == 0) { "The explicit scroll axis must still participate in the hit" }
 }

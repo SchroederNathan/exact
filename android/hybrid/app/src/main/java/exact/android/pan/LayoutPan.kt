@@ -222,10 +222,11 @@ internal fun GestureController.refreshLayoutPans(hit: CanvasHitResult?) {
     layoutPan?.refresh(canvasRoot)
 }
 
-internal fun GestureController.cancelLayoutPan(hit: CanvasHitResult? = null) {
+internal fun GestureController.cancelLayoutPan(hit: CanvasHitResult? = null, drain: Boolean = false) {
     hit?.discardPans()
     layoutPan?.cancel()
-    layoutPan = null
+    // Surface loss can precede ACTION_CANCEL. Consume the remaining samples from that finger.
+    if (!drain) layoutPan = null
 }
 
 internal fun GestureController.continueLayoutPan(event: MotionEvent, velocity: VelocityTracker?): Boolean {

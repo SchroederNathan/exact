@@ -1397,13 +1397,13 @@ class ExactCanvasView(
     fun syncAccessibilityTrackingBeforeDelta() = ax.syncTrackingBeforeDelta()
 
     fun onSurfaceActivityChanged(active: Boolean) {
-        if (LAYOUT_PANS && !active) gestures.cancelLayoutPan(downHit)
+        if (LAYOUT_PANS && !active) gestures.cancelLayoutPan(downHit, drain = true)
         ax.onSurfaceActivityChanged(active)
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
-        if (LAYOUT_PANS && visibility != VISIBLE) gestures.cancelLayoutPan(downHit)
+        if (LAYOUT_PANS && visibility != VISIBLE) gestures.cancelLayoutPan(downHit, drain = true)
         ax.onSurfaceVisibilityChanged(visibility == VISIBLE)
     }
 

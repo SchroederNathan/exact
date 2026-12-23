@@ -178,7 +178,7 @@ internal fun hitTestScene(
 }
 
 private inline val SceneNode.hitPolicy: Int
-    get() = if (LAYOUT_PANS) motion?.policy ?: 0 else motion?.touch ?: 0
+    get() = if (LAYOUT_PANS && !isDisabled) motion?.policy ?: 0 else motion?.touch ?: 0
 
 private fun hitTestNode(
     scene: SceneState,
