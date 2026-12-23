@@ -232,7 +232,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
                 Op::LoadSlot | Op::LoadDerive => {
                     let (ty, value) =
                         checked_input(types, checked, arm, step.op, arg as u32, next.pc)?;
-                    if producer() && matches!(value, Some((List, Detail::Nested(_)))) {
+                    if producer() && matches!(value, Some((_, Detail::Nested(_)))) {
                         return value;
                     }
                     operand_kind(ty)?

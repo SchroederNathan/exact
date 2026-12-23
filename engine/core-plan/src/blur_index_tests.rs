@@ -44,27 +44,34 @@ component Card(query: string, effect: enum<"none", "blur(4px)">):
 
 #[test]
 fn a_named_empty_slice_does_not_raise_the_concatenation_bound() {
-    for (input, reads_prefix) in [
-        ("names.slice(0, 0)", false),
-        ("prefix", true),
-        ("alias", true),
+    for (prefix, subject) in [
+        ("names.slice(0, 0)", "INPUT.concat(names)"),
+        (
+            "some(names.slice(0, 0))",
+            "match INPUT { case some(xs) => xs.concat(names), case none => names }",
+        ),
     ] {
-        let mut p = plan(&format!(
-            r#"component App:
+        let nonempty = prefix.replace("0, 0", "0, 1");
+        for input in [prefix, "prefix", "alias"] {
+            let rows = subject.replace("INPUT", input);
+            let mut p = plan(&format!(
+                r#"component App:
   state names: string[2] = ["Lake"]
-  derive prefix = names.slice(0, 0)
+  derive prefix = {prefix}
   derive alias = prefix
-  derive rows = {input}.concat(names)
+  derive rows = {rows}
+  derive nonempty = {nonempty}
   view:
     column:
       for name, i in rows key=i:
         text name filter=(i == 0 ? "none" : "blur(2px)")
 "#
-        ));
-        assert_eq!(p.list_maximum(p.derives[2].ty).unwrap().get(), 2);
-        check_filter_mount(&p, true);
-        p.derives[0].body = p.slots[0].init;
-        check_filter_mount(&p, !reads_prefix);
+            ));
+            assert_eq!(p.list_maximum(p.derives[2].ty).unwrap().get(), 2);
+            check_filter_mount(&p, true);
+            p.derives[0].body = p.derives[3].body;
+            check_filter_mount(&p, input == prefix);
+        }
     }
 }
 
