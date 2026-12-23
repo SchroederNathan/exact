@@ -604,7 +604,7 @@ pub(crate) fn grows_by_percentage(tree: &dyn LayoutTree, node: NodeKey) -> bool 
 /// Whether a wrapping column holds a single line: its height is automatic and unbounded.
 /// A flex basis is its height in a column.
 fn wraps_to_one_column(s: &BoxStyle) -> bool {
-    s.flex_direction == FlexDirection::Column
+    s.flex_direction.is_column()
         && s.size[1] == LengthValue::Auto
         && s.max_size[1] == LengthValue::Auto
         && s.flex_basis == LengthValue::Auto
@@ -876,6 +876,10 @@ fn simple_flex_intrinsic(
         count += 1;
     }
 
+    #[cfg(debug_assertions)]
+    {
+        budget.layout_work.content_width_items += count as u32;
+    }
     if let Some(c) = cost {
         *c = c.saturating_add((count as u32).saturating_mul(2).saturating_add(2));
     }

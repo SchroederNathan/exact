@@ -119,7 +119,10 @@ impl Item {
         // Keep the unconstrained fit for placement. The line can relax a
         // maximum that constrained this first measurement.
         space.ignore_own_bounds[0] |= self.stretch_bound;
-        *kind = QuestionKind::Intrinsic(intrinsic_input(tree, self.node, space));
+        *kind = QuestionKind::Intrinsic(IntrinsicInput {
+            fits_nested_table: style.part == Some(BoxPart::NestedTable),
+            ..intrinsic_input(tree, self.node, space)
+        });
         Some(offer)
     }
 

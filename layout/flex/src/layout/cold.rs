@@ -546,19 +546,23 @@ impl Layout {
                 return Some(FrameStep::Continue);
             }
             *steps += 1;
-            if !self.independent {
-                break;
-            }
             let resume = self.resume.as_mut().unwrap();
-            match resume.place(ctx, &self.c, &self.placed) {
-                None => break,
-                Some(false) => continue,
-                Some(true) => (),
+            let placed = match self.independent {
+                true => resume.place(ctx, &self.c, &self.placed),
+                false => None,
+            };
+            if placed == Some(false) {
+                continue;
             }
-            let Some((joined, height, baselines)) =
-                self.resume.take().unwrap().finish(ctx, &self.c)
-            else {
-                break;
+            let finished = placed.and_then(|_| self.resume.take()?.finish(ctx, &self.c));
+            let Some((joined, height, baselines)) = finished else {
+                #[cfg(debug_assertions)]
+                {
+                    budget.layout_work.scroll_rectangles +=
+                        self.scroll_visits().saturating_sub(*before_scroll);
+                    *before_scroll = 0;
+                }
+                return self.restart(ctx, parent).err().map(FrameStep::from);
             };
             self.main = height;
             self.cross = self.c.inner[0].unwrap();
@@ -567,13 +571,6 @@ impl Layout {
             self.placed = joined;
             return Some(self.finish_fragment(ctx, parent));
         }
-        #[cfg(debug_assertions)]
-        {
-            budget.layout_work.scroll_rectangles +=
-                self.scroll_visits().saturating_sub(*before_scroll);
-            *before_scroll = 0;
-        }
-        self.restart(ctx, parent).err().map(FrameStep::from)
     }
 
     fn restart(&mut self, ctx: &StepContext<'_>, parent: &BoxStyle) -> Result<(), UnitDiagnostic> {
