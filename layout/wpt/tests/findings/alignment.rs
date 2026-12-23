@@ -1203,6 +1203,28 @@ fn aligned_blocks_collapse_margins_only_where_the_flow_root_fits() {
 }
 
 #[test]
+fn a_cleared_aligned_block_can_collapse_past_the_opposite_float() {
+    for (side, left, right, margin, outer, height, inner) in [
+        ("left", 30, 70, 69, 30, 60, 70),
+        ("left", 30, 70, 70, 70, 20, 70),
+        ("left", 30, 70, 80, 80, 20, 80),
+        ("right", 70, 30, 40, 40, 20, 40),
+    ] {
+        let page = format!(
+            r#"<div id="t" style="position:relative;display:flow-root;width:200px;text-align:-webkit-right">
+            <div style="float:left;width:50px;height:{left}px"></div>
+            <div style="float:right;width:50px;height:{right}px"></div>
+            <div style="clear:{side};width:40px" data-offset-x="160"
+                data-offset-y="{outer}" data-expected-height="{height}">
+            <div style="display:flow-root;width:30px;height:20px;margin-top:{margin}px"
+                data-offset-x="170" data-offset-y="{inner}"></div>
+            </div></div>"#
+        );
+        admit(&page, CHECK);
+    }
+}
+
+#[test]
 fn block_justify_self_keeps_offsets_local_across_labelled_lines() {
     let page = r#"<style>
         body { margin:0 }

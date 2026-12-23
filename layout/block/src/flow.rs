@@ -1125,7 +1125,14 @@ impl Child {
                                 0
                             };
                         }
-                        if !f.hypothetical() && (self.clearance.is_some() || f.adjoins) {
+                        // Clearing one side can leave a taller float on the
+                        // other. Test the adjoining margin before fixing the
+                        // origin, since that margin can clear both floats.
+                        let [left, right] = f.extras().clear_bottom;
+                        let past_floats = self
+                            .clearance
+                            .is_some_and(|edge| left.max(right) <= Some(origin.y + edge));
+                        if !f.hypothetical() && (f.adjoins || past_floats) {
                             return self.probe_margin(f, ctx, None);
                         }
                     } else if self.clearance.is_some() {
