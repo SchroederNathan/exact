@@ -878,6 +878,23 @@ fn balanced_wrapping_keeps_the_fixed_part_of_a_cyclic_gap() {
 }
 
 #[test]
+fn a_capped_column_fits_the_tallest_line_after_wrapping() {
+    for (wrap, height, third) in [("wrap", 85, 60), ("balance", 55, 0)] {
+        let page = format!(
+            r#"<style>
+            #t {{position:relative;display:flex;flex-flow:column {wrap};
+                max-height:100px;row-gap:calc(5px + 10%)}}
+            #t > div {{flex:none;height:25px}}
+            </style>
+            <div id="t" data-expected-height="{height}">
+                <div></div><div></div><div data-offset-y="{third}"></div><div></div>
+            </div>"#
+        );
+        admit(&page, CHECK);
+    }
+}
+
+#[test]
 fn balanced_flex_lines_move_the_third_item_before_distributing_space() {
     for rule in [
         "flex-wrap:balance",
