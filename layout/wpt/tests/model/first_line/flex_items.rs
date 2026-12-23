@@ -174,8 +174,7 @@ pub(super) fn list_lines(
                     && cascade.physical(style.writing).is_empty()
             }
             ("li", Some(p))
-                if doc.elements[p].name == "ul"
-                    && style.unstyled
+                if style.unstyled
                     && matches!(style.font.line_height, LineHeight::Normal)
                     && computed[i].text.white_space == WhiteSpace::Normal =>
             {

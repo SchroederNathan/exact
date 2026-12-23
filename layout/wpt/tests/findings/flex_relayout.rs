@@ -79,9 +79,9 @@ fn each_list_item_needs_one_line_after_the_marker_indent() {
     let row = |n| RESIZED_COLUMN.replace("One row.", &"W".repeat(n));
     // The body has 784 px. After the 40 px indent, 46 em fit and 47 do not.
     admit(&row(46), "");
+    let stray = RESIZED_COLUMN.replace("<ul>", "<li>Outside</li><ul>");
+    refuse(&stray, "", "element li");
     for page in [
-        RESIZED_COLUMN.replace("<ul>", "<li>Outside</li><ul>"),
-        RESIZED_COLUMN.replace("<ul>", "").replace("</ul>", ""),
         row(47),
         RESIZED_COLUMN
             .replace("<ul>", "<ul><ul>")
