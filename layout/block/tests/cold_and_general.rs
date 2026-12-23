@@ -521,3 +521,132 @@ fn an_absolute_text_wraps_again_after_an_edit_or_a_resize() {
         }
     }
 }
+
+/// An item's containing block has the container's height in the stacking axis
+/// (CSS Grid 3 §4.4), and a percentage needs that height to be definite.
+#[test]
+fn a_grid_lanes_item_resolves_percentages_against_a_definite_height() {
+    let lanes = |height| {
+        let mut half = style(Display::Block);
+        half.size[1] = LengthValue::Percent(0.5);
+        let mut minimum = style(Display::Block);
+        minimum.min_size[1] = LengthValue::Percent(0.75);
+        let mut moved = style(Display::Block);
+        moved.position = Position::Relative;
+        moved.inset[0] = LengthValue::Percent(0.25);
+        let mut content = style(Display::Block);
+        content.size[1] = px(20.);
+        let mut lanes = columns(Display::GridLanes, &[50., 40., 40.]);
+        lanes.size[1] = height;
+        let moved = node(moved, vec![node(content, vec![])]);
+        node(lanes, vec![node(half, vec![]), text(minimum), moved])
+    };
+    assert_boxes(
+        lanes(px(120.)),
+        &[
+            [0., 0., 320., 120.],
+            [0., 0., 50., 60.],
+            [50., 0., 40., 90.],
+            [90., 30., 40., 20.],
+            [0., 0., 40., 20.],
+        ],
+    );
+    assert_boxes(
+        lanes(LengthValue::Auto),
+        &[
+            [0., 0., 320., 80.],
+            [0., 0., 50., 0.],
+            [50., 0., 40., 80.],
+            [90., 0., 40., 20.],
+            [0., 0., 40., 20.],
+        ],
+    );
+    for (from, to) in [
+        (px(120.), px(200.)),
+        (px(120.), LengthValue::Auto),
+        (LengthValue::Auto, px(120.)),
+    ] {
+        assert_edit(lanes(from), &[], lanes(to).0);
+    }
+}
+
+/// The first lane is at the start edge, which is the right one in right-to-left text.
+#[test]
+fn right_to_left_grid_lanes_start_at_the_right_edge() {
+    fn right_to_left(mut root: Node) -> Node {
+        root.0.writing.direction = Direction::Rtl;
+        root.2 = root.2.into_iter().map(right_to_left).collect();
+        root
+    }
+    let item = |width, height| {
+        let mut s = style(Display::Block);
+        s.size = [width, px(height)];
+        s
+    };
+    let mut spanning = item(LengthValue::Auto, 10.);
+    spanning.grid_item.placement[0] = [GridLine::Span(2), GridLine::Auto];
+    spanning.position = Position::Relative;
+    spanning.inset[3] = px(5.);
+    let mut container = columns(Display::GridLanes, &[50., 50.]);
+    container.grid_container.flow_tolerance = GridFlowTolerance::Length(px(0.));
+    let root = || {
+        let items = [
+            item(LengthValue::Auto, 20.),
+            item(LengthValue::Auto, 30.),
+            item(px(20.), 10.),
+            spanning.clone(),
+        ];
+        let items = items.map(|s| node(s, vec![])).into();
+        node(
+            style(Display::Block),
+            vec![right_to_left(node(container.clone(), items))],
+        )
+    };
+    assert_boxes(
+        root(),
+        &[
+            [0., 0., 320., 40.],
+            [0., 0., 320., 40.],
+            [270., 0., 50., 20.],
+            [220., 0., 50., 30.],
+            [300., 20., 20., 10.],
+            [225., 30., 100., 10.],
+        ],
+    );
+    let mut narrower = root().2.remove(0).0;
+    narrower.size[0] = px(200.);
+    assert_edit(root(), &[0], narrower);
+    let mut taller = root().2.remove(0).2.remove(0).0;
+    taller.size[1] = px(45.);
+    assert_edit(root(), &[0, 0], taller);
+}
+
+/// Content past the left edge can be scrolled to, as the inline end is there.
+#[test]
+fn right_to_left_grid_lanes_scroll_to_the_left() {
+    let mut container = columns(Display::GridLanes, &[70., 70.]);
+    container.grid_container.flow_tolerance = GridFlowTolerance::Length(px(0.));
+    container.writing.direction = Direction::Rtl;
+    container.size = [px(100.), px(40.)];
+    container.padding = [px(5.); 4];
+    container.overflow = [Overflow::Hidden; 2];
+    let mut first = style(Display::Block);
+    first.writing = container.writing;
+    first.size[1] = px(20.);
+    let mut second = first.clone();
+    second.size[1] = px(60.);
+    second.margin = [px(3.); 4];
+    let items = vec![node(first, vec![]), node(second, vec![])];
+    let root = node(style(Display::Block), vec![node(container, items)]);
+    for budget in [u32::MAX, 1] {
+        let tree = solve(&root, budget);
+        let scroll = tree.fragments.iter().find_map(|f| f.scroll.as_deref());
+        let expected = LayoutRect {
+            x: units(-40),
+            y: units(0),
+            width: units(150),
+            height: units(76),
+        };
+        assert_eq!(scroll.unwrap().overflow, expected);
+    }
+}

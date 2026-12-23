@@ -316,9 +316,10 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             record("regions.kept-unlinked", 1);
         }
         let columns = links.selected_columns::<SELECT>();
-        let region_styles = styles.copied().map(|mut s| {
+        let region_styles = links.region_styles::<SELECT>().map(|(unit, read)| {
+            let mut s = *unit;
             s.baked = s.baked.filter(|_| SELECT & MOUNTED_STYLE != 0);
-            (host, s)
+            (host, s, read)
         });
         if let Err(r) = links
             .region_shape::<SELECT>(p)

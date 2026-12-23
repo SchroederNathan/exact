@@ -1,4 +1,4 @@
-use Ancestors, AncestorSheet, FittedPanes, Camera, Segments, Strip, Carousel, VerticalBar, BottomToolbar, InlineTitle, LargeTitle, PushedTitle, HeaderSearch, More, StatusBar, FullScreen, FullScreenCover, NestedSheets, OuterSheet, InnerSheet, PageScreen, PageSheet, FittedScreen, FittedSheet, FormScreen, FormSheet, DetentScreen, DetentSheet from "./safe-areas.contract"
+use EdgeArt, IgnoreEdges, KeyboardList, KeyboardResize, KeyboardEdges, edgeNames, KeyboardTracking, Composer, Ancestors, AncestorSheet, FittedPanes, Camera, Segments, Strip, Carousel, VerticalBar, BottomToolbar, InlineTitle, LargeTitle, PushedTitle, HeaderSearch, More, StatusBar, FullScreen, FullScreenCover, NestedSheets, OuterSheet, InnerSheet, PageScreen, PageSheet, FittedScreen, FittedSheet, FormScreen, FormSheet, DetentScreen, DetentSheet from "./safe-areas.contract"
 use ScrollPolicies, MovingEdge, Margins from "./scroll-policies.contract"
 use ArrangementScreen from "./arrangement.contract"
 use ArrangementView, ArrangementSettings from "./arrangement-view.contract"
@@ -37,6 +37,12 @@ routes nav:
       fitted-cover "/safe-areas/sheet-fitted/sheet" modal detents="fit-content"
     sheet-form "/safe-areas/sheet-form":
       form-cover "/safe-areas/sheet-form/sheet" modal sizing="form"
+    edge-art "/safe-areas/edge-art"
+    ignore "/safe-areas/ignore"
+    keyboard-list "/safe-areas/keyboard"
+    keyboard-resize "/safe-areas/keyboard-resize"
+    keyboard-tracking "/safe-areas/keyboard-tracking"
+    composer "/safe-areas/composer"
     ancestors "/safe-areas/ancestors":
       ancestor-sheet "/safe-areas/ancestors/sheet" modal
     sheet-nested "/safe-areas/sheet-nested":
@@ -87,7 +93,6 @@ type KeyboardRow = {
 }
 
 type KeyboardFrame = { x: number, y: number, width: number, height: number }
-type KeyboardEdges = { top: bool, right: bool, bottom: bool, left: bool }
 type KeyboardFacts = { guide: KeyboardFrame?, occupancy: KeyboardFrame?, near: KeyboardEdges?, away: KeyboardEdges? }
 type SideWidths = { left: number, right: number }
 type FoldObservations = { bar: SideWidths? }
@@ -116,12 +121,6 @@ fn keyboardDepth(box: EditorBox) -> string =
       case none => "Docked height unavailable"
     },
     case none => "Waiting for keyboard height"
-  }
-
-fn edgeNames(flags: KeyboardEdges?) -> string =
-  match flags {
-    case some(e) => (e.top || e.right || e.bottom || e.left) ? `${e.top ? " top" : ""}${e.right ? " right" : ""}${e.bottom ? " bottom" : ""}${e.left ? " left" : ""}` : " none",
-    case none => " unavailable"
   }
 
 fn keyboardEdges(box: EditorBox) -> string =
@@ -239,6 +238,18 @@ component DuoLab:
     nav = push(nav, path("sheet-form"))
   action presentForm:
     nav = push(nav, path("form-cover"))
+  action openEdgeArt:
+    nav = push(nav, path("edge-art"))
+  action openIgnore:
+    nav = push(nav, path("ignore"))
+  action openKeyboardList:
+    nav = push(nav, path("keyboard-list"))
+  action openResize:
+    nav = push(nav, path("keyboard-resize"))
+  action openTracking:
+    nav = push(nav, path("keyboard-tracking"))
+  action openComposer:
+    nav = push(nav, path("composer"))
   action openAncestors:
     nav = push(nav, path("ancestors"))
   action showAncestorSheet:
@@ -342,7 +353,7 @@ component DuoLab:
   action checkSearchBlur:
     checkBlurs = checkBlurs + 1
   view:
-    main testId="root" navigationKey=`${current.id}` navigationBack="back" navigate=navigate viewport-fit="cover" interactive-widget="resizes-content" width="100%" height="100%" display="flex" flex-direction="column" overflow="hidden" font-family="system-ui":
+    main testId="root" navigationKey=`${current.id}` navigationBack="back" navigate=navigate viewport-fit=(current.name == "edge-art" || current.name == "ignore" ? "auto" : "cover") interactive-widget="resizes-content" width="100%" height="100%" display="flex" flex-direction="column" overflow="hidden" font-family="system-ui":
       column flex=1 min-height=0 position="relative":
         for t in nav.tabs key=t.name:
           column role="tabpanel" id=`panel-${t.name}` position="absolute" inset=0:
@@ -599,6 +610,18 @@ component DuoLab:
                 FormScreen(routeKey=`${entry.id}`, open=presentForm)
               if entry.name == "form-cover":
                 FormSheet(routeKey=`${entry.id}`, close=back)
+              if entry.name == "edge-art":
+                EdgeArt(routeKey=`${entry.id}`)
+              if entry.name == "ignore":
+                IgnoreEdges(routeKey=`${entry.id}`)
+              if entry.name == "keyboard-list":
+                KeyboardList(routeKey=`${entry.id}`)
+              if entry.name == "keyboard-resize":
+                KeyboardResize(routeKey=`${entry.id}`)
+              if entry.name == "keyboard-tracking":
+                KeyboardTracking(routeKey=`${entry.id}`)
+              if entry.name == "composer":
+                Composer(routeKey=`${entry.id}`)
               if entry.name == "ancestors":
                 Ancestors(routeKey=`${entry.id}`, open=showAncestorSheet)
               if entry.name == "ancestor-sheet":
@@ -659,6 +682,12 @@ component DuoLab:
                         button "Moving Edge" press=openMovingEdge buttonStyle="bordered" testId="open-moving-edge"
                         button "Full Screen" press=openFullScreen buttonStyle="bordered" testId="open-fullscreen"
                         button "Sheet detents" press=openDetentScreen buttonStyle="bordered" testId="open-sheet-detents"
+                        button "Edge Art" press=openEdgeArt buttonStyle="bordered" testId="open-edge-art"
+                        button "Ignore Edges" press=openIgnore buttonStyle="bordered" testId="open-ignore"
+                        button "Keyboard List" press=openKeyboardList buttonStyle="bordered" testId="open-keyboard-list"
+                        button "Resizes Content" press=openResize buttonStyle="bordered" testId="open-keyboard-resize"
+                        button "Keyboard Tracking" press=openTracking buttonStyle="bordered" testId="open-keyboard-tracking"
+                        button "Composer" press=openComposer buttonStyle="bordered" testId="open-composer"
                         button "Ancestors" press=openAncestors buttonStyle="bordered" testId="open-ancestors"
                         button "Nested sheets" press=openNestedSheets buttonStyle="bordered" testId="open-sheet-nested"
                         button "Fitted sheet" press=openFittedScreen buttonStyle="bordered" testId="open-sheet-fitted"

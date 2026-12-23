@@ -2274,6 +2274,7 @@ grow = [
   [23, "Select public account reads and sends for the Android host without enabling private account partitions (LLP 1172.009 E5)."],
   [1, "Select the shared Markdown label producer independently of the Apple host (LLP 1186.005 D1)."],
   [5, "Include standalone rows when comparing restored scenes and select Markdown labels within the integrated engine budget (LLP 1186.005 D1)."],
+  [38, "Mount new rows in one order and keep the rows under a condition that still holds (LLP 1190)."],
 ]
 
 [[piece]]
@@ -3884,6 +3885,7 @@ seeded = "cargo test -p exact-windows seeded_"
 interface = "host/windows/src/lib.rs"
 ceiling = 500
 grow = [
+  [2, "Allow horizontal root navigation with per-button keys and enable it for Player (LLP 1197 D1)."],
   [-3, "Share the Markdown command table between the menus and format bar (LLP 1197 D2)."],
   [2, "Expose Markdown link editing in both menus and on Ctrl+K (LLP 1197 D2)."],
   [1, "Let Files use the full-screen shortcut for folder and picture previews (LLP 1197 D1)."],

@@ -481,6 +481,34 @@ pub(super) fn ratio_transfer(
     r.transfer(from - re[1 - to], to == 0) + re[to]
 }
 
+/// The automatic minimum content size on `a` of a box with a preferred ratio: its size
+/// transferred through the ratio, held to its own bounds.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn ratio_minimum(
+    r: AspectRatio,
+    cs: &BoxStyle,
+    edges: [U; 2],
+    a: usize,
+    cross_known: Option<U>,
+    min_cross: U,
+    max: [Option<U>; 2],
+    size: Option<U>,
+) -> U {
+    let across = |from| ratio_transfer(r, cs, edges, a, from);
+    let mut least = edges[a].max(across(min_cross));
+    if let Some(max_cross) = max[1 - a].filter(|_| a != 0 || cross_known.is_none()) {
+        least = least.min(across(max_cross.max(min_cross)));
+    }
+    if let Some(cross) = cross_known {
+        least = least.max(across(cross));
+    }
+    least = least
+        .min(size.unwrap_or(U::MAX))
+        .min(max[a].unwrap_or(U::MAX));
+    (least - edges[a]).max(ZERO)
+}
+
 /// Releases any speculatively built child fragments if the fast-path bails out.
 pub(super) struct PrebuiltGuard<'a> {
     pub(super) arena: &'a FragmentArena,
@@ -975,7 +1003,7 @@ pub(super) fn can_simple_flex_subtree(
     }
 }
 
-#[inline]
+#[inline(never)]
 pub(super) fn resolve_border_axis(
     value: LengthValue,
     basis: Option<U>,

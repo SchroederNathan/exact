@@ -1,4 +1,4 @@
-# Two grid-lanes layouts that differ from Chromium in both solvers
+# Grid-lanes layouts that differ from Chromium in both solvers
 
 **Status** Open · 2026-12-23
 
@@ -8,8 +8,16 @@
 
 The cold and general solvers agree on each case. Chromium 156 differs from them.
 
-- [ ] A percentage height of a grid-lanes item resolves against the container's definite height.
-  With `display: grid-lanes; height: 100px`, an item with `height: 50%` is 50px tall in Chromium.
-  Here the height is automatic, because the stacking axis has no percentage basis.
-- [ ] The columns of a grid-lanes container with `direction: rtl` start at its right edge. With 50px
-  columns in a 320px container, Chromium puts the first item at x = 270px. Here it is at x = 0.
+- [ ] A fixed track grows to its items when the container's size in the grid axis is not definite.
+  With `grid-template-rows: 20px` and an item that holds a 50px by 10px block, the row is 20px
+  tall in Chromium. Here it is 50px: the item's inline size also stands in for its block size.
+  With `grid-template-columns: 20px` in a flex row, and a 50px wide item, the container is 20px
+  wide in Chromium and 50px here.
+- [ ] Text in a row lane does not wrap. In a container 100px wide with `grid-template-rows: 20px`,
+  text whose words fill 200px is 100px wide in Chromium and 200px here.
+- [ ] An absolutely positioned child ignores `right` and `bottom`. With both at 0 in a 100px square
+  container, a 10px square child is at (90, 90) in Chromium. Here it is at (0, 0).
+
+A percentage `left` or `right` of a relatively positioned item differs by choice. Chromium resolves
+it against the container's width, but resolves the item's `width` against its lane. Here both use the
+lane, which is the item's containing block in that axis (CSS Grid 3 §4.4).

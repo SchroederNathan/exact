@@ -86,6 +86,11 @@ impl BoxGeometry {
         self.basis[1].is_none() && self.limits[1][1] == LayoutUnit::MAX
     }
 
+    /// The content size of an axis, where a percentage of an item can resolve against it.
+    pub(crate) fn definite(&self, axis: usize) -> Option<LayoutUnit> {
+        self.basis[axis].filter(|_| axis == 0 || self.definite_block)
+    }
+
     fn inline_transfer(&self, style: &BoxStyle) -> Option<InlineTransfer> {
         let block = self.basis[1].map(|h| h + self.edges[1]);
         let limits = self.limits[1].map(|h| h + self.edges[1]);
@@ -469,6 +474,19 @@ impl ItemGeometry {
         measure: bool,
         calc: &CalcTable,
     ) -> Result<Self, UnitDiagnostic> {
+        let block_basis = (!measure).then_some(area[1].1);
+        Self::with_block_basis(parent, item, area, measure, block_basis, calc)
+    }
+
+    /// `block_basis` is what percentages in the block axis resolve against.
+    pub fn with_block_basis(
+        parent: (&BoxGeometry, &BoxStyle),
+        item: (&BoxStyle, bool),
+        area: [(i64, LayoutUnit); 2],
+        measure: bool,
+        block_basis: Option<LayoutUnit>,
+        calc: &CalcTable,
+    ) -> Result<Self, UnitDiagnostic> {
         let (parent, parent_style) = parent;
         let (style, measured) = item;
         let ratio = AspectRatio::preferred(style.aspect_ratio)?;
@@ -482,7 +500,7 @@ impl ItemGeometry {
             logical_edges(parent.writing, values)
         };
         let size = area.map(|a| a.1);
-        let parent_basis = [Some(size[0]), (!measure).then_some(size[1])];
+        let parent_basis = [Some(size[0]), block_basis];
         let child_basis = if orthogonal {
             [parent_basis[1], parent_basis[0]]
         } else {
@@ -570,6 +588,18 @@ impl ItemGeometry {
             size,
             fit_inline,
         })
+    }
+
+    /// The used margins on the item's physical sides, automatic ones as zero.
+    pub fn physical_margin(&self, writing: Writing) -> LayoutSides {
+        let sides = logical_edges(writing, [0, 1, 2, 3]);
+        let mut margin = [LayoutUnit::ZERO; 4];
+        for axis in 0..2 {
+            for end in 0..2 {
+                margin[sides[axis][end]] = self.margin[axis][end].unwrap_or_default();
+            }
+        }
+        physical_sides(margin)
     }
 
     fn keep_review_fit(
