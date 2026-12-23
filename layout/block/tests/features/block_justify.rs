@@ -85,6 +85,58 @@ fn legacy_alignment_places_normal_blocks_at_their_used_width() {
 }
 
 #[test]
+fn a_text_only_edit_moves_a_nested_block_and_rolls_back() {
+    let text = |text_align| TextStyle {
+        text_align,
+        ..Default::default()
+    };
+    let offset = |job: &LayoutJob| {
+        let root = job.arena().get(job.accepted_root().unwrap());
+        let placed = root.children.get(0).unwrap();
+        let parent = job.arena().get(job.published_child(placed.fragment));
+        parent.children.get(0).unwrap().offset.x
+    };
+    for limit in [1, u32::MAX] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, block());
+        let mut style = block();
+        style.grid_container.legacy_text_align = true;
+        let parent = tree.insert(Some(root), style);
+        tree.set_text_style(parent, text(TextAlign::Left));
+        tree.insert(Some(parent), sized(40., 10.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, aligned_registry());
+        let roots = [(root, space(100), Solver::Block)];
+        let slices = LayoutCheckpoints::default();
+        let revalidate = |job: &mut LayoutJob| {
+            let mut task = job.txn_revalidate_roots(&roots, &slices);
+            loop {
+                let mut budget = Budget::new(limit);
+                if let std::task::Poll::Ready(result) = slices.poll(task.as_mut(), &mut budget) {
+                    result.unwrap();
+                    break;
+                }
+                assert!(budget.spent > 0);
+            }
+        };
+        revalidate(&mut job);
+        job.settle();
+        assert_eq!(offset(&job), px(0));
+        job.begin_txn();
+        job.txn_set_text_style(parent, text(TextAlign::Center));
+        revalidate(&mut job);
+        assert_eq!(offset(&job), px(30));
+        while job.rollback_txn(&mut Budget::new(limit)).is_none() {}
+        assert_eq!(job.tree().text_style(parent).text_align, TextAlign::Left);
+        assert_eq!(offset(&job), px(0));
+        job.begin_txn();
+        job.txn_set_text_style(parent, text(TextAlign::Right));
+        revalidate(&mut job);
+        while !job.commit_txn(&mut Budget::new(limit)) {}
+        assert_eq!(offset(&job), px(60));
+    }
+}
+
+#[test]
 fn nested_flow_roots_avoid_floats_from_the_aligned_origin() {
     for budget in [1, u32::MAX] {
         for (side, expected_y) in [(FloatSide::Left, 0), (FloatSide::Right, 50)] {
