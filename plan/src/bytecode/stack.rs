@@ -2,7 +2,7 @@
 //! No signature strings or evaluated values are needed at run time.
 
 use crate::{Opcode as Op, Plan, Stdlib, StrId, TypeKind as Kind, TypesId};
-use alloc::{collections::BinaryHeap, vec::Vec};
+use alloc::{boxed::Box, collections::BinaryHeap, vec::Vec};
 use core::cmp::{Ordering, Reverse};
 use Detail::{
     Bounded, Choice, Constant, Empty, Failure, Literal, Nested, Plain, Scalar, Typed, Upper,
@@ -241,6 +241,28 @@ struct Callback {
     keys: bool,
 }
 
+/// The state before an input that needs a separate expression check.
+/// Only a suspended check retains its operands and branch targets.
+#[derive(Default)]
+pub struct Resume(Option<Box<Paused>>);
+
+impl Resume {
+    /// A suspended body keeps its mode so the caller can skip scanning it again.
+    pub fn mode(&self) -> Option<Expression> {
+        self.0.as_ref().map(|paused| paused.mode)
+    }
+}
+
+struct Paused {
+    mode: Expression,
+    pc: usize,
+    stack: Vec<Operand>,
+    joins: BinaryHeap<Branch>,
+    saved_values: usize,
+    locals: Vec<Operand>,
+    callbacks: Vec<Callback>,
+}
+
 /// Operations available when checking a typed expression.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Expression {
@@ -256,16 +278,17 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
     /// Check operands, locals and branches in one validated expression.
     /// Scalar expressions can construct a primitive list or option only
     /// as the declared result. Producers also support calls and callbacks.
-    /// The resolver receives the receiver of a field or scalar call and
-    /// the next instruction, which can consume the result or end an alternative.
+    /// A resolver can ask to wait for a load by setting the flag and returning
+    /// `None`. After checking the input, resume with the same code and types.
     pub fn expression(
         &mut self,
         plan: &Plan,
         code: &[u8],
         mode: Expression,
         expected: Option<TypesId>,
+        resume: &mut Resume,
         mut resolve: impl FnMut(
-            &mut Self,
+            &mut bool,
             super::Instruction,
             Option<Operand>,
             &super::Instruction,
@@ -282,7 +305,19 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
         let mut skip_to = 0;
         let mut callbacks = Vec::<Callback>::new();
         let mut prefix = None;
-        let mut ops = super::instructions(code).peekable();
+        let mut pc = 0;
+        if let Some(paused) = resume.0.take() {
+            Paused {
+                pc,
+                stack,
+                joins,
+                saved_values,
+                locals,
+                callbacks,
+                ..
+            } = *paused;
+        }
+        let mut ops = super::instructions_at(code, pc).peekable();
         while let Some(step) = ops.next() {
             let step = step.ok()?;
             if step.pc < skip_to {
@@ -491,7 +526,25 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                         Op::Field | Op::Call => Some(stack.pop()?),
                         _ => None,
                     };
-                    resolve(self, step, receiver, next)?
+                    let mut wait = false;
+                    let value = resolve(&mut wait, step, receiver, next);
+                    if wait {
+                        // These loads consume no operands and end any instruction prefix.
+                        if !matches!(step.op, Op::LoadDerive | Op::LoadItem | Op::LoadBound) {
+                            return None;
+                        }
+                        resume.0 = Some(Box::new(Paused {
+                            mode,
+                            pc: step.pc,
+                            stack,
+                            joins,
+                            saved_values,
+                            locals,
+                            callbacks,
+                        }));
+                        return None;
+                    }
+                    value?
                 }
             };
             if !producer

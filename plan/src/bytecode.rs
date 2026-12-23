@@ -85,7 +85,14 @@ pub fn decode(r: &mut Reader<'_>) -> Result<Instruction, DecodeError> {
 /// Every instruction of `code` in order, without following jumps; stops
 /// after the first malformed one.
 pub fn instructions(code: &[u8]) -> impl Iterator<Item = Result<Instruction, DecodeError>> + '_ {
-    let mut r = Reader::new(code);
+    instructions_at(code, 0)
+}
+
+fn instructions_at(
+    code: &[u8],
+    pc: usize,
+) -> impl Iterator<Item = Result<Instruction, DecodeError>> + '_ {
+    let mut r = Reader::at(code, pc);
     let mut failed = false;
     core::iter::from_fn(move || {
         if failed || r.is_empty() {
@@ -456,6 +463,70 @@ mod tests {
     use crate::builder::PlanBuilder;
 
     #[test]
+    fn checking_a_missing_input_preserves_the_callback_stack_and_pending_branches() {
+        use stack::{Detail::Plain, Expression, Resume, StackTypes};
+        let builder = PlanBuilder::new(0, 0);
+        let p = builder.plan();
+        let mut body = Asm::new();
+        let end = body.label();
+        let other = body.label();
+        body.number(1.)
+            .list(1)
+            .each_item(Opcode::Map, end)
+            .bool(true)
+            .jump_if_false(other)
+            .load_slot(crate::SlotsId(0))
+            .load_derive(crate::DerivesId(0))
+            .simple(Opcode::Add)
+            .jump(end)
+            .place(other)
+            .load_local(0)
+            .place(end);
+        let code = body.finish();
+        for supplied in [TypeKind::Number, TypeKind::Bool] {
+            let mut types = StackTypes::<32>::default();
+            let mut resume = Resume::default();
+            let mut reads = alloc::vec::Vec::new();
+            let mut check = |resume: &mut Resume, ready: bool| {
+                types.expression(
+                    p,
+                    &code,
+                    Expression::Producer,
+                    None,
+                    resume,
+                    |wait, op, _, _| {
+                        reads.push(op.op);
+                        match op.op {
+                            Opcode::LoadSlot => Some((TypeKind::Number, Plain)),
+                            Opcode::LoadDerive if ready => Some((supplied, Plain)),
+                            Opcode::LoadDerive => {
+                                *wait = true;
+                                None
+                            }
+                            _ => panic!("unexpected input {:?}", op.op),
+                        }
+                    },
+                )
+            };
+            assert_eq!(check(&mut resume, false), None);
+            assert!(resume.mode() == Some(Expression::Producer));
+            let result = check(&mut resume, true);
+            assert!(resume.mode().is_none());
+            assert_eq!(
+                reads,
+                [Opcode::LoadSlot, Opcode::LoadDerive, Opcode::LoadDerive]
+            );
+            if supplied == TypeKind::Number {
+                let (kind, detail) = result.unwrap();
+                assert_eq!(kind, TypeKind::List);
+                assert_eq!(types.element(p, detail), Some((TypeKind::Number, Plain)));
+            } else {
+                assert_eq!(result, None);
+            }
+        }
+    }
+
+    #[test]
     fn invalid_operator_inputs_do_not_fall_through_to_the_resolver() {
         let builder = PlanBuilder::new(0, 0);
         for op in [
@@ -480,6 +551,7 @@ mod tests {
                 &body.finish(),
                 stack::Expression::Producer,
                 None,
+                &mut stack::Resume::default(),
                 |_, step, _, _| panic!("delegated an invalid {:?}", step.op),
             );
             assert_eq!(value, None, "{op:?}");
@@ -557,7 +629,14 @@ mod tests {
                 stack::inputs_in_scope(&code, |_, _| false),
                 !matches!(damage, Some(Opcode::BindLocal | Opcode::DropLocal))
             );
-            let value = types.expression(p, &code, Expression::Producer, None, |_, _, _, _| None);
+            let value = types.expression(
+                p,
+                &code,
+                Expression::Producer,
+                None,
+                &mut stack::Resume::default(),
+                |_, _, _, _| None,
+            );
             if damage.is_none() {
                 let (kind, items) = value.unwrap();
                 assert_eq!(kind, TypeKind::List);
@@ -566,7 +645,14 @@ mod tests {
                 assert_eq!(value, None);
             }
             assert_eq!(
-                types.expression(p, &code, Expression::Guard, None, |_, _, _, _| None),
+                types.expression(
+                    p,
+                    &code,
+                    Expression::Guard,
+                    None,
+                    &mut stack::Resume::default(),
+                    |_, _, _, _| None
+                ),
                 None
             );
         }
@@ -596,6 +682,7 @@ mod tests {
                 &code,
                 stack::Expression::Producer,
                 None,
+                &mut stack::Resume::default(),
                 |_, _, _, _| None,
             );
             assert_eq!(value, None, "{call:?}");

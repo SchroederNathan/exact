@@ -13,7 +13,81 @@ fn view_local_inputs_use_the_evaluator_call_limit() {
             ));
             check_filter_mount(&p, n <= 64);
         }
+        if n >= 64 {
+            for condition in ["i == 0", "item > 0"] {
+                let p = plan(&format!(
+                    r#"{body}      for item, i in [x{n}] key=i:
+        text "Lake" filter=({condition} ? "none" : "blur(2px)")"#
+                ));
+                check_filter_mount(&p, n == 64);
+            }
+            let p = plan(&format!(
+                r#"{body}      match some(x{n}):
+        some(item):
+          text "Lake" filter=(item > 0 ? "none" : "blur(2px)")
+        none:
+          text "Peak""#
+            ));
+            check_filter_mount(&p, n == 64);
+        }
     }
+}
+
+#[test]
+fn a_filter_reads_initialized_slots_and_captured_props_without_another_call() {
+    let mut body = String::from("state s0 = value\n");
+    for i in 1..256 {
+        body.push_str(&format!("  state s{i} = s{} + 1\n", i - 1));
+    }
+    body.push_str("  view:\n    column:\n      let x1 = s255 + value\n");
+    for i in 2..=64 {
+        body.push_str(&format!("      let x{i} = x{} + 1\n", i - 1));
+    }
+    body.push_str(r#"      text "Lake" filter=(x64 > 0 ? "none" : "blur(2px)")"#);
+    check_blur_caller("number", ["2", "1", "false"], &body);
+}
+
+#[test]
+fn a_lazy_prop_enters_the_caller_at_the_next_call_depth() {
+    let mut src = String::from(
+        "component App:\n  view:\n    column:\n      Panel(value=1)\n      Panel(value=2)\ncomponent Panel(value: number):\n  view:\n    column:\n      let x1 = value + 1\n",
+    );
+    for i in 2..=64 {
+        src.push_str(&format!("      let x{i} = x{} + 1\n", i - 1));
+        if i >= 63 {
+            let card =
+                format!(r#"{src}      text "Lake" filter=(x{i} > 0 ? "none" : "blur(2px)")"#);
+            let p = contract::compile_at_tier(&card, contract::ComponentTier::Frames).unwrap();
+            assert_eq!(p.component_uses.len(), 2);
+            assert!(exact_core_regions::template::component_scopes(&p)
+                .iter()
+                .all(|s| !s.captured));
+            check_filter_mount(&p, i == 63);
+        }
+    }
+}
+
+#[test]
+fn each_row_subject_starts_its_own_chain_of_reads() {
+    let mut src = String::from("component App:\n  state seed = 1\n  view:\n    column:\n");
+    let mut input = String::from("seed");
+    for r in 0..6 {
+        let indent = "  ".repeat(3 + r);
+        for i in 0..40 {
+            let name = format!("x{r}n{i}");
+            src.push_str(&format!("{indent}let {name} = {input} + 1\n"));
+            input = name;
+        }
+        src.push_str(&format!(
+            "{indent}for row{r}, i{r} in [{input}] key=i{r}:\n"
+        ));
+        input = format!("row{r}");
+    }
+    src.push_str(&format!(
+        r#"{}text "Lake" filter=({input} > 0 ? "none" : "blur(2px)")"#,
+        "  ".repeat(9)
+    ));
+    check_filter_mount(&plan(&src), true);
 }
 
 #[test]

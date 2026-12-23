@@ -251,7 +251,7 @@ struct BodyCalls {
     unframed: bool,
 }
 
-type Argument = (Option<ArmsId>, exact_plan::Code);
+type Argument = (Option<ArmsId>, exact_plan::Code, bool);
 
 // The ordinary derive order sees prop placeholders. Here the caller's
 // arguments and local initializers can also supply a display input.
@@ -274,7 +274,7 @@ fn caller_inputs(p: &Plan) -> Callers {
         body.unframed |= !scope.captured;
         for (prop, arg) in def.props.iter().zip(caller.args.iter()) {
             let args = group(&mut inputs.arguments, prop.0);
-            args.push((caller.arm, p.arg(arg).expr));
+            args.push((caller.arm, p.arg(arg).expr, scope.captured));
         }
     }
     inputs.blocked_arms = blocked_by_fill_cycle(p, &inputs.fills);
@@ -296,7 +296,7 @@ fn input_order(p: &Plan, callers: Option<&Callers>) -> Vec<usize> {
     };
     for (i, row) in p.derives.iter().enumerate() {
         if let Some(args) = callers.and_then(|c| c.arguments.get(i as u128)) {
-            for &(_, expr) in args {
+            for &(_, expr, _) in args {
                 rank(&mut order, i, expr);
             }
         } else {
@@ -417,24 +417,6 @@ impl<'p> DisplayScope<'p> {
             .map(|c| c.borrow())
     }
 
-    pub(super) fn settled_inputs(&self, code: &[u8]) -> impl Iterator<Item = usize> + '_ {
-        let mut needed = BTreeSet::new();
-        for step in exact_plan::bytecode::input_instructions(self.plan, code).flatten() {
-            if step.op == Opcode::LoadDerive {
-                let index = step.args[0] as usize;
-                if !self.plan.derives[index].unsettled {
-                    needed.insert(index);
-                }
-            }
-        }
-        let count = needed.len();
-        self.order
-            .iter()
-            .copied()
-            .filter(move |i| needed.contains(i))
-            .take(count)
-    }
-
     pub(super) fn available<const COMPONENTS: bool>(
         &self,
         arm: Option<ArmsId>,
@@ -532,7 +514,7 @@ impl<'p> DisplayScope<'p> {
                 }
                 let mut input = args
                     .iter()
-                    .fold(0, |bits, &(arm, expr)| bits | read(arm, expr));
+                    .fold(0, |bits, &(arm, expr, _)| bits | read(arm, expr));
                 // A fill reads the argument's value without entering its caller's frame.
                 if input & CALLER_ONLY != 0 {
                     input = (input | LATE) & !CALLER_ONLY;
