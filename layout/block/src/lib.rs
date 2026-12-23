@@ -300,8 +300,8 @@ pub(crate) struct BlockExtras {
 }
 
 impl BlockExtras {
-    // Before the earliest query every float cleared its predecessors.
-    // An earlier query can therefore restart at the last preceding top.
+    // A query above the retained bands restarts at the last float top
+    // strictly above it. Floats starting at the query share the new band.
     fn query_bands(&mut self, y: U) {
         if self.float_starts.from.is_some_and(|top| top <= y)
             || self.clear_bottom.iter().all(|&b| b <= Some(y))

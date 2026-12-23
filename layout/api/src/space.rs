@@ -511,8 +511,10 @@ pub struct ExclusionRect {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ExclusionSpace {
     pub rects: Box<[ExclusionRect]>,
-    /// A line or box can open a gap that later boxes reuse even when
-    /// the float rectangles stay fixed. None until the first such query.
+    /// Block offset in the shared formatting context from which lines
+    /// and boxes reuse float bands. `None` means no query has needed a
+    /// band. `LayoutUnit::MIN` retains every float. This offset is part
+    /// of the intern key because identical rectangles can yield different gaps.
     pub bands_from: Option<LayoutUnit>,
 }
 
