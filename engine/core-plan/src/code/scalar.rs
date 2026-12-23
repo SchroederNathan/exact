@@ -11,7 +11,7 @@ use exact_plan::{
 
 use Detail::{Nested, Plain, Typed};
 use Input::{Declared, Known, Pending};
-use Kind::{Bool, List, Number, Option as Optional, Record, String};
+use Kind::{Bool, List, Option as Optional, Record, String};
 
 type Types = StackTypes<{ super::MAX_CHOICE_DEPTH }>;
 
@@ -111,7 +111,7 @@ pub(crate) fn scalar_choice<const SELECT: u32>(
 ) -> bool {
     matches!(
         choice::<true, SELECT, false, 1>(p, arm, b, None, calls),
-        Some(Number | String)
+        Some(Kind::Number | String)
     )
 }
 
