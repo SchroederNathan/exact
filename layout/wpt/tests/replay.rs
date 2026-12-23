@@ -201,11 +201,11 @@ mod seeds {
             &crate::findings::flex_lines::COLUMNS.replace(r#", "column-reverse""#, ""),
         );
         let minimums = scripted(crate::findings::flex_basis::MINIMUMS);
-        let balanced = simple("", crate::findings::flex_lines::BALANCED);
+        let balanced = simple("", crate::findings::flex_balance::BALANCED);
         let siblings = page(
             "",
             "",
-            &crate::findings::flex_lines::BALANCED_ITEMS
+            &crate::findings::flex_balance::BALANCED_ITEMS
                 .replace("width:150px", "width:150px;height:11px"),
             "checkLayout('#t > div')",
         );
