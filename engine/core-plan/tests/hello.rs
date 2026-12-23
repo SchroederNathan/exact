@@ -834,6 +834,10 @@ fn layout_depth_boundary_is_admitted_before_boot() {
     }
     assert!(admit(&plan).unwrap().missing.is_empty());
     assert_eq!(layout(&plan).len(), 256);
+
+    node.parent = Some(exact_plan::NodesId(255));
+    plan.nodes.to_mut().push(node);
+    assert!(admit(&plan).is_err());
 }
 
 #[path = "hello/scroll_overflow.rs"]
