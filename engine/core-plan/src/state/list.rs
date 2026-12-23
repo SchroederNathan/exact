@@ -1365,7 +1365,7 @@ impl List {
             crate::held,
             program.publish,
             None::<fn(&str, SlotId) -> bool>,
-            Some(crate::baked::scalar),
+            program.literals,
         )?;
         if !inserted.is_empty() || !dropped.is_empty() || !updated.is_empty() {
             let mounts = Rc::make_mut(&mut self.mounts);

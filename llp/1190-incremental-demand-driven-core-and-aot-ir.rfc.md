@@ -329,13 +329,19 @@ and the changed collection. Other collections keep their storage.
 Thirty-three consecutive parents starting at slot zero use three entries
 (`nearby_collections_share_a_page_but_keep_their_generations`).
 
-A newly declared parent with a single child and no other site uses
-its source order as the rendered order. The trailing site marker has
+A newly declared parent with one site mounts its children in source
+order. The receipt borrows their text and appends each slot to one
+order shared by the source and the reader. The trailing site marker has
 zero width. Before a structural receipt or a new sibling changes that
 order, copy it and add the marker at the end. A refusal leaves the
 committed order intact. Retiring the parent clears its rendered
 children even if no copy was needed
-(`declared_child_uses_its_source_order_until_a_sibling_arrives`).
+(`declared_children_share_source_order_until_a_static_sibling_arrives`).
+
+Changing a key retires the row and its descendants even when the
+replacement has the same shape. A press and an edit from the old
+revision must both fail before the host acknowledges the new one
+(`replacing_a_keyed_row_refuses_its_press_and_edit`).
 
 Consecutive insertions in one receipt advance both source and mixed
 ranks by one. Remember the next mixed rank and the following rendered
@@ -551,7 +557,12 @@ text, field and control leaves in one layout turn. Publish a whole scene
 so unchanged box edges also snap to the new grid (LLP 1252). Repeating
 the same scale does no work.
 
-For a new list wrapper or a fresh parent's only child, mount with the
+A product selects the same scalar reader for checking a region's
+computed declarations and mounting its rows. With neither style bit
+set, the region links no literal parser
+(`regions_link_the_literal_parser_only_with_styles`).
+
+For a new list wrapper or each child of a fresh parent, mount with the
 leading inline declarations when every operand resolves as a scalar.
 Use the session's named styles. Leave a run containing borders or an
 unresolved operand to the publisher. Several inserted wrappers can
@@ -561,7 +572,7 @@ Keep the full field history and publish each remaining field, including
 the wrapper's item key, position, set size and role. Keep these mounts
 out of the memo for boxes without inline declarations.
 
-For a fresh parent's only child, a role can sit between two groups of
+For each child of a fresh parent, a role can sit between two groups of
 scalar declarations. Prepare both groups at mount. The role writes
 scene metadata independently of layout, so publish it once after mounting
 and retain its place in the field history. Changing a later declaration
@@ -626,15 +637,14 @@ takes its last-child position. A matching box supplies its computed
 style under the same conditions as a changed block. The new box keeps
 its own selector state and inheritance subscriptions.
 
-When several rows enter together, the walk also keeps up to eight
-prepared blocks for their children. Reuse a block only for the same
+The walk keeps up to eight prepared blocks for the children of
+eager and windowed rows. Reuse a block only for the same
 published slot with matching fields, values and declaration boundary.
 Keep these operands separate from the computed style so a different
-parent can still supply different inherited values. A single entering
-row needs no shared block for its children. For 24 equal wrappers with
-one child each and one exceptional child height, appending or
-prepending the wrappers must resolve four operands
-and compute four styles. A failed edit must leave both children unchanged
+parent can still supply different inherited values. For 24 equal wrappers
+with two children each and one exceptional child height, appending or
+prepending the wrappers must resolve five operands and compute five
+styles. A failed edit must leave both children unchanged
 and a later edit must affect only its target
 (`prepared_mounts_compute_only_changed_declarations`).
 
@@ -1347,10 +1357,15 @@ switching arms (`a_display_change_after_hover_reuses_clean_children`).
 
 A window beside the loop keeps its own charge and subscriptions. In a
 30-item loop, changing two flags skips the other 28 three-node rows.
-A conditional with one container and an empty alternative can keep that
-container’s children separately when its arm owns no local slots. Closing
-the arm discards those subscriptions. A component with one container can
-do the same if its arguments are lazy or it has no arguments or local
+A chain of conditions occupies one span. Follow each selected arm
+while it has no local slots and contains just the next condition or
+one container. The container can keep its children while the full arm
+address matches. Switching arms discards the old subscriptions and
+handler addresses. A page label change skips a header and three
+two-node rows, including after replacing an item or reopening the arm
+(`a_guard_that_stays_on_the_same_arm_keeps_its_rows`).
+A component with one container can keep its children separately
+if its arguments are lazy or it has no arguments or local
 slots. A window that can affect tab selection still supplies its rows’
 panel facts. Check reachable component definitions and slot fills at mount.
 

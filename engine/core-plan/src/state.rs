@@ -795,6 +795,7 @@ impl MountedRegion {
                 &mut live,
                 image.siblings.as_deref(),
                 publish,
+                crate::baked::row_literals::<SELECT>(),
             )?;
         }
         let rows = kept.map(|(links, mut rows)| {

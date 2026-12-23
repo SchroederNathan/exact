@@ -195,17 +195,10 @@ impl GridFrame {
             offset.y = offset.y + delta.y;
         }
         if let Some(scroll) = &mut self.scroll_content {
-            let axes = logical_edges(writing, [0, 1, 2, 3]);
-            let mut margin = [LayoutUnit::ZERO; 4];
-            for axis in 0..2 {
-                for side in 0..2 {
-                    margin[axes[axis][side]] = geometry.margin[axis][side].unwrap_or_default();
-                }
-            }
             scroll.include_flow(
                 flow,
                 f_size,
-                physical_sides(margin),
+                geometry.physical_margin(writing),
                 self.geometry.as_ref().unwrap().padding,
                 writing.reversed_physical_axes(),
             );

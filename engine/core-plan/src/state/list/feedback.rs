@@ -905,7 +905,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             region.descriptions,
             &refused_style,
         );
-        let program = rows::Program::new(
+        let program = rows::Program::new::<SELECT>(
             state,
             region
                 .kept_links

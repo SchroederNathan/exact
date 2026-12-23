@@ -93,6 +93,7 @@ pub(super) fn resolve_flex_child_container(
     // earlier in the run can.
     let again = again.filter(|_| !cold.recording_obs());
     if let Some(id) = again.filter(|_| cold.answers_generally()) {
+        core::hint::cold_path();
         // Boxes above that are laid out again ask this again: without the answer, each
         // level would double the work.
         cold.keep_layout(ch, it.child_display.child_solver(), id);
@@ -169,7 +170,8 @@ pub(super) fn flex_item_bookmark_ok(
             <= i64::from(left.raw()) + i64::from(inner_w.raw())
 }
 
-#[inline]
+/// Only for a run that records.
+#[inline(never)]
 pub(super) fn flex_prev_keep_serial(
     node: NodeKey,
     space: &ConstraintSpace,
@@ -179,9 +181,6 @@ pub(super) fn flex_prev_keep_serial(
     ctx: &StepContext<'_>,
     cold: &ColdContext<'_>,
 ) -> Option<u64> {
-    if !cold.recording_obs() {
-        return None;
-    }
     let pf = cold.prev?;
     let norm = space.normalize_for(info.deps, info.hints);
     let ok = ctx.arena.with(pf, |f| {
@@ -278,7 +277,7 @@ pub(super) fn record_flex_child_obs(
 /// the item has children or a measured leaf, returning `None` when `FlexJob` is needed.
 /// A container's minimum is not measured: it is zero, with an upper bound when the
 /// bound exceeds the base size, which the line then checks its targets against.
-#[inline]
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn auto_min_for_opt_base(
     a: usize,

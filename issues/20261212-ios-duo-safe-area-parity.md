@@ -468,6 +468,87 @@ and removing the margin restored 82 and 34. These samples check the
 settled content. The controlled test exercises the intermediate width
 and checks both native indicator properties.
 
+## Edge Art and Ignore Edges on 2026-12-22 (C30 and C31)
+
+In Duo Lab, open Combinations and choose Edge Art or Ignore Edges.
+These two pages use automatic window fit. Their children can take one
+edge without releasing it for the rest of the page. Going back restores
+the prior fit. Check the original scroll frame, adjusted insets and
+offset in `duo_art_and_edge_choices_follow_the_page`.
+
+| iOS 27.2 simulator | Picture width × height | Body width | Top label y | Footer height | Aligned height |
+|---|---|---|---|---|---|
+| Duo cover | 466 × 282 | 382 | 90 | 58 | 44 |
+| Duo inner | 951 × 282 | 867 | 90 | 58 | 44 |
+| SE | 375 × 326 | 375 | 134 | 107 | 44 |
+
+The photo starts at the window origin. Only the area behind the title
+gets a translucent background. The body starts 200 points below the
+top guide. The 24-point footer extends through the bottom inset. On
+Ignore Edges the top label starts 8 points below the guide and the side
+label stays 16 points inside both safe edges. The bottom fill grows.
+The aligned block moves to the window edge without growing. Repeat
+with each page visible while opening and closing the Duo.
+
+C32 and C36 still need separate coverage. An iOS build of a column with
+`-exact-safe-area-padding` set to `20px` or `auto 0` reports
+`lower-unknown-attr`, as does `-exact-additional-safe-area` set to
+`0 0 20px 0`. A matching frame alone would miss the child's local reading.
+
+## Keyboard List and Resizes Content on 2026-12-22 (C25, C27–C29)
+
+Open Keyboard List in Combinations. Tap Show Keyboard, type a note,
+open the Duo and close it again. On iOS 27.2 the inner field ended at
+389 points from the top of the window, 16 points above the keyboard.
+Closing moved the keyboard from 405 to 374. The list gained 9 points of height but narrowed by 485, wrapping
+the text above the note. With the same app plan the field ended at 511
+before the width check and 374 with it. Focus and text survived. The
+native list still fills the page and its adjusted bottom inset changes
+from 264 to 304. Hide restores the 34-point bottom inset.
+
+In Resizes Content, the columns ignore neither region, the container,
+the keyboard and both, in that order. The document keeps its size while
+the keyboard moves. These are bottom edges in window points.
+
+| Simulator | Document | At rest and after Hide | With software keyboard |
+|---|---|---|---|
+| Duo cover | 466 × 678 | 644, 678, 644, 678 | 374, 374, 644, 678 |
+| Duo inner | 951 × 669 | 635, 669, 635, 669 | 405, 405, 635, 669 |
+| SE | 375 × 667 | 584, 667, 584, 667 | No software keyboard |
+
+The SE accepted input and kept its 83-point bottom clearance.
+`duo_keyboard_list_reveals_the_note_and_resize_preserves_the_document`
+compares the mounted field and scroll view with UIKit before and after
+editing. `keyboard_narrower_list` removes width tracking for a visible
+caret away from the edge. The keyboard probe also exercises floating
+and hardware input with controlled frames. An iPad with a floating
+keyboard and physical input still need separate runs.
+
+## Keyboard Tracking and Composer on 2026-12-22 (C29a, C33a)
+
+In Duo Lab, open Combinations and choose Keyboard Tracking. Focus the
+field, type and tap Hide. The field uses the local keyboard inset and
+returns to 8 points above the safe bottom. In Composer the route resizes
+instead. Type, tap Mine, scroll to the end and tap Send. The draft clears
+and focus stays in the field until Done. The list alone reaches under
+the side strip. The last row ends 12 points above the composer.
+
+| iOS 27.2 simulator | Field bottom at rest | Keyboard top and field bottom | Composer bottom at rest | List right | Accessible right |
+|---|---|---|---|---|---|
+| Duo cover | 636 | 374 | 644 | 466 | 382 |
+| Duo inner | 627 | 405 | 635 | 951 | 867 |
+
+Open and close the Duo with each field focused. The text and focus
+survived both round trips. The SE accepted text without a software
+keyboard. Its field stayed at 576 and its composer at 584. Floating
+keyboards and physical devices still need separate runs.
+
+The ignored navigation test `duo_composers_follow_the_keyboard_guide`
+needs a software keyboard. It compares the displayed guide and tracking
+flags with UIKit and checks the mounted controls against the page’s safe
+area. The two focused regression tests reject stale placement, a second
+inset, a lost gap and a list that clips its surface or exposes its text.
+
 ## Keyboard handoff during Back on 2026-12-22 (C25, C29, C29a)
 
 A UIKit navigation stack with two native fields exercised the keyboard

@@ -1,8 +1,8 @@
 //! Synchronous cold-inline, O(1) tail-append, and checkpointed smooth-resize fast paths
 //! for CSS Grid Level 3 Grid Lanes (`display: grid-lanes` / `inline-grid-lanes`).
 use super::{
-    advance_cursor, grid_axis_for, has_item_bit, lanes_item_geometry, pick_lane, resolve_lane_span,
-    resolve_tolerance, set_item_bit, span_extent, try_resolve_definite_tracks,
+    advance_cursor, grid_axis_for, has_item_bit, lanes_item_geometry, lanes_item_offset, pick_lane,
+    resolve_lane_span, resolve_tolerance, set_item_bit, span_extent, try_resolve_definite_tracks,
 };
 use crate::geometry::*;
 #[cfg(exact_core_no_std)]
@@ -144,6 +144,7 @@ fn record_matches(
         || rec.grid_axis as usize != p.grid_axis
         || rec.grid_gap != p.grid_gap
         || rec.stack_gap != p.stack_gap
+        || rec.stack_basis != p.geom.definite(1 - p.grid_axis)
         || rec.tolerance != p.tolerance
         || rec.tolerance_infinite != p.tolerance_infinite
         || rec.content_start.x != p.geom.start[0]
@@ -224,48 +225,27 @@ fn solve_lanes_child(
     };
     let (f_size, f_ov) = (child.size, child.overflow);
 
-    let stack_axis = 1 - p.grid_axis;
-    let f_logical = [f_size.width, f_size.height];
-    let m_before = i64::from(item_geom.margin[stack_axis][0].unwrap_or_default().raw());
-    let m_after = i64::from(item_geom.margin[stack_axis][1].unwrap_or_default().raw());
-    let outer_stack = m_before + i64::from(f_logical[stack_axis].raw()) + m_after;
-    let grid_off = item_geom.offset(p.grid_axis, f_logical[p.grid_axis]);
-    let stack_off = i64::from(p.geom.start[stack_axis].raw()) + at.stack_pos + m_before;
-    let logical_off = if p.grid_axis == 0 {
-        [grid_off, stack_off]
-    } else {
-        [stack_off, grid_off]
+    let Ok(at) = lanes_item_offset(
+        &p.geom,
+        &item_geom,
+        cs,
+        p.grid_axis,
+        at.stack_pos,
+        f_size,
+        calc,
+    ) else {
+        ctx.arena.release(cid);
+        return None;
     };
-    let flow_y = logical_off[1];
-    let mut offset = LayoutPoint {
-        x: unit(logical_off[0]),
-        y: unit(logical_off[1]),
+    let offset = LayoutPoint {
+        x: unit(at.flow[0]) + at.relative.x,
+        y: unit(at.flow[1]) + at.relative.y,
     };
-    let is_rel = cs.position == Position::Relative && cs.inset != [LengthValue::Auto; 4];
-    if is_rel {
-        let Ok(delta) = relative_offset(
-            cs.inset,
-            [
-                Some(item_geom.size[0]),
-                (p.grid_axis == 1).then_some(item_geom.size[1]),
-            ],
-            Writing::default(),
-            calc,
-        ) else {
-            ctx.arena.release(cid);
-            return None;
-        };
-        offset = LayoutPoint {
-            x: offset.x + delta.x,
-            y: offset.y + delta.y,
-        };
-    }
     let total_w = p.grid_inner + p.geom.edges[0];
     let contained = p.grid_axis == 0
         && p.geom.block_holds_content()
-        && !is_rel
-        && m_before >= 0
-        && m_after >= 0
+        && at.relative == LayoutPoint::default()
+        && !at.negative_margin
         && f_ov.x >= ZERO
         && f_ov.y >= ZERO
         && f_ov.x + f_ov.width <= f_size.width
@@ -276,9 +256,9 @@ fn solve_lanes_child(
     Some(SolvedChild {
         id: cid,
         child,
-        outer_stack,
+        outer_stack: at.outer_stack,
         offset,
-        flow_y,
+        flow_y: at.flow[1],
         child_run,
         contained,
     })
@@ -376,6 +356,7 @@ fn finish_lanes_fragment(
             equal_tracks: p.equal_tracks,
             grid_gap: p.grid_gap,
             stack_gap: p.stack_gap,
+            stack_basis: p.geom.definite(1 - p.grid_axis),
             tolerance: p.tolerance,
             tolerance_infinite: p.tolerance_infinite,
             content_start: LayoutPoint {

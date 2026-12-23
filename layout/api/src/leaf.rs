@@ -509,6 +509,7 @@ impl Pages<LeafMemo> {
     fn current(&mut self, node: NodeKey, epoch: Epoch, env: EnvRevision) -> &mut LeafMemo {
         let entry = self.get_or_insert_with(node, || LeafMemo::empty(epoch, env));
         if entry.epoch != epoch || entry.env != env {
+            core::hint::cold_path();
             *entry = LeafMemo::empty(epoch, env);
         }
         entry
@@ -534,7 +535,7 @@ fn read_memoized_miss(
 
 /// Measures a `natural_block_is_final()` leaf using the session `LeafMemo` cache.
 /// Returns `(min_w, max_w, nat_h, baseline)` (with `min_w == max_w == w` when `known[0]` is `Some(w)`).
-#[inline]
+#[inline(never)]
 pub fn measure_leaf_cached(
     tree: &dyn LayoutTree,
     node: NodeKey,
@@ -566,7 +567,7 @@ pub fn measure_leaf_cached(
 /// with `min_w` only when it is known without a host question: a source that answers
 /// `unwrapped_text()` is asked for no minimum, and an invalid answer refuses. Any other
 /// source is measured in full.
-#[inline]
+#[inline(never)]
 pub fn measure_leaf_natural(
     tree: &dyn LayoutTree,
     node: NodeKey,
