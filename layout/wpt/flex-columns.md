@@ -39,8 +39,11 @@ Give the block solver each list item's line height. Three 18 px lines
 and two 16 px list margins give an 86 px content basis. When an inner
 column has `max-height:100%`, changing the body height from 24 px to
 70 px lets the inner column grow to 70 px. At 125 px the column needs
-only 86 px. Apply each pixel height through the style transaction and
-honor every layout read. Allow one check of column and item heights.
+only 86 px. Apply each nonnegative pixel height or unitless zero
+through the style transaction and honor every layout read. Refuse a
+nonzero number that rounds to zero during parsing. Otherwise an invalid
+write such as `height:1e-46` could clear a previously set height.
+Allow one check of column and item heights.
 
 Require standards mode, horizontal left-to-right flow, default line
 height and normal whitespace. Exclude nested lists, authored list

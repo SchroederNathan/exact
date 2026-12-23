@@ -50,6 +50,24 @@ fn a_resized_column_caps_its_inner_column_at_the_current_height() {
 }
 
 #[test]
+fn a_height_write_needs_a_unit_unless_its_value_is_zero() {
+    let resized = |value: &str, height: i32| {
+        RESIZED_COLUMN
+            .replace("70px", value)
+            .replace(r#"height="70""#, &format!(r#"height="{height}""#))
+    };
+    for zero in ["0", "-.0", "+0e-55", "0e300", "0px"] {
+        assert_eq!(crate::values::dimension(zero), Some((0., "px")));
+        admit(&resized(zero, 0), "");
+    }
+    // An invalid write leaves the previous 24 px height in the browser.
+    for invalid in ["1e-46", "+1E-46", "-1e-50", "-1e-46px"] {
+        refuse(&resized(invalid, 24), "", "list context");
+        assert_eq!(crate::values::dimension(invalid), None);
+    }
+}
+
+#[test]
 fn each_list_item_needs_one_line_after_the_marker_indent() {
     let row = |n| RESIZED_COLUMN.replace("One row.", &"W".repeat(n));
     // The body has 784 px. After the 40 px indent, 46 em fit and 47 do not.
