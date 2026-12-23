@@ -495,6 +495,30 @@ fn default_alignment_keeps_an_overflowing_flex_box_at_the_start_edge() {
     }
 }
 
+pub(crate) const REVERSED_SCROLL: &str = r#"<div style="display:flex;flex-wrap:wrap-reverse balance;
+    position:relative;overflow:hidden;width:20px;height:20px">
+    <div id="t" style="position:absolute;inset:0;width:50px;height:50px;align-self:end;justify-self:end"
+        data-offset-x="0" data-offset-y="-30"></div></div>"#;
+
+#[test]
+fn a_reversed_scroll_axis_allows_the_positioned_box_to_overflow_toward_the_start() {
+    for display in ["flex", "inline-flex"] {
+        let row = REVERSED_SCROLL.replace("display:flex", &format!("display:{display}"));
+        admit(&row, CHECK);
+        admit(&row.replace("wrap-reverse balance", "wrap-reverse"), CHECK);
+        let column = row.replace(
+            "flex-wrap:wrap-reverse balance",
+            "flex-direction:column-reverse",
+        );
+        admit(&column, CHECK);
+        let forward = row.replace("wrap-reverse balance", "balance");
+        assert!(matches!(
+            fixture(&forward, CHECK, HARNESS).outcome,
+            Outcome::Differs(d) if d.got == "0"
+        ));
+    }
+}
+
 #[test]
 fn a_positioned_edge_cannot_lose_its_unsafe_preference() {
     for parent in ["block", "flex", "grid"] {
