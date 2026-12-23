@@ -736,6 +736,31 @@ fn balanced_flex_lines_require_one_contiguous_wrap_value() {
 }
 
 #[test]
+fn the_parents_self_edge_only_sets_the_static_position() {
+    for (edge, x) in [("self-start", 0), ("self-end", 80)] {
+        for align in ["", "align-self:auto"] {
+            let page = format!(
+                r#"<div style="position:relative;display:flex;flex-flow:column balance;
+                    direction:rtl;width:100px;height:100px;align-items:{edge}">
+                <div id="t" style="position:absolute;direction:ltr;width:20px;height:20px;
+                    top:0;bottom:0;{align}" data-offset-x="{x}" data-offset-y="0"></div></div>"#
+            );
+            admit(&page, CHECK);
+        }
+    }
+    let overflow = r#"<div style="position:relative;display:flex;flex-wrap:balance;
+        width:100px;height:100px;align-items:self-start">
+        <div id="t" style="position:absolute;top:20px;bottom:20px;left:0;width:20px;height:90px"
+            data-offset-y="20"></div></div>"#;
+    admit(overflow, CHECK);
+    let explicit = overflow.replace("left:0", "left:0;align-self:self-start");
+    assert!(matches!(
+        fixture(&explicit, CHECK, HARNESS).outcome,
+        Outcome::Differs(d) if d.got == "10"
+    ));
+}
+
+#[test]
 fn positioned_self_edges_keep_the_flex_cross_axis_and_the_block_axis_separate() {
     for (insets, start, end) in [
         ("inset:0", [80, 0], [80, 80]),

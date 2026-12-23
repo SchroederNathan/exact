@@ -603,20 +603,16 @@ fn compute(
                 "align-self" | "justify-self" if positioned => {
                     let canonical = values::alignment_keyword(value);
                     let alignment = positioned::alignment(canonical)?;
-                    let flex_align = flex_parent && name == "align-self";
-                    if grid_parent || flex_align && matches!(alignment, GridAlignment::Standard(_))
-                    {
+                    let flex_align = flex_parent
+                        && name == "align-self"
+                        && (matches!(alignment, GridAlignment::Standard(_))
+                            || matches!(canonical, "self-start" | "self-end"));
+                    if grid_parent || flex_align {
                         emit(name, canonical);
                         continue;
                     }
                     if name == "align-self" {
                         abspos_align_self = Some(alignment);
-                        // The flex cross axis sets the static position. Insets
-                        // can also use this edge on the containing block's block axis.
-                        if flex_align && matches!(canonical, "self-start" | "self-end") {
-                            emit(name, canonical);
-                            continue;
-                        }
                     } else {
                         abspos_justify_self = Some(alignment);
                     }

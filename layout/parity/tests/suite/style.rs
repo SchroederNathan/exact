@@ -627,6 +627,16 @@ pub fn compute_for_node_with_columns(
                 })
             });
         s.align_self = if let Some(edge) = self_edge {
+            // The resolved flex edge sets the static position. Between
+            // insets, auto acts as normal and an explicit edge uses the
+            // containing block's axis (CSS Box Alignment 3 §6.4).
+            if matches!(s.position, Position::Absolute | Position::Fixed) {
+                s.grid_item.align_self = if align_self == "auto" {
+                    GridAlignment::Standard(AlignSelf::Normal)
+                } else {
+                    grid_alignment(align_self)?
+                };
+            }
             edge
         } else {
             keyword!(align_self,AlignSelf,"auto"=>Auto,"normal"=>Normal,"stretch"=>Stretch,"start"=>Start,"end"=>End,"center"=>Center,"flex-start"=>FlexStart,"flex-end"=>FlexEnd,"baseline"=>Baseline,"first baseline"=>Baseline,"last baseline"=>LastBaseline)
