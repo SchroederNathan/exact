@@ -1150,6 +1150,16 @@ fn a_positioned_flex_box_needs_the_viewport_along_the_document_block_axis() {
                 "flex viewport width",
             );
         }
+        let fixed = "width:20px;height:20px";
+        if mode == "vertical-rl" {
+            refuse(
+                &page("width:100px", fixed, r#"data-offset-x="80""#),
+                CHECK,
+                "flex viewport width",
+            );
+        } else {
+            admit(&page("width:100px", fixed, r#"data-offset-x="0""#), CHECK);
+        }
         let inline = "left:0;width:40px;height:50%";
         let height = r#"data-expected-height="300""#;
         admit(&page("", inline, height), CHECK);

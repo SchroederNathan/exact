@@ -14,12 +14,16 @@ fn reads_block_size(s: &BoxStyle, containing: Writing, calc: &CalcTable) -> bool
     {
         return true;
     }
+    let reversed = containing.reversed_physical_axes()[physical];
+    if s.inset[lo] == LengthValue::Auto {
+        // With both insets auto the static position can start at the right edge.
+        return s.inset[hi] != LengthValue::Auto || reversed;
+    }
     // With two insets, a fixed size can still leave space to distribute
     // to automatic margins or self-alignment.
     s.inset[hi] != LengthValue::Auto
-        && (s.inset[lo] == LengthValue::Auto
-            || !s.size[axis].is_nonneg_finite_px()
-            || containing.reversed_physical_axes()[physical]
+        && (!s.size[axis].is_nonneg_finite_px()
+            || reversed
             || [s.margin[lo], s.margin[hi]].contains(&LengthValue::Auto)
             || !matches!(
                 abspos_self_alignment(s, 1),

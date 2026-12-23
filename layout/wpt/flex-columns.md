@@ -65,8 +65,10 @@ document along its block axis. Refuse a positioned flex box, wrapper
 or descendant that needs the viewport's block size for sizing or
 placement. In horizontal writing, even a 20 px row needs the viewport
 height for `top:50%` or a bottom anchor. In vertical writing, a box
-with `width:50%` needs the viewport width. An absolutely positioned
-box can use a local containing block.
+with `width:50%` needs the viewport width. In `vertical-rl`, two
+automatic horizontal insets can put the static position at the right
+edge of the viewport. An absolutely positioned box can use a local
+containing block.
 
 After parsing, the harness can append its log before measuring the
 first target. A positioned body can then grow and stretch a row from
