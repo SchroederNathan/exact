@@ -287,12 +287,17 @@ impl Child {
         let base = f.cursor();
         let y = if f.adjoins { base } else { base + sum(strut) };
         let justify = if s.rendered_legend {
-            // Chrome uses the legend's text-align, ignoring justify-self
-            // and the fieldset's justify-items. Overflow keeps inline-start.
-            let edge = text_position(
-                ctx.tree.text_style(node).text_align,
-                parent_writing.direction,
-            );
+            // Only unprefixed left, right and center move the rendered
+            // legend. Its justify-self and the fieldset's justify-items
+            // have no effect (LLP 1186.000 S4.4).
+            let edge = if s.grid_container.legacy_text_align {
+                SelfPosition::Start
+            } else {
+                text_position(
+                    ctx.tree.text_style(node).text_align,
+                    parent_writing.direction,
+                )
+            };
             Justify::Fit(edge, true)
         } else {
             f.justify
