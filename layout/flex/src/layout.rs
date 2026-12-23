@@ -1067,10 +1067,12 @@ impl Layout {
                         item.base = item.minimum;
                     }
                     let fit = item.fit_inline_question(s, &self.c, ctx, self.space.env, false);
-                    let max_first = item.fit_reads_max_content_first(s);
+                    let max_first = fit.as_ref().is_some_and(|(_, _, fitted_minimum)| {
+                        !fitted_minimum
+                            && item.fit_reads_max_content_first(s, &self.c, ctx.tree.calc_table())
+                    });
                     self.items.push(item);
                     if let Some((offer, mut question, fitted_minimum)) = fit {
-                        let max_first = max_first && !fitted_minimum;
                         if let (true, QuestionKind::Intrinsic(input)) =
                             (max_first, &mut question.kind)
                         {

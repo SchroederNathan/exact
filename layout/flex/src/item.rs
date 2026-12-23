@@ -626,12 +626,7 @@ impl Item {
             return Ok(self.inline_preference(available, sizes));
         }
         if !self.metrics.has_ratio() {
-            if c.main == 1
-                && c.inner[0].is_some()
-                && !self.definite_main(c)
-                && crate::intrinsic::wraps_as_column(s)
-                && (s.min_size[1].reads_basis(calc) || s.max_size[1].reads_basis(calc))
-            {
+            if self.keeps_column_minimum(s, c, calc) {
                 self.cross_limit = CrossLimit::ColumnMinimum(sizes.min_content);
             }
             let width = self.cross_preference(s, available, sizes);
@@ -838,10 +833,25 @@ impl Item {
     pub fn max_content_suffices(&self, s: &BoxStyle, c: &Container) -> bool {
         (c.main == 1 || self.axis == 0 && self.base.is_none()) && self.reads_sizes_alone(s)
     }
-    /// Without a ratio, keyword or wrapping-column fit, an inline fit reads
-    /// min-content only where max-content overflows the offer.
-    pub fn fit_reads_max_content_first(&self, s: &BoxStyle) -> bool {
-        !self.needs_inline_fit && self.reads_sizes_alone(s)
+    // A refit measures the combined width by layout. Only the first
+    // intrinsic query can supply the minimum for that fit.
+    fn keeps_column_minimum(&self, s: &BoxStyle, c: &Container, calc: &CalcTable) -> bool {
+        c.main == 1
+            && c.inner[0].is_some()
+            && !self.definite_main(c)
+            && crate::intrinsic::wraps_as_column(s)
+            && (s.min_size[1].reads_basis(calc) || s.max_size[1].reads_basis(calc))
+    }
+    /// Whether the fit can defer min-content until max-content overflows the offer.
+    pub fn fit_reads_max_content_first(
+        &self,
+        s: &BoxStyle,
+        c: &Container,
+        calc: &CalcTable,
+    ) -> bool {
+        !self.needs_inline_fit
+            && self.reads_sizes_alone(s)
+            && !self.keeps_column_minimum(s, c, calc)
     }
     fn reads_sizes_alone(&self, s: &BoxStyle) -> bool {
         !self.metrics.has_ratio()
