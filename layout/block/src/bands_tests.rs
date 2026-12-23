@@ -147,3 +147,69 @@ fn small_vec_and_promoted_band_arena_match_naive_scan() {
         }
     }
 }
+
+#[test]
+fn a_prefix_search_skips_full_groups_between_partial_ends() {
+    let u = U::from_raw;
+    for n in [512, 8192] {
+        let mut rects = Vec::new();
+        let mut starts = FloatStarts::default();
+        for i in 0..n {
+            rects.push(ExclusionRect {
+                side: FloatSide::Right,
+                rect: LayoutRect {
+                    x: u(n - i),
+                    y: u(i),
+                    width: u(1),
+                    height: u(1),
+                },
+            });
+            starts.append(&rects);
+        }
+        // At each level the search can cross two boundary groups and
+        // reject a group containing the first obstruction.
+        let limit = 2 * SMALL_LIMIT + 3 * starts.levels.len();
+        for (from, stop) in [(0, n), (1, n - 1), (15, n / 2 + 7), (33, n - 17)] {
+            let probes = |index: &FloatStarts| {
+                let count = core::cell::Cell::new(0);
+                let (found, _) = index.prefix(&rects, from, Edges::FREE, |band| {
+                    count.set(count.get() + 1);
+                    band.right > u(n - stop)
+                });
+                assert_eq!(found, stop as usize);
+                count.get()
+            };
+            assert!(probes(&starts) <= limit);
+            // Without summaries the same search reads every float.
+            assert!(probes(&FloatStarts::default()) > limit);
+        }
+    }
+}
+
+#[test]
+fn the_last_obstruction_matches_before_and_after_tree_promotion() {
+    let u = U::from_raw;
+    let mut bands = Bands::default();
+    let mut promoted = Bands::default();
+    for (x, y, height) in [(20, 0, 5), (30, 5, 0), (10, 8, 20), (5, 28, 5)] {
+        let e = ExclusionRect {
+            side: FloatSide::Left,
+            rect: LayoutRect {
+                x: Z,
+                y: u(y),
+                width: u(x),
+                height: u(height),
+            },
+        };
+        bands.add(e);
+        for _ in 0..=SMALL_LIMIT {
+            promoted.add(e);
+        }
+    }
+    for (top, bottom, expected) in [(5, 8, 5), (6, 12, 5), (28, 29, 28)] {
+        let gap = bands.edges(u(top), u(34));
+        for index in [&bands, &promoted] {
+            assert_eq!(index.last_obstruction(u(bottom), gap), u(expected));
+        }
+    }
+}

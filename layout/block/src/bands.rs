@@ -127,6 +127,7 @@ impl BandTree {
             return None;
         }
         if node.cover.narrows(gap) {
+            debug_assert!(end <= limit);
             // The low bit reserves a point for zero-height floats.
             return Some(U::from_raw(end.div_euclid(2) as i32));
         }
@@ -368,6 +369,8 @@ impl Bands {
         self.bottoms.range((Excluded(y), Unbounded)).next().copied()
     }
     /// Last bottom of a float above the probe that intrudes on `gap`.
+    /// The gap already includes every float crossing `bottom`, so an
+    /// obstruction ends at or above that boundary.
     fn last_obstruction(&self, bottom: U, gap: Edges) -> U {
         if !self.using_tree {
             return self
