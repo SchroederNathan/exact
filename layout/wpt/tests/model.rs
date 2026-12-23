@@ -954,7 +954,7 @@ pub fn convert_with_overrides(
             &mut tree.calc,
         )?;
     }
-    fieldset::prepare(doc, &mut styles, &mut computed)?;
+    fieldset::prepare(doc, &styles, &mut computed)?;
     let generated = before_boxes.iter().any(Option::is_some);
     let formatted = first_line::prepare(doc, &styles, &computed, generated, &tree.calc)?;
     let intrinsic_boxes = styles.iter().any(|s| s.intrinsic_box.is_some());
@@ -1106,7 +1106,13 @@ impl Build<'_, '_, '_> {
         let node = &self.doc.elements[index];
         let style = &self.styles[index];
         let computed = &self.computed[index];
-        let key = self.tree.insert(parent, computed.style.clone());
+        let fieldset = node.name == "fieldset" && style.intrinsic_box.is_none();
+        let flex_fieldset = fieldset && style.display == Display::Flex;
+        let mut outer = computed.style.clone();
+        if flex_fieldset {
+            outer.display = Display::FlowRoot;
+        }
+        let key = self.tree.insert(parent, outer);
         if computed.style.leaf_sizing == LeafSizing::Button {
             let parent = parent.map(|p| self.tree.style(p).display);
             self.buttons.insert(
@@ -1140,6 +1146,11 @@ impl Build<'_, '_, '_> {
         if style.display == Display::Inline && self.has_in_flow_block(index) {
             return self.split_inline(index, key, parent);
         }
+        let key = if flex_fieldset {
+            self.flex_content(index, key)
+        } else {
+            key
+        };
         if style.intrinsic_box != Some(containment::Contents::Skipped) {
             self.insert_before_box(index, key);
         }
@@ -1252,7 +1263,7 @@ impl Build<'_, '_, '_> {
             }
         }
         self.check_image_line(index, &children)?;
-        if node.name == "fieldset" && style.intrinsic_box.is_none() {
+        if fieldset && !flex_fieldset {
             self.fieldset(index, &mut children, key)?;
         }
         self.break_text(index, &mut children, key)?;

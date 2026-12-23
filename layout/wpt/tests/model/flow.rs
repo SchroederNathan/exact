@@ -571,36 +571,23 @@ fn independent_text(
             && node.parent == Some(body)
             && styles[i].unstyled
             && doc.single_static_check()
-            && node.attrs.is_empty()
-            && node
-                .children
-                .iter()
-                .filter(
-                    |child| matches!(child, Child::Element(id) if doc.elements[*id].name == "br"),
-                )
-                .count()
-                == 1
-            && node.children.iter().all(|child| match child {
-                Child::Text(_) => true,
-                Child::Element(id) => {
-                    doc.elements[*id].name == "br"
-                        && styles[*id].unstyled
-                        && doc.elements[*id].attrs.is_empty()
-                }
-            })
-        {
-            labels.insert(i);
-            continue;
-        }
-        if node.name == "p"
-            && node.parent == Some(body)
-            && styles[i].unstyled
-            && doc.single_static_check()
         {
             let inlines = node.children.iter().filter_map(|child| match *child {
                 Child::Element(id) => Some(id),
                 Child::Text(_) => None,
             });
+            let mut elements = inlines.clone();
+            if let (Some(id), None) = (elements.next(), elements.next()) {
+                let child = &doc.elements[id];
+                if child.name == "br"
+                    && node.attrs.is_empty()
+                    && child.attrs.is_empty()
+                    && styles[id].unstyled
+                {
+                    labels.insert(i);
+                    continue;
+                }
+            }
             let plain_strong = |id: usize| {
                 doc.elements[id].name == "strong"
                     && styles[id].unstyled

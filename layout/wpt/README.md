@@ -1004,6 +1004,16 @@ refuse lost matches by name, and the ordinary replay names new matches.
   first line starts 30 px from the fieldset's block-start edge.
   [HTML §15.3.12](https://html.spec.whatwg.org/multipage/rendering.html#the-fieldset-and-legend-elements) ·
   [CSS Align 3 §9](https://www.w3.org/TR/css-align-3/#baseline-rules)
+- **Flex fieldsets.** A legendless flex fieldset can sit directly under
+  the unstyled block body. Use horizontal left-to-right flow, zero padding,
+  static or relative positioning and automatic or pixel sizes. Check only
+  border-box sizes and offsets in one static call. An unstyled paragraph
+  can contain one plain break if the checks are independent of its text.
+
+  The [anonymous content box](https://html.spec.whatwg.org/multipage/rendering.html#anonymous-fieldset-content-box)
+  takes the flex properties and 100% height. A 200 px minimum height
+  leaves the column itself sized to its items. With a definite 200 px
+  height, the column has room to center a 100 px item at y = 50 px.
 - **Vertical baseline alignment.** The inherited `text-orientation: sideways`
   uses the alphabetic baseline without changing the writing mode or direction.
   Verify Ahem before measuring the ascent. In a vertical grid, a missing

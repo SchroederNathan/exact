@@ -367,25 +367,50 @@ fn fieldset_admission_requires_a_single_in_flow_legend_and_independent_lines() {
 }
 
 #[test]
-fn a_legendless_fieldset_column_uses_its_flex_content_box() {
-    let page = r#"<style>
-        fieldset {display:flex;flex-flow:column;justify-content:center;align-items:center;
-        width:200px;min-height:200px;padding:0;border:1px solid;position:relative}
-        .item {height:100px;width:100px}
-        </style><fieldset id="t"><div class="item" data-offset-y="0"></div></fieldset>"#;
-    admit(page, CHECK);
+fn a_legendless_fieldset_sizes_its_flex_content_box() {
+    admit(FLEX_FIELDSET, CHECK);
+    admit(&FLEX_FIELDSET.replace("column", "row"), CHECK);
+    let definite = FLEX_FIELDSET
+        .replace("min-height", "height")
+        .replace("data-offset-y=\"0\"", "data-offset-y=\"50\"");
+    admit(&definite, CHECK);
+    admit(
+        &FLEX_FIELDSET.replace("height:100px", "height:100px;flex-grow:1"),
+        CHECK,
+    );
 }
 
 #[test]
-fn fieldset_explanation_with_a_plain_break_is_admitted() {
-    let page = r#"<style>
-        fieldset {display:flex;flex-flow:column;justify-content:center;align-items:center;
-        width:200px;min-height:200px;padding:0;border:1px solid;position:relative}
-        .item {height:100px;width:100px}
-        </style><p>Pass Condition: orange square is at top of black square.<br>
-        The explanation has no measured geometry.</p>
-        <fieldset><div id="t" class="item" data-offset-y="0"></div></fieldset>"#;
-    admit(page, CHECK);
+fn flex_fieldset_admission_requires_a_plain_body_and_no_legend() {
+    for page in [
+        format!("<body style='width:400px'>{FLEX_FIELDSET}"),
+        format!("<div>{FLEX_FIELDSET}</div>"),
+        FLEX_FIELDSET.replace("data-expected-height", "data-expected-client-height"),
+        FLEX_FIELDSET.replace("<div ", "<legend></legend><div "),
+    ] {
+        refuse(&page, CHECK, "fieldset context");
+    }
+    for page in [
+        FLEX_FIELDSET.replace("padding:0", "padding:1px"),
+        FLEX_FIELDSET.replace("relative", "absolute"),
+    ] {
+        refuse(&page, CHECK, "fieldset box");
+    }
+}
+
+#[test]
+fn fieldset_explanation_with_a_plain_break_must_leave_the_checks_independent() {
+    let page = format!("<p>First line<br>Second line</p>{FLEX_FIELDSET}");
+    admit(&page, CHECK);
+    for dependent in [
+        page.replace("<p>", "<p data-expected-height='36'>"),
+        page.replace("position:relative", "position:static"),
+    ] {
+        refuse(&dependent, CHECK, "font");
+    }
+    for br in ["<br><br>", "<br clear='both'>"] {
+        refuse(&page.replace("<br>", br), CHECK, "br context");
+    }
 }
 
 #[test]
