@@ -211,7 +211,7 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError>
             return err(
                 "route-detents",
                 format!(
-                    "Move `{}=` from `routes` to a `modal`, `modal-on-compact` or `inspector` route",
+                    "Move `{}=` from `routes` to a `modal` or `modal-on-compact` route or an adaptive inspector",
                     field.name
                 ),
                 field.span,

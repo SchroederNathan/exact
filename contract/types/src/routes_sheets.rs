@@ -70,7 +70,7 @@ pub(super) fn check(row: &contract_syntax::RouteDecl) -> Result<(), TypeError> {
                 return err(
                     "route-detents",
                     format!(
-                        "`{name}=` belongs only on a `modal`, `modal-on-compact` or `inspector` route (route `{}`)",
+                        "`{name}=` belongs only on a `modal` or `modal-on-compact` route or an adaptive inspector (route `{}`)",
                         row.name
                     ),
                     field.span,
