@@ -180,7 +180,7 @@ pub(super) fn declared(p: &Plan, ty: TypesId) -> Operand {
 
 /// A callback or a match can produce nested types absent from the plan's
 /// type table. These use the VM's value depth limit. The guard limit only
-/// bounds the operands and locals saved across a scalar branch.
+/// bounds the operands saved across a scalar branch.
 #[derive(Default)]
 pub struct StackTypes<const GUARD_DEPTH: usize> {
     nested: Vec<Payload>,
@@ -204,12 +204,20 @@ enum Prefix {
     Direction,
 }
 
+// A guard binds only Booleans. Saving their depth avoids copying every
+// argument of an inlined helper at each short-circuit jump.
+#[derive(Clone, Default, PartialEq)]
+struct Locals {
+    booleans: u64,
+    typed: Vec<Operand>,
+}
+
 // Jumps go forward. Finish the innermost callback first if its caller
 // also branches to the offset where the callback ends.
 struct Branch {
     target: (Reverse<usize>, usize),
     stack: Vec<Operand>,
-    locals: Vec<Operand>,
+    locals: Locals,
 }
 
 impl PartialEq for Branch {
@@ -280,7 +288,7 @@ struct Paused {
     stack: Vec<Operand>,
     joins: BinaryHeap<Branch>,
     saved_values: usize,
-    locals: Vec<Operand>,
+    locals: Locals,
     callbacks: Vec<Callback>,
 }
 
@@ -324,7 +332,7 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
         let mut saved_values = super::MAX_VALUE_NODES as usize;
         // Short-circuit guards save their left Boolean until the deciding arm
         // uses or drops it. Both paths must return to the same local scope.
-        let mut locals = Vec::new();
+        let mut locals = Locals::default();
         let mut falls_through = true;
         let mut skip_to = 0;
         let mut callbacks = Vec::<Callback>::new();
@@ -368,8 +376,8 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                 }
                 let [output] = stack[..] else { return None };
                 let cb = callbacks.pop()?;
-                (locals.len() == cb.locals + 2).then_some(())?;
-                locals.truncate(cb.locals);
+                (locals.typed.len() == cb.locals + 2).then_some(())?;
+                locals.typed.truncate(cb.locals);
                 prefix = cb.keys.then_some(Prefix::Keys);
                 stack = cb.stack;
                 let item = if cb.filter {
@@ -419,20 +427,30 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                     };
                     (Number, detail)
                 }
-                Op::BindLocal if producer || stack.last()?.0 == Bool => {
-                    locals.push(stack.pop()?);
+                Op::BindLocal => {
+                    let value = stack.pop()?;
+                    if producer {
+                        locals.typed.push(value);
+                    } else {
+                        (value.0 == Bool).then_some(())?;
+                        locals.booleans += 1;
+                    }
                     continue;
                 }
-                Op::LoadLocal => *locals.get(arg as usize)?,
+                Op::LoadLocal if !producer => (arg < locals.booleans).then_some((Bool, Plain))?,
+                Op::LoadLocal => *locals.typed.get(arg as usize)?,
+                Op::DropLocal if !producer => {
+                    locals.booleans = locals.booleans.checked_sub(1)?;
+                    continue;
+                }
                 Op::DropLocal => {
-                    if producer
-                        && callbacks
-                            .last()
-                            .is_some_and(|cb| locals.len() <= cb.locals + 2)
+                    if callbacks
+                        .last()
+                        .is_some_and(|cb| locals.typed.len() <= cb.locals + 2)
                     {
                         return None;
                     }
-                    locals.pop()?;
+                    locals.typed.pop()?;
                     continue;
                 }
                 Op::Some | Op::None | Op::List | Op::Record if producer => {
@@ -478,11 +496,13 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                         prefix = keys.then_some(Prefix::Keys);
                     } else {
                         let input = stack.pop()?.1;
-                        locals.extend([self.element(plan, input)?, (Number, Plain)]);
+                        locals
+                            .typed
+                            .extend([self.element(plan, input)?, (Number, Plain)]);
                         callbacks.push(Callback {
                             end,
                             stack: core::mem::take(&mut stack),
-                            locals: locals.len() - 2,
+                            locals: locals.typed.len() - 2,
                             input,
                             filter: step.op == Op::Filter,
                             keys,
@@ -525,12 +545,13 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                     falls_through = step.op != Op::Jump;
                     if step.op == Op::JumpIfFalse && stack.pop()?.0 != Bool
                         || step.op == Op::JumpIfNone && (!producer || stack.last()?.0 != Optional)
-                        || !producer && stack.len() + locals.len() > GUARD_DEPTH
+                        || !producer && stack.len() > GUARD_DEPTH
                     {
                         return None;
                     }
                     if producer {
-                        saved_values = saved_values.checked_sub(stack.len() + locals.len())?;
+                        saved_values =
+                            saved_values.checked_sub(stack.len() + locals.typed.len())?;
                     }
 
                     joins.push(Branch {
@@ -553,7 +574,8 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                     if let (true, Some(ty), (List, Empty)) = (producer, expected, value) {
                         value = self.limit(plan, declared(plan, ty), Some(0))?;
                     }
-                    return (locals.is_empty()
+                    return (locals.booleans == 0
+                        && locals.typed.is_empty()
                         && callbacks.is_empty()
                         && joins.is_empty()
                         && ops.next().is_none())

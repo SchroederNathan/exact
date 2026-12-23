@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn short_circuit_guards_count_operands_separately_from_boolean_arguments() {
+    for count in [31, 32] {
+        let params: Vec<_> = (0..count).map(|i| format!("p{i}")).collect();
+        let signature = params.join(": bool, ");
+        let condition = params.join(" && ");
+        let arguments = ", enabled".repeat(count - 1);
+        let source = format!(
+            r#"fn show({signature}: bool) -> bool = {condition}
+
+component App:
+  state query = " "
+  state enabled = true
+  view:
+    text "Lake" filter=(show(query.trim().isEmpty(){arguments}) ? "none" : "blur(2px)")
+"#
+        );
+        check_filter_mount(&plan(&source), true);
+    }
+}
+
+#[test]
 fn view_local_inputs_use_the_evaluator_call_limit() {
     let mut body = String::from(
         "component App:\n  state offset = 2\n  view:\n    column:\n      let x1 = offset + 1\n",
