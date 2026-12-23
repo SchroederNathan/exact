@@ -327,3 +327,32 @@ fn a_balanced_column_keeps_one_line_at_its_own_content_height() {
         );
     }
 }
+
+#[test]
+fn a_content_basis_measures_wrapped_lines_at_the_preferred_height() {
+    use LengthValue::{Auto, Keyword, Percent, Px};
+    let parent = BoxStyle {
+        align_items: AlignItems::FlexStart,
+        ..container()
+    };
+    let mut column = BoxStyle {
+        flex_wrap: FlexWrap::Balance,
+        size: [Auto, Px(0.)],
+        flex_basis: Keyword(SizeKeyword::Content),
+        min_size: [Auto, Px(0.)],
+        ..wrapping()
+    };
+    // The two 10 px items form separate columns. The tallest line sets the basis.
+    assert_eq!(
+        in_column(parent, column.clone(), 10., 0.),
+        [80., 10., 40.].map(px)
+    );
+    // Without a percentage basis, 0% uses the content too. A 40 px
+    // preference fits one column but the items contribute only 20 px.
+    column.size[1] = Px(40.);
+    column.flex_basis = Percent(0.);
+    assert_eq!(
+        in_column(container(), column, 10., 0.),
+        [100., 20., 0.].map(px)
+    );
+}

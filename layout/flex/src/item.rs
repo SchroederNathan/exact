@@ -460,9 +460,10 @@ impl Item {
         let measure_minimum = self.metrics.has_ratio() && self.uses_inline_content_minimum(s);
         space.ignore_own_size[0] =
             intrinsic_main || probe || self.needs_inline_fit || measure_minimum;
-        // The preferred height can cap the automatic minimum, but cannot
-        // size the content used to measure that minimum or the basis.
-        space.ignore_own_size[1] = c.main == 1 && self.needs_base_measurement(s);
+        // A wrapping column's width depends on how many lines fit at the
+        // preferred height, even when its basis comes from those lines.
+        space.ignore_own_size[1] =
+            c.main == 1 && self.needs_base_measurement(s) && !self.wraps_at_preferred_height(s);
         space.ignore_own_bounds[0] = measure_minimum || self.needs_inline_fit;
         // A fit-content bound uses the cross space between the item's
         // margins even when the item has a fixed inline size.
@@ -728,6 +729,12 @@ impl Item {
         }
         sizes
     }
+    fn wraps_at_preferred_height(&self, s: &BoxStyle) -> bool {
+        self.base.is_none()
+            && self.metrics.size[1].is_some()
+            && crate::intrinsic::wraps_as_column(s)
+    }
+
     pub fn content_question(
         &self,
         s: &BoxStyle,
@@ -769,7 +776,7 @@ impl Item {
             // the leaf’s intrinsic block minimum through its ratio.
             space.ignore_own_bounds[1] |= leaf_fits_bounds(s, 1);
             space.ignore_own_size[1] = true;
-            if c.main == 0 {
+            if c.main == 0 || self.wraps_at_preferred_height(s) {
                 if let Some(size) = self.metrics.size[1] {
                     space.available[1] = Available::Definite(self.metrics.clamp(1, size));
                 }

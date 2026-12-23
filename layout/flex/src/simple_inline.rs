@@ -295,6 +295,11 @@ fn solve_simple_flex_items(
         } else if is_sole_flex {
             min_content_main
         } else if has_kids {
+            // An unresolved percentage basis needs the extent of the lines
+            // that fit at the preferred height, which a final box cannot give.
+            if a == 1 && specified.is_some() && crate::intrinsic::wraps_as_column(cs) {
+                return None;
+            }
             it.set_obs_content_main(true);
             if a == 0
                 && cs.display == Display::Block
