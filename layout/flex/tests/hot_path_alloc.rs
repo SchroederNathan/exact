@@ -133,14 +133,16 @@ fn balanced_wrapping_skips_a_single_item_and_reuses_the_search() {
 }
 
 #[test]
-fn a_seventeen_line_row_reuses_its_line_buffer() {
+fn the_line_buffer_is_reused_through_its_first_doubling() {
     for wrap in [FlexWrap::WrapReverse, FlexWrap::BalanceReverse] {
-        let (_, nine) = wrap_allocations(17, wrap, 40);
-        let (_, seventeen) = wrap_allocations(17, wrap, 20);
-        assert!(
-            seventeen <= nine,
-            "{wrap:?}, 17 lines {seventeen}, 9 lines {nine}"
-        );
+        for count in [17, 18] {
+            let (_, nine) = wrap_allocations(count, wrap, 40);
+            let (_, resized) = wrap_allocations(count, wrap, 20);
+            assert!(
+                resized <= nine,
+                "{wrap:?}, {count} lines {resized}, 9 lines {nine}"
+            );
+        }
     }
 }
 

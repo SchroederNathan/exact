@@ -47,7 +47,7 @@ impl Line {
 }
 
 // The first spill holds the inline line and eight more. Keep the first
-// doubling in the pool so a row with 17 lines can reuse its buffer.
+// doubling in the pool so rows of up to 18 lines reuse the buffer.
 const INITIAL_LINE_CAPACITY: usize = 9;
 
 /// Both flex paths keep a single line inline. A second line moves
