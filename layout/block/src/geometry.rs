@@ -360,12 +360,6 @@ impl Metrics {
             self.inline_transfer(style)?
                 .map_or(content_border, |fit| fit.apply(content_border))
         };
-        let limits = content_border.inline_limits(
-            style,
-            [self.min[0], self.max[0]],
-            None,
-            space.ignore_own_bounds[0],
-        );
         let preferred = if space.ignore_own_size[0] {
             None
         } else {
@@ -376,7 +370,13 @@ impl Metrics {
         } else {
             space.border_size(style, 0, style.size[0], self.edges[0], calc)?
         };
-        Ok(content_border.constrained(limits, preferred, specified))
+        Ok(content_border.contribution(
+            style,
+            [self.min[0], self.max[0]],
+            space.ignore_own_bounds[0],
+            preferred,
+            specified,
+        ))
     }
     pub(crate) fn resolve_natural_width(
         &self,

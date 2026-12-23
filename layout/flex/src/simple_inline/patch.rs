@@ -41,7 +41,7 @@ fn earlier_layout(
             it.set_obs_reused_prev(true);
             let taken = cold.prev_holds_taken;
             cold.answers_taken += u32::from(taken);
-            it.set_holds_taken_answer(cold.answers_generally() && taken);
+            it.set_holds_taken_answer(taken);
             it.obs_serial = 0;
             return Some(reused);
         }
@@ -60,7 +60,7 @@ fn earlier_layout(
     )?;
     it.obs_serial = 0;
     cold.answers_taken += 1;
-    it.set_holds_taken_answer(cold.answers_generally());
+    it.set_holds_taken_answer(true);
     Some(found)
 }
 
@@ -133,7 +133,7 @@ pub(super) fn resolve_flex_child_container(
     );
     (cold.prev_holds_taken, cold.prev_of_this_run) = outer;
     let id = id?;
-    it.set_holds_taken_answer(cold.answers_generally() && cold.answers_taken != taken);
+    it.set_holds_taken_answer(cold.answers_taken != taken);
     it.obs_serial = if cold.recording_obs() {
         cold.last_serial()
     } else {
@@ -330,7 +330,7 @@ fn try_patch_prev_flex_inner(
         if s.min_size[0] != LengthValue::Auto && !s.min_size[0].is_zero_px() {
             c_min0 = resolve_border_axis(
                 s.min_size[0],
-                space.percent_basis[0],
+                space.percent_basis[0].or(Some(ZERO)),
                 s.box_sizing,
                 c_edges[0],
                 calc,
@@ -572,10 +572,7 @@ fn patch_column_flex(
 ) -> Option<FragmentId> {
     let tree = ctx.tree;
     let calc = tree.calc_table();
-    let row_gap = resolve_length(s.gap[1], None, calc)
-        .ok()?
-        .unwrap_or(ZERO)
-        .max(ZERO);
+    let row_gap = used_gap(s.gap[1], None, calc).ok()?;
     let first = dirty[0];
     let last = dirty[dirty.len() - 1];
     let mut cum_dy = ZERO;
