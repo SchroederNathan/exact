@@ -732,30 +732,32 @@ fn pair<'a>(words: &[&'a str]) -> Option<(&'a str, &'a str)> {
 pub struct TextAlignment {
     pub name: &'static str,
     pub line: exact_layout::TextAlign,
+    pub legacy: bool,
 }
 
 impl TextAlignment {
     pub const START: Self = Self {
         name: "start",
         line: exact_layout::TextAlign::Start,
+        legacy: false,
     };
 
     pub fn parse(value: &str) -> Option<Self> {
         use exact_layout::TextAlign::*;
         [
-            ("start", Start),
-            ("end", End),
-            ("left", Left),
-            ("right", Right),
-            ("center", Center),
-            ("justify", Justify),
-            ("-webkit-left", Left),
-            ("-webkit-right", Right),
-            ("-webkit-center", Center),
+            ("start", Start, false),
+            ("end", End, false),
+            ("left", Left, false),
+            ("right", Right, false),
+            ("center", Center, false),
+            ("justify", Justify, false),
+            ("-webkit-left", Left, true),
+            ("-webkit-right", Right, true),
+            ("-webkit-center", Center, true),
         ]
         .into_iter()
-        .find(|&(name, _)| name == value)
-        .map(|(name, line)| Self { name, line })
+        .find(|&(name, ..)| name == value)
+        .map(|(name, line, legacy)| Self { name, line, legacy })
     }
 }
 

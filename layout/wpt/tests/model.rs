@@ -348,6 +348,7 @@ fn compute(
         let text_align = get("text-align")
             .and_then(TextAlignment::parse)
             .or_else(|| parent.map(|style| style.text_align))
+            .filter(|align| name != "table" || !align.legacy)
             .unwrap_or(TextAlignment::START);
         let hidden = display == Display::None || parent.is_some_and(|p| p.hidden);
         let mut css = String::new();
@@ -929,7 +930,7 @@ pub fn convert_with_overrides(
         };
         let align = styles[index].text_align;
         style.text.text_align = align.line;
-        style.style.grid_container.legacy_text_align = align.name.starts_with("-webkit-");
+        style.style.grid_container.legacy_text_align = align.legacy;
         style.text.vertical_align = styles[index].vertical_align;
         style.text.unicode_bidi = styles[index].bidi;
 

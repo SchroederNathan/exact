@@ -1105,6 +1105,30 @@ fn legacy_text_alignment_is_inherited_and_safe_in_both_inline_directions() {
 }
 
 #[test]
+fn html_tables_reset_legacy_text_alignment_before_cells_inherit_it() {
+    for (direction, parent, table, cell, x) in [
+        ("ltr", "-webkit-right", "", "", 0),
+        ("ltr", "start", "text-align:-webkit-center", "", 0),
+        ("rtl", "-webkit-left", "", "", 160),
+        ("ltr", "-webkit-right", "", "text-align:-webkit-right", 160),
+        ("ltr", "right", "", "", 0),
+    ] {
+        let page = format!(
+            r#"<div style="position:relative;width:200px;direction:{direction};text-align:{parent}">
+            <table style="width:200px;border-spacing:0;{table}"><tr><td style="padding:0;{cell}">
+            <div id="t" style="width:40px;height:10px" data-offset-x="{x}"></div>
+            </td></tr></table></div>"#
+        );
+        admit(&page, CHECK);
+        let wrong = page.replace(&format!("data-offset-x=\"{x}\""), "data-offset-x=\"80\"");
+        assert!(matches!(
+            fixture(&wrong, CHECK, crate::seeds::HARNESS).outcome,
+            Outcome::Differs(d) if d.attribute == "data-offset-x" && d.got == x.to_string()
+        ));
+    }
+}
+
+#[test]
 fn block_justify_self_keeps_offsets_local_across_labelled_lines() {
     let page = r#"<style>
         body { margin:0 }

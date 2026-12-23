@@ -16,7 +16,7 @@ fn independent_width(item: &BoxStyle, parent: &BoxStyle) -> bool {
     }
     match parent.display {
         // Positional alignment can fit an auto width to the label.
-        // A definite width is independent of its advance.
+        // A whole-pixel width is independent of its advance.
         Display::Block => {
             integer_px(item.size[0]) || !exact_layout_block::requests_alignment(item, parent)
         }
