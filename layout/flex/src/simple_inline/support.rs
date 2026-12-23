@@ -1395,7 +1395,7 @@ pub(super) fn reads_main(it: &SimpleItem, a: usize, tree: &dyn LayoutTree) -> bo
         && (a == 0 || reads_incoming_percent(tree, it.node, 1, !it.max[1].is_some(), READER_LEVELS))
 }
 
-fn grows(tree: &dyn LayoutTree, item: NodeKey) -> bool {
+pub(super) fn grows(tree: &dyn LayoutTree, item: NodeKey) -> bool {
     let s = tree.style(item);
     s.flex_grow > 0. && s.display != Display::None && crate::fast_path::in_flow(s)
 }

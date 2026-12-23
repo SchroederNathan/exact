@@ -5,6 +5,7 @@
 //! path's and a first layout reads less code.
 mod abs;
 mod entry;
+mod grower;
 mod leaf_cross;
 mod patch;
 mod record;
@@ -21,6 +22,7 @@ use abs::{place_simple_abs_children, solve_abs_only_flex};
 use entry::solve_simple_flex;
 pub(crate) use entry::try_answer_simple_flex;
 use exact_layout::*;
+use grower::{lay_out_grower, lays_out_once};
 use leaf_cross::measure_leaf_cross;
 use patch::{resolve_flex_child_container, try_patch_prev_flex};
 use record::{flex_prev_keep_serial, record_flex_child_obs};
@@ -67,6 +69,8 @@ fn solve_simple_flex_items(
     // How far unmeasured automatic minimums could raise the hypothetical sizes.
     let mut bound_excess = 0i64;
     let mut n = 0usize;
+    // An item to lay out once its siblings are measured.
+    let mut grower = None;
 
     for &ch in kids {
         let cinfo = tree.node_info(ch);
@@ -300,6 +304,18 @@ fn solve_simple_flex_items(
             }
             base
         } else if is_sole_flex {
+            min_content_main
+        } else if a == 1
+            && has_kids
+            && cs.flex_grow > 0.
+            && single_line
+            && c_definite[1]
+            && cross_known.is_some()
+            && lays_out_once(tree, kids, ch)
+        {
+            cold_path();
+            it.set_obs_content_main(true);
+            grower = Some(n);
             min_content_main
         } else if has_kids {
             it.set_obs_content_main(true);
@@ -640,6 +656,28 @@ fn solve_simple_flex_items(
         n += 1;
     }
 
+    let mut settled = None;
+    if let Some(idx) = grower {
+        cold_path();
+        let line = lines.last_mut();
+        let it = &mut items[idx];
+        let env = space.env;
+        lay_out_grower(
+            idx,
+            it,
+            line,
+            guard,
+            m,
+            env,
+            provisional,
+            ctx,
+            cold,
+            budget,
+            depth,
+        )?
+        .then(|| settled = Some(idx));
+    }
+
     let first_hyp = lines.as_slice()[0].hyp_sum;
     if a == 0 && (fit_offer.is_some() || (!single_line && c_inner[0].is_none())) {
         let nat_border_w = LayoutSum::from_raw(first_hyp).saturate_to_unit() + c_edges[0];
@@ -724,7 +762,8 @@ fn solve_simple_flex_items(
                 let reuse = guard.ids[idx].is_some()
                     && it.prebuilt_size[a] == main_border
                     && stands_at_its_size(it, a, m, ctx, cold)
-                    && !reads_main(it, a, tree);
+                    && !reads_main(it, a, tree)
+                    || settled == Some(idx);
                 if reuse {
                     it.cross_used = it.prebuilt_size[b];
                 } else {
