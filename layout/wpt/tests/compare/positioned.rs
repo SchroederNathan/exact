@@ -1,4 +1,4 @@
-use super::BoxGeometry;
+use super::{only_metrics, BoxGeometry, Metric};
 use crate::{document::Document, model_names::flex};
 use exact_layout::*;
 use std::collections::HashMap;
@@ -65,6 +65,23 @@ fn overflows(tree: &SimpleTree, item: &BoxGeometry, container: &Fragment, axis: 
         || start + extent + margins[hi] > bound[physical]
 }
 
+// Overflow alignment changes a box's origin after sizing. An integral
+// border-box extent survives snapping at either origin.
+fn sizes_independent_of_placement(
+    doc: &Document<'_>,
+    nodes: &[NodeKey],
+    frames: &HashMap<NodeKey, BoxGeometry>,
+) -> bool {
+    only_metrics(doc, |i, metric| match metric {
+        Metric::Bounds(_) => true,
+        Metric::OffsetSize(axis) => frames.get(&nodes[i]).is_some_and(|frame| {
+            let size = frame.fragment.size;
+            [size.width, size.height][axis].raw() % LayoutUnit::SCALE == 0
+        }),
+        _ => false,
+    })
+}
+
 pub(super) fn check_flex(
     doc: &Document<'_>,
     tree: &SimpleTree,
@@ -120,6 +137,9 @@ pub(super) fn check_flex(
         {
             return Err("harness log".into());
         }
+    }
+    if overflow.is_empty() || sizes_independent_of_placement(doc, nodes, frames) {
+        return Ok(());
     }
     // CSS Align 3 §4.4.1.2 can move an overflowing box back into its
     // containing block. Only the cascade distinguishes center from unsafe center.

@@ -1212,6 +1212,20 @@ fn stretching_a_positioned_flex_box_can_move_it_inside_the_padding_edges() {
             refuse(&page(&bound), CHECK, "positioned alignment");
         }
     }
+    let width = r#"<div style="position:relative;width:10px;height:10px">
+        <div id="t" style="position:absolute;inset:4px;display:flex;flex-wrap:balance;
+            width:8px;justify-self:stretch" data-expected-width="8"></div></div>"#;
+    admit(width, CHECK);
+    let wrong = width.replace("width=\"8\"", "width=\"9\"");
+    assert!(matches!(
+        fixture(&wrong, CHECK, HARNESS).outcome,
+        Outcome::Differs(d) if d.got == "8"
+    ));
+    refuse(
+        &width.replace("8px", "8.5px"),
+        CHECK,
+        "positioned alignment",
+    );
     let viewport = r#"<div id="t" style="position:absolute;inset:4px;display:flex;
         flex-wrap:balance;height:8px;align-self:stretch" data-offset-y="4"></div>"#;
     refuse(viewport, CHECK, "flex viewport height");

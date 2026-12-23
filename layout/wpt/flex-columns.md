@@ -81,7 +81,9 @@ Require explicit safety for positional alignment on that axis. In a
 `align-self:center` and at −5 px with `align-self:unsafe center`.
 A stretched box can overflow when a width or minimum constrains it.
 With 4 px insets in a 10 px container, the browser moves an 8 px box
-from 4 px to 2 px. A 2 px box stays at 4 px.
+from 4 px to 2 px. A 2 px box stays at 4 px. A static call can still
+check bounding rectangle sizes and whole-pixel border-box sizes alone.
+Those measurements stay the same when the origin moves.
 [CSS Align 3 §4.4.1.2](https://drafts.csswg.org/css-align-3/#auto-safety-position)
 
 ## Nested flex columns
