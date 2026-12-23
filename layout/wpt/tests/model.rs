@@ -896,36 +896,7 @@ pub fn convert_with_overrides(
         {
             return Err("root placement".into());
         }
-        style.style.display = styles[index].display;
-        style.style.hypothetical_inline = styles[index].hypothetical_inline;
-        style.style.float = styles[index].float;
-        style.style.clear = styles[index].clear;
-        style.style.flex_item_keywords = styles[index].flex_item_keywords;
-        if let Some(kw) = styles[index].basis_keyword {
-            style.style.flex_basis = LengthValue::Keyword(kw);
-        }
-        for a in 0..2 {
-            if let Some(kw) = styles[index].size_keywords[a] {
-                style.style.size[a] = LengthValue::Keyword(kw);
-            }
-            if let Some(kw) = styles[index].min_size_keywords[a] {
-                style.style.min_size[a] = LengthValue::Keyword(kw);
-            }
-            if let Some(kw) = styles[index].max_size_keywords[a] {
-                style.style.max_size[a] = LengthValue::Keyword(kw);
-            }
-        }
-        if let Some(ref raw) = styles[index].abspos_align_self {
-            let align = values::parse_grid_alignment(raw)?;
-            style.style.grid_item.align_self = align;
-            if let GridAlignment::Standard(a) | GridAlignment::Safe(a) = align {
-                style.style.align_self = a;
-            }
-        }
-        if let Some(ref raw) = styles[index].abspos_justify_self {
-            let align = values::parse_grid_alignment(raw)?;
-            style.style.grid_item.justify_self = align;
-        }
+        styles[index].apply_box_values(&mut style.style)?;
         let font = styles[index].font;
         style.text.font.weight = font.weight;
         style.text.font.font = match (font.family, font.weight, styles[index].writing.mode) {

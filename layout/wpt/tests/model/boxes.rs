@@ -191,3 +191,38 @@ impl Build<'_, '_, '_> {
         matches!((widest_atom, widest_block), (Some(atom), Some(block)) if atom >= block)
     }
 }
+
+impl Resolved {
+    pub(super) fn apply_box_values(&self, style: &mut BoxStyle) -> Result<(), String> {
+        style.display = self.display;
+        style.hypothetical_inline = self.hypothetical_inline;
+        style.float = self.float;
+        style.clear = self.clear;
+        style.flex_item_keywords = self.flex_item_keywords;
+        if let Some(kw) = self.basis_keyword {
+            style.flex_basis = LengthValue::Keyword(kw);
+        }
+        for a in 0..2 {
+            if let Some(kw) = self.size_keywords[a] {
+                style.size[a] = LengthValue::Keyword(kw);
+            }
+            if let Some(kw) = self.min_size_keywords[a] {
+                style.min_size[a] = LengthValue::Keyword(kw);
+            }
+            if let Some(kw) = self.max_size_keywords[a] {
+                style.max_size[a] = LengthValue::Keyword(kw);
+            }
+        }
+        if let Some(ref raw) = self.abspos_align_self {
+            let align = values::parse_grid_alignment(raw)?;
+            style.grid_item.align_self = align;
+            if let GridAlignment::Standard(a) | GridAlignment::Safe(a) = align {
+                style.align_self = a;
+            }
+        }
+        if let Some(ref raw) = self.abspos_justify_self {
+            style.grid_item.justify_self = values::parse_grid_alignment(raw)?;
+        }
+        Ok(())
+    }
+}
