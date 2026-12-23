@@ -18,6 +18,7 @@ pub(crate) struct Features {
     image_sizes: bool,
     paragraphs: bool,
     inline_controls: bool,
+    link_role: bool,
     decoration: bool,
     rounded_clips: bool,
     gradients: bool,
@@ -81,6 +82,7 @@ impl Features {
             child_order: crate::needs_child_order(plan),
             paragraphs: link::plan_uses_paragraphs(plan),
             inline_controls: link::plan_uses_inline_controls(plan),
+            link_role: link::plan_uses_link_role(plan),
             decoration,
             colours,
             material,
@@ -121,6 +123,8 @@ impl Features {
             (self.colours, "colours", "ExactDynamicPalette"),
             (self.paragraphs, "paragraph", "Paragraph"),
             (self.inline_controls, "paragraph", "InlineControls"),
+            (self.link_role, "links", "LinkRole"),
+            (self.images && self.image_sizes, "images", "ImageSizes"),
             (hit_test, "geometry", "VirtualHitTest"),
             (self.decoration, "text", "TextDecoration"),
         ] {
@@ -142,10 +146,6 @@ impl Features {
             sources.retain(|p| {
                 !p.ends_with("ExactSymbolStub.kt") && !p.ends_with("ImageStoreStub.kt")
             });
-            if self.image_sizes {
-                sources.retain(|p| !p.ends_with("ImageSizesStub.kt"));
-                sources.push(src.join("images/ImageSizes.kt"));
-            }
             sources.push(src.join("symbols/ExactSymbolRenderer.kt"));
             for name in [
                 "AppFiles.kt",
