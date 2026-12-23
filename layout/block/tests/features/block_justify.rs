@@ -246,6 +246,7 @@ fn aligned_children_work_is_bounded_by_the_children_changed() {
 #[derive(Clone, Debug)]
 enum Edit {
     Justify(AlignSelf),
+    Legacy(TextAlign),
     Own(usize, GridAlignment),
     Width(usize, f32),
     Add,
@@ -255,6 +256,18 @@ enum Edit {
 fn apply(tree: &mut SimpleTree, container: NodeKey, children: &mut Vec<NodeKey>, edit: &Edit) {
     match edit {
         Edit::Justify(justify) => tree.set_style(container, aligned(*justify)),
+        Edit::Legacy(align) => {
+            let mut style = aligned(AlignSelf::Normal);
+            style.grid_container.legacy_text_align = true;
+            tree.set_style(container, style);
+            tree.set_text_style(
+                container,
+                TextStyle {
+                    text_align: *align,
+                    ..Default::default()
+                },
+            );
+        }
         Edit::Own(at, own) => {
             let mut style = tree.style(children[*at]).clone();
             style.grid_item.justify_self = *own;
@@ -273,18 +286,25 @@ fn apply(tree: &mut SimpleTree, container: NodeKey, children: &mut Vec<NodeKey>,
     }
 }
 
-/// Generated edits: the parent's justify-items, a child's justify-self,
-/// content widths, children added and removed, the container resized and a
-/// cancelled layout; each edited layout equals a fresh layout of a tree
-/// built by the same edits.
+/// Compare edited and fresh layout after changes to container and child
+/// alignment, content widths, child lists and available width, including
+/// edits after a cancelled layout.
 #[test]
 fn edited_aligned_layouts_equal_fresh_layouts() {
+    let initial = || {
+        let mut built = build(5, AlignSelf::End);
+        // An auto-width block needs room to move under legacy alignment.
+        let mut limited = block();
+        limited.max_size[0] = LengthValue::Px(40.);
+        built.tree.set_style(built.children[0], limited);
+        built
+    };
     let Built {
         tree,
         root,
         container,
         children,
-    } = build(5, AlignSelf::End);
+    } = initial();
     let releases = LayoutReleases::default();
     let mut job = releases.job(1, 1, tree, aligned_registry());
     let shared = Rc::new(std::cell::RefCell::new(children));
@@ -302,9 +322,9 @@ fn edited_aligned_layouts_equal_fresh_layouts() {
         AlignSelf::Normal,
         AlignSelf::Stretch,
     ];
-    let mut kinds = [0usize; 7];
-    for _ in 0..70 {
-        let kind = next(7) as usize;
+    let mut kinds = [0usize; 8];
+    for _ in 0..80 {
+        let kind = next(kinds.len() as u32) as usize;
         let count = shared.borrow().len();
         let at = next(count as u32) as usize;
         let edit = match kind {
@@ -331,6 +351,9 @@ fn edited_aligned_layouts_equal_fresh_layouts() {
                 job.cancel();
                 None
             }
+            7 => Some(Edit::Legacy(
+                [TextAlign::Left, TextAlign::Right, TextAlign::Center][next(3) as usize],
+            )),
             _ => continue,
         };
         kinds[kind] += 1;
@@ -348,7 +371,7 @@ fn edited_aligned_layouts_equal_fresh_layouts() {
             mut tree,
             mut children,
             ..
-        } = build(5, AlignSelf::End);
+        } = initial();
         for edit in &log {
             tree.begin_turn();
             apply(&mut tree, container, &mut children, edit);

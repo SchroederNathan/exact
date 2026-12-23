@@ -65,7 +65,7 @@ enum Justify {
     #[default]
     Normal,
     /// Legacy text alignment positions a normal block at its used width.
-    Legacy,
+    Legacy(SelfPosition),
     /// A positional alignment fits the content and can request safe overflow.
     Fit(SelfPosition, bool),
 }
@@ -85,7 +85,7 @@ pub(crate) enum SelfPosition {
 /// Block and static alignment rules, linked only by a frame built with them
 /// (`BlockFrame::with_block_alignment`).
 pub(crate) struct Alignment {
-    block: fn(&BoxStyle, &BoxStyle) -> Justify,
+    block: fn(&StepContext<'_>, &BoxStyle, &BoxStyle) -> Justify,
     /// The static rectangle in physical axes, given the parent's inline size.
     pub(crate) positioned: fn(&BoxStyle, &BoxStyle, U) -> Option<StaticPositionRect>,
 }
@@ -168,16 +168,18 @@ pub fn requests_alignment(child: &BoxStyle, parent: &BoxStyle) -> bool {
     !child.rendered_legend
         && (!plain_align(child.grid_item.justify_self)
             || !plain_align(parent.grid_container.justify_items)
-            || legacy_alignment(child, parent)
+            || in_flow(child) && legacy_alignment(resolved_alignment(child, parent), parent)
             || positioned(child) && !plain_align(child.grid_item.align_self))
 }
 
-fn legacy_alignment(child: &BoxStyle, parent: &BoxStyle) -> bool {
+fn in_flow(child: &BoxStyle) -> bool {
+    !positioned(child) && child.float == FloatSide::None
+}
+
+fn legacy_alignment(alignment: GridAlignment, parent: &BoxStyle) -> bool {
     parent.grid_container.legacy_text_align
-        && !positioned(child)
-        && child.float == FloatSide::None
         && matches!(
-            resolved_alignment(child, parent),
+            alignment,
             GridAlignment::Standard(AlignSelf::Auto | AlignSelf::Normal)
         )
 }
@@ -194,15 +196,19 @@ fn text_position(align: TextAlign, direction: Direction) -> SelfPosition {
 /// `justify-self` of an in-flow block-level box, `auto` taking its parent's
 /// `justify-items`, in the parent's inline direction. Auto inline margins
 /// take precedence over alignment and `baseline` falls back to `start`.
-fn block_justify(child: &BoxStyle, parent: &BoxStyle) -> Justify {
-    if positioned(child) || child.float != FloatSide::None {
+fn block_justify(ctx: &StepContext<'_>, child: &BoxStyle, parent: &BoxStyle) -> Justify {
+    if !in_flow(child) {
         return Justify::Normal;
     }
-    if legacy_alignment(child, parent) {
-        return Justify::Legacy;
+    let alignment = resolved_alignment(child, parent);
+    if legacy_alignment(alignment, parent) {
+        return Justify::Legacy(text_position(
+            ctx.tree.text_style(ctx.node).text_align,
+            parent.writing.direction,
+        ));
     }
     self_position(
-        resolved_alignment(child, parent),
+        alignment,
         usize::from(parent.writing.mode.is_vertical()),
         parent.writing,
         child.writing,
@@ -301,7 +307,7 @@ impl Child {
             Justify::Fit(edge, true)
         } else {
             f.justify
-                .map_or(Justify::Normal, |rules| (rules.block)(s, parent_style))
+                .map_or(Justify::Normal, |rules| (rules.block)(ctx, s, parent_style))
         };
         let orthogonal = space.orthogonal_flow;
         let block = usize::from(!orthogonal);
@@ -576,13 +582,7 @@ impl Child {
             (false, false, Justify::Fit(edge, safe)) => {
                 start + alignment_offset((edge, safe), spare)
             }
-            (false, false, Justify::Legacy) => {
-                let edge = text_position(
-                    ctx.tree.text_style(ctx.node).text_align,
-                    parent_writing.direction,
-                );
-                start + alignment_offset((edge, true), spare)
-            }
+            (false, false, Justify::Legacy(edge)) => start + alignment_offset((edge, true), spare),
             _ => start,
         };
         if rtl {
