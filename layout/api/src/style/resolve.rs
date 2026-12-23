@@ -481,8 +481,10 @@ pub fn resolve_lengths<const N: usize>(
     Ok(resolved)
 }
 
+/// Resolve one non-negative edge or gap. A missing basis makes a
+/// percentage contribute zero and leaves the fixed terms of a calculation.
 #[inline]
-fn resolve_nonneg_one(
+pub fn resolve_nonneg_one(
     value: LengthValue,
     basis: Option<LayoutUnit>,
     calc: &CalcTable,

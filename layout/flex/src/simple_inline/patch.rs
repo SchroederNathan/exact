@@ -656,7 +656,7 @@ fn patch_column_flex(
 ) -> Option<FragmentId> {
     let tree = ctx.tree;
     let calc = tree.calc_table();
-    let row_gap = resolve_gap(s.gap[1], None, calc).ok()?;
+    let row_gap = resolve_nonneg_one(s.gap[1], None, calc).ok()?;
     let first = dirty[0];
     let last = dirty[dirty.len() - 1];
     let mut cum_dy = ZERO;

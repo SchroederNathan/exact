@@ -162,17 +162,6 @@ pub(crate) struct Container {
     pub text_orientation: TextOrientation,
 }
 
-// A cyclic percentage contributes zero, leaving the fixed part of calc().
-pub(crate) fn resolve_gap(
-    value: LengthValue,
-    basis: Option<U>,
-    calc: &CalcTable,
-) -> Result<U, UnitDiagnostic> {
-    Ok(resolve_length(value, Some(basis.unwrap_or(ZERO)), calc)?
-        .unwrap_or(ZERO)
-        .max(ZERO))
-}
-
 // The style table indexes each gap by the logical axis it occupies.
 // A fitted inline size resolves that gap even with an indefinite flex basis.
 pub(crate) fn gaps(
@@ -184,8 +173,8 @@ pub(crate) fn gaps(
         return Ok([ZERO; 2]);
     }
     Ok([
-        resolve_gap(style.gap[0], basis[0], calc)?,
-        resolve_gap(style.gap[1], basis[1], calc)?,
+        resolve_nonneg_one(style.gap[0], basis[0], calc)?,
+        resolve_nonneg_one(style.gap[1], basis[1], calc)?,
     ])
 }
 

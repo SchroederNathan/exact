@@ -784,12 +784,7 @@ fn simple_leaf_intrinsic(
 #[inline]
 fn flex_row_gap(s: &BoxStyle, active: bool, calc: &CalcTable) -> Option<LayoutUnit> {
     if active && !s.gap[0].is_zero_px() {
-        Some(
-            resolve_length(s.gap[0], None, calc)
-                .ok()?
-                .unwrap_or(LayoutUnit::ZERO)
-                .max(LayoutUnit::ZERO),
-        )
+        resolve_nonneg_one(s.gap[0], None, calc).ok()
     } else {
         Some(LayoutUnit::ZERO)
     }
@@ -845,7 +840,10 @@ pub(super) fn upper_min_content_inline(
         return None;
     }
     let is_nowrap_row = s.display == Display::Flex
-        && s.flex_direction == FlexDirection::Row
+        && matches!(
+            s.flex_direction,
+            FlexDirection::Row | FlexDirection::RowReverse
+        )
         && s.flex_wrap == FlexWrap::Nowrap;
     let gap = flex_row_gap(s, is_nowrap_row, calc)?;
     let mut acc = 0i64;
