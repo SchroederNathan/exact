@@ -946,7 +946,7 @@ impl Paragraph {
             self.indexed += 1;
             return InlineStep::Work(FrameStep::Continue);
         }
-        if let Some(ex) = f.extras.as_deref_mut() {
+        if let Some(ex) = f.extras.as_deref_mut().filter(|ex| !ex.rects.is_empty()) {
             ex.query_bands(origin.y + self.job.block);
         }
         // A zero-width line's one interval is the float band's edge whichever

@@ -200,7 +200,6 @@ fn rect_interval(e: ExclusionRect) -> Option<(i64, i64, Edges)> {
 pub(super) struct FloatStarts {
     levels: Vec<Vec<Edges>>,
     all: Edges,
-    pub(super) from: Option<U>,
 }
 
 impl FloatStarts {
@@ -270,21 +269,42 @@ impl FloatStarts {
     pub fn can_narrow(&self, band: Edges) -> bool {
         self.all.narrows(band)
     }
+}
+
+/// The floats as an independent box reads them, built when one asks.
+#[derive(Default)]
+pub(super) struct FloatIndex {
+    /// How many floats are indexed.
+    pub(super) len: usize,
+    pub(super) bands: Bands,
+    pub(super) starts: FloatStarts,
+}
+
+impl FloatIndex {
+    /// Adds the last of `rects`, whose others are indexed.
+    pub fn append(&mut self, rects: &[ExclusionRect]) {
+        if let Some(&e) = rects.last() {
+            self.bands.add(e);
+        }
+        self.starts.append(rects);
+        self.len = rects.len();
+    }
 
     pub fn opening(
         &self,
-        bands: &Bands,
         rects: &[ExclusionRect],
         area: LayoutRect,
         required: U,
         band: Edges,
+        from_top: Option<U>,
     ) -> Option<Edges> {
+        let Self { bands, starts, .. } = self;
         let top = area.y;
         let bottom = top + area.height;
         // Float tops never move up. Among equal tops the first narrowing
         // float decides whether the gap above it is usable.
         let from = rects.partition_point(|e| e.rect.y < bottom);
-        let (first, _) = self.prefix(rects, from, band, |next| next == band);
+        let (first, _) = starts.prefix(rects, from, band, |next| next == band);
         let Some(edge) = rects.get(first) else {
             return Some(band);
         };
@@ -302,14 +322,14 @@ impl FloatStarts {
         // A gap bounded below by a float takes precedence in order of its
         // original top. A later float can restore an edge that ended above
         // this box, making a narrower gap start earlier than the current one.
-        let (stop, last) = self.prefix(rects, from, band, fits);
+        let (stop, last) = starts.prefix(rects, from, band, fits);
         if last == band {
             return Some(band);
         }
         let end = match rects.get(stop) {
             Some(e) if !last.misses(e.rect) => e.rect.y,
             _ => {
-                let (i, _) = self.prefix(rects, from, band, |gap| last.narrows(gap));
+                let (i, _) = starts.prefix(rects, from, band, |gap| last.narrows(gap));
                 rects[i].rect.y
             }
         };
@@ -321,12 +341,12 @@ impl FloatStarts {
         let tight = bands.edges(top, end);
         let start = bands
             .last_obstruction(bottom, tight)
-            .max(self.from.unwrap_or(U::MIN));
+            .max(from_top.unwrap_or(U::MIN));
         let prior = bands.edges(start, bottom);
         if !prior.narrows(band) {
             return Some(band);
         }
-        let (i, _) = self.prefix(rects, from, band, |gap| prior.narrows(gap));
+        let (i, _) = starts.prefix(rects, from, band, |gap| prior.narrows(gap));
         // The restored gap includes every float starting at this height.
         let end = rects.get(i).map_or(end, |e| e.rect.y + U::from_raw(1));
         Some(bands.edges(top, end))

@@ -347,3 +347,37 @@ fn a_margin_can_rule_out_a_gap_that_fits_the_width_alone() {
         }
     }
 }
+
+#[test]
+fn a_wider_gap_is_measured_afresh_for_a_box_whose_height_follows_its_width() {
+    // The 70 px gap is 89 px tall below the margin. Three rows of floats overflow it, but
+    // side by side they fit the 39 px of the 180 px gap.
+    for (floats, expected) in [(2, [20, 11, 70, 60]), (3, [20, 11, 180, 30])] {
+        for budget in [1, u32::MAX] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, block());
+            tree.insert(Some(root), float(20., 50., FloatSide::Left));
+            tree.insert(Some(root), float(10., 10., FloatSide::Right));
+            for (width, side) in [(110., FloatSide::Right), (170., FloatSide::Left)] {
+                let mut other = float(width, 50., side);
+                other.clear = ClearSide::Both;
+                tree.insert(Some(root), other);
+            }
+            let mut item = block();
+            item.display = Display::FlowRoot;
+            item.margin[0] = LengthValue::Px(11.);
+            let item = tree.insert(Some(root), item);
+            for _ in 0..floats {
+                tree.insert(Some(item), float(60., 30., FloatSide::Left));
+            }
+            let mut job = session(tree);
+            let id = run(&mut job, root, 200, budget).root;
+            let (at, item) = child(&job, id, 4);
+            assert_eq!(
+                [at.x, at.y, item.size.width, item.size.height],
+                expected.map(px),
+                "{floats} floats"
+            );
+        }
+    }
+}

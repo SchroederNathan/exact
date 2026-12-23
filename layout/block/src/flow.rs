@@ -51,13 +51,16 @@ pub(super) struct Child {
     l: U,
     r: U,
     band_closed: bool,
-    narrowed: bool,
+    /// The widest gap tried so far, while a wider one is left at the same top.
+    tried: Option<U>,
     gap_min: U,
     next: Option<U>,
     required: U,
     inline_fit: InlineFit,
     inline_limits: [U; 2],
     probe_height: U,
+    /// The height known before the width, for a box whose height can follow the gap's width.
+    own_height: Option<U>,
     export_origin: LayoutPoint,
     exports: Vec<ExclusionRect>,
     justify: Justify,
@@ -426,6 +429,7 @@ impl Child {
             } else {
                 (Z, InlineFit::Child, [Z, U::MAX], Z)
             };
+        let fluid = !float && (shrink || s.size[0].is_auto_or_intrinsic());
         let mut child = Self {
             node,
             space,
@@ -439,6 +443,7 @@ impl Child {
             inline_fit,
             inline_limits,
             probe_height,
+            own_height: fluid.then_some(probe_height),
             justify,
             ..Self::default()
         };
@@ -504,15 +509,16 @@ impl Child {
         self.stage = Stage::Band;
     }
     fn reject_band(&mut self, f: &MeasuredBlockFrame, next: U, width: U) {
-        if self.narrowed {
+        if let Some(tried) = self.tried.take() {
             // The measured border box or its aligned position ruled out
             // this gap. Try only wider gaps at the same top.
-            self.gap_min = width.max(self.r - self.l + U::from_raw(1));
+            self.gap_min = width.max(tried + U::from_raw(1));
         } else {
             self.gap_min = Z;
             self.required = self.required.max(width);
             self.y = next;
         }
+        self.probe_height = self.own_height.unwrap_or(self.probe_height);
         self.reset_band(f);
     }
     // The first probe and the check at the child's actual height must
@@ -538,8 +544,8 @@ impl Child {
         let rtl = f.rtl_placement(parent);
         let ex = f.extras.as_deref_mut().unwrap();
         ex.query_bands(y);
-        debug_assert_eq!(ex.indexed_edges, ex.rects.len());
-        let bands = &ex.exclusion_bands;
+        let index = ex.float_index.as_deref().unwrap();
+        let bands = &index.bands;
         let low = f.metrics.start.x;
         let high = low + f.metrics.inner(0).unwrap_or(U::MAX);
         let height = height.max(U::from_raw(1));
@@ -547,7 +553,6 @@ impl Child {
         let active = bands.edges(y, bottom);
         (self.l, self.r) = active.clipped(origin.x, low, high);
         self.band_closed = active.crossed();
-        self.narrowed = false;
         if !self.float && !self.band_closed {
             if self.l > self.r {
                 #[cfg(debug_assertions)]
@@ -558,7 +563,7 @@ impl Child {
                 self.band_closed = edges.crossed();
                 (self.l, self.r) = edges.clipped(origin.x, low, high);
             } else if ex.rects.last().is_some_and(|e| e.rect.y >= bottom)
-                && ex.float_starts.can_narrow(active)
+                && index.starts.can_narrow(active)
             {
                 #[cfg(debug_assertions)]
                 {
@@ -571,15 +576,12 @@ impl Child {
                     height,
                 };
                 let minimum = self.required.max(self.gap_min);
-                match ex
-                    .float_starts
-                    .opening(bands, &ex.rects, area, minimum, active)
-                {
+                match index.opening(&ex.rects, area, minimum, active, ex.bands_from) {
                     Some(edges) => {
                         let (l, r) = edges.clipped(origin.x, low, high);
                         if (l, r) != (self.l, self.r) && r - l >= minimum {
                             (self.l, self.r) = (l, r);
-                            self.narrowed = true;
+                            self.tried = self.tried.max(Some(r - l));
                         }
                     }
                     None => self.band_closed = true,
@@ -1010,8 +1012,8 @@ impl Child {
                             from = from + self.export_origin.y;
                         }
                         let ex = f.extras();
-                        if ex.float_starts.from.is_none_or(|top| from < top) {
-                            ex.float_starts.from = Some(from);
+                        if ex.bands_from.is_none_or(|top| from < top) {
+                            ex.bands_from = Some(from);
                             ex.dirty_exclusions = true;
                         }
                     }
@@ -1129,14 +1131,13 @@ impl Child {
             Stage::Band => {
                 if self.bfc && !f.rects().is_empty() {
                     let ex = f.extras.as_deref_mut().unwrap();
-                    if ex.indexed_edges < ex.rects.len() {
-                        let end = (ex.indexed_edges + 16).min(ex.rects.len());
-                        for i in ex.indexed_edges..end {
-                            ex.exclusion_bands.add(ex.rects[i]);
-                            ex.float_starts.append(&ex.rects[..=i]);
+                    let index = ex.float_index.get_or_insert_default();
+                    if index.len < ex.rects.len() {
+                        let end = (index.len + 16).min(ex.rects.len());
+                        for i in index.len..end {
+                            index.append(&ex.rects[..=i]);
                         }
-                        ex.indexed_edges = end;
-                        if ex.indexed_edges < ex.rects.len() {
+                        if index.len < ex.rects.len() {
                             #[cfg(debug_assertions)]
                             {
                                 f.exclusion_visits += 1;
@@ -1163,7 +1164,7 @@ impl Child {
                         required = required.max(available);
                     }
                 }
-                if self.band_closed || required > self.band_capacity(lm) {
+                if self.band_closed || required.max(self.gap_min) > self.band_capacity(lm) {
                     if let Some(next) = self.next {
                         self.reject_band(f, next, self.required);
                         return FrameStep::Continue;

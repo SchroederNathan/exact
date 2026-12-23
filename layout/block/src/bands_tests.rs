@@ -3,8 +3,7 @@ use super::*;
 #[test]
 fn a_group_cannot_skip_over_the_last_fitting_gap() {
     let u = U::from_raw;
-    let mut starts = FloatStarts::default();
-    let mut bands = Bands::default();
+    let mut index = FloatIndex::default();
     let mut rects = Vec::new();
     let mut add = |side, x, y, width, height| {
         let rect = LayoutRect {
@@ -13,10 +12,8 @@ fn a_group_cannot_skip_over_the_last_fitting_gap() {
             width: u(width),
             height: u(height),
         };
-        let e = ExclusionRect { rect, side };
-        rects.push(e);
-        bands.add(e);
-        starts.append(&rects);
+        rects.push(ExclusionRect { rect, side });
+        index.append(&rects);
     };
     add(FloatSide::Left, 0, 0, 20, 50);
     for _ in 1..SMALL_LIMIT {
@@ -33,8 +30,8 @@ fn a_group_cannot_skip_over_the_last_fitting_gap() {
         width: u(200),
         height: u(10),
     };
-    let active = bands.edges(area.y, area.y + area.height);
-    let gap = starts.opening(&bands, &rects, area, u(10), active).unwrap();
+    let active = index.bands.edges(area.y, area.y + area.height);
+    let gap = index.opening(&rects, area, u(10), active, None).unwrap();
     assert_eq!((gap.left, gap.right), (u(20), u(180)));
 }
 

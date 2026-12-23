@@ -281,10 +281,9 @@ pub(crate) struct BlockExtras {
     pub(crate) owned_exclusions: Option<ExclusionSpaceId>,
     pub(crate) dirty_exclusions: bool,
     pub(crate) rects: Vec<ExclusionRect>,
-    pub(crate) indexed_edges: usize,
-    /// The exclusions indexed by block interval, for independent boxes (built lazily).
-    pub(crate) exclusion_bands: bands::Bands,
-    float_starts: bands::FloatStarts,
+    float_index: Option<Box<bands::FloatIndex>>,
+    /// The top of the float that starts the earliest band a box or line has read.
+    bands_from: Option<U>,
     pub(crate) pending_oof: VecDeque<OutOfFlow>,
     pub(crate) exported: Vec<OutOfFlow>,
     pub(crate) position: Option<Box<PositionedBox>>,
@@ -303,13 +302,13 @@ impl BlockExtras {
     // A query above the retained bands restarts at the last float top
     // strictly above it. Floats starting at the query share the new band.
     fn query_bands(&mut self, y: U) {
-        if self.float_starts.from.is_some_and(|top| top <= y)
+        if self.bands_from.is_some_and(|top| top <= y)
             || self.clear_bottom.iter().all(|&b| b <= Some(y))
         {
             return;
         }
         let earlier = self.rects.partition_point(|e| e.rect.y < y);
-        self.float_starts.from = Some(self.rects[..earlier].last().map_or(U::MIN, |e| e.rect.y));
+        self.bands_from = Some(self.rects[..earlier].last().map_or(U::MIN, |e| e.rect.y));
         self.dirty_exclusions = true;
     }
     fn record_edges(&mut self, e: ExclusionRect, origin: U) {
@@ -681,7 +680,7 @@ impl MeasuredBlockFrame {
                 }
                 ex.owned_exclusions = ctx.arena.intern_exclusions(ExclusionSpace {
                     rects: ex.rects.clone().into(),
-                    bands_from: ex.float_starts.from,
+                    bands_from: ex.bands_from,
                 });
                 ex.dirty_exclusions = false;
             }
@@ -802,7 +801,7 @@ impl MeasuredBlockFrame {
                 let ex = self.extras();
                 ex.adjoining_floats = sides;
                 let inherited = ctx.arena.exclusions(id);
-                ex.float_starts.from = inherited.bands_from;
+                ex.bands_from = inherited.bands_from;
                 let rects = inherited.rects.into_vec();
                 for &rect in &rects {
                     ex.record_edges(rect, origin.y);
