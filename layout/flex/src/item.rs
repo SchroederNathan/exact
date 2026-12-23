@@ -483,7 +483,8 @@ impl Item {
         // The preferred height can cap the automatic minimum. The content
         // still supplies its own height even if the preference breaks lines.
         space.ignore_own_size[1] = c.main == 1 && self.needs_base_measurement(s);
-        if space.ignore_own_size[1] && self.base.is_none() && crate::intrinsic::wraps_as_column(s) {
+        // A deferred minimum needs the same line breaks as a content basis.
+        if c.main == 1 && (self.base.is_none() || probe) && crate::intrinsic::wraps_as_column(s) {
             space.percent_basis[1] = None;
         }
         space.ignore_own_bounds[0] = measure_minimum || self.needs_inline_fit;

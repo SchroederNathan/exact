@@ -243,16 +243,12 @@ impl Container {
         )?;
         // A percentage does not resolve while the content is measured.
         let measuring = space.ignore_own_size[1] || space.ignore_own_bounds[1];
-        let resolves = |v: LengthValue| {
-            !measuring
-                || match v {
-                    LengthValue::Calc(id) => !calc.get(id).reads_basis(),
-                    v => !v.is_percentage(),
-                }
-        };
+        let resolves = |v: LengthValue| !measuring || !v.reads_basis(calc);
         // The fitted width can limit a column's lines through its ratio
         // while child percentages still lack a definite height.
-        let preferred = if space.ignore_own_size[1] && s.size[1] == LengthValue::Auto {
+        let preferred = if space.ignore_own_size[1]
+            && (s.size[1] == LengthValue::Auto || !resolves(s.size[1]))
+        {
             space.fixed[0].and_then(|(width, _)| metrics.ratio(s, 1, width))
         } else {
             metrics.size[1].filter(|_| resolves(s.size[1]))

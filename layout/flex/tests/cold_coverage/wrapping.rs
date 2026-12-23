@@ -504,6 +504,45 @@ fn only_an_independent_maximum_breaks_lines_for_the_automatic_minimum() {
 }
 
 #[test]
+fn a_ratio_limits_column_lines_while_a_percentage_height_is_indefinite() {
+    use LengthValue::{Auto, Percent, Px};
+    let parent = BoxStyle {
+        align_items: AlignItems::FlexStart,
+        size: [Px(100.); 2],
+        ..container()
+    };
+    for flex_wrap in [FlexWrap::Wrap, FlexWrap::Balance] {
+        for (height, width, max, expected) in [
+            (Px(55.), Px(60.), Auto, [60., 45., 0.]),
+            (Percent(0.55), Px(60.), Auto, [60., 30., 0.]),
+            (Percent(0.55), Auto, Auto, [30., 15., 20.]),
+            (Percent(0.55), Auto, Percent(0.4), [30., 15., 20.]),
+        ] {
+            let actual = column_geometry(parent.clone(), |tree, root| {
+                let column = BoxStyle {
+                    flex_wrap,
+                    size: [width, height],
+                    max_size: [Auto, max],
+                    aspect_ratio: Some(AspectRatio::new(2., 1.)),
+                    ..wrapping()
+                };
+                let key = tree.insert(Some(root), column);
+                for _ in 0..3 {
+                    tree.insert(Some(key), sized(20., 15.));
+                }
+                tree.insert(Some(root), sized(20., 95.));
+                key
+            });
+            assert_eq!(
+                actual,
+                expected.map(px),
+                "{flex_wrap:?} {height:?} {width:?} {max:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_column_gap_can_break_the_line_once_the_height_is_definite() {
     let mut parent = container();
     parent.size[1] = LengthValue::Px(60.);
