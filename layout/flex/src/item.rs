@@ -1173,9 +1173,10 @@ impl Item {
         space.fixed[a] = Some((main, Definite(self.definite_main(c))));
         space.available[a] = Available::Definite(main);
         let transferred_min = self.transfers_inline_minimum(s);
-        // The parent enforced these bounds before stretching the line
-        // or fitting the column again at its assigned height.
-        space.ignore_own_bounds[a] = s.has_intrinsic_bounds(a) || self.fits_column_at_height();
+        // The parent has already enforced the intrinsic bounds.
+        let refit = self.fits_column_at_height();
+        space.ignore_own_size[a] = refit;
+        space.ignore_own_bounds[a] = s.has_intrinsic_bounds(a) || refit;
         if a == 1 && c.main == 0 && s.has_content_block_limits() {
             // Replay the original basis only when the intrinsic limit
             // determined the distributed size. Flexing can change it.

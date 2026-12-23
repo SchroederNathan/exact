@@ -25,12 +25,11 @@ impl Layout {
         (m.clamp(a, border_box) - m.edges[a]).max(ZERO)
     }
 
-    // A column given its content height keeps its measured breaks
-    // unless its parent also stretched it to a different width.
+    // An intrinsic bound alone preserves the measured lines. A new
+    // width from stretching or fitting calls for breaks at the assigned height.
     fn fits_its_content(&self) -> bool {
         self.c.main == 1
             && self.c.metrics.size[1].is_none()
-            && !self.space.ignore_own_bounds[1]
             && !self.space.ignore_own_size[1]
             && self.space.fixed[1].is_some_and(|(_, definite)| !definite.0)
     }

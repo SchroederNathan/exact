@@ -293,6 +293,20 @@ fn stretching_to_zero_can_split_a_balanced_column() {
 }
 
 fn in_column(parent: BoxStyle, column: BoxStyle, height: f32, margin: f32) -> [LayoutUnit; 3] {
+    column_geometry(parent, |tree, root| {
+        let key = tree.insert(Some(root), column.clone());
+        tree.insert(Some(key), sized(40., height));
+        let mut last = sized(40., height);
+        last.margin[2] = LengthValue::Px(margin);
+        tree.insert(Some(key), last);
+        key
+    })
+}
+
+fn column_geometry(
+    parent: BoxStyle,
+    insert: impl Fn(&mut SimpleTree, NodeKey) -> NodeKey,
+) -> [LayoutUnit; 3] {
     let build = |align_items| {
         let (mut tree, root) = flat(
             BoxStyle {
@@ -302,11 +316,7 @@ fn in_column(parent: BoxStyle, column: BoxStyle, height: f32, margin: f32) -> [L
             },
             &[],
         );
-        let key = tree.insert(Some(root), column.clone());
-        tree.insert(Some(key), sized(40., height));
-        let mut last = sized(40., height);
-        last.margin[2] = LengthValue::Px(margin);
-        tree.insert(Some(key), last);
+        let key = insert(&mut tree, root);
         (tree, root, key)
     };
     let (fast, reference, _) = solve(|| {
@@ -355,6 +365,51 @@ fn a_balanced_column_keeps_one_line_at_its_own_content_height() {
             [100., 5., 0.].map(px)
         );
     }
+}
+
+#[test]
+fn intrinsic_height_bounds_preserve_an_automatic_columns_measured_lines() {
+    use LengthValue::{Auto, Keyword, Percent, Px};
+    use SizeKeyword::{FitContent, MaxContent, MinContent};
+    let parent = BoxStyle {
+        align_items: AlignItems::FlexStart,
+        ..container()
+    };
+    for flex_wrap in [FlexWrap::Wrap, FlexWrap::Balance] {
+        for (min, max, cap, width, second) in [
+            (Keyword(MinContent), Auto, Auto, 40., 0.),
+            (Auto, Keyword(MaxContent), Auto, 40., 0.),
+            (Keyword(MinContent), Percent(0.8), Px(40.), 40., 0.),
+            (Keyword(MinContent), Percent(0.8), Auto, 80., 40.),
+        ] {
+            let column = BoxStyle {
+                flex_wrap,
+                min_size: [Auto, min],
+                max_size: [cap, max],
+                ..wrapping()
+            };
+            let actual = column_geometry(parent.clone(), |tree, root| {
+                let key = tree.insert(Some(root), column.clone());
+                for margin in [0., 0., -20.] {
+                    let mut item = sized(40., 10.);
+                    item.margin[2] = Px(margin);
+                    tree.insert(Some(key), item);
+                }
+                key
+            });
+            assert_eq!(
+                actual,
+                [width, 10., second].map(px),
+                "{flex_wrap:?} {min:?} {max:?} {cap:?}"
+            );
+        }
+    }
+    let empty = BoxStyle {
+        flex_wrap: FlexWrap::Balance,
+        min_size: [Auto, Keyword(FitContent)],
+        ..wrapping()
+    };
+    assert_eq!(in_column(parent, empty, 0., 0.), [40., 0., 0.].map(px));
 }
 
 #[test]
