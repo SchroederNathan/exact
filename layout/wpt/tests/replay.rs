@@ -365,6 +365,10 @@ mod seeds {
                 ..same("stale-column-height", resized_column.clone(), "reading-differs")
             },
             Seed {
+                edit: Some((r#"Two</li><li style="display:list-item;"#, r#"Two</li><li style="display:block;"#)),
+                ..same("lost-list-marker", resized_column.clone(), "reading-differs")
+            },
+            Seed {
                 edit: Some(("padding-left:40px;", "padding-left:0px;")),
                 ..same("lost-list-indent", resized_column, "reading-differs")
             },

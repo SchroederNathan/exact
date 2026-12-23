@@ -65,18 +65,51 @@ fn each_list_item_needs_one_line_after_the_marker_indent() {
         RESIZED_COLUMN.replace("max-height:100%", "width:20px"),
         RESIZED_COLUMN.replace("max-height:100%", "align-self:center"),
         RESIZED_COLUMN.replace("overflow-y:hidden", "overflow:visible"),
-        RESIZED_COLUMN.replace("flex:1 1 auto", "justify-items:center"),
-        RESIZED_COLUMN.replace("flex:1 1 auto", "line-height:12px"),
-        RESIZED_COLUMN.replace("flex:1 1 auto", "white-space:pre"),
+        RESIZED_COLUMN.replace("<li>", r#"<li dir="rtl">"#),
+        RESIZED_COLUMN.replace("<ul>", r#"<ul id="log">"#),
         RESIZED_COLUMN.replace("data-expected-height", "data-expected-width"),
         RESIZED_COLUMN.replace("style.height", "style.width"),
         RESIZED_COLUMN.replace("checkLayout(", "checkLayout('#stack'); checkLayout("),
-        format!("<style>body[style] .pane{{width:1px}}</style>{RESIZED_COLUMN}"),
-        format!("<style>.pane:last-child{{width:1px}}</style>{RESIZED_COLUMN}"),
-        format!("<style>li::before{{content:'';display:block}}</style>{RESIZED_COLUMN}"),
     ] {
         refuse(&page, "", "list context");
     }
+    for rule in [
+        ".pane{justify-items:center}",
+        ".pane{line-height:12px}",
+        ".pane{white-space:pre}",
+        ".pane{font-size:20px}",
+        ".pane{font-family:sans-serif}",
+        ".pane{display:none}",
+        ".inner{writing-mode:vertical-rl}",
+        "body{block-size:20px}",
+        "body{margin:0}",
+        "body[style] .pane{width:1px}",
+        ".pane:last-child{width:1px}",
+        "li::before{content:'';display:block}",
+    ] {
+        let page = format!("<style>{rule}</style>{RESIZED_COLUMN}");
+        refuse(&page, "", "list context");
+    }
+}
+
+#[test]
+fn the_list_height_requires_standards_mode() {
+    let content = r#"<style>
+        #t {display:flex; flex-direction:column}
+        .pane {overflow:hidden}
+        </style>
+        <div id="t" data-expected-height="50">
+            <div class="pane"><ul><li>One</li></ul></div>
+        </div>"#;
+    admit(content, CHECK);
+    let run = crate::evaluate(
+        &format!("{HARNESS}{content}{CHECK}"),
+        "flex.html",
+        &crate::seeds::fixture_files(),
+        &crate::Font::read(None).unwrap(),
+        |_| true,
+    );
+    assert!(matches!(run.outcome, Outcome::Unsupported(reason) if reason == "list context"));
 }
 
 const BADGE: &str = r#"<div class="badge">Test</div>"#;
