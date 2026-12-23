@@ -483,7 +483,7 @@ impl Item {
         // The preferred height can cap the automatic minimum. The content
         // still supplies its own height even if the preference breaks lines.
         space.ignore_own_size[1] = c.main == 1 && self.needs_base_measurement(s);
-        if space.ignore_own_size[1] && self.measures_column_lines(s) {
+        if space.ignore_own_size[1] && self.base.is_none() && crate::intrinsic::wraps_as_column(s) {
             space.percent_basis[1] = None;
         }
         space.ignore_own_bounds[0] = measure_minimum || self.needs_inline_fit;
@@ -771,12 +771,6 @@ impl Item {
         }
         sizes
     }
-    // Both the combined width and tallest line depend on the same breaks.
-    // Percentage heights and bounds wait until the parent distributes space.
-    fn measures_column_lines(&self, s: &BoxStyle) -> bool {
-        self.base.is_none() && crate::intrinsic::wraps_as_column(s)
-    }
-
     pub fn content_question(
         &self,
         s: &BoxStyle,
@@ -818,7 +812,9 @@ impl Item {
             // the leaf’s intrinsic block minimum through its ratio.
             space.ignore_own_bounds[1] |= leaf_fits_bounds(s, 1);
             space.ignore_own_size[1] = true;
-            if c.main == 1 && self.measures_column_lines(s) {
+            // A definite basis can still need the content minimum.
+            // Break its lines before the parent applies percentage limits.
+            if c.main == 1 && crate::intrinsic::wraps_as_column(s) {
                 space.percent_basis[1] = None;
             } else if c.main == 0 {
                 if let Some(size) = self.metrics.size[1] {

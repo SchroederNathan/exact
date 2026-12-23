@@ -464,6 +464,46 @@ fn a_maximum_breaks_the_column_before_its_parent_measures_the_basis() {
 }
 
 #[test]
+fn only_an_independent_maximum_breaks_lines_for_the_automatic_minimum() {
+    use LengthValue::{Auto, Calc, Percent, Px};
+    let parent = BoxStyle {
+        align_items: AlignItems::FlexStart,
+        size: [Px(100.); 2],
+        ..container()
+    };
+    for flex_wrap in [FlexWrap::Wrap, FlexWrap::Balance] {
+        for (maximum, height) in [(Some(Px(40.)), 25.), (Some(Percent(0.4)), 40.), (None, 40.)] {
+            let actual = column_geometry(parent.clone(), |tree, root| {
+                let limit = maximum.unwrap_or_else(|| {
+                    Calc(tree.calc.insert(CalcExpression {
+                        px: 20.,
+                        fraction: 0.2,
+                        ..Default::default()
+                    }))
+                });
+                let column = BoxStyle {
+                    flex_wrap,
+                    size: [Auto, Px(60.)],
+                    max_size: [Auto, limit],
+                    ..wrapping()
+                };
+                let key = tree.insert(Some(root), column);
+                for _ in 0..3 {
+                    tree.insert(Some(key), sized(20., 25.));
+                }
+                tree.insert(Some(root), sized(20., 100.));
+                key
+            });
+            assert_eq!(
+                actual,
+                [60., height, 20.].map(px),
+                "{flex_wrap:?} {maximum:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_column_gap_can_break_the_line_once_the_height_is_definite() {
     let mut parent = container();
     parent.size[1] = LengthValue::Px(60.);
