@@ -9,7 +9,7 @@ use crate::{
     },
     parity,
     replaced::{self, ReplacedInfo},
-    values::{self, LineHeight, TextAlignment, Units},
+    values::{self, LineHeight, TextAlign, Units},
     VIEWPORT,
 };
 pub(crate) use controls::{field_metrics, select_size};
@@ -81,7 +81,7 @@ struct Resolved {
     writing: Writing,
     float: FloatSide,
     clear: ClearSide,
-    text_align: TextAlignment,
+    text_align: TextAlign,
     vertical_align: VerticalAlign,
     bidi: UnicodeBidi,
     hidden: bool,
@@ -159,7 +159,7 @@ fn compute(
                 writing: parent.map_or(Writing::default(), |p| p.writing),
                 float: FloatSide::None,
                 clear: ClearSide::None,
-                text_align: TextAlignment::START,
+                text_align: TextAlign::Start,
                 vertical_align: VerticalAlign::Baseline,
                 bidi: UnicodeBidi::Normal,
                 hidden: true,
@@ -346,10 +346,10 @@ fn compute(
             _ => UnicodeBidi::Normal,
         };
         let text_align = get("text-align")
-            .and_then(TextAlignment::parse)
+            .and_then(TextAlign::parse)
             .or_else(|| parent.map(|style| style.text_align))
-            .filter(|align| name != "table" || !align.legacy)
-            .unwrap_or(TextAlignment::START);
+            .filter(|align| name != "table" || !align.legacy())
+            .unwrap_or(TextAlign::Start);
         let hidden = display == Display::None || parent.is_some_and(|p| p.hidden);
         let mut css = String::new();
         let mut emit = |name: &str, value: &str| {
@@ -784,7 +784,7 @@ fn compute(
                 font.weight,
                 float_name(float),
                 clear_name(clear),
-                text_align.name,
+                text_align.name(),
                 bidi_name(bidi),
             ));
         }
@@ -929,8 +929,8 @@ pub fn convert_with_overrides(
             _ => FontId(index.try_into().unwrap()),
         };
         let align = styles[index].text_align;
-        style.text.text_align = align.line;
-        style.style.grid_container.legacy_text_align = align.legacy;
+        style.text.text_align = align.line();
+        style.style.grid_container.legacy_text_align = align.legacy();
         style.text.vertical_align = styles[index].vertical_align;
         style.text.unicode_bidi = styles[index].bidi;
 
