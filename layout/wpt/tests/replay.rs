@@ -139,6 +139,12 @@ mod seeds {
             "",
             r#"<div id="t" style="width:20px;height:10px" data-expected-width="20"></div>"#,
         );
+        let legacy = simple(
+            "",
+            r#"<div style="position:relative;width:120px;text-align:-webkit-center">
+            <div id="t" style="width:40px;text-align:left" data-offset-x="40">Label</div>
+            </div>"#,
+        );
         let subgrid = format!(
             r#"<!doctype html>{HARNESS}{AHEM}
             <body style="font:20px/1 Ahem" onload="checkLayout('#t')">
@@ -291,6 +297,11 @@ mod seeds {
         let pair = r#"<div class="t" style="height:10px" data-expected-height="10"></div><div class="t" id="u" data-expected-height="0"></div>"#;
         vec![
             same("control", control.clone(), "pass"),
+            same("legacy-text-align", legacy.clone(), "pass"),
+            Seed {
+                edit: Some(("text-align:-webkit-center;", "text-align:center;")),
+                ..same("lost-block-alignment", legacy, "reading-differs")
+            },
             same("flex-minimums", minimums.clone(), "pass"),
             Seed {
                 edit: Some(("width:32px;", "width:40px;")),

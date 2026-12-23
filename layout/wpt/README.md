@@ -1021,9 +1021,10 @@ refuse lost matches by name, and the ordinary replay names new matches.
   boxes and rules that depend on later siblings or style attributes. Both
   browser documents retain the text and must fit the viewport.
 
-  For width, follow the available space through blocks and single-line
-  flex columns. A column item with automatic width must stretch without
-  automatic inline margins. In a 240 px column, a stretched item with a
+  Follow width through blocks and single-line flex columns. Aligned blocks
+  need whole-pixel widths. Keep inherited `-webkit-` values of `text-align`
+  (LLP 1186.000 S7.2). Auto-width column items must stretch without auto
+  inline margins. In a 240 px column, a stretched item with a
   10% left margin and `max-width:60%` is 144 px wide. Check only border-box
   widths below the body and horizontal offsets from a relatively positioned
   block parent. An existing harness log must be an empty, unstyled `div`

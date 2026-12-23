@@ -15,7 +15,11 @@ fn independent_width(item: &BoxStyle, parent: &BoxStyle) -> bool {
         return false;
     }
     match parent.display {
-        Display::Block => !exact_layout_block::requests_alignment(item, parent),
+        // Positional alignment can fit an auto width to the label.
+        // A definite width is independent of its advance.
+        Display::Block => {
+            integer_px(item.size[0]) || !exact_layout_block::requests_alignment(item, parent)
+        }
         Display::Flex => {
             let (_, stretches) = item.cross_alignment(parent, 0);
             matches!(

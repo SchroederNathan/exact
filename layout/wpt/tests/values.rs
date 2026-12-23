@@ -728,6 +728,37 @@ fn pair<'a>(words: &[&'a str]) -> Option<(&'a str, &'a str)> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct TextAlignment {
+    pub name: &'static str,
+    pub line: exact_layout::TextAlign,
+}
+
+impl TextAlignment {
+    pub const START: Self = Self {
+        name: "start",
+        line: exact_layout::TextAlign::Start,
+    };
+
+    pub fn parse(value: &str) -> Option<Self> {
+        use exact_layout::TextAlign::*;
+        [
+            ("start", Start),
+            ("end", End),
+            ("left", Left),
+            ("right", Right),
+            ("center", Center),
+            ("justify", Justify),
+            ("-webkit-left", Left),
+            ("-webkit-right", Right),
+            ("-webkit-center", Center),
+        ]
+        .into_iter()
+        .find(|&(name, _)| name == value)
+        .map(|(name, line)| Self { name, line })
+    }
+}
+
 const ALIGN: &str = "start end center flex-start flex-end";
 fn alignment(value: &str, position: &str, keywords: &str) -> bool {
     let normalized = value.strip_prefix("first ").filter(|v| *v == "baseline");
@@ -867,7 +898,7 @@ fn validate(name: &str, value: &str) -> Result<(), String> {
             "normal embed isolate bidi-override isolate-override plaintext",
         ),
         "overflow-wrap" => one_of(value, "normal anywhere break-word"),
-        "text-align" => one_of(value, "start end left right center justify"),
+        "text-align" => TextAlignment::parse(value).is_some(),
         "text-orientation" => one_of(value, "mixed sideways"),
         "caption-side" => one_of(value, "top bottom"),
         "vertical-align" => one_of(value, "baseline top bottom"),

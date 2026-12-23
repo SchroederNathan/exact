@@ -1032,6 +1032,79 @@ fn labels_can_set_the_intrinsic_width_of_the_body() {
 }
 
 #[test]
+fn normal_blocks_follow_legacy_text_alignment_after_justify_self_resolves() {
+    let page = r#"<style>
+        .row { position:relative; width:180px; text-align:-webkit-right; justify-items:center }
+        .item { width:60px; height:30px }
+        </style>
+        <div class="row">
+          <div class="item" style="justify-self:normal" data-offset-x="120">One</div>
+          <div class="item" style="justify-self:auto" data-offset-x="60">Two</div>
+          <div class="item" style="justify-self:left" data-offset-x="0">Three</div>
+        </div>"#;
+    let check = "<script>checkLayout('.item')</script>";
+    let run = fixture(page, check, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!((run.reading.elements, run.reading.expectations), (3, 3));
+    let html = run.html.unwrap();
+    assert!(html.contains("text-align:-webkit-right") && html.contains(">Two<"));
+    for (from, to, offset) in [
+        ("-webkit-right", "right", "0"),
+        ("-webkit-right", "-webkit-center", "60"),
+        ("justify-items:center", "justify-items:right", "120"),
+        ("justify-self:left", "justify-self:normal", "120"),
+        ("120", "119", "120"),
+    ] {
+        let changed = page.replace(from, to);
+        assert!(
+            matches!(
+                fixture(&changed, check, crate::seeds::HARNESS).outcome,
+                Outcome::Differs(d) if d.attribute == "data-offset-x" && d.got == offset
+            ),
+            "{changed}"
+        );
+    }
+    for dependent in ["auto", "max-content", "fit-content"] {
+        refuse(
+            &page.replace("width:60px", &format!("width:{dependent}")),
+            check,
+            "font",
+        );
+    }
+    refuse(
+        &page.replace("-webkit-right", "-webkit-start"),
+        check,
+        "value text-align",
+    );
+}
+
+#[test]
+fn legacy_text_alignment_is_inherited_and_safe_in_both_inline_directions() {
+    for (mode, axis, size) in [
+        ("horizontal-tb", "x", "width"),
+        ("vertical-rl", "y", "height"),
+        ("vertical-lr", "y", "height"),
+    ] {
+        let page = format!(
+            r#"<div style="text-align:-webkit-left;direction:rtl;writing-mode:{mode}">
+            <div id="t" style="position:relative;{size}:90px">
+                <div style="{size}:30px" data-offset-{axis}="0"></div>
+                <div style="{size}:110px" data-offset-{axis}="-20"></div>
+                <div style="{size}:30px;margin:auto" data-offset-{axis}="30"></div>
+                <div style="{size}:30px;justify-self:stretch" data-offset-{axis}="60"></div>
+            </div></div>"#
+        );
+        admit(&page, CHECK);
+        let right = page.replace("-webkit-left", "-webkit-right").replace(
+            &format!("data-offset-{axis}=\"0\""),
+            &format!("data-offset-{axis}=\"60\""),
+        );
+        admit(&right, CHECK);
+        admit(&right.replace("-webkit-right", "left"), CHECK);
+    }
+}
+
+#[test]
 fn block_justify_self_keeps_offsets_local_across_labelled_lines() {
     let page = r#"<style>
         body { margin:0 }
