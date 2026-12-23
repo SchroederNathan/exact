@@ -120,13 +120,13 @@ pub(super) fn native_paragraph<const SELECT: u32>(
 }
 
 /// A foreground text filter draws the label's own ink, including its font and colour.
-pub(super) fn foreground_text(
-    plan: &Plan,
-    id: NodesId,
+pub(super) fn foreground_text<const SELECT: u32>(
+    mounts: &crate::Mounts<'_, SELECT>,
+    mut node: NodesRow,
     opt_out: &impl Fn(exact_plan::BindingsId, &BindingsRow) -> Option<bool>,
 ) -> bool {
     use crate::vocab::StyleId as S;
-    let node = plan.node(id);
+    let plan = mounts.plan;
     if node.node_type != NodeType::Text as u8 || !node.handlers.is_empty() {
         return false;
     }
@@ -180,12 +180,25 @@ pub(super) fn foreground_text(
     {
         return false;
     }
-    !core::iter::successors(enclosing(plan, id), |&n| enclosing(plan, n)).any(|n| {
+    let shares_ink = |n: &NodesRow| {
         matches!(
-            NodeType::from_wire(plan.node(n).node_type),
+            NodeType::from_wire(n.node_type),
             Some(NodeType::Control | NodeType::TextInput | NodeType::Text)
         )
-    })
+    };
+    while let Some(parent) = enclosing_row(plan, &node) {
+        node = plan.node(parent);
+        if shares_ink(&node) {
+            return false;
+        }
+    }
+    node.arm.is_none()
+        || plan.component_uses.is_empty()
+        || SELECT & crate::COMPONENTS != 0
+            && !mounts
+                .ancestors_until(None, node.arm, None, |_, _, _| false)
+                .into_iter()
+                .any(|id| shares_ink(&plan.node(id)))
 }
 
 #[derive(Copy, Clone, Default)]

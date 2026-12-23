@@ -900,7 +900,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             }) {
                 if !is_leaf(i)
                     || (n.node_type != NodeType::Image as u8
-                        && !sites::foreground_text(p, node_id, &linked))
+                        && !sites::foreground_text(&opt_outs.mounts, n, &linked))
                 {
                     site(NodeBinding(node_id, id), "value.style.filter");
                     a.count_str("value.style.filter", 1, true);

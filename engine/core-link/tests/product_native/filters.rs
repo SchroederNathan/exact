@@ -54,6 +54,71 @@ fn uikit_blurs_standalone_text_and_refuses_other_filter_surfaces() {
 }
 
 #[test]
+fn a_filtered_label_must_stand_alone_at_each_component_mount() {
+    use exact_core_plan::{vocab::NodeType, AdmissionSite::NodeBinding};
+    use exact_plan::{NodesId, Plan};
+
+    let mut p = contract::compile_at_tier(
+        r#"component App:
+  state query = " "
+  view:
+    let cleaned = query.trim()
+    column:
+      text "Title"
+      button appearance="auto":
+        text "Apply"
+      input aria-label="Search"
+      button appearance="none":
+        text "Custom"
+      Panel(query=cleaned):
+        text "Lake" filter=(cleaned.isEmpty() ? "none" : "blur(2px)")
+      Panel(query=""):
+        text "Peak" filter="blur(2px)"
+component Panel(query: string):
+  slot
+  view:
+    column:
+      text "Shared" filter=(query.trim().isEmpty() ? "none" : "blur(2px)")
+      children
+"#,
+        contract::ComponentTier::Frames,
+    )
+    .unwrap();
+    let sibling = p.component_use_frames[1].slot_arm.unwrap();
+    for kind in [
+        NodeType::View,
+        NodeType::Pressable,
+        NodeType::Control,
+        NodeType::Text,
+        NodeType::TextInput,
+    ] {
+        let parent = p
+            .nodes
+            .iter()
+            .position(|n| n.node_type == kind as u8)
+            .unwrap();
+        p.component_uses[0].parent = Some(NodesId(parent as u32));
+        let plan = Plan::decode(&p.encode()).unwrap();
+        let mut gaps = exact_core_link::ProductGaps::default();
+        let admission = exact_core_link::admit_ios_with_sites(&plan, false, false, &mut gaps);
+        let product = exact_core_link::emit_uikit(&plan, false, false, true, false);
+        if matches!(kind, NodeType::View | NodeType::Pressable) {
+            admission.unwrap();
+            product.unwrap();
+            continue;
+        }
+
+        assert!(admission.is_err() && product.is_err(), "{kind:?}");
+        // Only the shared label and the first caller's fill moved under this parent.
+        assert_eq!(gaps.paint.len(), 2, "{kind:?} {:?}", gaps.paint);
+        for (key, site) in gaps.paint {
+            assert_eq!(key, exact_core_link::FILTER_VALUE);
+            assert!(matches!(site, NodeBinding(n, _) if plan.node(n).arm != Some(sibling)));
+        }
+    }
+}
+
+#[test]
 fn blur_guards_choose_only_supported_filter_literals() {
     let source = r#"component App:
   state query = " "
