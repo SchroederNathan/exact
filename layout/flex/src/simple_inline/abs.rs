@@ -23,9 +23,8 @@ pub(super) fn abs_child_is_simple(
     let has_kids = !cinfo.children.is_empty();
     let is_grid = cs.display == Display::Grid;
     if (!matches!(cs.display, Display::Block | Display::Flex) && !(is_grid && has_kids))
-        || !cs.has_simple_absolute_sizing()
+        || !(cs.has_simple_absolute_sizing() || aligned_without_stretch(cs))
         || cinfo.has_text
-        || !(0..2).all(|axis| placed_without_room(cs, cinfo, axis))
         || cinfo.deps.nan_lengths != 0
     {
         return SubtreeCheck::No;
@@ -155,25 +154,37 @@ pub(super) fn place_simple_abs_children(
         }
         let clamp = |axis: usize, v: U| v.min(max[axis].unwrap_or(U::MAX)).max(min[axis]);
 
-        let at_static = |axis: usize, extent: U| {
+        let [auto_x, auto_y] =
+            [[3, 1], [0, 2]].map(|[lo, hi]| insets[lo].is_none() && insets[hi].is_none());
+        let entry = (auto_x || auto_y).then(|| {
             let content = LayoutRect {
                 x: cb.x + parent_padding.left,
                 y: cb.y + parent_padding.top,
                 width: cb.width - parent_padding.left - parent_padding.right,
                 height: cb.height - parent_padding.top - parent_padding.bottom,
             };
-            static_offset(
-                parent,
-                ch,
-                cs,
-                content,
-                cb,
-                axis,
-                extent,
-                physical_sides(margin),
-            )
+            static_entry(parent, ch, cs, content)
+        });
+        let containing = PositioningContainer {
+            padding_box: cb,
+            writing: Writing::default(),
         };
-        let room = simple_positioned_room(cb, insets, margin);
+        let at_static = |axis: usize, extent: U| {
+            let entry = entry.expect("an axis with automatic insets has a static position");
+            entry.static_offset(axis, extent, physical_sides(margin), containing)
+        };
+        let mut room = simple_positioned_room(cb, insets, margin);
+        if let Some(entry) = entry {
+            // A box at its static position fits the space that position leaves.
+            if auto_x {
+                let offer = entry.static_offer(0, cb.x, cb.width).max(ZERO);
+                room[0] = (offer - margin[3] - margin[1]).max(ZERO);
+            }
+            if auto_y {
+                let offer = entry.static_offer(1, cb.y, cb.height).max(ZERO);
+                room[1] = (offer - margin[0] - margin[2]).max(ZERO);
+            }
+        }
         let [stretch_x, stretch_y] = [0, 1].map(|axis| {
             let [lo, hi] = [[3, 1], [0, 2]][axis];
             (cs.size[axis] == LengthValue::Auto && insets[lo].is_some() && insets[hi].is_some())
@@ -598,39 +609,34 @@ fn shrinks_to_max_content(cs: &BoxStyle) -> bool {
         && cs.aspect_ratio.is_none()
 }
 
-/// Whether a positioned box's size in `axis` cannot depend on the room its static position
-/// leaves: an inset places it, or its size is definite, or it has no content.
-fn placed_without_room(cs: &BoxStyle, cinfo: &NodeInfo<'_>, axis: usize) -> bool {
-    let [lo, hi] = [[3, 1], [0, 2]][axis];
-    cs.inset[lo] != LengthValue::Auto
-        || cs.inset[hi] != LengthValue::Auto
-        || cs.size[axis] != LengthValue::Auto
-        || (cinfo.children.is_empty() && !cinfo.has_leaf)
+/// Whether only its self-alignment keeps a box from simple absolute sizing, and nothing
+/// reads that alignment's size: it changes one only between opposing insets.
+fn aligned_without_stretch(cs: &BoxStyle) -> bool {
+    (cs.inset[0] == LengthValue::Auto || cs.inset[2] == LengthValue::Auto)
+        && cs.position == Position::Absolute
+        && cs.writing == Writing::default()
+        && cs.aspect_ratio.is_none()
+        && cs.block.is_none()
+        && !cs.margin.contains(&LengthValue::Auto)
+        && cs.grid_item == GridItemStyle::default()
+        && (0..2).all(|axis| !cs.uses_stretch(axis) && !cs.uses_intrinsic_keyword(axis))
 }
 
-/// The border-box offset of a positioned box with both insets of `axis` automatic: the
-/// sole item of its flex container, aligned in the content box (CSS Flexbox 1 §4.1).
-#[allow(clippy::too_many_arguments)]
-fn static_offset(
-    parent: &BoxStyle,
-    node: NodeKey,
-    cs: &BoxStyle,
-    content: LayoutRect,
-    padding_box: LayoutRect,
-    axis: usize,
-    extent: U,
-    margins: LayoutSides,
-) -> U {
+/// The static position of a box with both insets of an axis automatic: the sole item of
+/// its flex container, aligned in the content box (CSS Flexbox 1 §4.1).
+fn static_entry(parent: &BoxStyle, node: NodeKey, cs: &BoxStyle, content: LayoutRect) -> OutOfFlow {
     let a = usize::from(parent.flex_direction == FlexDirection::Column);
+    let reversed = parent.flex_direction == FlexDirection::RowReverse;
     let mut align = [StaticAlignment::Near; 2];
-    align[a] = Packing::justify(parent.justify_content, false).static_alignment(false, false);
+    align[a] =
+        Packing::justify(parent.justify_content, reversed).static_alignment(reversed, reversed);
     let cross = match cs.alignment_in(parent) {
         AlignItems::Baseline => AlignItems::Start,
         AlignItems::LastBaseline => AlignItems::End,
         other => other,
     };
     align[1 - a] = cross_packing(cross, false).static_alignment(false, false);
-    let entry = OutOfFlow {
+    OutOfFlow {
         node,
         static_position: LayoutPoint {
             x: content.x,
@@ -645,10 +651,5 @@ fn static_offset(
             align,
         }),
         containing_block: None,
-    };
-    let containing = PositioningContainer {
-        padding_box,
-        writing: Writing::default(),
-    };
-    entry.static_offset(axis, extent, margins, containing)
+    }
 }

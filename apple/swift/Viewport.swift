@@ -98,6 +98,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
     fileprivate func stripPosition(
       _ sides: UIEdgeInsets, _ previous: inout ViewportScrollInsets.Position?
     ) {
+      guard sides != stripInsets || stripReader != nil else { return }
       guard canRestoreStrip else {
         // An unchanged report can arrive during a bounce at the last card.
         if sides != stripInsets || contentInsetAdjustmentBehavior != .automatic {
@@ -151,7 +152,6 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
           rect.width < bounds.width && contentSize.width == bounds.width && contentOffset.x == 0
         let scrolled = contentSize.width > bounds.width && contentOffset.x > 0
         guard fitting || scrolled, let owner = insetOwner, usesScrollPadding(owner),
-          owner.scrollInsets.routes.count > 1,
           adjustedContentInset.left == 0, adjustedContentInset.right == 0
         else { return rect }
       }
@@ -723,9 +723,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
               scrollInsets.beforeWindowChange.removeValue(forKey: id)
               ?? returning ?? positions[id] ?? .init(scroll)
           }
-          if changing || port.stripReader != nil {
-            port.stripPosition(sides, &returning)
-          }
+          port.stripPosition(sides, &returning)
           // The document grows before the pane. A later sample sees the
           // old end as an interior offset when the same cards get taller.
           if let prior = positions[id], prior.sameCardsAtEnd, port.canRestoreStrip,
@@ -1019,8 +1017,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       func resolve(_ value: CGFloat, _ start: Bool, _ end: Bool, _ low: CGFloat, _ high: CGFloat)
         -> CGFloat
       {
-        if start { return low }
-        return max(low, end ? high : min(high, value))
+        start ? low : max(low, end ? high : min(high, value))
       }
       let origin = position.bottom ? searchY : nil
       let restored = CGPoint(
@@ -1035,6 +1032,11 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       let current = scroll.contentOffset
       if !sameLayoutLength(restored.x, current.x) || !sameLayoutLength(restored.y, current.y) {
         scroll.contentOffset = restored
+        // A page can narrow before its rail. Account for our own move
+        // to the interim end when checking for a subsequent swipe.
+        if position.right && keepingX == nil {
+          (scroll as? ViewportScroll)?.stripReader?.expected = restored.x + after.left
+        }
         #if DEVELOPMENT
           if rebase { operationWork["scroll-origin-writes", default: 0] += 1 }
         #endif

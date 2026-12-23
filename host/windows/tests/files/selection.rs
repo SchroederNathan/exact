@@ -1402,3 +1402,51 @@ fn seeded_filter_edit_cancels_the_crossing_selection_but_keeps_the_new_page_usab
     app.dispatch(Input::Tick, show).unwrap();
     assert!(app.host.title().unwrap().contains("Tea 000"));
 }
+
+#[test]
+fn seeded_wide_previews_keep_controls_near_the_reader_and_leave_room_for_pictures() {
+    let (root, mut app, _, wait) = listing(&["Trip.md".into(), "Walk.png".into()]);
+    fs::write(root.path().join("Trip.md"), "# Travel").unwrap();
+    fs::write(root.path().join("Walk.png"), sample(160, 120)).unwrap();
+    let show = |frame, _| Ok(frame);
+    let small = app.input_face().unwrap().0.area;
+    app.dispatch(Input::Resize((1920, 900), 96), show).unwrap();
+    let filter = app.input_face().unwrap().0.area;
+    let plain = Held::default();
+    let ctrl = Held {
+        control: true,
+        ..plain
+    };
+    key(&mut app, "Home", plain);
+    key(&mut app, "Enter", plain);
+    settle(&mut app, &wait);
+    key(&mut app, "Enter", ctrl);
+    key(&mut app, "r", ctrl);
+    let reader = app.host.find("reader").unwrap();
+    let frame = app.host.presented().unwrap();
+    let port = frame
+        .scrollers
+        .iter()
+        .find(|s| s.node == reader)
+        .unwrap()
+        .port;
+    assert!(port.w <= 800 && port.w > 700, "reading width {}", port.w);
+    assert_eq!(port.x * 2 + port.w, 1920);
+    assert_eq!(app.host.focus(), Some(reader));
+    assert!(filter.x > 400 && filter.x < 560);
+    assert_eq!(app.input_face().unwrap().0.area, filter);
+    key(&mut app, "Escape", plain);
+    key(&mut app, "Escape", plain);
+    key(&mut app, "End", plain);
+    key(&mut app, "Enter", plain);
+    settle(&mut app, &wait);
+    key(&mut app, "Enter", ctrl);
+    let picture = app.host.find("photo").unwrap();
+    assert!(app.host.snapshot().item(picture).unwrap().node.width > 1800.);
+    assert!(point(&app, "collapse").0 > 400);
+    assert!(point(&app, "next-photo").0 < 1520);
+    assert_eq!(app.input_face().unwrap().0.area, filter);
+    app.dispatch(Input::Resize((640, 480), 96), show).unwrap();
+    assert_eq!(app.input_face().unwrap().0.area, small);
+    assert_eq!(app.host.text("dimensions").as_deref(), Some("160 × 120"));
+}

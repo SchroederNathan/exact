@@ -56,6 +56,7 @@ pub(super) fn place_simple_abs_children(
             || cinfo.has_text
             || cinfo.deps.nan_lengths != 0
             || !zero_gutter_overflow(cs)
+            || (cinfo.children.is_empty() && childless_needs_tracks(cs))
             || !matches!(
                 cs.display,
                 Display::Block

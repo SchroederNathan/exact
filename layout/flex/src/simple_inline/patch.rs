@@ -10,6 +10,60 @@ use crate::geometry::*;
 use crate::no_std_prelude::*;
 use exact_layout::*;
 
+/// The item's layout in `child_space` from its container's previous layout or the cache.
+#[inline(never)]
+fn earlier_layout(
+    it: &mut SimpleItem,
+    idx: usize,
+    child_space: &ConstraintSpace,
+    prev: Option<FragmentId>,
+    ctx: &StepContext<'_>,
+    cold: &mut ColdContext<'_>,
+) -> Option<FragmentId> {
+    let ch = it.node;
+    let cached = cold.has_cache(ch);
+    if prev.is_none() && !cached {
+        return None;
+    }
+    let cinfo = ctx.tree.node_info(ch);
+    if !cold.has_patched(ch) {
+        if let Some(reused) = prev.and_then(|pf| {
+            ctx.arena.reuse_child_if_matches(
+                pf,
+                idx,
+                ch,
+                cinfo.epoch,
+                child_space,
+                cinfo.deps,
+                cinfo.hints,
+            )
+        }) {
+            it.set_obs_reused_prev(true);
+            let taken = cold.prev_holds_taken;
+            cold.answers_taken += u32::from(taken);
+            it.set_holds_taken_answer(cold.answers_generally() && taken);
+            it.obs_serial = 0;
+            return Some(reused);
+        }
+    }
+    if !cached {
+        return None;
+    }
+    let found = cold.lookup_cached(
+        ctx.arena,
+        ch,
+        it.child_display.child_solver(),
+        child_space,
+        cinfo.deps,
+        cinfo.hints,
+        cinfo.epoch,
+    )?;
+    it.obs_serial = 0;
+    cold.answers_taken += 1;
+    it.set_holds_taken_answer(cold.answers_generally());
+    Some(found)
+}
+
 /// Resolve a nested container flex item: try `prev` verbatim reuse, then `TX` cache lookup,
 /// then synchronous cold-inline solve. Updates `it.obs_serial` and `it.obs_reused_prev`.
 /// `again` is the item's fragment from earlier in this run.
@@ -27,51 +81,18 @@ pub(super) fn resolve_flex_child_container(
     budget: &mut Budget,
     depth: u8,
 ) -> Option<FragmentId> {
-    let tree = ctx.tree;
     let ch = it.node;
     it.set_obs_reused_prev(false);
     if prev.is_some() || cold.has_caches() {
-        let cinfo = tree.node_info(ch);
-        if !cold.has_patched(ch) {
-            if let Some(reused) = prev.and_then(|pf| {
-                ctx.arena.reuse_child_if_matches(
-                    pf,
-                    idx,
-                    ch,
-                    cinfo.epoch,
-                    child_space,
-                    cinfo.deps,
-                    cinfo.hints,
-                )
-            }) {
-                it.set_obs_reused_prev(true);
-                let taken = cold.prev_holds_taken;
-                cold.answers_taken += u32::from(taken);
-                it.set_holds_taken_answer(cold.answers_generally() && taken);
-                it.obs_serial = 0;
-                return Some(reused);
-            }
-        }
-        let csolver = it.child_display.child_solver();
-        if let Some(cached) = cold.lookup_cached(
-            ctx.arena,
-            ch,
-            csolver,
-            child_space,
-            cinfo.deps,
-            cinfo.hints,
-            cinfo.epoch,
-        ) {
-            it.obs_serial = 0;
-            cold.answers_taken += 1;
-            it.set_holds_taken_answer(cold.answers_generally());
-            return Some(cached);
+        let earlier = earlier_layout(it, idx, child_space, prev, ctx, cold);
+        if earlier.is_some() {
+            return earlier;
         }
     }
     // Laid out again in a run that records nothing, the item reuses what its layout
     // earlier in the run can.
     let again = again.filter(|_| !cold.recording_obs());
-    if let Some(id) = again.filter(|_| it.holds_taken_answer()) {
+    if let Some(id) = again.filter(|_| cold.answers_generally()) {
         // Boxes above that are laid out again ask this again: without the answer, each
         // level would double the work.
         cold.keep_layout(ch, it.child_display.child_solver(), id);

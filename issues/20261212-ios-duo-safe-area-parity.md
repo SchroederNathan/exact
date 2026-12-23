@@ -31,12 +31,33 @@ iOS 27.1 Duo simulator, opening `/safe-areas/status-bar` keeps that URL
 but shows “Page not found”. The two Contract driver checks pass with
 those routes missing. The adapted C3 test below uses a separate app.
 
-On 2026-12-22, Duo Lab declares 17 of the 40 screen URLs. They are
+On 2026-12-22, Duo Lab declares 19 of the 40 screen URLs. They are
 `status-bar`, `nav-inline`, `nav-large`, `nav-search`, `nav-toolbar`, `more`,
-`vertical-bar`, `strip`, `carousel`,
+`vertical-bar`, `strip`, `carousel`, `camera`, `segments`,
 `moving-edge`, `scroll-policies`, `fullscreen`,
 `sheet-nested`, `sheet-page`, `sheet-form`, `sheet-detents` and `sheet-fitted`.
 A route counts here even when some of its cases still need comparison.
+
+## Controller regions on 2026-12-22 (C14a, C15)
+
+On the iOS 27.2 Duo simulator, Camera showed a 40-point division,
+an inactive 58 × 37 occlusion and an active 84 × 124 occlusion on the
+open display. The SE also reported an active occlusion. UIKit gives
+the kind, frame, margins and activity. A camera activation on hardware
+still needs observation.
+
+Segments measures two widths derived from the controller’s regions
+and compares them with the document edges in local coordinates.
+At 951 × 669 the readings changed from 7 and 7 to 455.5 and 495.5
+when the hinge moved from 180 to 100 degrees. At 669 × 951 the split
+ran across the screen and both values held. Unfolding restored both
+fallbacks. All four content edges matched the guide in each posture.
+
+The engine check moves the owner 20 points, confines it to one side,
+and supplies stale local activity while the document is folded. Only
+the stale sample fails the comparison. These screens use the typed
+region list in LLP 1263.000 D5. The original segment variable syntax
+remains untested here.
 
 ## Side clearance on 2026-12-22 (C13, C14, C33)
 
@@ -56,6 +77,13 @@ The carousel row needs its intrinsic width. With a viewport-wide row,
 XCTest could see the last label after a swipe but could not hit it.
 Check the rail’s native frame, the accessible area and both end cards
 independently of the six layout verdicts on each page.
+
+On a live fold, the page could shrink before the rail. Restoring the
+intermediate end moved the offset to 1677. The second report treated
+that move as a swipe and left the last card 401 points beyond the safe
+edge. Track the restored offset through that report. From Card 12,
+open and close the Duo repeatedly. At rest the label should stay
+hittable and end 12 points inside the accessible width in both poses.
 
 ## Vertical bar on 2026-12-22 (C12a)
 
@@ -254,7 +282,7 @@ native screen parity.
 | Attribute lowering | Keep keyboard-bottom/top alignment distinct from both regions/center. Expand the addition to 0 above and 20 below and padding to auto above and 0 left. | Pending the alignment and shorthand comparisons. |
 | Keyboard variables | Lower docked, undocked and fallback forms. Refuse an unknown nested variable. | Core checks fallback substitution in `owners::keyboard_remains_live_after_environment_fallback_substitution`. The undocked and invalid forms remain pending. |
 | Outside overlay | Reads 62 above, then 62 on each side after rotation, with no bottom overlap. | Core compares the bar and page in `local_regions::outside_overlay_reads_only_the_session_edges_it_overlaps`. The bar follows the top and side insets through rotation and a strip change. Only the page reads the bottom inset. |
-| Owner segments, partial | Endpoints 7/7 → 455.5/495.5 → 7/7 at fixed size. Document folds work. Local owner segments remain open. | Document segments run in `duo_fold_tab_keeps_the_selected_detail_through_close_and_reopen`. The two local fallback probes remain pending. |
+| Owner segments | Endpoints 7/7 → 455.5/495.5 → 7/7 at fixed size. | `duo_uses_the_routes_own_regions_through_fixed_size_folds` checks the page probes in both orientations. `regions_follow_the_controller` compares the region list with UIKit. |
 | Moving edge | Both start at 168. Collapsing the title moves the live edge to 116 and keeps the held one at 168. | Pending the held edge comparison during collapse. |
 
 The app inputs are retained separately from the shipping lab. The
@@ -432,7 +460,7 @@ already clear. Both cases keep the original keyboard height available.
 Combining a document fallback and a keyboard read with `max()` tracks
 34 → 328 → 34 as the keyboard moves.
 
-Stacked bar reservations, local owner segments, automatic web tab and
+Stacked bar reservations, automatic web tab and
 sheet overrides, the remaining scroll transitions and device checks for
 `nav-large` and `sheet-page` remain open.
 Use `kernel/src/kernel/content_root_tests.rs` and `observe_tests.rs`

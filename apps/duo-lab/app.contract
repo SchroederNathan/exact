@@ -1,4 +1,4 @@
-use Strip, Carousel, VerticalBar, BottomToolbar, InlineTitle, LargeTitle, PushedTitle, HeaderSearch, More, StatusBar, FullScreen, FullScreenCover, NestedSheets, OuterSheet, InnerSheet, PageScreen, PageSheet, FittedScreen, FittedSheet, FormScreen, FormSheet, DetentScreen, DetentSheet from "./safe-areas.contract"
+use Camera, Segments, Strip, Carousel, VerticalBar, BottomToolbar, InlineTitle, LargeTitle, PushedTitle, HeaderSearch, More, StatusBar, FullScreen, FullScreenCover, NestedSheets, OuterSheet, InnerSheet, PageScreen, PageSheet, FittedScreen, FittedSheet, FormScreen, FormSheet, DetentScreen, DetentSheet from "./safe-areas.contract"
 use ScrollPolicies, MovingEdge from "./scroll-policies.contract"
 use ArrangementScreen from "./arrangement.contract"
 use ArrangementView, ArrangementSettings from "./arrangement-view.contract"
@@ -22,6 +22,8 @@ routes nav:
     nav-toolbar "/safe-areas/nav-toolbar"
     strip "/safe-areas/strip"
     carousel "/safe-areas/carousel"
+    camera "/safe-areas/camera"
+    segments "/safe-areas/segments"
     vertical-bar "/safe-areas/vertical-bar"
     moving-edge "/safe-areas/moving-edge"
     sheet-page "/safe-areas/sheet-page":
@@ -255,6 +257,10 @@ component DuoLab:
     nav = push(nav, path("strip"))
   action openCarousel:
     nav = push(nav, path("carousel"))
+  action openCamera:
+    nav = push(nav, path("camera"))
+  action openSegments:
+    nav = push(nav, path("segments"))
   action openVertical:
     nav = push(nav, path("vertical-bar"))
   action openToolbar:
@@ -549,6 +555,10 @@ component DuoLab:
                 Strip(routeKey=`${entry.id}`)
               if entry.name == "carousel":
                 Carousel(routeKey=`${entry.id}`)
+              if entry.name == "camera":
+                Camera(routeKey=`${entry.id}`)
+              if entry.name == "segments":
+                Segments(routeKey=`${entry.id}`)
               if entry.name == "vertical-bar":
                 VerticalBar(routeKey=`${entry.id}`)
               if entry.name == "nav-toolbar":
@@ -619,6 +629,8 @@ component DuoLab:
                         button "Large title" press=openLarge buttonStyle="bordered" testId="open-nav-large"
                         button "Strip" press=openStrip buttonStyle="bordered" testId="open-strip"
                         button "Carousel" press=openCarousel buttonStyle="bordered" testId="open-carousel"
+                        button "Camera" press=openCamera buttonStyle="bordered" testId="open-camera"
+                        button "Segments" press=openSegments buttonStyle="bordered" testId="open-segments"
                         button "Vertical bar" press=openVertical buttonStyle="bordered" testId="open-vertical-bar"
                         button "Bottom toolbar" press=openToolbar buttonStyle="bordered" testId="open-nav-toolbar"
                         button "Header search" press=openSearch buttonStyle="bordered" testId="open-nav-search"

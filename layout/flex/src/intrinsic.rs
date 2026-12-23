@@ -19,17 +19,35 @@ pub(crate) struct Intrinsic {
     has_column_child: bool,
 }
 
+/// Whether an item's margin can be negative. It can take a wrapping row's max-content sum
+/// below the min-content width of its widest item, which bounds it, so the row's max-content
+/// width then reads both.
+fn has_negative_margin(tree: &dyn LayoutTree, items: &[NodeKey]) -> bool {
+    items.iter().any(|&item| {
+        !tree.style(item).margin.iter().all(|m| match m {
+            LengthValue::Auto => true,
+            LengthValue::Px(v) => *v >= 0.,
+            _ => false,
+        })
+    })
+}
+
 impl Intrinsic {
     pub fn new(
         node: NodeKey,
-        input: IntrinsicInput,
+        mut input: IntrinsicInput,
         ctx: &StepContext<'_>,
         children: BoxChildren,
     ) -> Result<Self, UnitDiagnostic> {
         let space = input.content_space();
+        let style = ctx.tree.style(node);
+        let c = Container::new(style, &space, ctx.tree.calc_table())?;
+        input.max_content_only &= c.main == 1
+            || style.flex_wrap == FlexWrap::Nowrap
+            || !has_negative_margin(ctx.tree, ctx.tree.children(node));
         Ok(Self {
             input,
-            c: Container::new(ctx.tree.style(node), &space, ctx.tree.calc_table())?,
+            c,
             children,
             pending: None,
             sums: [LayoutSum::ZERO; 2],
@@ -369,6 +387,14 @@ pub(crate) fn try_answer_simple_intrinsic(
     Some(sizes)
 }
 
+/// Whether a side's padding depends on the containing block's width, which the width probes
+/// below do not have.
+fn padding_reads_width(s: &BoxStyle) -> bool {
+    [s.padding[1], s.padding[3]]
+        .iter()
+        .any(|p| !matches!(p, LengthValue::Px(_)))
+}
+
 /// Pure read-only `min-content` border-box width probe for a simple flex/grid/block/leaf
 /// subtree (zero fragment allocations, zero arena writes). A box with children answers
 /// for its content, whatever its own width (CSS Flexbox 1 §4.5).
@@ -380,6 +406,9 @@ pub(crate) fn simple_min_content_width(
     budget: &mut Budget,
     depth: u8,
 ) -> Option<U> {
+    if padding_reads_width(ctx.tree.style(node)) {
+        return None;
+    }
     let tree = ctx.tree;
     let info = tree.node_info(node);
     let s = info.style;
@@ -451,6 +480,9 @@ pub(crate) fn simple_max_content_width(
     budget: &mut Budget,
     depth: u8,
 ) -> Option<U> {
+    if padding_reads_width(ctx.tree.style(node)) {
+        return None;
+    }
     if let Some(&(_, cached)) = cold.intrinsic_memos.get(&node) {
         return Some(cached.max_content);
     }
@@ -592,17 +624,8 @@ fn simple_flex_intrinsic(
         ZERO
     };
     let sum_min = is_row && s.flex_wrap == FlexWrap::Nowrap;
-    // A negative margin can take a wrapping row's max-content sum below the min-content
-    // width of its widest item, which bounds it.
-    let max_content_only = max_content_only
-        && (!is_row
-            || sum_min
-            || kids.iter().all(|&ch| {
-                let mut margins = tree.style(ch).margin.iter();
-                margins.all(|m| {
-                    matches!(m, LengthValue::Auto) || matches!(m, LengthValue::Px(v) if *v >= 0.)
-                })
-            }));
+    let max_content_only =
+        max_content_only && (!is_row || sum_min || !has_negative_margin(tree, kids));
     let mut sums = [0i64; 2];
     let mut count = 0usize;
 
@@ -625,13 +648,6 @@ fn simple_flex_intrinsic(
             || cs.gutter_extent(0) != ZERO
             || cinfo.has_text
             || cinfo.deps.nan_lengths != 0
-            || (probe_only
-                && is_row
-                && cs.flex_basis != LengthValue::Auto
-                && !(cs.flex_basis.is_percentage()
-                    || (cs.flex_grow > 0.
-                        && cs.flex_shrink > 0.
-                        && !matches!(cs.flex_basis, LengthValue::Keyword(_)))))
         {
             return None;
         }

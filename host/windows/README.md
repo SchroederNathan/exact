@@ -609,8 +609,12 @@ a review leaves history and shows just the draft.
 Before clearing a conversation, **Models** offers **Keep chat** or
 **Clear and switch**. Switching keeps the draft. Closing the window
 clears both the chat and the draft. Press Escape at either prompt
-to go back. Typing in the editor also cancels the choice. To keep
-the complete exchanges on disk, export them first.
+to go back. Typing in the editor also cancels the choice.
+
+To keep an unsent draft, close the window and choose **Save draft…**.
+Pick a new Markdown file. This works before you connect. Saving or
+canceling leaves the window open. **Discard and close** clears the
+window. Export complete exchanges separately.
 
 Choose **Format** to read a complete reply of up to 4,096 UTF-16
 units without the Markdown marks. The [styled build](#format-read-only-markdown)
@@ -1102,6 +1106,24 @@ ignores case and surrounding spaces. A blank cell matches `""`. A
 number differs from a quoted label, even if it looks the same. Double
 a quote inside a label. An asterisk matches only an asterisk.
 
+To quote an order, open [Printshop.tsv](../../apps/sheet/Printshop.tsv).
+Column E finds each product's rate with
+`=XLOOKUP(C2,$A$2:$A$5,$B$2:$B$5)`. Change the poster rate in B3
+from 12 to 15. Both poster orders update and the quote rises from
+104 to 119. Press Ctrl+Z in the grid to restore the original rates.
+
+Give XLOOKUP a cell, number or quoted label and two ranges of the
+same shape. Use one row or one column. The first exact match wins.
+Text ignores case and surrounding spaces. A blank price gives zero.
+A text price gives `#VALUE!`. A missing product gives `#N/A` unless
+you supply a fourth argument, such as `=XLOOKUP(C2,A2:A5,B2:B5,0)`.
+Only use zero if a missing product should be free.
+
+For a long price list, use the same key range for each order.
+Keep both ends fixed with dollar signs when filling down.
+Sheet remembers the first match for each product it sees during
+one calculation. An edit or undo starts with fresh prices.
+
 For a total below the prices, select C2 and press Shift+Down five
 times. Choose **Sum in C8** beside the range address. This enters
 `=SUM(C2:C7)` in C8 and selects the result. Ctrl+Z removes it.
@@ -1527,6 +1549,17 @@ Select the file with the arrows and press Enter. Press Enter again
 or Escape to close the preview. Choose **Clear** to deselect the file.
 Changing the selection or filter closes it too. A preview shows the
 file as it was when you opened it. Close and reopen it to read changes.
+
+To fill the monitor, press F11 with the list or preview focused.
+Press F11 again or Escape to restore the window. If you expanded
+a preview, it stays expanded until you press Escape again.
+On a wide display, the filter stays above the list. Expanded text
+wraps in a narrower column. Pictures can use the full width.
+
+To keep several rows aligned, give them a shared Contract style.
+[Files](../../apps/files/app.contract) applies `style=[FolderColumn]`
+to lists, controls and status messages. The style sets `width="100%"`,
+`max-width=1120` and `align-self="center"`.
 
 In an image preview, choose **Expand** or press Ctrl+Enter. Left and
 Right move through pictures on the filtered page. Home and End jump
@@ -1961,7 +1994,9 @@ in a separate process. Cancel to keep working in the current window.
 **File → Close** or Ctrl+W closes just that window.
 
 Use test copies. The editor saves automatically, including on close.
-A dot before the file name means a save is pending. Choose **File → Save**
+A dot before the file name means a save is pending. Switching to
+another app asks the worker to save pending changes early. A switch
+doesn't wait for the write to finish. Choose **File → Save**
 or press Ctrl+S to save immediately. Close the first window before
 reopening the same file. The empty `.exact-lock` file can stay beside
 the note.

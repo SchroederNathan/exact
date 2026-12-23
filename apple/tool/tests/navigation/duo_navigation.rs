@@ -327,3 +327,87 @@ pub(super) fn strips_follow_the_controller() -> Result<()> {
     }
     Ok(())
 }
+
+pub(super) fn check_regions(s: &Value, name: &str, i: usize, prefix: &str, source: &str) {
+    let expected: Vec<String> = serde_json::from_value(s[source].clone()).unwrap();
+    let labels = s["labels"].as_array().unwrap();
+    let count = if expected == ["Unavailable"] {
+        "Unavailable".to_owned()
+    } else {
+        expected.len().to_string()
+    };
+    assert!(
+        labels
+            .iter()
+            .any(|label| label["testId"] == format!("{prefix}-regions")
+                && label["text"] == format!("Reserved regions {count}")),
+        "{name} {i} {source}"
+    );
+    let mut actual: Vec<_> = labels
+        .iter()
+        .filter(|l| {
+            l["testId"]
+                .as_str()
+                .is_some_and(|id| id.starts_with(&format!("{prefix}-region-")))
+        })
+        .map(|l| {
+            let words: Vec<_> = l["text"].as_str().unwrap().split_whitespace().collect();
+            format!("{} {}", words[0], words[2])
+        })
+        .collect();
+    actual.sort();
+    if expected == ["Unavailable"] {
+        assert!(actual.is_empty());
+    } else {
+        assert_eq!(actual, expected, "{name} {i} {source}");
+    }
+}
+
+pub(super) fn regions_follow_the_controller() -> Result<()> {
+    let steps =
+        [json!({"open":"/safe-areas/segments","check-regions":"yes","wait-for-clock":"settle"})];
+    let states = duo_presentations("Regions", "/safe-areas/camera", &steps)?;
+    assert_eq!(states.len(), 2);
+    for (i, name) in ["camera", "segments"].into_iter().enumerate() {
+        let state = &states[i];
+        check_regions(state, name, i, name, "pageRegions");
+        for edge in ["top", "left", "bottom", "right"] {
+            let key = format!("{name}-root-{edge}-verdict");
+            assert_eq!(label(state, &key)["text"], "holds", "{key}");
+        }
+    }
+    let regions = states[0]["pageRegions"].as_array().unwrap();
+    let expected = if regions == &[json!("Unavailable")] {
+        "unavailable"
+    } else if regions
+        .iter()
+        .any(|r| r.as_str().unwrap().starts_with("occlusion "))
+    {
+        "listed"
+    } else {
+        "not listed"
+    };
+    assert_eq!(
+        label(&states[0], "camera-occlusion-value")["text"],
+        expected
+    );
+    if !states[1]["pageRegions"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("division active"))
+    {
+        for name in ["first-end", "second-start"] {
+            assert_eq!(
+                label(&states[1], &format!("segments-{name}-value"))["text"],
+                "7"
+            );
+        }
+    }
+    for name in ["first-end", "second-start"] {
+        assert_eq!(
+            label(&states[1], &format!("segments-{name}-verdict"))["text"],
+            "holds"
+        );
+    }
+    Ok(())
+}
