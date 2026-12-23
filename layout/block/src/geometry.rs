@@ -49,9 +49,18 @@ pub(super) fn plain_align(a: GridAlignment) -> bool {
     )
 }
 
+/// Unlike `normal`, `stretch` fixes the width of a box with a ratio, which only the
+/// general solver does.
+pub(super) fn unaligned(a: GridAlignment) -> bool {
+    matches!(
+        a,
+        GridAlignment::Standard(AlignSelf::Auto | AlignSelf::Normal)
+    )
+}
+
 #[inline]
 pub(super) fn plain_justify_items(s: &BoxStyle) -> bool {
-    !s.grid_container.legacy_text_align && plain_align(s.grid_container.justify_items)
+    !s.grid_container.legacy_text_align && unaligned(s.grid_container.justify_items)
 }
 
 /// Placement inputs shared by cold block layout and incremental row reuse.
@@ -61,7 +70,7 @@ pub(super) fn plain_placement(s: &BoxStyle) -> bool {
         && s.float == FloatSide::None
         && s.clear == ClearSide::None
         && s.writing == Writing::default()
-        && plain_align(s.grid_item.justify_self)
+        && unaligned(s.grid_item.justify_self)
 }
 
 pub(crate) fn join(a: MarginStrut, b: MarginStrut) -> MarginStrut {
@@ -479,7 +488,8 @@ impl Metrics {
     /// An intrinsic height limit measures content as for an automatic
     /// height. The actual height still governs which margins pass out.
     pub(crate) fn measures_end_margin(&self) -> bool {
-        self.edges[1] != self.start.y || (self.size[1].is_some() && !self.content_limits.any())
+        self.edges[1] != self.start.y
+            || (self.size[1].is_some() && !self.content_limits.any() && !self.grows[1])
     }
     pub fn empty(&self) -> bool {
         self.edges[1] == Z && self.used(1, Z) == Z
@@ -535,7 +545,7 @@ impl crate::MeasuredBlockFrame {
         let style = ctx.tree.style(n);
         let calc = ctx.tree.calc_table();
         let parent_writing = ctx.tree.style(ctx.node).writing;
-        let m = sides(style.margin, self.metrics.inner(0), calc)?;
+        let m = sides(style.margin, self.inline_basis(), calc)?;
         let [m_inline, _] = crate::logical::physical_axis_sides(parent_writing, m);
         // Reapplying the preferred width loses a replaced leaf's cyclic
         // maximum or a table's column minimums.
