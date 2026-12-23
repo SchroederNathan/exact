@@ -1371,29 +1371,17 @@ impl Build<'_, '_, '_> {
                         // Only collapsible whitespace needs an inline owner to
                         // survive the contents walk. An extra box edge changes
                         // where a preserved space or a positioned child wraps.
-                        let anon = self.tree.insert(
-                            Some(key),
-                            BoxStyle {
-                                display: if atomic(style.display) {
-                                    Display::Block
-                                } else if collapsible
-                                    || computed.text.white_space == WhiteSpace::PreLine
-                                        && css_whitespace(text)
-                                {
-                                    Display::Inline
-                                } else {
-                                    Display::Contents
-                                },
-                                writing: computed.style.writing,
-                                text_orientation: computed.style.text_orientation,
-                                ..Default::default()
-                            },
-                        );
-                        let mut text = computed.text.clone();
-                        text.vertical_align = VerticalAlign::Baseline;
-                        text.unicode_bidi = UnicodeBidi::Normal;
-                        self.tree.set_text_style(anon, text);
-                        anon
+                        let display = if atomic(style.display) {
+                            Display::Block
+                        } else if collapsible
+                            || computed.text.white_space == WhiteSpace::PreLine
+                                && css_whitespace(text)
+                        {
+                            Display::Inline
+                        } else {
+                            Display::Contents
+                        };
+                        boxes::insert_anonymous(self.tree, key, display)
                     } else {
                         key
                     };

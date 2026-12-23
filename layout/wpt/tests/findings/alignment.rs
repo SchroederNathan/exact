@@ -1129,6 +1129,33 @@ fn html_tables_reset_legacy_text_alignment_before_cells_inherit_it() {
 }
 
 #[test]
+fn anonymous_table_cells_inherit_legacy_alignment() {
+    for (direction, parent, table, x) in [
+        ("ltr", "-webkit-right", "", 160),
+        ("ltr", "start", "text-align:-webkit-center", 80),
+        ("rtl", "-webkit-left", "", 0),
+        ("ltr", "-webkit-right", "text-align:right", 0),
+    ] {
+        let page = format!(
+            r#"<div style="position:relative;width:200px;direction:{direction};text-align:{parent}">
+            <div style="display:table;width:200px;{table}">
+            <div id="t" style="width:40px;height:10px" data-offset-x="{x}"></div>
+            </div></div>"#
+        );
+        admit(&page, CHECK);
+        let wrong = if x == 0 { 160 } else { 0 };
+        let seed = page.replace(
+            &format!("data-offset-x=\"{x}\""),
+            &format!("data-offset-x=\"{wrong}\""),
+        );
+        assert!(matches!(
+            fixture(&seed, CHECK, crate::seeds::HARNESS).outcome,
+            Outcome::Differs(d) if d.attribute == "data-offset-x" && d.got == x.to_string()
+        ));
+    }
+}
+
+#[test]
 fn block_justify_self_keeps_offsets_local_across_labelled_lines() {
     let page = r#"<style>
         body { margin:0 }
