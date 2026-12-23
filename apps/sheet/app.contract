@@ -139,7 +139,7 @@ fn reveal(start: number, column: number, count: number) -> number:
 fn textAt(items: string[], index: number) -> string:
   match items.at(index) { case some(item) => item, case none => "" }
 
-type Viewport = { width: number }
+type Viewport = { width: number, height: number }
 
 component SheetApp:
   state activeRow = 0
@@ -174,6 +174,7 @@ component SheetApp:
   derive tableRows = sheet.start == 0 ? sheet.rows : retained.slice(0, sheet.start).concat(sheet.rows)
   derive active = readCell(tableRows, activeRow, activeColumn)
   derive findingErrors = query == "" && sheet.errors.length > 0
+  derive canPage = active.address != "" && !interrupted && !confirming && !sorting
   derive canFind = (query != "" || findingErrors) && active.address != "" && !interrupted && !pending(sheet)
   derive addresses = query.trim().toUpperCase().split(":")
   derive fromCell = cellOffset(textAt(addresses, 0), sheet.columns, tableRows.length)
@@ -490,6 +491,16 @@ component SheetApp:
       showActive()
       anchorRow = activeRow
       anchorColumn = activeColumn
+    elif (key == "PageDown" || key == "PageUp") && !event.ctrlKey && !event.altKey && !event.metaKey && canPage:
+      let gridHeight = viewport.height - (canExpand ? 280 : 270)
+      let distance = max(1, floor(gridHeight / 35) - 1)
+      let target = key == "PageDown" ? min(tableRows.length - 1, activeRow + distance) : max(0, activeRow - distance)
+      if event.shiftKey:
+        extendTo(target, activeColumn)
+      else:
+        choose(target, activeColumn)
+      scrollIntoView("grid", max(0, target - floor(distance / 2)), block="start")
+      preventDefault()
     elif tableRows.length > 0 && (key == "Home" || key == "End" || key == "ArrowRight" || key == "ArrowLeft" || key == "ArrowDown" || key == "ArrowUp"):
       sorting = false
       whole = ""

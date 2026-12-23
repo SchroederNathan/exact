@@ -21,13 +21,20 @@ where
         }
         let gap = self.window.layout_env().keyboard_gap;
         // Keep the host values for hierarchy readers. Only layout uses page points.
-        let bands = if let Some(frames) = window.frames.take() {
+        let frames = window.frames.take();
+        let bands;
+        let native = if let Some(frames) = &frames {
             let zoom = frames.page_zoom;
             if !zoom.is_finite() || zoom <= 0. {
                 return Verdict::AppRefused;
             }
-            let bands = appkit_bands(frames, insets, window.content, window.screen);
-            if !NativeBand::valid_chain(&bands) {
+            bands = appkit_bands(frames, insets, window.content, window.screen);
+            let native = NativeReport {
+                auxiliary: (window.screen.is_some() && frames.reads_auxiliary)
+                    .then_some(&frames.auxiliary),
+                ..NativeReport::chain(&bands)
+            };
+            if !native.valid() {
                 return Verdict::AppRefused;
             }
             if zoom != 1. {
@@ -37,17 +44,11 @@ where
                 window.content = window.content.map(logical);
                 window.screen = window.screen.map(logical);
             }
-            Some(bands)
+            Some(native)
         } else {
             None
         };
-        self.resize_placed_at::<true>(
-            next,
-            gap,
-            Some(window),
-            bands.as_ref().map(|b| NativeReport::chain(b)),
-            false,
-        )
+        self.resize_placed_at::<true>(next, gap, Some(window), native, false)
     }
 
     fn resize_with_insets(&mut self, viewport: Viewport, insets: SafeAreaInsets) -> Verdict {
@@ -100,7 +101,7 @@ pub(super) fn band(relation: u32, rect: SegmentRect, insets: Option<[f32; 4]>) -
 }
 
 fn appkit_bands(
-    frames: WindowFrames,
+    frames: &WindowFrames,
     insets: SafeAreaInsets,
     content: Option<SafeAreaInsets>,
     screen: Option<SafeAreaInsets>,

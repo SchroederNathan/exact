@@ -3884,6 +3884,7 @@ seeded = "cargo test -p exact-windows seeded_"
 interface = "host/windows/src/lib.rs"
 ceiling = 500
 grow = [
+  [-3, "Share the Markdown command table between the menus and format bar (LLP 1197 D2)."],
   [2, "Expose Markdown link editing in both menus and on Ctrl+K (LLP 1197 D2)."],
   [1, "Let Files use the full-screen shortcut for folder and picture previews (LLP 1197 D1)."],
   [94, "Let an opted-in window fill its monitor and restore its previous placement with F11 or Escape (LLP 1197 D1)."],

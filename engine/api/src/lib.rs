@@ -1041,6 +1041,9 @@ pub struct WindowFrames {
     pub content_safe: SafeAreaInsets,
     /// Window points per page point for the document allocation.
     pub page_zoom: f64,
+    /// Left and right screen areas in top-down allocation points.
+    pub auxiliary: [[f32; 4]; 2],
+    pub reads_auxiliary: bool,
 }
 
 /// Raw AppKit sheet measurements. All frames are in the sheet window's
@@ -1058,6 +1061,9 @@ pub struct SheetGeometry {
     pub content: SafeAreaInsets,
     pub screen: SafeAreaInsets,
     pub has_screen: u32,
+    /// As for WindowFrames, relative to the pane.
+    pub auxiliary: [[f32; 4]; 2],
+    pub reads_auxiliary: bool,
 }
 
 /// Extra document measurements in their own coordinate spaces. A missing

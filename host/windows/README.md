@@ -1245,6 +1245,11 @@ Use the arrows, Home and End to move. In the grid, Ctrl+Arrow moves
 to the end of a block of values. Across a gap it finds the next
 filled cell, or the table edge if the rest is empty. A formula
 counts as filled even when it reports an error.
+Press Page Down or Page Up to move through long columns. Sheet
+leaves one row in common between full pages. In a table with at least
+13 rows, start at B3 in the original window size. Page Down takes
+you to B8. Shift+Page Down selects B8 through B13.
+
 Hold Shift while moving to select a rectangle. Press Ctrl+A or choose
 **All** to select the table. Escape returns to the active cell.
 Click a column letter or press Ctrl+Space in the grid to select the
@@ -1449,10 +1454,14 @@ Next, Previous and Refresh keep the search. If the last page disappears,
 Files shows the last page still available.
 
 In a folder with 129 to 8,192 items, choose **All names** or press
-Ctrl+G. In a name search choose **All matches**. Filter the list
-with Ctrl+F. In the list, use Home, End or the up and down arrows.
+Ctrl+G. In a name search choose **All matches**. If you selected
+one item, the list starts at that name when it is still present.
+Otherwise it starts at the top. Filter the list with Ctrl+F.
+In the list, use Home, End or the up and down arrows.
 Click a name or choose **Show on page** to reveal it without opening
-it. Escape returns to the page. If you typed a filter it still applies.
+it. The button’s accessible label includes the selected name. Moving the
+highlight cancels a held press. Escape returns to the page and keeps
+your filter.
 
 The [worker](files/main.rs) reads names without fetching file details
 or replacing the page's keys. [Contract](../../apps/files/app.contract)
@@ -2040,11 +2049,15 @@ original. Undo still works in the new file. If you cancel or pick a
 name that is taken, automatic saving continues in the original unless
 that file also failed to save.
 
-Select text and choose **Bold**, **Italic** or **Code** above the
-note. Tab moves from the note to the first button. Press Enter to
-apply the command or Escape to return to the note. If space runs
-out, use the Format menu. Build with `documents` alone to omit
-the buttons.
+Select text and choose **Bold**, **Italic**, **Code** or **Strike**
+above the note. **Link** adds or removes a link. Select one or
+more lines and choose **Tasks** to turn them into a checklist.
+Place the caret in a task and choose **Check** to mark it done.
+Choose **Check** again to reopen it.
+
+Tab moves from the note to the first button. Press Enter to apply
+the command or Escape to return to the note. If space runs out,
+use the Format menu. Build with `documents` alone to omit the buttons.
 
 Open **Format** with Alt+O. Choose Bold, Italic,
 Inline code or Strikethrough. Ctrl+B and Ctrl+I toggle bold and

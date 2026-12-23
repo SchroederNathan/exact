@@ -105,7 +105,8 @@ pub(super) fn place_simple_abs_children(
             if abs.shrinks {
                 // The shrink-to-fit width is the max-content width when that fits
                 // (CSS Positioned Layout 3 §5.1); otherwise it reads min-content too.
-                if !shrinks_to_max_content(cs) {
+                if !shrinks_to_max_content(cs) || crate::intrinsic::holds_wrapping_column(tree, ch)
+                {
                     return None;
                 }
                 let mut w = simple_max_content_width(ch, env, ctx, cold, budget, depth)?;

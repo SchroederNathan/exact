@@ -657,12 +657,8 @@ impl<T: LayoutTree> Asking<'_, T> {
         let record_tx_cold = work.record_observations
             && budget.remaining > 1
             && match input {
-                CacheInput::Box(CacheKind::Layout, space, _) => {
+                CacheInput::Box(CacheKind::Layout, ..) => {
                     !self.state.patched_live.contains_key(&q.node)
-                        && (!self.state.bookmarks.get(&q.node).is_some_and(|b| {
-                            self.state.arena.with(b.fragment, |f| f.key.0) == space
-                        }) || (q.solver == Solver::Grid
-                            && self.tree.style(q.node).display.is_grid_lanes()))
                 }
                 _ => false,
             };

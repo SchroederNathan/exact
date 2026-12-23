@@ -29,7 +29,7 @@ fn listing(
     (temp, app, receive, wait)
 }
 
-fn settle(app: &mut Display<DirectoryCalls>, wait: &mpsc::Receiver<()>) {
+pub(super) fn settle(app: &mut Display<DirectoryCalls>, wait: &mpsc::Receiver<()>) {
     let show = |frame, _| Ok(frame);
     while app.host.unanswered() > 0 {
         wait.recv_timeout(Duration::from_secs(10)).unwrap();

@@ -1,8 +1,8 @@
 //! Observation recording and chunk-shared incremental patching for `simple_inline` flex.
 use super::solve_simple_flex;
 use super::support::{
-    all_zero_edges, needs_general_sizing, prebuilt_info, resolve_border_axis, ContainerMetrics,
-    PrebuiltGuard, SimpleItem,
+    all_zero_edges, height_sets_width, needs_general_sizing, prebuilt_info, resolve_border_axis,
+    ContainerMetrics, PrebuiltGuard, SimpleItem,
 };
 use crate::geometry::*;
 #[cfg(exact_core_no_std)]
@@ -253,7 +253,8 @@ pub(super) fn record_flex_child_obs(
     });
     main_ok |= intrinsic_main;
     // A container's fitted width comes from intrinsic widths this record cannot recheck.
-    let fitted_container = a == 1 && it.is_container() && !it.stretch() && !it.size[0].is_some();
+    let fitted_container =
+        a == 1 && it.is_container() && !(it.stretch() && single_line) && !it.size[0].is_some();
     let cross_ok = final_space.fixed[b].is_none()
         || (!fitted_container
             && (it.cross_known.is_some() || (single_line && c_inner[b].is_some())));
@@ -288,6 +289,7 @@ pub(super) fn auto_min_for_opt_base(
     max: [Option<U>; 2],
     cross_known: Option<U>,
     leaf_src: Option<&dyn MeasureLeaf>,
+    m: &ContainerMetrics,
     env: EnvRevision,
     ctx: &StepContext<'_>,
     cold: &mut ColdContext<'_>,
@@ -305,6 +307,9 @@ pub(super) fn auto_min_for_opt_base(
             .min(size[0].unwrap_or(U::MAX))
             .min(max[0].unwrap_or(U::MAX));
         return Some(((sugg - edges[0]).max(ZERO), None));
+    }
+    if height_sets_width(m, ctx, cold, ch) {
+        return None;
     }
     let min_w = crate::intrinsic::simple_min_content_width(ch, env, ctx, cold, budget, depth)?;
     let sugg = min_w
@@ -459,6 +464,7 @@ fn try_patch_prev_flex_inner(
     let c_inner0 = (target_w - c_edges[0]).max(ZERO);
     let item_basis = [Some(c_inner0), None];
     let m = ContainerMetrics {
+        node,
         a: usize::from(is_col),
         b: usize::from(!is_col),
         c_pad,
@@ -978,6 +984,9 @@ fn patch_row_wrap_flex(
             return None;
         }
         if cs.automatic_content_minimum(0) {
+            if height_sets_width(m, ctx, cold, ch) {
+                return None;
+            }
             let min_w =
                 crate::intrinsic::simple_min_content_width(ch, space.env, ctx, cold, budget, 4)?;
             if min_w > fb_w {

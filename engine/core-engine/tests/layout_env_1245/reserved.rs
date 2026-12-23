@@ -54,8 +54,8 @@ fn reserved_regions_follow_the_nearest_allocation() {
     };
     let bands = &[band];
     let document = NativeReport {
-        bands,
         reserved: Some(&[hinge, corner]),
+        ..NativeReport::chain(bands)
     };
     assert_eq!(
         engine.resize_native(sample, 0., document),
@@ -74,8 +74,8 @@ fn reserved_regions_follow_the_nearest_allocation() {
         safe_area: sample.safe_area,
     };
     let empty = NativeReport {
-        bands,
         reserved: Some(&[]),
+        ..NativeReport::chain(bands)
     };
     assert_eq!(
         engine.update_controller_native(owner, sheet, None, [0.; 2], Default::default(), empty),
@@ -87,8 +87,8 @@ fn reserved_regions_follow_the_nearest_allocation() {
     for active in [0, 1] {
         hinge.active = active;
         let local = NativeReport {
-            bands,
             reserved: Some(&[hinge]),
+            ..NativeReport::chain(bands)
         };
         for expected in [Verdict::Accepted, Verdict::Idle] {
             let pass = engine.viewport_layout_pass();
@@ -142,8 +142,8 @@ fn reserved_regions_follow_the_nearest_allocation() {
         },
     ] {
         let invalid = NativeReport {
-            bands,
             reserved: Some(&[hinge, bad]),
+            ..NativeReport::chain(bands)
         };
         assert_eq!(
             engine.resize_native(sample_at(466., 900.), 0., invalid),
@@ -264,8 +264,9 @@ fn duo_uses_the_routes_own_regions_through_fixed_size_folds() {
                 local.height = span;
             }
             let report = NativeReport {
-                bands: &[band],
                 reserved: Some(&[camera, hinge]),
+                bands: &[band],
+                ..Default::default()
             };
             assert!(matches!(
                 engine.update_controller_native(
@@ -318,8 +319,8 @@ fn duo_camera_keeps_activity_separate_from_clearance() {
             &[]
         };
         let report = NativeReport {
-            bands: &bands,
             reserved: Some(reserved),
+            ..NativeReport::chain(&bands)
         };
         assert_eq!(
             engine.update_controller_native(owner, page, None, [0.; 2], Default::default(), report),
@@ -354,5 +355,140 @@ fn duo_camera_keeps_activity_separate_from_clearance() {
                 "Margins  1  2  3  4"
             );
         }
+    }
+}
+
+const AUXILIARY: &str = r#"
+type Rect = { x: number, y: number, width: number, height: number }
+type Chrome = { auxiliaryTopLeftArea: Rect?, auxiliaryTopRightArea: Rect? }
+type Box = { chrome: Chrome? }
+fn describe(r: Rect?) -> string = match r { case some(f) => `${f.x} ${f.y} ${f.width} ${f.height}`, case none => "missing" }
+fn textOf(b: Box) -> string = match b.chrome { case some(c) => describe(c.auxiliaryTopLeftArea) + "/" + describe(c.auxiliaryTopRightArea), case none => "absent" }
+routes nav
+  home "/"
+component App
+  resource box = exactGeometry("target") as shape Box
+  view
+    main width="100%" height="100%"
+      for page in stack(nav) key=page.id
+        column position="absolute" inset=0 testId="owner" navigationKey=`${page.id}`
+          column id="target" position="absolute" top=60 height=12 width=20
+          text textOf(box) testId="result"
+"#;
+
+#[test]
+fn geometry_resource_auxiliary_areas_follow_the_owning_screen() {
+    use exact_engine_api::{InsetViewport, WindowFrames, WindowInsets};
+    let plan = compile(AUXILIARY);
+    let sample = sample_at(720., 620.);
+    let viewport = sample.viewport();
+    let mut engine = CoreEngine::new(&plan, 1, host(viewport)).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_text(&mut engine, &scene, "result"), "absent");
+    let mut window = WindowInsets {
+        frames: Some(WindowFrames {
+            page_zoom: 1.5,
+            reads_auxiliary: true,
+            ..Default::default()
+        }),
+        screen: Some(Default::default()),
+        ..Default::default()
+    };
+    assert_eq!(
+        engine.resize_with_window_insets(viewport, sample.safe_area, window),
+        Verdict::Accepted
+    );
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_text(&mut engine, &scene, "result"), "0 0 0 0/0 0 0 0");
+    let pass = engine.viewport_layout_pass();
+    let areas = [[-300., -80., 620., 33.], [498., -80., 642., 33.]];
+    window.frames.as_mut().unwrap().auxiliary = areas;
+    assert_eq!(
+        engine.resize_with_window_insets(viewport, sample.safe_area, window),
+        Verdict::Accepted
+    );
+    // The resize does no layout. Publishing the new readout can resize the text.
+    assert_eq!(engine.viewport_layout_pass(), pass);
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(
+        node_text(&mut engine, &scene, "result"),
+        "-300 -80 620 33/498 -80 642 33"
+    );
+    assert_eq!(
+        engine.resize_with_window_insets(viewport, sample.safe_area, window),
+        Verdict::Idle
+    );
+    for (i, value) in [(0, f32::INFINITY), (2, -1.), (3, f32::NAN)] {
+        let mut bad = window;
+        bad.frames.as_mut().unwrap().auxiliary[1][i] = value;
+        assert_eq!(
+            engine.resize_with_window_insets(viewport, sample.safe_area, bad),
+            Verdict::AppRefused
+        );
+    }
+    assert!(engine.take_revision().unwrap().is_none());
+    let owner = mounted(&mut engine, &scene, "owner");
+    let pane = OwnerSample {
+        width: 300.,
+        height: 200.,
+        cover: 1,
+        safe_area: Default::default(),
+    };
+    let mut sheet = exact_engine_api::SheetGeometry {
+        has_screen: 1,
+        reads_auxiliary: true,
+        auxiliary: [[-12., -44., 220., 18.], [0.; 4]],
+        ..Default::default()
+    };
+    assert_eq!(engine.update_sheet(owner, pane, sheet), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(
+        node_text(&mut engine, &scene, "result"),
+        "-12 -44 220 18/0 0 0 0"
+    );
+    assert_eq!(engine.update_sheet(owner, pane, sheet), Verdict::Idle);
+    sheet.reads_auxiliary = false;
+    assert_eq!(engine.update_sheet(owner, pane, sheet), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_text(&mut engine, &scene, "result"), "absent");
+    sheet.reads_auxiliary = true;
+    assert_eq!(engine.update_sheet(owner, pane, sheet), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(
+        node_text(&mut engine, &scene, "result"),
+        "-12 -44 220 18/0 0 0 0"
+    );
+    sheet.has_screen = 0;
+    assert_eq!(engine.update_sheet(owner, pane, sheet), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_text(&mut engine, &scene, "result"), "absent");
+    assert_eq!(engine.update_owner(owner, None), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(
+        node_text(&mut engine, &scene, "result"),
+        "-300 -80 620 33/498 -80 642 33"
+    );
+    window.screen = None;
+    assert_eq!(
+        engine.resize_with_window_insets(viewport, sample.safe_area, window),
+        Verdict::Accepted
+    );
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_text(&mut engine, &scene, "result"), "absent");
+}
+
+#[test]
+fn geometry_resource_auxiliary_checks_both_rectangles_before_mount() {
+    for name in ["auxiliaryTopLeftArea", "auxiliaryTopRightArea"] {
+        let source = AUXILIARY
+            .replace("type Chrome", "type Bad = { width: string }\ntype Chrome")
+            .replace(&format!("{name}: Rect?"), &format!("{name}: Bad?"))
+            .replace(&format!("describe(c.{name})"), r#""unused""#);
+        let error = CoreEngine::new(&compile(&source), 1, host(sample_at(720., 620.).viewport()))
+            .err()
+            .expect("invalid area shape");
+        assert!(error.contains("resources.geometry-fields"), "{error}");
     }
 }

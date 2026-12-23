@@ -712,22 +712,16 @@ class ExactCanvasView(
     override fun onDraw(canvas: Canvas) {
         if (gestures.isAnimating()) ax.markGeometryStale()
         val onlyRoot = renderRootOverride
-        drawPbFrame = if (ExactPredictiveBack.ENABLED && onlyRoot == 0) {
-            val pb = predictiveBack
-            if (pb != null && pb.isActive) {
-                if (pb.outgoingNodeId != 0 && outgoingHasRenderConflict(pb)) {
-                    pb.suppressVisualPreviewKeepSwipe()
-                    pbRender?.discardExitSnapshot()
-                    post { notifyPredictiveBackTransform() }
-                    null
-                } else {
-                    currentPredictiveBackFrame()
-                }
-            } else {
+        val pb = if (ExactPredictiveBack.ENABLED && onlyRoot == 0) predictiveBack else null
+        drawPbFrame = when {
+            pb == null || !pb.isActive -> null
+            pb.outgoingNodeId != 0 && outgoingHasRenderConflict(pb) -> {
+                pb.suppressVisualPreviewKeepSwipe()
+                pbRender?.discardExitSnapshot()
+                post { notifyPredictiveBackTransform() }
                 null
             }
-        } else {
-            null
+            else -> currentPredictiveBackFrame()
         }
         try {
             if (onlyRoot != 0) {
@@ -743,13 +737,10 @@ class ExactCanvasView(
                 for (rootId in scene.roots) {
                     val root = scene.nodes[rootId] ?: continue
                     if (rootId == scene.roots[0] && drawPbFrame == null) drawBelowPage(canvas, root)
-                    drawNode(canvas, root, canCache = true, cacheDepth = 0)
+                    drawNode(canvas, root, canCache = true)
                 }
-                if (ExactPredictiveBack.ENABLED) {
-                    val pb = predictiveBack
-                    if (pb != null && pb.phase == ExactPredictiveBack.Phase.SETTLING_COMMIT) {
-                        pbRender?.drawCommitExitOverlay(canvas, density, pb)
-                    }
+                if (pb != null && pb.phase == ExactPredictiveBack.Phase.SETTLING_COMMIT) {
+                    pbRender?.drawCommitExitOverlay(canvas, density, pb)
                 }
             }
             gestures.drawReorderOverlay(canvas) { rec, row ->
