@@ -497,15 +497,22 @@ mod tests {
             let mut resume = Resume::default();
             let mut reads = alloc::vec::Vec::new();
             let mut check = |resume: &mut Resume, ready: bool| {
-                types.expression(p, &code, Expression::Producer, None, resume, |op, _, _| {
-                    reads.push(op.op);
-                    match op.op {
-                        Opcode::LoadSlot => Some(Input::Known((TypeKind::Number, Plain))),
-                        Opcode::LoadDerive if ready => Some(Input::Known((supplied, Plain))),
-                        Opcode::LoadDerive => Some(Input::Pending),
-                        _ => panic!("unexpected input {:?}", op.op),
-                    }
-                })
+                types.expression::<true>(
+                    p,
+                    &code,
+                    Expression::Producer,
+                    None,
+                    Some(resume),
+                    |op, _, _| {
+                        reads.push(op.op);
+                        match op.op {
+                            Opcode::LoadSlot => Some(Input::Known((TypeKind::Number, Plain))),
+                            Opcode::LoadDerive if ready => Some(Input::Known((supplied, Plain))),
+                            Opcode::LoadDerive => Some(Input::Pending),
+                            _ => panic!("unexpected input {:?}", op.op),
+                        }
+                    },
+                )
             };
             assert_eq!(check(&mut resume, false), None);
             assert!(resume.mode() == Some(Expression::Producer));
@@ -545,12 +552,12 @@ mod tests {
                 _ => body.number(1.).number(2.),
             };
             body.simple(op);
-            let value = stack::StackTypes::<32>::default().expression(
+            let value = stack::StackTypes::<32>::default().expression::<true>(
                 builder.plan(),
                 &body.finish(),
                 stack::Expression::Producer,
                 None,
-                &mut stack::Resume::default(),
+                None,
                 |step, _, _| panic!("delegated an invalid {:?}", step.op),
             );
             assert_eq!(value, None, "{op:?}");
@@ -628,14 +635,9 @@ mod tests {
                 stack::inputs_in_scope(&code, |_, _| false),
                 !matches!(damage, Some(Opcode::BindLocal | Opcode::DropLocal))
             );
-            let value = types.expression(
-                p,
-                &code,
-                Expression::Producer,
-                None,
-                &mut stack::Resume::default(),
-                |_, _, _| None,
-            );
+            let value =
+                types
+                    .expression::<true>(p, &code, Expression::Producer, None, None, |_, _, _| None);
             if damage.is_none() {
                 let (kind, items) = value.unwrap();
                 assert_eq!(kind, TypeKind::List);
@@ -643,17 +645,12 @@ mod tests {
             } else {
                 assert_eq!(value, None);
             }
-            assert_eq!(
-                types.expression(
-                    p,
-                    &code,
-                    Expression::Guard,
-                    None,
-                    &mut stack::Resume::default(),
-                    |_, _, _| None
-                ),
-                None
-            );
+            for mode in [Expression::Guard, Expression::Producer] {
+                assert_eq!(
+                    types.expression::<false>(p, &code, mode, None, None, |_, _, _| None),
+                    None
+                );
+            }
         }
     }
 
@@ -676,12 +673,12 @@ mod tests {
             }
             body.call(call);
             let code = body.finish();
-            let value = types.expression(
+            let value = types.expression::<true>(
                 builder.plan(),
                 &code,
                 stack::Expression::Producer,
                 None,
-                &mut stack::Resume::default(),
+                None,
                 |_, _, _| None,
             );
             assert_eq!(value, None, "{call:?}");
@@ -690,7 +687,7 @@ mod tests {
 
     #[test]
     fn an_absent_item_cannot_enable_an_unsupported_call() {
-        use stack::{Expression, Resume, StackTypes};
+        use stack::{Expression, StackTypes};
         let builder = PlanBuilder::new(0, 0);
         for call in [
             Stdlib::Map,
@@ -708,12 +705,12 @@ mod tests {
                 body.load_local(0);
             }
             body.call(call).place(end);
-            let result = StackTypes::<32>::default().expression(
+            let result = StackTypes::<32>::default().expression::<true>(
                 builder.plan(),
                 &body.finish(),
                 Expression::Producer,
                 None,
-                &mut Resume::default(),
+                None,
                 |_, _, _| None,
             );
             assert_eq!(result, None, "{call:?}");

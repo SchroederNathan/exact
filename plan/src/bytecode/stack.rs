@@ -372,19 +372,25 @@ pub enum Expression {
 impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
     /// Check operands, locals and branches in one validated expression.
     /// Scalar expressions can construct a primitive list or option only
-    /// as the declared result. Producers also support calls and callbacks.
+    /// as the declared result. Only readers with `PRODUCERS` can check
+    /// computed inputs or suspend a check that needs one.
     /// The resolver sees the receiver of a guard call and the next byte offset.
     /// After [`Input::Pending`], resume with the same code and types.
-    pub fn expression(
+    pub fn expression<const PRODUCERS: bool>(
         &mut self,
         plan: &Plan,
         code: &[u8],
         mode: Expression,
         expected: Option<TypesId>,
-        resume: &mut Resume,
+        resume: Option<&mut Resume>,
         mut resolve: impl FnMut(super::Instruction, Option<Operand>, usize) -> Option<Input>,
     ) -> Option<Operand> {
-        let producer = mode == Expression::Producer;
+        let producer = match mode {
+            Expression::Producer if PRODUCERS => true,
+            Expression::Producer => return None,
+            _ => false,
+        };
+        let mut resume = resume.filter(|_| PRODUCERS);
         let typed = mode != Expression::Guard;
         let constraint = expected.and_then(|ty| {
             let ty = plan.type_(ty).elem.unwrap_or(ty);
@@ -398,32 +404,41 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
         // uses or drops it. Both paths must return to the same local scope.
         let mut locals = Locals::default();
         let mut falls_through = true;
-        let mut callbacks = Vec::<Callback>::new();
         let mut prefix = None;
         let mut pc = 0;
-        if let Some(paused) = resume.0.take() {
-            Paused {
-                pc,
-                stack,
-                joins,
-                saved_values,
-                locals,
-                callbacks,
-                ..
-            } = *paused;
-        }
+        // Owning even an empty callback stack links its cleanup into direct readers.
+        let mut saved;
+        let mut callbacks = if PRODUCERS {
+            if let Some(paused) = resume.as_deref_mut().and_then(|r| r.0.take()) {
+                Paused {
+                    pc,
+                    stack,
+                    joins,
+                    saved_values,
+                    locals,
+                    callbacks: saved,
+                    ..
+                } = *paused;
+            } else {
+                saved = Vec::new();
+            }
+            Some(&mut saved)
+        } else {
+            None
+        };
         let mut ops = super::instructions_at(code, pc).peekable();
         while let Some(step) = ops.next() {
             let step = step.ok()?;
-            let target = loop {
-                let key = (Reverse(step.pc), callbacks.len());
+            let (target, level) = loop {
+                let active = callbacks.as_deref().map_or(&[][..], Vec::as_slice);
+                let key = (Reverse(step.pc), active.len());
                 let mut target = false;
                 while joins.peek().is_some_and(|jump| jump.target == key) {
                     let incoming = joins.pop()?;
                     target = true;
                     if falls_through {
                         (incoming.locals == locals).then_some(())?;
-                        self.join(plan, &mut stack, &incoming.stack, producer)?;
+                        self.join::<PRODUCERS>(plan, &mut stack, &incoming.stack, producer)?;
                     } else {
                         stack = incoming.stack;
                         locals = incoming.locals;
@@ -431,11 +446,11 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                     }
                 }
                 falls_through.then_some(())?;
-                if !producer || callbacks.last().is_none_or(|cb| cb.end != step.pc) {
-                    break target;
+                if !producer || active.last().is_none_or(|cb| cb.end != step.pc) {
+                    break (target, active.len());
                 }
                 let [output] = stack[..] else { return None };
-                let cb = callbacks.pop()?;
+                let cb = callbacks.as_mut()?.pop()?;
                 (locals.typed.len() == cb.locals + 2).then_some(())?;
                 locals.typed.truncate(cb.locals);
                 prefix = cb.keys.then_some(Prefix::Keys);
@@ -453,7 +468,7 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                 if a == NO_ITEM || b == NO_ITEM {
                     return Some(NO_ITEM);
                 }
-                self.common(plan, a, b, producer)
+                self.common::<PRODUCERS>(plan, a, b, producer)
             };
             let arg = step.args[0];
             // A jump into the sequence bypasses its proof.
@@ -508,6 +523,7 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                 }
                 Op::DropLocal => {
                     if callbacks
+                        .as_ref()?
                         .last()
                         .is_some_and(|cb| locals.typed.len() <= cb.locals + 2)
                     {
@@ -552,7 +568,7 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                     let input = stack.pop()?.1;
                     let item = self.element(plan, input)?;
                     locals.typed.extend([item, (Number, Plain)]);
-                    callbacks.push(Callback {
+                    callbacks.as_mut()?.push(Callback {
                         end,
                         stack: core::mem::take(&mut stack),
                         locals: locals.typed.len() - 2,
@@ -624,7 +640,7 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                     }
 
                     joins.push(Branch {
-                        target: (Reverse(arg as usize), callbacks.len()),
+                        target: (Reverse(arg as usize), level),
                         stack: stack.clone(),
                         locals: locals.clone(),
                     });
@@ -639,7 +655,7 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                     }
                     return (locals.booleans == 0
                         && locals.typed.is_empty()
-                        && callbacks.is_empty()
+                        && level == 0
                         && joins.is_empty()
                         && ops.next().is_none())
                     .then_some(value);
@@ -690,14 +706,15 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                             if !matches!(step.op, Op::LoadDerive | Op::LoadItem | Op::LoadBound) {
                                 return None;
                             }
-                            resume.0 = Some(Box::new(Paused {
+                            let state = resume?;
+                            state.0 = Some(Box::new(Paused {
                                 mode,
                                 pc: step.pc,
                                 stack,
                                 joins,
                                 saved_values,
                                 locals,
-                                callbacks,
+                                callbacks: core::mem::take(callbacks?),
                             }));
                             return None;
                         }
@@ -827,9 +844,14 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
     }
 
     /// Only a list producer needs computed containers and string domains.
-    #[inline]
-    fn common(&mut self, p: &Plan, a: Operand, b: Operand, producer: bool) -> Option<Operand> {
-        if producer {
+    fn common<const PRODUCERS: bool>(
+        &mut self,
+        p: &Plan,
+        a: Operand,
+        b: Operand,
+        producer: bool,
+    ) -> Option<Operand> {
+        if PRODUCERS && producer {
             self.combine(p, a, b)
         } else if a == b {
             Some(a)
@@ -839,8 +861,7 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
     }
 
     /// Both arms must supply the same stack shape at a branch target.
-    #[inline]
-    fn join(
+    fn join<const PRODUCERS: bool>(
         &mut self,
         p: &Plan,
         stack: &mut [Operand],
@@ -849,7 +870,7 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
     ) -> Option<()> {
         (stack.len() == other.len()).then_some(())?;
         for (value, &incoming) in stack.iter_mut().zip(other) {
-            *value = self.common(p, *value, incoming, producer)?;
+            *value = self.common::<PRODUCERS>(p, *value, incoming, producer)?;
         }
         Some(())
     }

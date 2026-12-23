@@ -5,8 +5,8 @@ use exact_plan::bytecode::stack::{
     fits_kind, Detail, Expression, Input, Operand, Resume, StackTypes,
 };
 use exact_plan::{
-    bytecode::returns_value, ArmsId, BindingsRow, Code, Opcode as Op, Plan, Stdlib,
-    TypeKind as Kind, TypesId,
+    bytecode::{returns_value, Instruction},
+    ArmsId, BindingsRow, Code, Opcode as Op, Plan, Stdlib, TypeKind as Kind, TypesId,
 };
 
 use Detail::{Nested, Plain, Typed};
@@ -17,7 +17,7 @@ type Types = StackTypes<{ super::MAX_CHOICE_DEPTH }>;
 
 struct Checked<'a> {
     seen: KeyTable<Option<Operand>>,
-    pending: Vec<(Body, Resume)>,
+    pending: Vec<Body>,
     calls: bool,
     scope: Option<&'a DisplayScope<'a>>,
 }
@@ -63,10 +63,13 @@ fn choice<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
         depth: 0,
         save: None,
     };
+    let computed = FILTER && ROWS == 2;
+    let mut suspended = Vec::new();
     let mut current = Some((root, Resume::default()));
     while let Some((body, mut resume)) = current {
         let start = checked.pending.len();
-        match check(p, b, body, &mut checked, &mut types, &mut resume) {
+        let state = computed.then_some(&mut resume);
+        match check(p, b, body, &mut checked, &mut types, state) {
             Some(value) => {
                 if let Some(at) = body.save {
                     *checked.seen.by_index_mut(at) = Some(value);
@@ -76,10 +79,20 @@ fn choice<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
             }
             // A computed payload can carry a bound absent from the plan's
             // declared type. Finish that input before checking its consumer.
-            None if resume.mode().is_some() => checked.pending.insert(start, (body, resume)),
+            None if computed && resume.mode().is_some() => suspended.push((start, body, resume)),
             None => return None,
         }
-        current = checked.pending.pop();
+        // Resume the innermost consumer once all the inputs it queued have finished.
+        current = if computed
+            && suspended
+                .last()
+                .is_some_and(|(at, ..)| *at == checked.pending.len())
+        {
+            let (_, body, resume) = suspended.pop()?;
+            Some((body, resume))
+        } else {
+            checked.pending.pop().map(|body| (body, Resume::default()))
+        };
     }
     kind
 }
@@ -129,7 +142,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
     }: Body,
     checked: &mut Checked<'_>,
     types: &mut Types,
-    resume: &mut Resume,
+    resume: Option<&mut Resume>,
 ) -> Option<Operand> {
     let b = &BindingsRow { expr, ..*binding };
     // The domain walk bounds filter alternatives separately from the
@@ -144,7 +157,6 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
     }
     let rotation = crate::paint::rotates(b);
     let guard_calls = SELECT & crate::GUARD_CALLS != 0 && checked.calls;
-    // A closure over const parameters lets the compiler omit producer checks for direct rows.
     let computed = || FILTER && ROWS == 2;
     let guard = guard_calls && matches!(goal, Goal::Choice | Goal::Input(..));
     // Direct calls use the guard table. A call inside a typed input still
@@ -152,7 +164,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
     let code = plan.code_at(b.expr);
     let direct = FILTER
         && guard
-        && match resume.mode() {
+        && match resume.as_deref().and_then(Resume::mode) {
             Some(mode) => mode == Expression::TypedGuard,
             None => super::Scan::instructions(&code).any(|s| s.op == Op::Call),
         };
@@ -212,7 +224,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
                 depth,
                 save,
             };
-            checked.pending.push((child, Resume::default()));
+            checked.pending.push(child);
         };
         if slot {
             let local = &plan.slots[id as usize];
@@ -233,13 +245,21 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
         }
         Some(Declared(ty))
     };
-    let (result, value) = types.expression(
+    // Keep producer checks out of direct readers even when the compiler
+    // emits the stack walk as a separate function.
+    let expression = if computed() {
+        Types::expression::<true>
+    } else {
+        Types::expression::<false>
+    };
+    let (result, value) = expression(
+        types,
         plan,
         &code,
         mode,
         expected,
         resume,
-        |step, receiver, next| {
+        |step: Instruction, receiver: Option<Operand>, next| {
             let arg = step.args[0];
             let primitive = |kind| Some(Known((kind, Plain)));
             match step.op {
@@ -288,7 +308,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
                                     depth: subject_depth,
                                     save: (!count).then_some(at),
                                 };
-                                checked.pending.push((child, Resume::default()));
+                                checked.pending.push(child);
                                 if !count {
                                     return Some(Pending);
                                 }
