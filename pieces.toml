@@ -2287,6 +2287,7 @@ grow = [
   [38, "Mount new rows in one order and keep the rows under a condition that still holds (LLP 1190)."],
   [54, "Direct item-0 key evaluation, pre-sized std duplicate numbering, and SizeIndex ReplaceSummary for keyed virtualized list filtering."],
   [22, "Resolve automatic safe-area padding for Apple and share it with the style inspector (LLP 1123 D11)."],
+  [228, "Android apps can keep a drag on its original control across sheet movement and finish it once when a dialog covers that control."],
 ]
 
 [[piece]]
@@ -3590,6 +3591,7 @@ grow = [
   [37, "Release URL commands after a successful frame acknowledgement or a command-only turn (LLP 1247.000 D2)."],
   [92, "Send the active gradient ramp to Android when the gradient or its colour scheme changes (LLP 1066)."],
   [109, "Project Table::ButtonFace wire tag 7, glass/corner fallbacks, RTL alignment/placement, and stacked/padded button captions on Android (LLP 1069.011.001)."],
+  [96, "Android apps can keep a drag on its original control across sheet movement and finish it once when a dialog covers that control."],
 ]
 
 [[piece]]
