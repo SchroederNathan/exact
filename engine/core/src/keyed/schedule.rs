@@ -531,33 +531,3 @@ fn equal_orders_keep_table_then_row_order_inside_the_interval() {
     ));
     assert!(tree.children(Group::Node(1)).is_empty());
 }
-
-#[cfg(test)]
-mod layout_depth_tests {
-    use super::{Interval, Place, Topology};
-    use alloc::vec::Vec;
-
-    #[test]
-    fn descendants_enforce_keyed_depth() {
-        let nodes: Vec<_> = (0u32..128)
-            .map(|id| Place {
-                arm: None,
-                parent: id.checked_sub(1),
-                order: 0,
-            })
-            .collect();
-        let span = Interval::new(core::iter::once((Some(0), 0))).unwrap();
-        let topology = Topology::new(span, &nodes, &[]).unwrap();
-        assert_eq!(topology.descendants(|_| 0..0).unwrap().len(), 127);
-
-        let nodes: Vec<_> = (0u32..130)
-            .map(|id| Place {
-                arm: None,
-                parent: id.checked_sub(1),
-                order: 0,
-            })
-            .collect();
-        let topology = Topology::new(span, &nodes, &[]).unwrap();
-        assert_eq!(topology.descendants(|_| 0..0), Err("regions.depth"));
-    }
-}

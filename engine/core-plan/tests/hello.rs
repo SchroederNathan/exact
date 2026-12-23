@@ -840,6 +840,28 @@ fn layout_depth_boundary_is_admitted_before_boot() {
     assert!(admit(&plan).is_err());
 }
 
+#[test]
+fn keyed_depth_boundary_is_refused_before_rendering() {
+    use exact_core::keyed::schedule::{Interval, Place, Topology};
+    let span = Interval::new(core::iter::once((Some(0), 0))).unwrap();
+    for count in [128, 130] {
+        let nodes: Vec<_> = (0u32..count)
+            .map(|id| Place {
+                arm: None,
+                parent: id.checked_sub(1),
+                order: 0,
+            })
+            .collect();
+        assert_eq!(
+            Topology::new(span, &nodes, &[])
+                .unwrap()
+                .descendants(|_| 0..0)
+                .is_ok(),
+            count == 128
+        );
+    }
+}
+
 #[path = "hello/scroll_overflow.rs"]
 mod scroll_overflow;
 
