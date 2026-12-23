@@ -27,7 +27,7 @@ pub struct IosAdmissionRefusal {
     pub nodes: Vec<exact_plan::NodesId>,
     /// Specific operand of a single-node refusal, when the compiler knows it.
     pub binding: Option<exact_plan::BindingsId>,
-    /// An engine refusal can identify a handler or resource directly.
+    /// An engine refusal can identify a binding, handler or resource without a node.
     pub site: Option<AdmissionSite>,
 }
 
@@ -116,6 +116,7 @@ pub fn collect_paint_refusals(
             guidance: Some(hint.into()),
             nodes: node.into_iter().collect(),
             binding: Some(id),
+            site: node.is_none().then_some(site),
             ..Default::default()
         });
     }

@@ -1,6 +1,34 @@
 use super::*;
 
 #[test]
+fn an_unattached_filter_does_not_borrow_a_valid_siblings_range() {
+    let source = r#"component App:
+  view:
+    column:
+      text "First" filter="blur(65px)"
+      text "Second" filter="blur(2px)"
+"#;
+    let app = tempfile::tempdir().unwrap();
+    let path = app.path().join("app.contract");
+    let (mut plan, map) = contract::compile_path_source_mapped(&path, source).unwrap();
+    plan.nodes.to_mut()[1].bindings.len = 0;
+    let plan = exact_plan::Plan::decode(&plan.encode()).unwrap();
+    let errors = ios::check_ios_plan(&plan, app.path(), false, true).unwrap_err();
+    let [error] = errors.as_slice() else {
+        panic!("{errors:?}")
+    };
+    assert_eq!(error.key.as_deref(), Some("value.style.filter"));
+    let ctx = admit::AdmissionContext {
+        plan: &plan,
+        map: &map,
+        cwd: app.path(),
+        host: "ios",
+    };
+    let ranges = admit::refusal_ranges(&ctx, error.key.as_deref(), &error.sites().collect());
+    assert!(ranges.is_empty(), "{ranges:?}");
+}
+
+#[test]
 fn a_shared_filter_keeps_the_repair_on_the_supported_label() {
     use exact_plan::NodesId;
     let mut plan = contract::compile(
