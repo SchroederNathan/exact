@@ -32,6 +32,8 @@ pub use picture::PicturePreview;
 mod playlist;
 #[cfg(feature = "player")]
 pub use playlist::PlaylistNames;
+#[cfg(all(windows, feature = "titlebar"))]
+pub mod titlebar;
 #[cfg(windows)]
 mod win32;
 #[cfg(all(windows, feature = "new-document"))]
@@ -272,6 +274,12 @@ pub trait Sources: Calls + Send + std::panic::UnwindSafe + 'static {
     /// Expose visible command buttons outside scrolling content.
     #[cfg(feature = "button-access")]
     const COMMAND_BUTTONS: bool = false;
+    /// Extend the page into the title bar, where space beside its buttons moves
+    /// the window. Needs COMMAND_BUTTONS and at most one text field, so the host
+    /// knows where the named buttons are. Put no other control there, and leave
+    /// room for the system buttons.
+    #[cfg(feature = "titlebar")]
+    const TITLE_BAR: bool = false;
     /// With COMMAND_BUTTONS, include visible buttons inside scroll areas.
     #[cfg(feature = "button-access")]
     const SCROLL_BUTTONS: bool = false;
@@ -852,12 +860,12 @@ impl<C: Sources> Display<C> {
             .transpose()
             .map_err(|e| e.to_string())?;
         #[cfg(all(windows, feature = "directwrite"))]
-        let platform = labels
-            .as_ref()
-            .map(Labels::platform)
-            .unwrap_or_else(|| Box::new(display::font::Measurer));
+        let platform = match &labels {
+            Some(labels) => labels.platform(),
+            None => display::font::platform(program.app.plan())?,
+        };
         #[cfg(not(all(windows, feature = "directwrite")))]
-        let platform = Box::new(display::font::Measurer);
+        let platform = display::font::platform(program.app.plan())?;
         let host = if C::NAMES.is_empty() && reads::offline(program.app.plan(), &calls) {
             Host::boot_window_measured(
                 &program.app,

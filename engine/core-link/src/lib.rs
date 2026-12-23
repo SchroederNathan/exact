@@ -7,8 +7,8 @@ use exact_core::layout_seam::Constraints;
 use exact_core_plan::{
     binding_closed_values, grid_column_count, grid_guard_in_scope, grid_template_id,
     grid_templates, native_tables::NativeTables, paint, parse_scalar_open, style_operand,
-    theme_fixed_literal, Admission, AdmissionHost, AdmissionSite, Declaration, Direction, GridLink,
-    Links, Session, StyleColumn, StyleUnit, StyleValue, COMPONENTS, HIDDEN_TEXT, ROUTES, THEME,
+    Admission, AdmissionHost, AdmissionSite, Declaration, Direction, GridLink, Links, Session,
+    StyleColumn, StyleUnit, StyleValue, COMPONENTS, HIDDEN_TEXT, ROUTES, THEME,
 };
 use exact_plan::{Plan, Value};
 use std::{collections::BTreeSet, fmt::Write};
@@ -880,6 +880,7 @@ fn style_entries(
     let mut computed = grid_choices;
     let mut open_scalar = false;
     let mut open_srgb = false;
+    let mut open_numbers = false;
     let mut line_height = None;
     let mut open_edge = false;
     let mut paints = false;
@@ -1161,6 +1162,7 @@ fn style_entries(
         let forms = exact_core_plan::guarded_forms::<STYLE_CHOICES>;
         let Some(forms) = forms(p, &b, parse_fn) else {
             if literal.is_none() {
+                open_numbers |= exact_core_plan::theme_takes_number(b.id);
                 if id == StyleId::TextColor
                     || matches!(
                         field,
@@ -1320,7 +1322,12 @@ fn style_entries(
         writeln!(out, "        {arm}").unwrap();
     }
     if open_scalar {
-        let parse = format!("exact_core_plan::parse_scalar_open_with::<{open_srgb}>(p, b, v)");
+        let reader = if open_numbers && p.theme.iter().any(|row| row.kind == 2) {
+            "parse_scalar_open_with_numbers"
+        } else {
+            "parse_scalar_open_with"
+        };
+        let parse = format!("exact_core_plan::{reader}::<{open_srgb}>(p, b, v)");
         if open_values.is_empty() {
             write!(out, "        _ => {parse}, }} }}, bind: ").unwrap();
         } else {
@@ -1353,9 +1360,9 @@ fn style_entries(
             (_, true) => "bind_guarded_border",
             _ => "bind_border",
         };
-        out.push_str("Some(|p,b,parse| match b.id { ");
+        out.push_str("Some(|p,b,parse,at| match b.id { ");
         if !fields.is_empty() {
-            write!(out, "{fields} => exact_core_plan::{edge}(p,b,parse), ").unwrap();
+            write!(out, "{fields} => exact_core_plan::{edge}(p,b,parse,at), ").unwrap();
         }
         for (mask, id) in [
             (DISPLAY_CHOICES, StyleId::Display),
@@ -1364,13 +1371,13 @@ fn style_entries(
             if choices & mask != 0 {
                 write!(
                     out,
-                    "{} => exact_core_plan::bind_selected_style::<{choices}>(p,b,parse), ",
+                    "{} => exact_core_plan::bind_selected_style::<{choices}>(p,b,parse,at), ",
                     id as u16
                 )
                 .unwrap();
             }
         }
-        write!(out, "_ => exact_core_plan::{bind}(p,b,parse) }})").unwrap();
+        write!(out, "_ => exact_core_plan::{bind}(p,b,parse,at) }})").unwrap();
     }
     if metrics.is_empty() {
         out.push_str(", metric: None");

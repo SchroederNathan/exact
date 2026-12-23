@@ -630,9 +630,13 @@ internal fun testFieldReveal() = with(NestedField()) {
         scene.revision++
         return focus.reveal(scene, 0) { node, y -> node.moveScroll(node.scrollX, y) }
     }
+    field.height = 40f
+    check(!reveal() && inner.scrollY == 0f && outer.scrollY == 0f)
+    scene.roots = intArrayOf(outer.id)
+    field.height = 20f
     check(!reveal())
     field.height = 40f
-    reveal()
+    check(reveal())
     requireHybridEquals(20f, inner.scrollY, "a new line stays visible in the same viewport")
     inner.height = 300f
     outer.height = 380f

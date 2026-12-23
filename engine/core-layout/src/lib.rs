@@ -177,6 +177,8 @@ pub struct CoreLayoutDriver {
     covered: BTreeSet<SlotId>,
     math: Option<Box<math::BoxMath>>,
     math_slot: Option<(SlotId, bool)>,
+    // `()`, and so unread, unless the core selects layout diagnostics.
+    #[allow(dead_code)]
     inset_changes: exact_core::layout_seam::driver::InsetChanges,
     observations: Option<Rc<observations::Observations>>,
     observations_before: Option<Rc<observations::Observations>>,
@@ -746,7 +748,8 @@ impl CoreLayoutDriver {
         if let Some(edges) = padding {
             for (side, edge) in solved.padding.iter_mut().zip(edges) {
                 if edge != 0 {
-                    *side = self.job.add_px(*side, f32::from(edge) / 64.);
+                    let edge = LayoutUnit::from_raw(edge.into());
+                    *side = self.job.add_length(*side, edge, LayoutUnit::ZERO);
                 }
             }
         }
