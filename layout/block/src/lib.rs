@@ -856,7 +856,7 @@ impl MeasuredBlockFrame {
             max.available[0] = Available::MaxContent;
             self.phase = Phase::MaxMeasure;
             return self.ask_box(ctx, ctx.node, max);
-        } else if !self.intrinsic() && (self.metrics.size[0].is_none() || self.metrics.grows[0]) {
+        } else if !self.intrinsic() && self.metrics.width_without_content().is_none() {
             self.phase = Phase::NaturalWidth;
             return Self::natural_width_question(ctx, ctx.node, &self.space, &self.metrics);
         }

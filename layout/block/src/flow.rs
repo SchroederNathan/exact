@@ -625,7 +625,7 @@ impl Child {
                 Ok(metrics) => metrics,
                 Err(error) => return error.into(),
             };
-            let width = if let Some(width) = metrics.size[0].filter(|_| !metrics.grows[0]) {
+            let width = if let Some(width) = metrics.width_without_content() {
                 width
             } else if let Some(range) = content {
                 match metrics.resolve_natural_width(style, &self.space, calc, range) {

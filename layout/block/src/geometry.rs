@@ -383,6 +383,10 @@ impl Metrics {
         };
         Ok(content_border.constrained(limits, preferred, specified))
     }
+    pub(super) fn width_without_content(&self) -> Option<U> {
+        self.size[0].filter(|_| !self.grows[0])
+    }
+
     pub(crate) fn resolve_natural_width(
         &self,
         style: &BoxStyle,
