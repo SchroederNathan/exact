@@ -109,14 +109,14 @@ fn ios_locates_a_refused_filter_in_an_account_collection() {
 }
 
 #[test]
-fn ios_locates_only_the_unsupported_command_overloads_beside_a_filter() {
+fn ios_locates_unsupported_overloads_styles_and_events_beside_an_account_filter() {
     use exact_apple_tool::{build, Failure};
 
     let source = account_filter()
         .replace(
             "column:",
-            r#"column id="status":
-      input id="query" value=query input=typeTitle aria-label="Colors""#,
+            r#"column id="status" intersect=signIn:
+      input id="query" value=query input=typeTitle aria-label="Colors" caret-color="AccentColor""#,
         )
         .replace(
             "  action signIn:",
@@ -144,11 +144,13 @@ fn ios_locates_only_the_unsupported_command_overloads_beside_a_filter() {
         panic!("{error:?}");
     };
     for findings in [&checked.findings, &archive] {
-        assert_eq!(findings.len(), 3, "{findings:?}");
+        assert_eq!(findings.len(), 5, "{findings:?}");
         for (key, name) in [
             ("command.openURL.reply", "openURL"),
             ("command.setSelectionRange.direction", "setSelectionRange"),
             ("style-binding.computed", "filter"),
+            ("style.caret_color", "caret-color"),
+            ("handlers.event.intersect", "intersect"),
         ] {
             let found = findings
                 .iter()

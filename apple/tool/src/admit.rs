@@ -762,10 +762,9 @@ fn product_failure(
         finding.actual = refusal.key;
         finding.expected = refusal.guidance;
         finding.range = refusal.range;
-        let key = finding.actual.as_deref();
-        let ranges = match key.and_then(|k| k.strip_prefix("command.")) {
-            Some(name) if sites.is_empty() && finding.range.is_none() => {
-                map.command_ranges(plan, "ios", name)
+        let ranges = match finding.actual.as_deref() {
+            Some(key) if sites.is_empty() && finding.range.is_none() => {
+                map.admission_key_ranges(plan, "ios", key)
             }
             _ => map.admission_ranges(plan, &sites),
         };

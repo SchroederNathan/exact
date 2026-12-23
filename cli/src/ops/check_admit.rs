@@ -3,8 +3,8 @@
 use exact_core_plan::AdmissionSite;
 use exact_diag::{ids, Applicability, Diagnostic, Fix, Range};
 use exact_op::Outcome;
-use exact_plan::{BindingKind, Plan};
-use exact_schema::{NodeType, PropId, StyleId};
+use exact_plan::Plan;
+use exact_schema::StyleId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -366,22 +366,6 @@ pub(super) fn refusal_ranges(
     mapped_ranges(ctx, sites)
 }
 
-fn host_style_range(
-    ctx: &AdmissionContext<'_>,
-    sources: &BTreeMap<&Path, &str>,
-    index: usize,
-    name: &str,
-) -> Option<Range> {
-    let (kind, id) = style_id_by_key(name)
-        .map(|id| (BindingKind::Style, id as u16))
-        .or_else(|| prop_id_by_key(name).map(|id| (BindingKind::Prop, id)))?;
-    let (file, span) = ctx
-        .map
-        .binding_source(index, kind, id)
-        .or_else(|| ctx.map.node(index).map(|(file, (start, _))| (file, start)))?;
-    span_to_range(ctx.cwd, sources, file, span)
-}
-
 fn host_style(key: &str) -> Option<(usize, &str)> {
     let (index, name) = key.strip_prefix("host.ios.node.")?.split_once(".style.")?;
     Some((index.parse().ok()?, name))
@@ -439,69 +423,14 @@ fn ranges_for_key(
             .collect();
     }
     if let Some((index, name)) = host_style(key) {
-        return host_style_range(ctx, sources, index, name)
+        return ctx
+            .map
+            .named_binding_source(index, name)
+            .and_then(to_range)
             .into_iter()
             .collect();
     }
-    if let Some(name) = key.strip_prefix("command.") {
-        return relative_ranges(ctx, ctx.map.command_ranges(ctx.plan, ctx.host, name));
-    }
-    let style = key
-        .strip_prefix("style.")
-        .or_else(|| key.strip_prefix("value.style."))
-        .and_then(style_id_by_key)
-        .map(|id| (BindingKind::Style, id as u16));
-    let binding = style.or_else(|| {
-        let name = key
-            .strip_prefix("prop.")
-            .or_else(|| key.strip_prefix("value.prop."))?;
-        prop_id_by_key(name).map(|id| (BindingKind::Prop, id))
-    });
-    if let Some((kind, wire)) = binding {
-        let ids = ctx
-            .plan
-            .bindings
-            .iter()
-            .enumerate()
-            .filter(|(_, b)| b.kind == kind && b.id == wire)
-            .map(|(idx, _)| AdmissionSite::Binding(exact_plan::BindingsId(idx as u32)))
-            .collect();
-        return mapped_ranges(ctx, &ids);
-    }
-    let event_name = key.strip_prefix("handlers.event.");
-    let node_name = key.strip_prefix("node.");
-    let sites = ctx
-        .plan
-        .nodes
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, node)| {
-            let start = || ctx.map.node(idx).map(|(file, (span, _))| (file, span));
-            // A direct conditional can lift the root SVG into one drawing per arm.
-            if key == "regions.container" {
-                let region = ctx.plan.region(ctx.plan.arm(node.arm?).region);
-                return (node.parent.is_none()
-                    && region.parent.is_none()
-                    && node.node_type == NodeType::Svg as u8)
-                    .then(start)
-                    .flatten();
-            }
-            if let Some(name) = event_name {
-                let event = node
-                    .handlers
-                    .iter()
-                    .map(|id| ctx.plan.handler(id).event)
-                    .find(|event| format!("{event:?}").eq_ignore_ascii_case(name))?;
-                ctx.map.handler_source(idx, event).or_else(start)
-            } else {
-                let name = node_name?;
-                NodeType::from_wire(node.node_type)
-                    .filter(|ty| ty.name().eq_ignore_ascii_case(name))?;
-                start()
-            }
-        })
-        .collect::<BTreeSet<_>>();
-    sites.into_iter().filter_map(to_range).collect()
+    relative_ranges(ctx, ctx.map.admission_key_ranges(ctx.plan, ctx.host, key))
 }
 
 fn mapped_ranges(ctx: &AdmissionContext<'_>, ids: &BTreeSet<AdmissionSite>) -> Vec<Range> {
@@ -513,14 +442,6 @@ fn relative_ranges(ctx: &AdmissionContext<'_>, mut ranges: Vec<Range>) -> Vec<Ra
         range.file = rel_display(ctx.cwd, &range.file);
     }
     ranges
-}
-
-fn style_id_by_key(name: &str) -> Option<StyleId> {
-    let kebab = name.replace('_', "-");
-    StyleId::ALL.iter().copied().find(|id| {
-        let s = id.name();
-        s == name || s == kebab || s.trim_start_matches('-') == kebab
-    })
 }
 
 pub(super) fn rel_display(cwd: &Path, file: &str) -> String {
@@ -547,11 +468,4 @@ fn span_to_range(
     let (start, end) = contract::edits::span_byte_range(text, span)?;
     let display = rel_display(cwd, &file.to_string_lossy());
     Some(Range::in_text(&display, text, start, end))
-}
-
-fn prop_id_by_key(name: &str) -> Option<u16> {
-    PropId::ALL
-        .iter()
-        .find(|id| id.name().eq_ignore_ascii_case(name))
-        .map(|&id| id as u16)
 }

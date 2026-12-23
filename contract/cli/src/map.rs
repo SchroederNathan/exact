@@ -8,6 +8,8 @@ use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::path::Path;
 
+#[path = "admission_sites.rs"]
+mod admission_sites;
 #[path = "component_costs.rs"]
 mod component_costs;
 #[path = "component_locations.rs"]
@@ -21,8 +23,8 @@ mod selection_sites;
 #[path = "style_sites.rs"]
 mod style_sites;
 
+pub use admission_sites::binding_declarations;
 pub use component_locations::ComponentLocations;
-pub use selection_sites::binding_declarations;
 
 /// Whether an attribute writes paint rows alone (LLP 1122 D14): `set-row`
 /// edits one; a layout row, a prop or a handler is the author's. The source
