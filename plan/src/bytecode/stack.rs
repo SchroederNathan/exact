@@ -264,7 +264,62 @@ pub enum Input {
     Pending,
 }
 
+fn payload_count(step: super::Instruction, kind: Kind) -> Option<u64> {
+    match (step.op, kind) {
+        (Op::List, List) => Some(step.args[0]),
+        (Op::Some, Optional) => Some(1),
+        (Op::None, Optional) => Some(0),
+        _ => None,
+    }
+}
+
 impl Input {
+    /// Read an index, a declared payload or a homogeneous literal without
+    /// building a stack. The caller checks the frame and any named source.
+    pub fn direct_payload(
+        p: &Plan,
+        source: &crate::RegionsRow,
+        op: Op,
+        read: impl FnOnce(Op, u32) -> Option<Self>,
+    ) -> Option<Self> {
+        let container = match op {
+            Op::LoadIndex => return Some(Self::Known((Number, Plain))),
+            Op::LoadItem => List,
+            Op::LoadBound => Optional,
+            _ => return None,
+        };
+        let body = p.code_at(source.subject);
+        for load in [Op::LoadSlot, Op::LoadDerive] {
+            if let Some(id) = super::direct(&body, load) {
+                let Self::Declared(ty) = read(load, id)? else {
+                    return None;
+                };
+                let row = p.type_(ty);
+                return (row.kind == container).then_some(Self::Declared(row.elem?));
+            }
+        }
+        let mut ops = super::instructions(&body);
+        let mut kind = None;
+        let mut count = 0;
+        loop {
+            let step = ops.next()?.ok()?;
+            let next = match step.op {
+                Op::Bool => Bool,
+                Op::Str => String,
+                Op::Number if step.number.is_finite() => Number,
+                Op::Neg if kind == Some(Number) => continue,
+                _ if payload_count(step, container)? == count => break,
+                _ => return None,
+            };
+            if kind.replace(next).is_some_and(|k| k != next) {
+                return None;
+            }
+            count += 1;
+        }
+        (ops.next()?.ok()?.op == Op::Return && ops.next().is_none())
+            .then_some(Self::Known((kind?, Plain)))
+    }
+
     /// The outer kind suffices when selecting a reader for an already checked input.
     pub fn kind(self, p: &Plan) -> Option<Kind> {
         match self {
@@ -463,12 +518,7 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                 Op::List | Op::Some | Op::None => {
                     let ty = expected?;
                     let row = plan.type_(ty);
-                    let count = match (step.op, row.kind) {
-                        (Op::List, List) => arg,
-                        (Op::Some, Optional) => 1,
-                        (Op::None, Optional) => 0,
-                        _ => return None,
-                    };
+                    let count = payload_count(step, row.kind)?;
                     let elem = row.elem?;
                     let item = plan.type_(elem);
                     if stack.len() as u64 != count

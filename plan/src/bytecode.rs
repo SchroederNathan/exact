@@ -104,6 +104,15 @@ fn instructions_at(
     })
 }
 
+/// The single 32-bit operand of a load followed immediately by a return.
+#[inline]
+pub fn direct(body: &[u8], load: Opcode) -> Option<u32> {
+    let [op, a, b, c, d, ret] = *body else {
+        return None;
+    };
+    (op == load as u8 && ret == Opcode::Return as u8).then(|| u32::from_le_bytes([a, b, c, d]))
+}
+
 /// Does the expression return the value on top of the stack unchanged?
 /// A helper may drop locals and a branch may jump over its alternative.
 /// A malformed exit or a backward jump has no answer.

@@ -3,8 +3,8 @@ use alloc::vec::Vec;
 use exact_core::vm::KeyTable;
 use exact_plan::bytecode::stack::{Detail, Expression, Input, Operand, Resume, StackTypes};
 use exact_plan::{
-    bytecode::{instructions, returns_value},
-    ArmsId, BindingsRow, Code, Opcode as Op, Plan, Stdlib, TypeKind as Kind, TypesId,
+    bytecode::returns_value, ArmsId, BindingsRow, Code, Opcode as Op, Plan, Stdlib,
+    TypeKind as Kind, TypesId,
 };
 
 use Detail::{Nested, Plain, Typed};
@@ -300,7 +300,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
                             return checked.seen.by_index(at).map(Known);
                         }
                     }
-                    frame_input(plan, source, step.op, |op, id| input(checked, op, id))
+                    Input::direct_payload(plan, source, step.op, |op, id| input(checked, op, id))
                 }
                 Op::Call if guard_calls && receiver?.0 == String => {
                     match super::guard_call(b, step.op, arg)? {
@@ -344,52 +344,8 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
 #[cfg(not(exact_core_no_std))]
 pub(crate) fn frame_kind(p: &Plan, arm: Option<ArmsId>, op: Op, depth: u64) -> Option<Kind> {
     let source = guard_payload::<true, false>(p, None, arm, depth as usize, op)?;
-    frame_input(p, source, op, |op, id| {
+    Input::direct_payload(p, source, op, |op, id| {
         input_type::<true>(p, source.arm, op, id, false, false).map(Declared)
     })?
     .kind(p)
-}
-
-fn frame_input(
-    p: &Plan,
-    source: &exact_plan::RegionsRow,
-    op: Op,
-    input: impl FnOnce(Op, u32) -> Option<Input>,
-) -> Option<Input> {
-    if op == Op::LoadIndex {
-        return Some(Known((Number, Plain)));
-    }
-    let body = p.code_at(source.subject);
-    for load in [Op::LoadSlot, Op::LoadDerive] {
-        if let Some(id) = crate::direct(&body, load) {
-            let Declared(ty) = input(load, id)? else {
-                return None;
-            };
-            let row = p.type_(ty);
-            return match (op, row.kind) {
-                (Op::LoadItem, List) | (Op::LoadBound, Optional) => Some(Declared(row.elem?)),
-                _ => None,
-            };
-        }
-    }
-    let mut kind = None;
-    let mut count = 0;
-    let mut ops = instructions(&body);
-    loop {
-        let i = ops.next()?.ok()?;
-        let next = match i.op {
-            Op::Bool => Bool,
-            Op::Str => String,
-            Op::Number if i.number.is_finite() => Number,
-            Op::Neg if kind == Some(Number) => continue,
-            Op::List if op == Op::LoadItem && count == i.args[0] => break,
-            Op::Some if op == Op::LoadBound && count == 1 => break,
-            _ => return None,
-        };
-        if kind.replace(next).is_some_and(|k| k != next) {
-            return None;
-        }
-        count += 1;
-    }
-    (ops.next()?.ok()?.op == Op::Return && ops.next().is_none()).then_some(Known((kind?, Plain)))
 }
