@@ -512,9 +512,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         // Stateless boots do not keep a Sites table. Their static slot numbers
         // follow the same order as the declaration lookup used by paint.
         let paint_link = next_paint.and_then(|p| p.link_body.map(|link| (p, link)));
-        let order = (!stateful || paint_link.is_some())
-            .then(|| translate::mount_order(&plan, links.regions))
-            .unwrap_or_default();
+        let order = if !stateful || paint_link.is_some() {
+            translate::mount_order(&plan, links.regions)
+        } else {
+            Vec::new()
+        };
         let mut mounted_slots = Vec::new();
         let p = &*plan;
         let lower = links.body.lower;
@@ -525,15 +527,18 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let mut labels = Vec::new();
         // Limit the reader to the walk so the turn can reclaim the old projection.
         for (_, slot) in preorder(&self.core.reader(), roots) {
-            let Some((node_id, ctx)) = self
+            let resolved = self
                 .mounted_context(slot)
-                .filter(|(id, _)| id.0 != crate::lists::VIEW)
-                .or_else(|| {
-                    (!stateful && slot.generation == 0).then_some(())?;
-                    Some((*order.get(slot.slot as usize)?, None))
-                })
-            else {
-                continue;
+                .filter(|(id, _)| id.0 != crate::lists::VIEW);
+            let (node_id, ctx) = match resolved {
+                Some(site) => site,
+                None if !stateful && slot.generation == 0 => {
+                    let Some(&id) = order.get(slot.slot as usize) else {
+                        continue;
+                    };
+                    (id, None)
+                }
+                None => continue,
             };
             if next_styles.is_some() {
                 mounted_slots.push((slot, node_id));
@@ -541,9 +546,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             let node = p.node(node_id);
             for b_id in node.bindings.iter() {
                 let b = p.binding(b_id);
-                if !changed.map_or(b.kind == exact_plan::BindingKind::Style, |s| {
-                    s.contains(&b_id.0)
-                }) {
+                if let Some(sites) = changed {
+                    if !sites.contains(&b_id.0) {
+                        continue;
+                    }
+                } else if b.kind != exact_plan::BindingKind::Style {
                     continue;
                 }
                 let Some(rule) =
