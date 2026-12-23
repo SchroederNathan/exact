@@ -895,6 +895,24 @@ fn a_capped_column_fits_the_tallest_line_after_wrapping() {
 }
 
 #[test]
+fn a_negative_margin_can_shorten_a_column_without_breaking_it() {
+    for wrap in ["wrap", "wrap-reverse", "balance", "wrap-reverse balance"] {
+        let page = format!(
+            r#"<style>
+            #t {{display:flex;flex-direction:column;align-items:flex-start}}
+            #t > div {{position:relative;display:flex;flex-flow:column {wrap}}}
+            #t > div > div {{width:40px;height:10px;flex:none}}
+            </style>
+            <div id="t"><div data-expected-width="40" data-expected-height="10">
+                <div></div><div data-offset-x="0" data-offset-y="10"></div>
+                <div style="margin-bottom:-20px" data-offset-y="20"></div>
+            </div></div>"#
+        );
+        admit(&page, CHECK);
+    }
+}
+
+#[test]
 fn a_column_item_contributes_its_tallest_line_before_flexing() {
     for (wrap, limit, height, last) in [
         ("balance", "50px", 40, 20),

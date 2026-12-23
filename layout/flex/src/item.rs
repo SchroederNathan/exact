@@ -1044,13 +1044,12 @@ impl Item {
         let mut space = self.base_space(s, c, env);
         let a = self.axis;
         let b = 1 - a;
-        // An automatic height can come straight from a single line. Feeding
-        // it back as a limit would split balanced items at zero or after a
-        // negative margin. A minimum can raise that height without capping it.
+        // A negative margin can leave a line shorter than its first items.
+        // Feeding that height back as a limit would split the line. At zero
+        // even a line of empty balanced items would split.
         let definite = self.definite_main(c);
         let natural_column = a == 1
             && !definite
-            && s.flex_wrap.is_balanced()
             && crate::intrinsic::wraps_as_column(s)
             && self.metrics.size[1].is_none()
             && self
