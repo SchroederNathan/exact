@@ -1,4 +1,5 @@
 mod margins;
+mod positioned;
 
 use crate::{
     document::{js_space, AhemLoad, Document, DomNode},
@@ -510,84 +511,6 @@ fn complete_flex_group(
         })
 }
 
-fn reads_positioned_height(s: &BoxStyle, containing: Writing, calc: &CalcTable) -> bool {
-    let h = usize::from(!s.writing.mode.is_vertical());
-    let [top, _, bottom, _] = s.inset;
-    if top.reads_basis(calc)
-        || [s.size[h], s.min_size[h], s.max_size[h]]
-            .iter()
-            .any(|v| v.reads_basis(calc) || v.is_stretch())
-    {
-        return true;
-    }
-    // With two insets, a fixed height can still leave space to distribute
-    // to automatic margins or self-alignment.
-    let axis = usize::from(!containing.mode.is_vertical());
-    bottom != LengthValue::Auto
-        && (top == LengthValue::Auto
-            || !s.size[h].is_nonneg_finite_px()
-            || containing.reversed_physical_axes()[1]
-            || [s.margin[0], s.margin[2]].contains(&LengthValue::Auto)
-            || !matches!(
-                abspos_self_alignment(s, axis),
-                GridAlignment::Standard(AlignSelf::Auto | AlignSelf::Normal | AlignSelf::Stretch)
-            ))
-}
-
-fn positioned_flex_heights(
-    doc: &Document<'_>,
-    tree: &SimpleTree,
-    nodes: &[NodeKey],
-    hidden: &[bool],
-) -> Result<(), String> {
-    let visible = |i: usize| !hidden[i] && tree.contains(nodes[i]);
-    let style = |i: usize| tree.style(nodes[i]);
-    let is_flex = |i| visible(i) && flex(style(i).display);
-    // A positioned wrapper can pass its height on to a flex box. A positioned
-    // descendant can read the same height even if the flex box is static.
-    let mut contains_flex = vec![false; nodes.len()];
-    for i in (0..nodes.len()).rev().filter(|&i| visible(i)) {
-        let s = style(i);
-        let subtree = contains_flex[i] || flex(s.display);
-        if let Some(p) = doc.elements[i].parent {
-            contains_flex[p] |= subtree;
-        }
-        if !matches!(s.position, Position::Absolute | Position::Fixed)
-            || !(subtree || doc.ancestors(i).any(is_flex))
-        {
-            continue;
-        }
-        let parent = doc
-            .ancestors(i)
-            .find(|&p| {
-                visible(p)
-                    && style(p).display != Display::Contents
-                    && style(p).position != Position::Static
-            })
-            .filter(|_| s.position == Position::Absolute);
-        let containing = style(parent.unwrap_or(0));
-        if !reads_positioned_height(s, containing.writing, tree.calc_table()) {
-            continue;
-        }
-        // The layout root measures the document. The viewport has its own height.
-        let parent = parent.ok_or("flex viewport height")?;
-        // After parsing, testharness.js can append its log before the first check.
-        let h = usize::from(!containing.writing.mode.is_vertical());
-        let fixed = containing.size[h].is_nonneg_finite_px()
-            && [containing.min_size[h], containing.max_size[h]]
-                .iter()
-                .all(|&v| v == LengthValue::Auto || v.is_nonneg_finite_px());
-        if !fixed
-            && matches!(doc.elements[parent].name.as_str(), "html" | "body")
-            && !doc.checks_during_parse()
-            && doc.harness_log().is_none()
-        {
-            return Err("harness log".into());
-        }
-    }
-    Ok(())
-}
-
 impl Checks {
     pub fn new(doc: &Document<'_>, case: &Case) -> Result<Self, String> {
         let empty = std::collections::BTreeMap::new();
@@ -700,7 +623,6 @@ impl Checks {
             let flex_widths = matches!(progress, Progress::Static(Some(i)) if i == log);
             checks.check_log(doc, tree, nodes, log, hidden[log], flex_widths)?;
         }
-        positioned_flex_heights(doc, tree, nodes, hidden)?;
         Ok(checks)
     }
 
@@ -936,6 +858,7 @@ impl Checks {
         select: impl Fn(&str) -> bool,
     ) -> Result<Reading, String> {
         let mut frames = frames(laid);
+        positioned::check_flex(doc, laid.job.tree(), nodes, hidden, &frames)?;
         // A baseline at least one em below the top clears the default
         // serif ascent. Its descent can still change the row's height
         // and the position of every later line.

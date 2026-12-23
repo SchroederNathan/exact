@@ -1169,6 +1169,30 @@ fn a_fixed_height_row_can_still_need_the_viewport_for_its_offset() {
 }
 
 #[test]
+fn overflowing_positioned_flex_boxes_need_explicit_alignment_safety() {
+    for (property, axis) in [("align-self", "y"), ("justify-self", "x")] {
+        let page = |alignment: &str, offset: i32| {
+            format!(
+                r#"<div style="position:relative;width:10px;height:10px">
+                <div id="t" style="position:absolute;inset:0;display:flex;flex-wrap:balance;
+                    width:20px;height:20px;{property}:{alignment}" data-offset-{axis}="{offset}"></div>
+                </div>"#
+            )
+        };
+        refuse(&page("center", -5), CHECK, "positioned alignment");
+        refuse(&page("end", -10), CHECK, "positioned alignment");
+        refuse(
+            &page("start", 4).replace("inset:0", "inset:4px"),
+            CHECK,
+            "positioned alignment",
+        );
+        admit(&page("unsafe center", -5), CHECK);
+        admit(&page("safe end", 0), CHECK);
+        admit(&page("center", 10).replace("10px", "40px"), CHECK);
+    }
+}
+
+#[test]
 fn balanced_flex_lines_require_one_contiguous_wrap_value() {
     for value in [
         "nowrap balance",

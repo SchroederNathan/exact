@@ -73,6 +73,14 @@ block at each call, including scripted calls. A pixel height with
 automatic or pixel limits stays fixed. An intrinsic minimum can let
 the body grow even when its preferred height is zero.
 
+Between opposing insets, check the placed margin box against the
+containing block's padding edges. When it overflows, the solver
+cannot distinguish default overflow alignment from explicit `unsafe`.
+Require explicit safety for positional alignment on that axis. In a
+10 px container, a 20 px row with zero insets starts at 0 px with
+`align-self:center` and at −5 px with `align-self:unsafe center`.
+[CSS Align 3 §4.4.1.2](https://drafts.csswg.org/css-align-3/#auto-safety-position)
+
 ## Nested flex columns
 
 An inline flex column can contain a second flex column as its sole item.
