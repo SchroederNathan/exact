@@ -119,12 +119,12 @@ pub enum Detail {
 }
 
 /// A literal has to belong to the destination enum.
-pub fn enum_member(p: &Plan, ty: TypesId, member: StrId) -> bool {
+fn enum_member(p: &Plan, ty: TypesId, member: StrId) -> bool {
     p.field_index(ty, p.str(member)).is_some()
 }
 
 /// A typed read may supply any value of its declared type.
-pub fn type_fits(p: &Plan, source: TypesId, target: TypesId) -> bool {
+pub(super) fn type_fits(p: &Plan, source: TypesId, target: TypesId) -> bool {
     let (mut from, mut to) = (source, target);
     for _ in 0..=super::MAX_VALUE_DEPTH {
         if from == to {
@@ -167,7 +167,7 @@ fn item(p: &Plan, ty: TypesId) -> Detail {
 }
 
 /// The shape a declared value supplies to a bytecode operation.
-pub fn declared(p: &Plan, ty: TypesId) -> Operand {
+pub(super) fn declared(p: &Plan, ty: TypesId) -> Operand {
     let row = p.type_(ty);
     let detail = match row.kind {
         Record => Typed(ty),
@@ -241,6 +241,27 @@ struct Callback {
     keys: bool,
 }
 
+/// A value supplied by the expression's evaluation frame.
+pub enum Input {
+    /// Validate a typed read against the expression's result and next operation.
+    Declared(TypesId),
+    /// The resolver has already checked this operand.
+    Known(Operand),
+    /// Check the expression that supplies this load before continuing.
+    Pending,
+}
+
+impl Input {
+    /// The outer kind suffices when selecting a reader for an already checked input.
+    pub fn kind(self, p: &Plan) -> Option<Kind> {
+        match self {
+            Self::Declared(ty) => Some(p.type_(ty).kind),
+            Self::Known(value) => Some(value.0),
+            Self::Pending => None,
+        }
+    }
+}
+
 /// The state before an input that needs a separate expression check.
 /// Only a suspended check retains its operands and branch targets.
 #[derive(Default)]
@@ -268,6 +289,8 @@ struct Paused {
 pub enum Expression {
     /// A condition limited to comparisons, logic and calls allowed by the resolver.
     Guard,
+    /// A guard with record projections and compatible enum and collection inputs.
+    TypedGuard,
     /// A scalar condition that can also calculate numbers and concatenate strings.
     Arithmetic,
     /// A computed input with typed constructors, standard library calls and callbacks.
@@ -278,8 +301,8 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
     /// Check operands, locals and branches in one validated expression.
     /// Scalar expressions can construct a primitive list or option only
     /// as the declared result. Producers also support calls and callbacks.
-    /// A resolver can ask to wait for a load by setting the flag and returning
-    /// `None`. After checking the input, resume with the same code and types.
+    /// The resolver sees the receiver of a guard call and the next byte offset.
+    /// After [`Input::Pending`], resume with the same code and types.
     pub fn expression(
         &mut self,
         plan: &Plan,
@@ -287,14 +310,15 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
         mode: Expression,
         expected: Option<TypesId>,
         resume: &mut Resume,
-        mut resolve: impl FnMut(
-            &mut bool,
-            super::Instruction,
-            Option<Operand>,
-            &super::Instruction,
-        ) -> Option<Operand>,
+        mut resolve: impl FnMut(super::Instruction, Option<Operand>, usize) -> Option<Input>,
     ) -> Option<Operand> {
         let producer = mode == Expression::Producer;
+        let typed = mode != Expression::Guard;
+        let constraint = expected.and_then(|ty| {
+            let ty = plan.type_(ty).elem.unwrap_or(ty);
+            let row = plan.type_(ty);
+            (typed && row.kind == String && !row.fields.is_empty()).then_some(ty)
+        });
         let mut stack: Vec<Operand> = Vec::new();
         let mut joins = BinaryHeap::<Branch>::new();
         let mut saved_values = super::MAX_VALUE_NODES as usize;
@@ -375,7 +399,17 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
             let value = match step.op {
                 Op::Bool => (Bool, Plain),
                 Op::Unit if producer => (Kind::Unit, Plain),
-                Op::Str if producer => (String, Literal(StrId(arg as u32))),
+                Op::Str => {
+                    let id = StrId(arg as u32);
+                    let value = if producer {
+                        Literal(id)
+                    } else {
+                        constraint
+                            .filter(|&ty| enum_member(plan, ty, id))
+                            .map_or(Plain, Typed)
+                    };
+                    (String, value)
+                }
                 Op::Number if step.number.is_finite() => {
                     let n = step.number as u32;
                     let detail = if producer && f64::from(n) == step.number {
@@ -417,6 +451,7 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                     let item = plan.type_(elem);
                     if stack.len() as u64 != count
                         || plan.list_length_violation(ty, stack.len()).is_some()
+                        || !typed && !item.fields.is_empty()
                         || !matches!(item.kind, Bool | Number | String)
                         || stack.iter().any(|&(kind, value)| {
                             kind != item.kind || !item.fields.is_empty() && value != Typed(elem)
@@ -468,7 +503,7 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                     self.call(plan, call, &mut stack)?
                 }
                 Op::Concat | Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Rem
-                    if mode != Expression::Guard =>
+                    if matches!(mode, Expression::Arithmetic | Expression::Producer) =>
                 {
                     let kind = if step.op == Op::Concat {
                         String
@@ -519,32 +554,63 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                         && ops.next().is_none())
                     .then_some(value);
                 }
+                Op::FailureResource | Op::FailureMutation | Op::FailureMoreResource if producer => {
+                    // An inlined failure record need not have a row in the type table.
+                    (Optional, Failure)
+                }
+                Op::PendingMutation | Op::FailedMutation if producer => (Bool, Plain),
                 Op::Field if !producer && target => return None,
                 _ => {
                     let next = ops.peek()?.as_ref().ok()?;
-                    let receiver = match step.op {
-                        Op::Field | Op::Call => Some(stack.pop()?),
-                        _ => None,
+                    let read = match step.op {
+                        Op::Field => match stack.pop()? {
+                            (Record, Typed(ty)) => {
+                                let field = plan.type_(ty).fields.iter().nth(arg as usize)?;
+                                Input::Declared(plan.field(field).ty)
+                            }
+                            (Record, Failure) if (arg as usize) < Plan::FAILURE_FIELDS.len() => {
+                                Input::Known((String, Plain))
+                            }
+                            _ => return None,
+                        },
+                        Op::Call => resolve(step, Some(stack.pop()?), next.pc)?,
+                        _ => resolve(step, None, next.pc)?,
                     };
-                    let mut wait = false;
-                    let value = resolve(&mut wait, step, receiver, next);
-                    if wait {
-                        // These loads consume no operands and end any instruction prefix.
-                        if !matches!(step.op, Op::LoadDerive | Op::LoadItem | Op::LoadBound) {
+                    match read {
+                        Input::Known(value) => value,
+                        Input::Declared(ty) if producer => declared(plan, ty),
+                        Input::Declared(ty) => {
+                            let row = plan.type_(ty);
+                            let fits = |to| ty == to || typed && type_fits(plan, ty, to);
+                            let can_project =
+                                typed || matches!(step.op, Op::LoadItem | Op::LoadResource);
+                            let value = match row.kind {
+                                Bool | Number => Plain,
+                                String => constraint.filter(|&to| fits(to)).map_or(Plain, Typed),
+                                Record if can_project && next.op == Op::Field => Typed(ty),
+                                Record if typed && expected == Some(ty) => Plain,
+                                List | Optional if expected.is_some_and(fits) => Plain,
+                                _ => return None,
+                            };
+                            (row.kind, value)
+                        }
+                        Input::Pending => {
+                            // These loads consume no operands and end any instruction prefix.
+                            if !matches!(step.op, Op::LoadDerive | Op::LoadItem | Op::LoadBound) {
+                                return None;
+                            }
+                            resume.0 = Some(Box::new(Paused {
+                                mode,
+                                pc: step.pc,
+                                stack,
+                                joins,
+                                saved_values,
+                                locals,
+                                callbacks,
+                            }));
                             return None;
                         }
-                        resume.0 = Some(Box::new(Paused {
-                            mode,
-                            pc: step.pc,
-                            stack,
-                            joins,
-                            saved_values,
-                            locals,
-                            callbacks,
-                        }));
-                        return None;
                     }
-                    value?
                 }
             };
             if !producer

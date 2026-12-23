@@ -230,9 +230,8 @@ pub(crate) fn inline_guard_calls(p: &Plan, b: &BindingsRow) -> bool {
         && guarded_values::<GUARD_CALLS>(p, b, |_| Some(())).is_some()
 }
 
-/// [`GUARD_CALLS`] where a style binding of the plan chooses between two closed
-/// values by a guard that makes a call of the table's `guards` block, and nothing
-/// otherwise: what the product generator selects the block by.
+/// Select the guard reader for calls in closed style choices. A filter
+/// can also read the result of a call made by one of its inputs.
 pub fn guard_calls(p: &Plan) -> u32 {
     if p.bindings.iter().any(|b| needs_guard_calls(p, &b)) {
         GUARD_CALLS

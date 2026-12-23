@@ -464,7 +464,7 @@ mod tests {
 
     #[test]
     fn checking_a_missing_input_preserves_the_callback_stack_and_pending_branches() {
-        use stack::{Detail::Plain, Expression, Resume, StackTypes};
+        use stack::{Detail::Plain, Expression, Input, Resume, StackTypes};
         let builder = PlanBuilder::new(0, 0);
         let p = builder.plan();
         let mut body = Asm::new();
@@ -488,25 +488,15 @@ mod tests {
             let mut resume = Resume::default();
             let mut reads = alloc::vec::Vec::new();
             let mut check = |resume: &mut Resume, ready: bool| {
-                types.expression(
-                    p,
-                    &code,
-                    Expression::Producer,
-                    None,
-                    resume,
-                    |wait, op, _, _| {
-                        reads.push(op.op);
-                        match op.op {
-                            Opcode::LoadSlot => Some((TypeKind::Number, Plain)),
-                            Opcode::LoadDerive if ready => Some((supplied, Plain)),
-                            Opcode::LoadDerive => {
-                                *wait = true;
-                                None
-                            }
-                            _ => panic!("unexpected input {:?}", op.op),
-                        }
-                    },
-                )
+                types.expression(p, &code, Expression::Producer, None, resume, |op, _, _| {
+                    reads.push(op.op);
+                    match op.op {
+                        Opcode::LoadSlot => Some(Input::Known((TypeKind::Number, Plain))),
+                        Opcode::LoadDerive if ready => Some(Input::Known((supplied, Plain))),
+                        Opcode::LoadDerive => Some(Input::Pending),
+                        _ => panic!("unexpected input {:?}", op.op),
+                    }
+                })
             };
             assert_eq!(check(&mut resume, false), None);
             assert!(resume.mode() == Some(Expression::Producer));
@@ -552,7 +542,7 @@ mod tests {
                 stack::Expression::Producer,
                 None,
                 &mut stack::Resume::default(),
-                |_, step, _, _| panic!("delegated an invalid {:?}", step.op),
+                |step, _, _| panic!("delegated an invalid {:?}", step.op),
             );
             assert_eq!(value, None, "{op:?}");
         }
@@ -635,7 +625,7 @@ mod tests {
                 Expression::Producer,
                 None,
                 &mut stack::Resume::default(),
-                |_, _, _, _| None,
+                |_, _, _| None,
             );
             if damage.is_none() {
                 let (kind, items) = value.unwrap();
@@ -651,7 +641,7 @@ mod tests {
                     Expression::Guard,
                     None,
                     &mut stack::Resume::default(),
-                    |_, _, _, _| None
+                    |_, _, _| None
                 ),
                 None
             );
@@ -683,7 +673,7 @@ mod tests {
                 stack::Expression::Producer,
                 None,
                 &mut stack::Resume::default(),
-                |_, _, _, _| None,
+                |_, _, _| None,
             );
             assert_eq!(value, None, "{call:?}");
         }

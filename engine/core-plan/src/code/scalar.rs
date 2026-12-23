@@ -1,15 +1,14 @@
 use crate::display_scope::{guard_payload, input_type, reads_at_use, DisplayScope};
 use alloc::vec::Vec;
 use exact_core::vm::KeyTable;
-use exact_plan::bytecode::stack::{
-    declared, enum_member, type_fits, Detail, Expression, Operand, Resume, StackTypes,
-};
+use exact_plan::bytecode::stack::{Detail, Expression, Input, Operand, Resume, StackTypes};
 use exact_plan::{
     bytecode::{instructions, returns_value},
     ArmsId, BindingsRow, Code, Opcode as Op, Plan, Stdlib, TypeKind as Kind, TypesId,
 };
 
-use Detail::{Failure, Plain, Typed};
+use Detail::{Nested, Plain, Typed};
+use Input::{Declared, Known, Pending};
 use Kind::{Bool, List, Number, Option as Optional, Record, String};
 
 type Types = StackTypes<{ super::MAX_CHOICE_DEPTH }>;
@@ -149,16 +148,22 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
     // Direct calls use the guard table. A call inside a typed input still
     // lets a call-free condition use arithmetic on the result.
     let code = plan.code_at(b.expr);
-    let mode = resume.mode().unwrap_or_else(|| {
-        if !FILTER || guard && super::Scan::instructions(&code).any(|s| s.op == Op::Call) {
-            Expression::Guard
-        } else if computed() {
-            Expression::Producer
-        } else {
-            Expression::Arithmetic
-        }
-    });
-    let producer = || computed() && mode == Expression::Producer;
+    let direct = FILTER
+        && guard
+        && match resume.mode() {
+            Some(mode) => mode == Expression::TypedGuard,
+            None => super::Scan::instructions(&code).any(|s| s.op == Op::Call),
+        };
+    let producer = || computed() && !direct;
+    let mode = if producer() {
+        Expression::Producer
+    } else if !FILTER {
+        Expression::Guard
+    } else if direct {
+        Expression::TypedGuard
+    } else {
+        Expression::Arithmetic
+    };
     let (expected, mounted) = match goal {
         Goal::Choice | Goal::Payload(_) | Goal::Positions => (None, FILTER),
         Goal::Input(ty, mounted) | Goal::Producer(ty, mounted) => (Some(ty), FILTER && mounted),
@@ -172,11 +177,11 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
             let key = ((index as u128) << 64) | ((depth as u128) << 2) | mode;
             checked.seen.get_or_insert_with(key, || None)
         };
-    let checked_input = |checked: &mut Checked<'_>, wait: &mut bool, reader, op, id, next| {
+    let checked_input = |checked: &mut Checked<'_>, reader, op, id, next| {
         let ty = input_type::<COMPONENTS>(plan, reader, op, id, rotation, mounted)?;
         let slot = op == Op::LoadSlot;
         if slot && (!mounted || plan.slots[id as usize].owner.is_none()) {
-            return Some((ty, None));
+            return Some(Declared(ty));
         }
         // A derive that supplies the paint itself still has to obey the
         // guard table. Its typed inputs can use ordinary expressions.
@@ -187,7 +192,10 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
         let depth = if lazy { depth + 1 } else { 0 };
         let (at, fresh) = visit(checked, index, depth, mounted, in_producer);
         if !fresh {
-            return Some((ty, *checked.seen.by_index(at)));
+            return Some(match *checked.seen.by_index(at) {
+                Some(value @ (_, Nested(_))) if producer() => Known(value),
+                _ => Declared(ty),
+            });
         }
         let mut check_value = |arm, expr, at_mount, depth, save| {
             let goal = if in_producer {
@@ -218,60 +226,23 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
             let payload = in_producer && matches!(plan.type_(ty).kind, List | Optional);
             check_value(row.owner, row.body, mounted, depth, payload.then_some(at));
             if payload {
-                *wait = true;
-                return None;
+                return Some(Pending);
             }
         }
-        Some((ty, None))
+        Some(Declared(ty))
     };
-    let elem = expected.and_then(|ty| plan.type_(ty).elem);
-    let constraint = elem
-        .or(expected)
-        .filter(|&ty| FILTER && plan.type_(ty).kind == String && !plan.type_(ty).fields.is_empty());
-    let target =
-        expected.filter(|_| FILTER || elem.is_none_or(|id| plan.type_(id).fields.is_empty()));
     let (result, value) = types.expression(
         plan,
         &code,
         mode,
-        target,
+        expected,
         resume,
-        |wait, step, receiver, next| {
+        |step, receiver, next| {
             let arg = step.args[0];
-            let mut detail = Plain;
-            let can_project = FILTER || matches!(step.op, Op::LoadItem | Op::LoadResource);
-            let mut operand_kind = |ty| {
-                let row = plan.type_(ty);
-                if producer() {
-                    detail = declared(plan, ty).1;
-                    return Some(row.kind);
-                }
-                let fits = |to| ty == to || FILTER && type_fits(plan, ty, to);
-                detail = match row.kind {
-                    Bool | Number => Plain,
-                    String => constraint.filter(|&to| fits(to)).map_or(Plain, Typed),
-                    Record if can_project && next.op == Op::Field => Typed(ty),
-                    Record if FILTER && expected == Some(ty) => Plain,
-                    List | Optional if expected.is_some_and(fits) => Plain,
-                    _ => return None,
-                };
-                Some(row.kind)
-            };
-            let kind = match step.op {
-                Op::Str => {
-                    let id = exact_plan::StrId(arg as u32);
-                    detail = constraint
-                        .filter(|&ty| enum_member(plan, ty, id))
-                        .map_or(Plain, Typed);
-                    String
-                }
+            let primitive = |kind| Some(Known((kind, Plain)));
+            match step.op {
                 Op::LoadSlot | Op::LoadDerive => {
-                    let (ty, value) =
-                        checked_input(checked, wait, arm, step.op, arg as u32, next.pc)?;
-                    if producer() && matches!(value, Some((_, Detail::Nested(_)))) {
-                        return value;
-                    }
-                    operand_kind(ty)?
+                    checked_input(checked, arm, step.op, arg as u32, next)
                 }
                 Op::LoadResource
                     if producer() || SELECT & super::VIEWPORT_GUARD != 0 && rotation =>
@@ -283,22 +254,14 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
                     {
                         return None;
                     }
-                    operand_kind(resource.ty)?
+                    Some(Declared(resource.ty))
                 }
-                Op::FailureResource | Op::FailureMutation | Op::FailureMoreResource
-                    if producer() =>
-                {
-                    // Inlined matches need no record in the plan's type table.
-                    detail = Failure;
-                    Optional
-                }
-                Op::PendingMutation | Op::FailedMutation if producer() => Bool,
-                op if producer() && exact_core_eval::reads_resource(op) => Bool,
+                op if producer() && exact_core_eval::reads_resource(op) => primitive(Bool),
                 Op::LoadItem | Op::LoadBound | Op::LoadIndex if ROWS != 0 => {
                     let payload = guard_payload::<COMPONENTS, false>;
                     let source = payload(plan, inputs, arm, arg as usize, step.op)?;
-                    let mut input = |checked: &mut Checked<'_>, op, id| {
-                        checked_input(checked, wait, source.arm, op, id, next.pc).map(|v| v.0)
+                    let input = |checked: &mut Checked<'_>, op, id| {
+                        checked_input(checked, source.arm, op, id, next)
                     };
                     if FILTER {
                         // The renderer evaluates the subject before entering the row.
@@ -324,40 +287,29 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
                                 };
                                 checked.pending.push((child, Resume::default()));
                                 if !count {
-                                    *wait = true;
-                                    return None;
+                                    return Some(Pending);
                                 }
                             } else if count {
                                 let id = crate::direct(&plan.code_at(expr), Op::LoadSlot)?;
-                                let ty = input(checked, Op::LoadSlot, id)?;
-                                (plan.type_(ty).kind == List).then_some(())?;
+                                (input(checked, Op::LoadSlot, id)?.kind(plan)? == List)
+                                    .then_some(())?;
                             }
                         }
                         if computed() && !count {
-                            return *checked.seen.by_index(at);
+                            return checked.seen.by_index(at).map(Known);
                         }
                     }
-                    let input = |op, id| input(checked, op, id);
-                    frame_input(plan, source, step.op, input, operand_kind)?
+                    frame_input(plan, source, step.op, |op, id| input(checked, op, id))
                 }
-                Op::Field => match receiver? {
-                    (Record, Typed(ty)) => {
-                        let field = plan.type_(ty).fields.iter().nth(arg as usize)?;
-                        operand_kind(plan.field(field).ty)?
-                    }
-                    (Record, Failure) if (arg as usize) < Plan::FAILURE_FIELDS.len() => String,
-                    _ => return None,
-                },
                 Op::Call if guard_calls && receiver?.0 == String => {
                     match super::guard_call(b, step.op, arg)? {
-                        Stdlib::Trim => String,
-                        Stdlib::IsEmpty => Bool,
-                        _ => return None,
+                        Stdlib::Trim => primitive(String),
+                        Stdlib::IsEmpty => primitive(Bool),
+                        _ => None,
                     }
                 }
-                _ => return None,
-            };
-            Some((kind, detail))
+                _ => None,
+            }
         },
     )?;
     let ty = match goal {
@@ -391,31 +343,30 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
 #[cfg(not(exact_core_no_std))]
 pub(crate) fn frame_kind(p: &Plan, arm: Option<ArmsId>, op: Op, depth: u64) -> Option<Kind> {
     let source = guard_payload::<true, false>(p, None, arm, depth as usize, op)?;
-    frame_input(
-        p,
-        source,
-        op,
-        |op, id| input_type::<true>(p, source.arm, op, id, false, false),
-        |item| Some(p.type_(item).kind),
-    )
+    frame_input(p, source, op, |op, id| {
+        input_type::<true>(p, source.arm, op, id, false, false).map(Declared)
+    })?
+    .kind(p)
 }
 
 fn frame_input(
     p: &Plan,
     source: &exact_plan::RegionsRow,
     op: Op,
-    input: impl FnOnce(Op, u32) -> Option<TypesId>,
-    project: impl FnOnce(TypesId) -> Option<Kind>,
-) -> Option<Kind> {
+    input: impl FnOnce(Op, u32) -> Option<Input>,
+) -> Option<Input> {
     if op == Op::LoadIndex {
-        return Some(Number);
+        return Some(Known((Number, Plain)));
     }
     let body = p.code_at(source.subject);
     for load in [Op::LoadSlot, Op::LoadDerive] {
         if let Some(id) = crate::direct(&body, load) {
-            let row = p.type_(input(load, id)?);
+            let Declared(ty) = input(load, id)? else {
+                return None;
+            };
+            let row = p.type_(ty);
             return match (op, row.kind) {
-                (Op::LoadItem, List) | (Op::LoadBound, Optional) => project(row.elem?),
+                (Op::LoadItem, List) | (Op::LoadBound, Optional) => Some(Declared(row.elem?)),
                 _ => None,
             };
         }
@@ -439,5 +390,5 @@ fn frame_input(
         }
         count += 1;
     }
-    (ops.next()?.ok()?.op == Op::Return && ops.next().is_none()).then_some(kind?)
+    (ops.next()?.ok()?.op == Op::Return && ops.next().is_none()).then_some(Known((kind?, Plain)))
 }
