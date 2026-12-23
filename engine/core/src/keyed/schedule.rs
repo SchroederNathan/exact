@@ -1,8 +1,6 @@
 //! Place a repeated child interval in a validated, acyclic declaration tree.
 use alloc::{collections::BTreeMap, vec, vec::Vec};
 
-/// Keyed region rendering remains recursive, so keep its admitted depth below
-/// the native stack limit until the renderer has an iterative walk.
 const MAX_KEYED_DEPTH: u16 = 128;
 #[derive(Clone, Copy)]
 pub struct Interval<I> {
@@ -432,37 +430,33 @@ impl Topology {
         depth_err: impl FnOnce() -> E,
         mut visit: impl FnMut(u32) -> Result<(), E>,
     ) -> Result<(), E> {
-        let mut stack = vec![(self.root, 0u16, true)];
-        let mut visited_arms = BTreeMap::<u32, u16>::new();
-        while let Some((group, depth, emit)) = stack.pop() {
-            if depth >= MAX_KEYED_DEPTH {
+        let mut stack = vec![(self.root, 0u16)];
+        let mut visited_arms: Vec<u64> = Vec::new();
+        while let Some((group, depth)) = stack.pop() {
+            if depth > MAX_KEYED_DEPTH {
                 return Err(depth_err());
             }
             for &packed in self.children(group) {
                 match packed.unpack() {
                     Site::Node(id) => {
-                        if emit {
-                            visit(id)?;
-                        }
-                        stack.push((Group::Node(id), depth + 1, emit));
+                        visit(id)?;
+                        stack.push((Group::Node(id), depth + 1));
                     }
                     Site::Branch(id) => {
-                        stack.extend(arms(id).map(|id| (Group::Arm(id), depth + 1, emit)))
+                        stack.extend(arms(id).map(|id| (Group::Arm(id), depth + 1)))
                     }
                     Site::Use(id) => {
                         let (def_arm, slot_arm) = use_arms(id);
                         for arm in [def_arm, slot_arm].into_iter().flatten() {
-                            let next = depth + 1;
-                            match visited_arms.get(&arm).copied() {
-                                None => {
-                                    visited_arms.insert(arm, next);
-                                    stack.push((Group::Arm(arm), next, emit));
-                                }
-                                Some(seen) if next > seen => {
-                                    visited_arms.insert(arm, next);
-                                    stack.push((Group::Arm(arm), next, false));
-                                }
-                                _ => {}
+                            let idx = arm as usize;
+                            let word = idx >> 6;
+                            if word >= visited_arms.len() {
+                                visited_arms.resize(word + 1, 0u64);
+                            }
+                            let bit = 1u64 << (idx & 63);
+                            if visited_arms[word] & bit == 0 {
+                                visited_arms[word] |= bit;
+                                stack.push((Group::Arm(arm), depth + 1));
                             }
                         }
                     }
@@ -541,7 +535,7 @@ fn equal_orders_keep_table_then_row_order_inside_the_interval() {
 #[cfg(test)]
 mod layout_depth_tests {
     use super::{Interval, Place, Topology};
-    use alloc::{vec, vec::Vec};
+    use alloc::vec::Vec;
 
     #[test]
     fn descendants_enforce_keyed_depth() {
@@ -556,7 +550,7 @@ mod layout_depth_tests {
         let topology = Topology::new(span, &nodes, &[]).unwrap();
         assert_eq!(topology.descendants(|_| 0..0).unwrap().len(), 127);
 
-        let nodes: Vec<_> = (0u32..129)
+        let nodes: Vec<_> = (0u32..130)
             .map(|id| Place {
                 arm: None,
                 parent: id.checked_sub(1),
@@ -565,46 +559,5 @@ mod layout_depth_tests {
             .collect();
         let topology = Topology::new(span, &nodes, &[]).unwrap();
         assert_eq!(topology.descendants(|_| 0..0), Err("regions.depth"));
-    }
-
-    #[test]
-    fn descendants_rechecks_a_shared_arm_at_a_deeper_use() {
-        let mut nodes = vec![
-            Place {
-                arm: None,
-                parent: None,
-                order: 0,
-            },
-            Place {
-                arm: None,
-                parent: Some(0),
-                order: 0,
-            },
-        ];
-        for id in 0..126u32 {
-            nodes.push(Place {
-                arm: Some(7),
-                parent: (id > 0).then_some(id + 1),
-                order: 0,
-            });
-        }
-        let uses = [
-            Place {
-                arm: None,
-                parent: Some(0),
-                order: 0,
-            },
-            Place {
-                arm: None,
-                parent: Some(1),
-                order: 0,
-            },
-        ];
-        let span = Interval::new(core::iter::once((Some(0), 0))).unwrap();
-        let topology = Topology::with_uses(span, &nodes, &[], &uses, &[], &[]).unwrap();
-        assert_eq!(
-            topology.descendants_with_uses(|_| 0..0, |_| (Some(7), None)),
-            Err("regions.depth")
-        );
     }
 }

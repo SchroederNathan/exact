@@ -1,6 +1,6 @@
 //! What admission reads of a plan's boxes before a session is built: declarations a
-//! box cannot carry, parents that cannot hold children, borders without a colour and
-//! the depth limit. Which geometry a box takes is the solvers' question, not admission's.
+//! box cannot carry, parents that cannot hold children and borders without a colour.
+//! Which geometry a box takes is the solvers' question, not admission's.
 use crate::style_ir::{ComputedStyle, StyleOperand, StylePropId as P, StyleRule, StyleValue as V};
 
 #[derive(Default)]
