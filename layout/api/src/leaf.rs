@@ -728,10 +728,11 @@ fn read_memoized(
     allow_definite_reuse: bool,
     memos: Option<&mut Pages<LeafMemo>>,
 ) -> Result<LeafMetrics, LayoutRefusal> {
-    let can_memo = !matches!(
-        ctx.tree.style(ctx.node).leaf_sizing,
-        LeafSizing::Block { .. }
-    ) && source.is_some_and(|s| s.natural_block_is_final());
+    let style = ctx.tree.style(ctx.node);
+    // A memo holds what the host said, which is not the size of a contained object.
+    let can_memo = !matches!(style.leaf_sizing, LeafSizing::Block { .. })
+        && contained_object(style).is_none()
+        && source.is_some_and(|s| s.natural_block_is_final());
     let Some(memos) = memos.filter(|_| can_memo) else {
         return read(source, ctx, known);
     };
@@ -761,6 +762,15 @@ fn read_em_block(
     Ok(answer)
 }
 
+/// The size overrides of a replaced object under size containment.
+#[inline]
+fn contained_object(style: &BoxStyle) -> Option<&SizeContainment> {
+    if !style.leaf_sizing.is_replaced() {
+        return None;
+    }
+    style.size_containment()
+}
+
 #[inline(never)]
 fn read(
     source: Option<&dyn MeasureLeaf>,
@@ -771,24 +781,21 @@ fn read(
     if let LeafSizing::Block { em } = style.leaf_sizing {
         return read_em_block(em, ctx, known);
     }
-    // A contained object waits for its host like any leaf, though its own
-    // dimensions are not used.
-    let source = source.ok_or(LayoutRefusal::Leaf(LeafFailure::Unavailable))?;
-    let contained = style
-        .size_containment()
-        .filter(|_| style.leaf_sizing.is_replaced());
-    let answer = match contained {
-        // CSS Containment 2 §3.1 removes the object's natural ratio as well as
-        // its dimensions. A constrained read must still echo the offered sizes.
-        Some(size) => {
-            let inner = [size.inline, size.block].map(|size| size.unwrap_or(ZERO));
-            LeafMetrics::fixed(inner).measure(known)
-        }
-        None => source.measure(known),
-    }
-    .map_err(LayoutRefusal::Leaf)?;
+    let answer = source
+        .ok_or(LeafFailure::Unavailable)
+        .and_then(|source| source.measure(known))
+        .map_err(LayoutRefusal::Leaf)?;
     if !answer.valid(known) {
         return Err(LayoutRefusal::Leaf(LeafFailure::InvalidReply));
+    }
+    // CSS Containment 2 §3.1 removes the object's natural ratio as well as
+    // its dimensions, once the host has answered. A constrained read must
+    // still echo the offered sizes.
+    if let Some(size) = contained_object(style) {
+        let inner = [size.inline, size.block].map(|size| size.unwrap_or(ZERO));
+        return LeafMetrics::fixed(inner)
+            .measure(known)
+            .map_err(LayoutRefusal::Leaf);
     }
     Ok(answer)
 }

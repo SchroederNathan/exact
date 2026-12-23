@@ -321,6 +321,13 @@ fn size_containment_replaces_both_natural_dimensions_and_the_host_ratio() {
 
 #[test]
 fn a_contained_object_waits_for_its_host() {
+    struct Refuses;
+    impl MeasureLeaf for Refuses {
+        fn measure(&self, _: [Option<LayoutUnit>; 2]) -> Result<LeafMetrics, LeafFailure> {
+            Err(LeafFailure::Unavailable)
+        }
+    }
+    let unavailable = Err(LayoutRefusal::Leaf(LeafFailure::Unavailable));
     let mut tree = SimpleTree::default();
     let mut style = BoxStyle {
         leaf_sizing: LeafSizing::Replaced {
@@ -343,10 +350,9 @@ fn a_contained_object_waits_for_its_host() {
         text.font.size = 20.;
         tree.set_text_style(node, text);
     });
-    assert_eq!(
-        layout(&mut job, node),
-        Err(LayoutRefusal::Leaf(LeafFailure::Unavailable))
-    );
+    assert_eq!(layout(&mut job, node), unavailable);
+    job.write(move |tree| post(tree, node, Rc::new(Refuses)));
+    assert_eq!(layout(&mut job, node), unavailable);
     job.write(move |tree| post(tree, node, image));
     assert_eq!(width(&mut job, node), px(37));
 }

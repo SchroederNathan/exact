@@ -132,6 +132,49 @@ fn a_size_contained_float_flex_or_grid_item_transfers_only_an_authored_ratio() {
     }
 }
 
+#[test]
+fn a_contained_grid_item_measures_the_same_at_any_budget() {
+    struct Final;
+    impl MeasureLeaf for Final {
+        fn natural_block_is_final(&self) -> bool {
+            true
+        }
+        fn measure(&self, known: [Option<LayoutUnit>; 2]) -> Result<LeafMetrics, LeafFailure> {
+            LeafMetrics::fixed([px(10), px(23)]).measure(known)
+        }
+    }
+    for budget in [1, u32::MAX] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(
+            None,
+            BoxStyle {
+                display: Display::Grid,
+                ..block()
+            },
+        );
+        let mut style = BoxStyle {
+            leaf_sizing: LeafSizing::Replaced {
+                ratio_from_host: false,
+            },
+            ..block()
+        };
+        style.size[0] = LengthValue::Px(10.);
+        style.min_size[0] = LengthValue::Keyword(SizeKeyword::MaxContent);
+        *style.size_containment_mut() = SizeContainment {
+            inline: Some(px(37)),
+            block: Some(px(23)),
+        };
+        let leaf = tree.insert(Some(root), style);
+        tree.set_measured_leaf(leaf, tree.epoch(leaf), Some(Rc::new(Final)))
+            .unwrap();
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, leaf_registry());
+        job.start(root, space(200), Solver::Grid).unwrap();
+        let id = finish(&mut job, budget).root;
+        let (_, size) = child_of(&job, id, leaf);
+        assert_eq!([size.width, size.height], [px(37), px(23)], "{budget}");
+    }
+}
+
 /// A replaced box keeps its natural size between opposing insets; a
 /// non-replaced box stretches between them (CSS Position 3 §5.1, §5.2).
 #[test]
