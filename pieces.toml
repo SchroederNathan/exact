@@ -2296,6 +2296,7 @@ grow = [
   [88, "Android inputs and textareas draw their cursor in the app's caret-color, follow the colour scheme and return to the system cursor for auto."],
   [45, "A form label reserves only the lines it paints and stays inside its padding, so a long word leaves no gap below a one-line label."],
   [11, "An app on iPhone, iPad or the Mac can set and change a video's speed, volume and time while it plays, and Play starts from the time it asked for."],
+  [275, "Android apps can keep a drag on its original control across sheet movement and finish it once when a dialog covers that control."],
 ]
 
 [[piece]]
@@ -3601,6 +3602,7 @@ grow = [
   [109, "Project Table::ButtonFace wire tag 7, glass/corner fallbacks, RTL alignment/placement, and stacked/padded button captions on Android (LLP 1069.011.001)."],
   [59, "Android inputs and textareas draw their cursor in the app's caret-color, follow the colour scheme and return to the system cursor for auto."],
   [6, "An app on iPhone, iPad or the Mac can set and change a video's speed, volume and time while it plays, and Play starts from the time it asked for."],
+  [123, "Android apps can keep a drag on its original control across sheet movement and finish it once when a dialog covers that control."],
 ]
 
 [[piece]]
