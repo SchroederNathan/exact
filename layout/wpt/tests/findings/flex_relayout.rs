@@ -32,6 +32,10 @@ fn a_resized_column_caps_its_inner_column_at_the_current_height() {
     assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
     assert_eq!((run.reading.harness_tests, run.reading.calls), (1, 1));
     assert_eq!((run.reading.elements, run.reading.expectations), (3, 3));
+    let html = run.html.unwrap();
+    assert_eq!(html.matches("display:list-item;").count(), 3);
+    assert!(html.contains(">One row.</li>"));
+    assert_eq!(html.matches("document.body.offsetHeight;").count(), 3);
     let stale = RESIZED_COLUMN.replace("'70px'", "'24px'");
     assert!(matches!(fixture(&stale, "", HARNESS).outcome, Outcome::Differs(d) if d.got == "24"));
 
@@ -66,6 +70,9 @@ fn each_list_item_needs_one_line_after_the_marker_indent() {
         RESIZED_COLUMN.replace("flex:1 1 auto", "white-space:pre"),
         RESIZED_COLUMN.replace("data-expected-height", "data-expected-width"),
         RESIZED_COLUMN.replace("style.height", "style.width"),
+        RESIZED_COLUMN.replace("checkLayout(", "checkLayout('#stack'); checkLayout("),
+        format!("<style>body[style] .pane{{width:1px}}</style>{RESIZED_COLUMN}"),
+        format!("<style>.pane:last-child{{width:1px}}</style>{RESIZED_COLUMN}"),
         format!("<style>li::before{{content:'';display:block}}</style>{RESIZED_COLUMN}"),
     ] {
         refuse(&page, "", "list context");
