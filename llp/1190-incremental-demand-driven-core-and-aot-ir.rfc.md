@@ -1388,12 +1388,16 @@ order. Without prior frames or input sites, the renderer also skips
 building their removal prefixes. Fields still retire by slot.
 
 When all these occurrences are stateless text leaves with the same
-declaration and fixed numeric styles, evaluate each new text once.
-Compare the mounted styles first. Charge the full path and text, even
-when the slot stays in place. Change the readers if the expression read
-different cells but returned the same string. Validate every slot, key
-and declaration before consuming a key. A missing text binding or a
-different row shape needs ordinary placement with the evaluated values.
+declaration, keep sibling fields that depend only on constants, the
+item and its position. The plan must have no theme. Check mounted field
+order and validate every slot, key and declaration before consuming a
+key. Evaluate each text and update its readers even at equal text.
+Replace only the text bytes in the original charge. If the occurrence
+exceeds its limit, render in declaration order to identify the failing
+binding. A missing text value takes ordinary placement with the evaluated
+values and the retained name. Check successive edits and refusal with
+`live_labels_keep_item_fields_and_charge_only_the_text_difference` and
+`a_refused_label_keeps_the_row_name_and_recovers`.
 Three such leaves run three bindings. Check a change of reads at equal
 text and a refused byte charge with
 `fixed_label_styles_keep_their_fields_across_changed_reads_and_refusal`.

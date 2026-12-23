@@ -190,22 +190,28 @@ where
         g: exact_engine_api::SheetGeometry,
     ) -> Verdict {
         use super::window::band;
-        let edges = |s: SafeAreaInsets| [s.top, s.right, s.bottom, s.left];
         // The sheet's pane is also its content view and window root.
-        let pane = Some(edges(report.safe_area));
+        let pane = Some(inset_edges(report.safe_area));
         let chain = [
             band(0, g.pane, pane),
-            band(1, g.presenter, Some(edges(g.presenter_safe))),
-            band(2, g.session, Some(edges(g.session_safe))),
+            band(1, g.presenter, Some(inset_edges(g.presenter_safe))),
+            band(2, g.session, Some(inset_edges(g.session_safe))),
             band(3, g.pane, pane),
             band(4, g.pane, pane),
-            band(6, g.pane, Some(edges(g.content))),
-            band(7, g.display, (g.has_screen == 1).then_some(edges(g.screen))),
+            band(6, g.pane, Some(inset_edges(g.content))),
+            band(
+                7,
+                g.display,
+                (g.has_screen == 1).then_some(inset_edges(g.screen)),
+            ),
         ];
-        if g.has_screen > 1 || !exact_core_plan::NativeBand::valid_chain(&chain) {
+        let native = NativeReport {
+            auxiliary: (g.has_screen == 1 && g.reads_auxiliary).then_some(&g.auxiliary),
+            ..NativeReport::chain(&chain)
+        };
+        if g.has_screen > 1 || !native.valid() {
             return Verdict::AppRefused;
         }
-        let native = NativeReport::chain(&chain);
         self.report_owner(owner, Some(report), None, None, None, native)
     }
 
@@ -219,23 +225,30 @@ where
         frames: exact_engine_api::WindowFrames,
     ) -> Verdict {
         use super::window::band;
-        let edges = |s: SafeAreaInsets| [s.top, s.right, s.bottom, s.left];
-        let root = Some(edges(frames.content_safe));
+        let root = Some(inset_edges(frames.content_safe));
         let mut chain = [
-            band(0, g.pane, Some(edges(g.pane_safe))),
-            band(0, g.presenter, Some(edges(g.presenter_safe))),
-            band(2, g.session, Some(edges(g.session_safe))),
+            band(0, g.pane, Some(inset_edges(g.pane_safe))),
+            band(0, g.presenter, Some(inset_edges(g.presenter_safe))),
+            band(2, g.session, Some(inset_edges(g.session_safe))),
             band(3, frames.content, root),
             band(4, frames.content, root),
-            band(6, frames.content, Some(edges(g.content))),
-            band(7, g.display, (g.has_screen == 1).then_some(edges(g.screen))),
+            band(6, frames.content, Some(inset_edges(g.content))),
+            band(
+                7,
+                g.display,
+                (g.has_screen == 1).then_some(inset_edges(g.screen)),
+            ),
         ];
         chain[0].kinds = 8;
         chain[1].kinds = 4;
         if g.has_screen > 1 {
             return Verdict::AppRefused;
         }
-        self.update_controller_chain(owner, report, None, [0.; 2], Default::default(), &chain)
+        let native = NativeReport {
+            auxiliary: (g.has_screen == 1 && g.reads_auxiliary).then_some(&g.auxiliary),
+            ..NativeReport::chain(&chain)
+        };
+        self.update_controller_native(owner, report, None, [0.; 2], Default::default(), native)
     }
 
     /// Report physical occupancy in the mounted controller's own coordinates.

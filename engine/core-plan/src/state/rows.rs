@@ -786,11 +786,7 @@ impl Rows {
                             return Ok(Some(patch));
                         }
                     }
-                    if whole
-                        && previous.len() == 0
-                        && program.theme.is_none()
-                        && program.enclosing.is_empty()
-                    {
+                    if whole && previous.len() == 0 && program.enclosing.is_empty() {
                         if let Some(labels) =
                             self.labels(program, forest, p, turn, parent, scope, previous)?
                         {

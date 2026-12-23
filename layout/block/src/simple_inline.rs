@@ -659,7 +659,7 @@ fn solve_simple_child(
 }
 
 /// Sizes and publishes a leaf or an empty box, and returns its run.
-#[inline]
+#[inline(never)]
 fn solve_childless(
     (ch, cinfo): (NodeKey, &NodeInfo<'_>),
     space: &ConstraintSpace,

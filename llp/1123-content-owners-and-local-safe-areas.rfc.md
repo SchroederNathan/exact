@@ -136,6 +136,12 @@ directional and physical input distinct and honour controller minima
 where enabled. In a grouped list, charge only the margin remaining
 inside the column. A change of column can change that amount.
 
+A readable region used for padding can differ from the readable
+content guide on the same view. Compare the text’s two side gaps with
+the region and the guide reading with the guide’s frame. For corner
+adaptation use the horizontal result on the sides and the vertical
+result above and below. An edge may need no additional clearance.
+
 ### D9 — What a box reads
 
 `var(--exact-safe-area-inset-top, 0px)` reads local overlap. For a bar
@@ -228,6 +234,11 @@ or tab page has its own owner. Keep the selected page mounted through
 changes to the bar. A modal presentation contains focus and hit testing.
 An explicitly undimmed stop permits interaction behind it.
 
+For a vertical split with an intrinsic secondary height, measure the
+scroll content independently of the current allocation. Add the pane’s
+own top and bottom safe area once. UIKit chooses the resulting frame.
+The content’s height limit applies before adding the safe area.
+
 ### D16 — Containers, folds and windows
 
 Use the window allocation for the document and the actual column
@@ -242,6 +253,8 @@ even when the region is inactive (LLP 1263.000 D5).
 
 On AppKit distinguish the content view’s safe rectangle, the window
 content layout rectangle and the screen’s safe area (LLP 1263.000 D2).
+Read the two areas beside a camera housing from the same display.
+Their origins follow the window and its mounted pane (LLP 1263.000 D5).
 Only the session installed as the window’s content view controls the
 title bar. An embedded session takes its allocation from its parent
 and its safe edges from AppKit (LLP 1252 D3).
@@ -276,16 +289,19 @@ animation, focus or pixels.
 | C18, C24a, C26 | Changing stops changes local bounds, background interaction and residual keyboard clearance. | `duo_sheet_detents_follow_the_live_presentation` checks the undimmed stop and types into the Medium sheet. Compare each scroll view with its own guide and the keyboard. |
 | C19, C20 | Floating and compact-height sheets follow their own guides. | `duo_form_sheet_follows_the_window_edge` and `duo_sheet_detents_follow_the_live_presentation` check floating placement and edge attachment through rotation. |
 | C21, C22 | Full-screen and nested presentations resolve the immediate owner. | `duo_fullscreen_clears_the_window_and_restores_the_presenter` and `duo_nested_sheets_follow_the_immediate_presenter`. |
-| C24, C24b, C24c | Content-sized sheets, adapting popovers and fitted panes settle against native placement. | `fit_sheet_measures_children_while_owner_updates_edges_and_width` checks layout. `duo_sheet_detents_follow_the_live_presentation` checks the mounted sheet after growth and shrinkage. Measure the popover arrow and fitted pane independently. |
+| C24, C24b | Content-sized sheets and adapting popovers settle against native placement. | `fit_sheet_measures_children_while_owner_updates_edges_and_width` checks layout. `duo_sheet_detents_follow_the_live_presentation` checks the mounted sheet after growth and shrinkage. Measure the popover arrow and fitted pane independently. |
+| C24c | The lower pane fits its content plus its own safe area. | `duo_fitted_pane_measures_content_independently_of_the_allocation` checks growth and shrinkage. `fitted_panes` compares the mounted frames in a split. |
 | C25, C27, C28, C29, C29a | Docked, floating and hardware keyboards preserve reveal, resize policy and tracking. | D7 and `geometry_keyboard_tracking_is_measured_independently_of_frame_and_depth`. Check caret visibility with each keyboard. |
 | C30, C31, C32 | Artwork can reach an edge while its controls honour an opt-out and minimum padding. | D4, D5 and LLP 1263.001. Compare the image and control frames separately. |
 | C33, C33a, C40 | Adjacent and contained scrollers keep content, tracks and effects independent. | Duo Lab Carousel, D14 and LLP 1245.000 S3–S4. Insert a composer and repeat at both ends. |
-| C34, C35, C36 | Margins, logic and reservations follow the reader’s own column. | LLP 1263.000 D5. Change only the column minimum, then withdraw it. |
+| C34 | Each view reports its own margins, corners, readable region and guide. | Duo Lab Margins and `view_margins` compare readings and text edges with UIKit within half a point before and after exchanging directional margins and restoring them. |
+| C35, C36 | Logic and reservations follow the reader’s own column. | LLP 1263.000 D5. Change only the column minimum, then withdraw it. |
 | C37, C38, C39 | Edge bars, controller extension and surface reach have distinct effects. | D11–D13. Check adjoining and separated surfaces with opaque and transparent bars. |
-| C41, C42, C43 | Ancestor readings, embedded views and split columns follow native containment. | LLP 1263.000 D6 and LLP 1263.001. Collapse a column and check for stale ancestors. |
+| C41 | Controller numbers stop at the top of the containment chain. Named relationships can cross a presentation. | Duo Lab Ancestors and `check_ancestors` compare the mounted views and layout lengths with UIKit within half a point. Change the sheet container’s extra insets, restore them and dismiss. |
+| C42, C43 | Embedded views and split columns follow native containment. | LLP 1263.000 D6 and LLP 1263.001. Collapse a column and check for stale ancestors. |
 | C44 | Feedback settles or refuses without an intermediate frame. | D6. Retry with an independent input. |
 | C45, C46 | Aspect fit and television overscan leave the document independent. | Measure the standalone guide and focused control on their respective hosts. |
-| C47 | Window chrome and screen exclusions can change independently. | `window_content_and_display_do_not_follow_view_clearance` and the D14 AppKit check. |
+| C47 | Window chrome and screen exclusions can change independently. | `window_content_and_display_do_not_follow_view_clearance`, `window_content_and_screen_insets` and the D14 AppKit check. |
 | C48 | Mobile browser viewport, local overrides and segments follow the browser. | D17. Compare computed edges on the cover and inner screens with a dialog open. |
 | C49, C49a | Other hosts report their own insets. A painted app bar clears content once. | Compare system and app bars separately on Android and test an unobstructed host. |
 | C50 | Modal focus enters and returns. Reached controls expose their visible accessibility frames. | `duo_sheet_buttons_move_the_same_controller` checks published buttons through detent changes. Check focus order and frames with VoiceOver. |

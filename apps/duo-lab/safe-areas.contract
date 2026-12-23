@@ -2,7 +2,7 @@ type Frame = { x: number, y: number, width: number, height: number }
 type Insets = { top: number, right: number, bottom: number, left: number }
 type Band = { relation: string?, insets: Insets?, frame: Frame? }
 type Hierarchy = { entries: Band[]? }
-type Controller = { number: number?, kinds: string[], insets: Insets? }
+type Controller = { number: number?, relation: string?, kinds: string[], insets: Insets? }
 type Controllers = { entries: Controller[]? }
 type Size = { width: number, height: number }
 type Reading = { frame: Frame?, ownerSize: Size? }
@@ -881,3 +881,128 @@ component Segments:
           column position="absolute" top=0 left=0 width=0 height=0 overflow="hidden" aria-hidden=true:
             column id="segments-first-end-probe" testId="segments-first-end-probe" position="absolute" height=1 width=firstEnd
             column id="segments-second-start-probe" testId="segments-second-start-probe" position="absolute" height=1 width=secondStart
+
+style PaneSides:
+  box-sizing="border-box"
+  padding-left="var(--exact-safe-area-inset-left, 0px)"
+  padding-right="var(--exact-safe-area-inset-right, 0px)"
+
+component FittedPanes:
+  props:
+    routeKey: string
+    native: bool
+  state target = 200
+  action resize(height: number):
+    target = height
+  resource lower = exactNativeChain("panes-bottom") as shape Hierarchy
+  resource upper = exactNativeChain("panes-top") as shape Hierarchy
+  resource content = exactGeometry("panes-bottom-content") as shape Probe
+  resource port = exactGeometry("panes-bottom") as shape Port
+  derive upperEnd = bottomEdge(entries(upper).at(0))
+  derive lowerStart = match entries(lower).at(0) { case some(b) => match b.frame { case some(f) => some(f.y), case none => none }, case none => none }
+  derive split = match upperEnd { case some(edge) => match lowerStart { case some(y) => y >= edge - 0.5, case none => false }, case none => false }
+  derive bottom = insets(entries(lower).at(0))
+  derive top = insets(entries(upper).at(0))
+  view:
+    column navigationKey=routeKey testId="panes-page" class=NavigationSurface:
+      header testId="panes-header":
+        text "Fitted panes" role="heading" aria-level=2
+      column hatch="arranged-panes" data-pane-layout=(native ? "vertical-fit" : "css") testId="panes-arrangement" flex=1 min-height=0:
+        scroll id="panes-top" testId="panes-top" class=PaneSides flex=1 min-height=0:
+          column padding=16 gap=12:
+            text (native ? "Resize the lower pane. Only that pane should include the bottom inset." : "This system uses the page layout. Native split sizing requires iOS 27.1.") testId="panes-intro"
+            row gap=8:
+              for n in [200, 250] key=n:
+                button `${n} pt` press=resize(n) buttonStyle=(target == n ? "filled" : "bordered") aria-pressed=(target == n) testId=`panes-${n}`
+            row gap=8 testId="panes-content-root-height":
+              text "Content height" flex=1
+              text (match content.frame { case some(f) => `${f.height}`, case none => "Waiting" }) testId="panes-bottom-height-read"
+              text (match content.frame { case some(f) => compare(f.height, target), case none => "Waiting" }) testId="panes-content-root-height-verdict"
+            if native && !split:
+              text "UIKit hasn’t split this window. Fold the display to check both panes." testId="panes-unsplit"
+            if native && split:
+              row gap=8 testId="panes-allocation-height":
+                text "Lower pane" flex=1
+                text (match port.ownerSize { case some(s) => `${s.height}`, case none => "Waiting" }) testId="panes-bottom-allocation"
+                text (match port.ownerSize { case some(s) => match bottom { case some(i) => compare(s.height, target + i.bottom), case none => "Waiting" }, case none => "Waiting" }) testId="panes-allocation-height-verdict"
+              row gap=8 testId="panes-top-clear-bottom":
+                text "Upper pane bottom inset" flex=1
+                text (match top { case some(i) => `${i.bottom}`, case none => "Waiting" }) testId="panes-top-bottom-read"
+                text (match top { case some(i) => compare(i.bottom, 0), case none => "Waiting" }) testId="panes-top-clear-bottom-verdict"
+              row gap=8:
+                text "Lower pane bottom inset" flex=1
+                text (match bottom { case some(i) => `${i.bottom}`, case none => "Waiting" }) testId="panes-bottom-band-read"
+        scroll id="panes-bottom" testId="panes-bottom" class=PaneSides flex="0 0 auto" max-height="100%" min-height=0 background-color="-exact-secondary-background":
+          column id="panes-bottom-content" testId="panes-bottom-content" max-height=265 flex-shrink=0:
+            column height=target box-sizing="border-box" padding=16 justify-content="center":
+              text `Lower pane · ${target} pt` testId="panes-caption"
+
+fn chainRelation(c: Controller, name: string) -> bool = match c.relation { case some(r) => r == name, case none => false }
+fn numbered(c: Controller, index: number) -> bool = match c.number { case some(n) => n == index, case none => false }
+
+component AncestorReading:
+  props:
+    name: string
+    label: string
+    target: Controller?
+  derive edges = rawInsets(target)
+  derive length = match edges { case some(e) => e.top, case none => 1 }
+  view:
+    column gap=5:
+      row gap=8 align-items="center":
+        text label flex=1
+        text reading(edges) font-variant-numeric="tabular-nums" testId=`${name}-insets`
+      row height=4 background-color="-exact-secondary-fill" aria-hidden=true:
+        column width=length height=4 background-color="AccentColor" testId=`${name}-bar`
+
+component AncestorList:
+  props:
+    name: string
+    chain: Controllers
+  derive owners = parentsOf(chain)
+  view:
+    column gap=12:
+      text "Top, right, bottom, left in points. Each bar shows the top inset. A missing controller uses 1 point." color="-exact-secondary-label"
+      AncestorReading(name=`${name}-owner`, label="Owner", target=owners.find(c => numbered(c, 1)))
+      AncestorReading(name=`${name}-parent`, label="Parent", target=owners.find(c => numbered(c, 2)))
+      AncestorReading(name=`${name}-presenter`, label="Presenter", target=owners.find(c => chainRelation(c, "presenter")))
+      AncestorReading(name=`${name}-navigation`, label="Navigation", target=owners.find(c => c.kinds.includes("navigation")))
+      AncestorReading(name=`${name}-tab`, label="Tab", target=owners.find(c => c.kinds.includes("tab")))
+      AncestorReading(name=`${name}-tab-content`, label="Tab content", target=owners.find(c => chainRelation(c, "tab-content")))
+      AncestorReading(name=`${name}-split`, label="Split", target=owners.find(c => c.kinds.includes("split")))
+      AncestorReading(name=`${name}-column`, label="Split column", target=owners.find(c => c.kinds.includes("column")))
+      AncestorReading(name=`${name}-session`, label="Session", target=owners.find(c => chainRelation(c, "session")))
+      AncestorReading(name=`${name}-root`, label="Root", target=owners.find(c => chainRelation(c, "root")))
+      AncestorReading(name=`${name}-window`, label="Window", target=owners.find(c => chainRelation(c, "window")))
+      text "Controller order" font-weight=600
+      for c, i in owners key=i:
+        if numbered(c, i + 1):
+          AncestorReading(name=`${name}-native-${i + 1}`, label=`#${i + 1}  ${c.kinds.join(", ")}`, target=some(c))
+
+component Ancestors:
+  props:
+    routeKey: string
+    open: action
+  resource chain = exactNativeChain("sa-anc-scroll") as shape Controllers
+  view:
+    column navigationKey=routeKey navigationScroll="sa-anc-scroll" class=Surface testId="screen-sa-ancestors":
+      header:
+        text "Ancestors" role="heading" aria-level=1
+      scroll id="sa-anc-scroll" testId="sa-anc-scroll" flex=1 min-height=0:
+        column padding=16 gap=16:
+          button "Show sheet" press=open buttonStyle="filled" testId="sa-anc-open"
+          AncestorList(name="sa-anc", chain=chain)
+
+component AncestorSheet:
+  props:
+    routeKey: string
+    close: action
+  resource chain = exactNativeChain("sa-anc-sheet-scroll") as shape Controllers
+  view:
+    column navigationKey=routeKey navigationPresentation="modal" navigationScroll="sa-anc-sheet-scroll" class=Surface:
+      header:
+        text "Sheet ancestors" role="heading" aria-level=2
+      scroll id="sa-anc-sheet-scroll" testId="sa-anc-sheet-scroll" flex=1 min-height=0:
+        column padding=16 gap=16:
+          button "Close sheet" press=close buttonStyle="bordered" testId="sa-anc-done"
+          AncestorList(name="sa-anc-sheet", chain=chain)

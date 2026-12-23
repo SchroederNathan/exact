@@ -56,6 +56,7 @@ object AndroidHybridRegressionTest {
         testFieldResults()
         testOwnerGateCommands()
         testOwnerResultsBeforeDraw()
+        testSplashExit()
         testOwnerSettleWaiters()
         testVectorIconReuse()
         testRoundedBoxClips()
@@ -297,7 +298,12 @@ object AndroidHybridRegressionTest {
 
     private fun testKeptSnapshotReplacement() {
         val dir = Files.createTempDirectory("exact-kept").toFile()
-        val store = ExactKeptStore(dir)
+        var lookups = 0
+        val store = ExactKeptStore {
+            lookups++
+            dir
+        }
+        requireHybridEquals(0, lookups, "cache directory lookup during activity setup")
         val release = CountDownLatch(1)
         val drained = CountDownLatch(1)
         val first = "EXKP-v1".toByteArray()
@@ -308,6 +314,7 @@ object AndroidHybridRegressionTest {
         }
         try {
             requireHybridTrue(store.writeAtomically(1, first)) { "initial kept snapshot failed" }
+            requireHybridEquals(1, lookups, "resolve the cache directory on first use")
             var synced = false
             var triedRename = false
             val replaced = store.writeAtomically(

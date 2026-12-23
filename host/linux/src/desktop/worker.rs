@@ -112,7 +112,7 @@ pub(super) struct Frame {
     pub step: Step,
     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
     pub reload: bool,
-    pub activation: bool,
+    pub expedite: bool,
     #[cfg(feature = "providers")]
     pub view_commands: Vec<crate::providers::ViewCommand>,
     #[cfg(feature = "account")]
@@ -1097,7 +1097,7 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     step,
                     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
                     reload: false,
-                    activation,
+                    expedite: receipt.id == 1 || activation,
                     #[cfg(feature = "commands")]
                     epoch,
                     #[cfg(feature = "account")]

@@ -105,7 +105,7 @@ pub struct FieldRun {
     start: u32,
     len: u32,
     stored: u32,
-    kind: LayoutKind,
+    pub kind: LayoutKind,
 }
 
 #[derive(Clone, Copy)]
@@ -276,7 +276,7 @@ fn apply_labels<V>(
     edits: &mut [Placed<V>],
     text: fn(&V) -> &str,
 ) -> Result<bool, CoreFault> {
-    project_labels(turn, parent, edits, text, |edit| {
+    project_labels(turn, parent, edits, text, false, |edit| {
         let Placed::Update { id, node } = edit else {
             return None;
         };
@@ -302,7 +302,7 @@ pub fn update_labels<V>(
     labels: &mut [(SlotId, String, Option<V>)],
     text: fn(&V) -> &str,
 ) -> Result<bool, CoreFault> {
-    project_labels(turn, parent, labels, text, |(id, key, v)| {
+    project_labels(turn, parent, labels, text, true, |(id, key, v)| {
         Some((*id, key, v.as_ref()?, declaration, LayoutKind::Text))
     })
 }
@@ -315,6 +315,7 @@ fn project_labels<V, T>(
     parent: SlotId,
     edits: &mut [T],
     text: fn(&V) -> &str,
+    keep_metadata: bool,
     label: impl Fn(&mut T) -> Option<Label<'_, V>>,
 ) -> Result<bool, CoreFault> {
     let Some(current) = turn.collection(parent) else {
@@ -334,8 +335,7 @@ fn project_labels<V, T>(
             };
             turn.session.arena.contains(id)
                 && row.has_text()
-                && !row.has_test_id()
-                && row.test_id.is_none()
+                && (keep_metadata || !row.has_test_id() && row.test_id.is_none())
                 && row.declaration == declaration
                 && row.kind == kind as u32
                 && matches!(&row.key, Scalar::Utf8(k) if k == key)
@@ -383,7 +383,8 @@ fn project_labels<V, T>(
         if row.text_eq(value) {
             continue;
         }
-        let (declaration, kind) = (row.declaration, row.kind);
+        let (declaration, kind, flags, test_id) =
+            (row.declaration, row.kind, row.flags, row.test_id.clone());
         turn.set_text(id, value)?;
         let text = if value.is_empty() {
             None
@@ -398,10 +399,10 @@ fn project_labels<V, T>(
         let fields = RowFields::Declared(Rc::new(DeclaredRow {
             key: Scalar::Utf8(key),
             text,
-            test_id: None,
+            test_id,
             declaration,
             kind,
-            flags: ROW_HAS_TEXT,
+            flags,
             expanded: Default::default(),
         }));
         let c = turn.session.keyed.edit(parent);

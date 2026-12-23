@@ -412,3 +412,112 @@ fn an_edit_keeps_the_overflow_a_collapsed_negative_margin_makes() {
         );
     }
 }
+
+#[test]
+fn a_childless_absolute_box_shrinks_to_its_content() {
+    let place = |mut s: BoxStyle| {
+        s.position = Position::Absolute;
+        s.inset = [px(0.), px(10.), LengthValue::Auto, LengthValue::Auto];
+        s.padding = [px(5.); 4];
+        s
+    };
+    let mut root = style(Display::Block);
+    root.position = Position::Relative;
+    root.size[1] = px(100.);
+    assert_boxes(
+        node(
+            root,
+            vec![
+                node(place(style(Display::Block)), vec![]),
+                text(place(style(Display::Block))),
+                node(place(columns(Display::Grid, &[50.])), vec![]),
+            ],
+        ),
+        &[
+            [0., 0., 320., 100.],
+            [300., 0., 10., 10.],
+            [100., 0., 210., 26.],
+            [250., 0., 60., 10.],
+        ],
+    );
+}
+
+/// A 100 by 80 box with absolute texts, whose insets are top, right, bottom and left.
+fn absolute_texts(mut root: BoxStyle, insets: &[[Option<f32>; 4]]) -> Node {
+    root.position = Position::Relative;
+    root.size = [px(100.), px(80.)];
+    let children = insets.iter().map(|inset| {
+        let mut s = style(Display::Block);
+        s.position = Position::Absolute;
+        s.inset = inset.map(|v| v.map_or(LengthValue::Auto, px));
+        text(s)
+    });
+    node(root, children.collect())
+}
+
+/// The shrink-to-fit width of CSS Positioned Layout 3 §5.1: the content's, but no more than
+/// the room the insets leave, and no less than one word. The boxes are Chromium's.
+#[test]
+fn an_absolute_text_wraps_in_the_room_its_insets_leave() {
+    let top = Some(0.);
+    let insets = [
+        [top, None, None, Some(0.)],
+        [top, Some(10.), None, None],
+        [top, Some(-20.), None, None],
+        [top, None, None, Some(90.)],
+        [top, None, None, Some(0.)],
+        [top, None, None, Some(0.)],
+    ];
+    let mut root = absolute_texts(style(Display::Block), &insets);
+    root.2[1].0.padding = [px(5.); 4];
+    root.2[4].0.max_size[0] = px(60.);
+    root.2[5].0.overflow = [Overflow::Hidden; 2];
+    root.2[5].0.size[1] = px(20.);
+    assert_boxes(
+        root,
+        &[
+            [0., 0., 100., 80.],
+            [0., 0., 100., 48.],
+            [0., 0., 90., 58.],
+            [0., 0., 120., 32.],
+            [90., 0., 40., 80.],
+            [0., 0., 60., 80.],
+            [0., 0., 100., 20.],
+        ],
+    );
+
+    let mut centred = style(Display::Flex);
+    centred.align_items = AlignItems::Center;
+    centred.justify_content = JustifyContent::Center;
+    assert_boxes(
+        absolute_texts(centred, &[[None; 4], [Some(10.), None, None, None]]),
+        &[
+            [0., 0., 100., 80.],
+            [0., 16., 100., 48.],
+            [0., 10., 100., 48.],
+        ],
+    );
+    for root in [style(Display::Block), columns(Display::Grid, &[100.])] {
+        assert_boxes(
+            absolute_texts(root, &[[None; 4]]),
+            &[[0., 0., 100., 80.], [0., 0., 100., 48.]],
+        );
+    }
+}
+
+#[test]
+fn an_absolute_text_wraps_again_after_an_edit_or_a_resize() {
+    for display in [Display::Block, Display::Flex, Display::Grid] {
+        for inset in [[Some(0.), None, None, Some(0.)], [None; 4]] {
+            let root = || absolute_texts(style(display), &[inset]);
+            for width in [60., 300.] {
+                let mut resized = root().0;
+                resized.size[0] = px(width);
+                assert_edit(root(), &[], resized);
+            }
+            let mut moved = root().2[0].0.clone();
+            moved.inset = [px(0.), px(30.), LengthValue::Auto, LengthValue::Auto];
+            assert_edit(root(), &[0], moved);
+        }
+    }
+}

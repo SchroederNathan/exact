@@ -1406,7 +1406,6 @@ fn seeded_large_folder_bounds_the_page_and_renders_on_answer() {
 #[test]
 fn seeded_all_names_reveals_a_moved_name_and_keeps_the_page_on_escape() {
     use exact_windows::{Display, Held, Input};
-    use std::time::Duration;
 
     let root = tempfile::tempdir().unwrap();
     for i in 0..256 {
@@ -1419,12 +1418,7 @@ fn seeded_all_names_reveals_a_moved_name_and_keeps_the_page_on_escape() {
     })
     .unwrap();
     let show = |frame, _| Ok(frame);
-    let settle = |app: &mut Display<DirectoryCalls>| {
-        while app.host.unanswered() > 0 {
-            rx.recv_timeout(Duration::from_secs(10)).unwrap();
-            app.dispatch(Input::Tick, show).unwrap();
-        }
-    };
+    let settle = |app: &mut Display<DirectoryCalls>| selection::settle(app, &rx);
     let key = |app: &mut Display<DirectoryCalls>, key| {
         app.dispatch(Input::Stroke(key, Held::default(), false), show)
             .unwrap();
@@ -1453,11 +1447,25 @@ fn seeded_all_names_reveals_a_moved_name_and_keeps_the_page_on_escape() {
     assert_eq!(app.host.text("entry-0").as_deref(), Some("Tea 255.txt"));
     assert!(app.host.text("detail").unwrap().starts_with("Tea 255.txt"));
     assert!(app.host.find("preview").is_some());
+    fs::remove_file(root.path().join("Coffee.txt")).unwrap();
     press(&mut app, "all-names");
     settle(&mut app);
-    key(&mut app, "End");
+    assert_eq!(app.host.text("name-255").as_deref(), Some("Tea 255.txt"));
+    let (x, y) = point(&app, "show-name");
+    app.dispatch(Input::Down(x, y), show).unwrap();
+    key(&mut app, "ArrowUp");
+    app.dispatch(Input::Up(x, y), show).unwrap();
+    assert_eq!(app.host.focus(), app.host.find("show-name"));
+    assert_eq!(
+        app.host.text("current-name").as_deref(),
+        Some("Tea 254.txt")
+    );
+    key(&mut app, "Escape");
+    assert!(app.host.text("detail").unwrap().starts_with("Tea 255.txt"));
+    press(&mut app, "all-names");
+    settle(&mut app);
     fs::remove_file(root.path().join("Tea 255.txt")).unwrap();
-    press(&mut app, "pick-256");
+    press(&mut app, "pick-255");
     settle(&mut app);
     assert!(app.host.find("detail").is_none());
     assert!(app.host.find("name-missing").is_some());

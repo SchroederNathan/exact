@@ -481,3 +481,42 @@ fn seeded_wide_video_keeps_playback_controls_together() {
     click(&mut app, "expand");
     assert!(app.host.find("play-0").is_some());
 }
+
+#[test]
+fn seeded_one_track_cannot_skip_away_from_completion_or_error() {
+    let root = tempfile::tempdir().unwrap();
+    let queue = Playlist::open(&songs(root.path(), 1)).unwrap();
+    let mut app = Display::with_calls(plan().unwrap(), queue, (640, 480), 96, || {}).unwrap();
+    let show = |frame, _| Ok(frame);
+    let buttons = app.targets().watch_buttons();
+    app.dispatch(Input::Expose, show).unwrap();
+    for (event, expected) in [
+        (AudioEvent::Ended, "Finished"),
+        (AudioEvent::Error, "Cannot play this track"),
+    ] {
+        click(&mut app, "toggle");
+        let track = app.host.companion().audio.values().next().unwrap().clone();
+        assert!(!track.paused);
+        app.host.audio_event(&track, event).unwrap();
+        app.dispatch(Input::Tick, show).unwrap();
+        assert_eq!(app.host.text("status").as_deref(), Some(expected));
+        for (name, key) in [
+            ("next", "MediaTrackNext"),
+            ("previous", "MediaTrackPrevious"),
+        ] {
+            click(&mut app, name);
+            app.dispatch(Input::Stroke(key, Held::default(), false), show)
+                .unwrap();
+            assert_eq!(app.host.text("status").as_deref(), Some(expected));
+        }
+    }
+    for name in ["Next", "Previous"] {
+        let button = buttons
+            .current()
+            .iter()
+            .find(|b| b.name == name)
+            .expect(name)
+            .id;
+        assert!(buttons.invoke(button).is_none());
+    }
+}
