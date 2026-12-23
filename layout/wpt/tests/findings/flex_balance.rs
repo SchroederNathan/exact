@@ -65,17 +65,28 @@ fn a_percentage_limit_can_narrow_a_column_after_the_height_is_assigned() {
 }
 
 #[test]
-fn a_column_keeps_the_fixed_part_of_a_cyclic_minimum() {
-    for (height, minimum) in [("auto", 5), ("60px", 17)] {
-        let page = format!(
-            r#"<div id="t" style="display:flex;flex-direction:column;height:{height}">
-                <div style="display:flex;flex-flow:column balance;
-                    min-height:calc(5px + 20%);max-height:2px" data-expected-height="{minimum}">
-                    <div style="height:0"></div><div style="height:0"></div>
-                </div>
-            </div>"#
-        );
-        admit(&page, CHECK);
+fn the_fixed_part_of_a_cyclic_flex_minimum_survives_a_smaller_maximum() {
+    let column = "display:flex;flex-direction:column";
+    let row = "display:flex;flex-flow:row balance;align-items:flex-start";
+    let balanced_column = "display:flex;flex-flow:column balance";
+    for (parent, child) in [
+        (row, "display:block"),
+        (column, row),
+        (column, balanced_column),
+        (column, column),
+        ("display:block", "display:block"),
+    ] {
+        for (height, minimum) in [("auto", 5), ("60px", 17)] {
+            let page = format!(
+                r#"<div id="t" style="{parent};height:{height}">
+                    <div style="{child};min-height:calc(5px + 20%);max-height:2px"
+                        data-expected-height="{minimum}">
+                        <div style="height:0"></div><div style="height:0"></div>
+                    </div>
+                </div>"#
+            );
+            admit(&page, CHECK);
+        }
     }
 }
 

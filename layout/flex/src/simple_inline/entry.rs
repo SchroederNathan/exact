@@ -166,7 +166,7 @@ pub(super) fn solve_simple_flex(
             if s.min_size[axis] != LengthValue::Auto && !s.min_size[axis].is_zero_px() {
                 c_min[axis] = resolve_border_axis(
                     s.min_size[axis],
-                    minimum_basis(s, axis, space.percent_basis[axis]),
+                    minimum_basis(axis, space.percent_basis[axis]),
                     s.box_sizing,
                     c_edges[axis],
                     calc,

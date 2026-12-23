@@ -58,9 +58,16 @@ impl BoxStyle {
     }
 }
 
+/// An indefinite block size makes the percentage in a minimum contribute
+/// zero. A calculated minimum still has its fixed terms.
+#[inline]
+pub fn minimum_basis(axis: usize, basis: Option<LayoutUnit>) -> Option<LayoutUnit> {
+    basis.or((axis == 1).then_some(LayoutUnit::ZERO))
+}
+
 pub fn min_block_is_zero_or_unresolved(style: &BoxStyle, calc: &CalcTable) -> bool {
     matches!(
-        resolve_length(style.min_size[1], None, calc),
+        resolve_length(style.min_size[1], minimum_basis(1, None), calc),
         Ok(None) | Ok(Some(LayoutUnit::ZERO))
     )
 }
@@ -356,15 +363,14 @@ impl crate::ConstraintSpace {
         edges: LayoutUnit,
         calc: &CalcTable,
     ) -> Result<[LayoutUnit; 2], UnitDiagnostic> {
-        let limit = |v| self.border_size(style, axis, v, edges, calc);
-        Ok([
-            limit(style.min_size[axis])?.unwrap_or(edges),
-            limit(style.max_size[axis])?.unwrap_or(LayoutUnit::MAX),
-        ])
+        let basis = minimum_basis(axis, self.percent_basis[axis]);
+        let min = self.border_size_at(style, axis, style.min_size[axis], basis, edges, calc)?;
+        let max = self.border_size(style, axis, style.max_size[axis], edges, calc)?;
+        Ok([min.unwrap_or(edges), max.unwrap_or(LayoutUnit::MAX)])
     }
 
     /// Resolve a preferred size or limit to the border box (CSS Sizing 4 §3.2).
-    #[inline(never)]
+    #[inline]
     pub fn border_size(
         &self,
         style: &BoxStyle,
@@ -373,15 +379,34 @@ impl crate::ConstraintSpace {
         edges: LayoutUnit,
         calc: &CalcTable,
     ) -> Result<Option<LayoutUnit>, UnitDiagnostic> {
+        self.border_size_at(style, axis, value, self.percent_basis[axis], edges, calc)
+    }
+
+    #[inline(never)]
+    fn border_size_at(
+        &self,
+        style: &BoxStyle,
+        axis: usize,
+        value: LengthValue,
+        basis: Option<LayoutUnit>,
+        edges: LayoutUnit,
+        calc: &CalcTable,
+    ) -> Result<Option<LayoutUnit>, UnitDiagnostic> {
         if value == LengthValue::Auto {
             return Ok(None);
         }
-        let basis = self.percent_basis[axis];
         if value.is_stretch() {
             if let Some(room) = self.stretch_fit[axis] {
                 return Ok(Some(room.max(edges)));
             }
-            return resolve_stretch(style, axis, basis, self.padding_basis(), edges, calc);
+            return resolve_stretch(
+                style,
+                axis,
+                self.percent_basis[axis],
+                self.padding_basis(),
+                edges,
+                calc,
+            );
         }
         let size = resolve_length(value, basis, calc)?;
         Ok(size.map(|v| style.specified_border_size(v, axis, edges)))

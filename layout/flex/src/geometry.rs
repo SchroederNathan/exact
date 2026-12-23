@@ -27,13 +27,6 @@ pub(crate) fn side_array(s: LayoutSides) -> [U; 4] {
     [s.top, s.right, s.bottom, s.left]
 }
 
-/// A wrapping column's cyclic minimum keeps the fixed terms of a
-/// calculation. The maximum drops out (CSS Sizing 3 §5.2.1).
-#[inline]
-pub(crate) fn minimum_basis(s: &BoxStyle, axis: usize, basis: Option<U>) -> Option<U> {
-    basis.or_else(|| (axis == 1 && crate::intrinsic::wraps_as_column(s)).then_some(ZERO))
-}
-
 #[derive(Clone, Copy)]
 pub(crate) struct BoxMetrics {
     pub padding: LayoutSides,
@@ -87,7 +80,7 @@ impl BoxMetrics {
                     .map(|n| s.box_sizing.border_size(n, authored_edges[a]).max(edges[a])))
             };
             if s.min_size[a] != LengthValue::Auto && !s.min_size[a].is_zero_px() {
-                min[a] = resolve(s.min_size[a], minimum_basis(s, a, basis[a]))?.unwrap_or(edges[a]);
+                min[a] = resolve(s.min_size[a], minimum_basis(a, basis[a]))?.unwrap_or(edges[a]);
             }
             if s.size[a] != LengthValue::Auto {
                 size[a] = resolve(s.size[a], basis[a])?;
