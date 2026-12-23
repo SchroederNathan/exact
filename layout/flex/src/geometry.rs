@@ -162,8 +162,18 @@ pub(crate) struct Container {
     pub text_orientation: TextOrientation,
 }
 
-// A cyclic inline gap contributes zero during intrinsic measurement. Once
-// fitted, the inner width resolves it even if the flex basis is indefinite.
+// A cyclic percentage contributes zero, leaving the fixed part of calc().
+// A fitted inline size resolves the gap even with an indefinite flex basis.
+pub(crate) fn resolve_gap(
+    value: LengthValue,
+    basis: Option<U>,
+    calc: &CalcTable,
+) -> Result<U, UnitDiagnostic> {
+    Ok(resolve_length(value, Some(basis.unwrap_or(ZERO)), calc)?
+        .unwrap_or(ZERO)
+        .max(ZERO))
+}
+
 pub(crate) fn gaps(
     style: &BoxStyle,
     basis: [Option<U>; 2],
@@ -172,7 +182,10 @@ pub(crate) fn gaps(
     if style.gap[0].is_zero_px() && style.gap[1].is_zero_px() {
         return Ok([ZERO; 2]);
     }
-    Ok(resolve_lengths(style.gap, basis, calc)?.map(|v| v.unwrap_or(ZERO).max(ZERO)))
+    Ok([
+        resolve_gap(style.gap[0], basis[0], calc)?,
+        resolve_gap(style.gap[1], basis[1], calc)?,
+    ])
 }
 
 impl Container {

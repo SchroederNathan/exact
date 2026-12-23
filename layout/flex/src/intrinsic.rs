@@ -584,10 +584,7 @@ fn simple_flex_intrinsic(
         resolve_x(s.max_size[0], percent_basis_x, s.box_sizing, edges, calc)?
     };
     let gap = if is_row && !s.gap[0].is_zero_px() {
-        resolve_length(s.gap[0], None, calc)
-            .ok()?
-            .unwrap_or(ZERO)
-            .max(ZERO)
+        resolve_gap(s.gap[0], None, calc).ok()?
     } else {
         ZERO
     };

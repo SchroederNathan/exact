@@ -861,6 +861,23 @@ pub(crate) const BALANCED: &str = r#"<style>
     </div>"#;
 
 #[test]
+fn balanced_wrapping_keeps_the_fixed_part_of_a_cyclic_gap() {
+    for (axis, width, height, x, y) in [("row", 115, 25, 42, 15), ("column", 25, 55, 0, 30)] {
+        let page = format!(
+            r#"<style>
+            #t {{position:relative;display:inline-flex;flex-flow:{axis} balance;gap:calc(5px + 10%)}}
+            #t > div {{width:25px;height:10px}}
+            </style>
+            <div id="t" data-expected-width="{width}" data-expected-height="{height}">
+                <div></div><div data-offset-x="{x}"></div>
+                <div data-offset-y="{y}"></div><div></div>
+            </div>"#
+        );
+        admit(&page, CHECK);
+    }
+}
+
+#[test]
 fn balanced_flex_lines_move_the_third_item_before_distributing_space() {
     for rule in [
         "flex-wrap:balance",

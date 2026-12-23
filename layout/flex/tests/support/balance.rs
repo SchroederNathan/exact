@@ -78,7 +78,11 @@ fn a_percentage_gap_uses_the_fitted_width_when_breaking_lines() {
             fixed: [fitted, None],
             ..Default::default()
         };
-        for wrap in [FlexWrap::Balance, FlexWrap::Wrap] {
+        for (wrap, height, x, y) in [
+            (FlexWrap::Balance, 28., 0., 14.),
+            (FlexWrap::Wrap, 28., 0., 14.),
+            (FlexWrap::Nowrap, 14., 36., 0.),
+        ] {
             let style = BoxStyle {
                 display,
                 size: [LengthValue::Auto; 2],
@@ -92,10 +96,10 @@ fn a_percentage_gap_uses_the_fitted_width_when_breaking_lines() {
                 let size = laid.fragments[laid.root.0 as usize].size;
                 assert_eq!(
                     [size.width, size.height],
-                    [60., 28.].map(px),
+                    [60., height].map(px),
                     "{wrap:?} {display:?} {slice}"
                 );
-                assert_eq!(children(&laid)[1].0.y, px(14.));
+                assert_eq!(children(&laid)[1].0, LayoutPoint { x: px(x), y: px(y) });
             }
         }
     }
