@@ -15,11 +15,13 @@ internal class NativePress(
     private val scene: SceneState,
     private val active: () -> Boolean,
     private val defer: (() -> Unit) -> Unit,
+    /** The sheet that the window shows, or 0 for the page. */
+    private val root: () -> Int = { 0 },
     private val dispatch: (Long, Int, Int) -> Unit,
 ) {
     constructor(scene: SceneState, canvas: ExactCanvasView, dispatch: (Long, Int, Int) -> Unit) :
         this(scene, { canvas.isShown && canvas.hasWindowFocus() && canvas.isAnnouncementSurfaceActive() },
-            { action -> canvas.post { action() } }, dispatch)
+            { action -> canvas.post { action() } }, { canvas.renderRootOverride }, dispatch)
 
     private var guard: WindowPress? = null
     private var down: Long? = null
@@ -63,8 +65,8 @@ internal class NativePress(
         val visit = scene.enclosingEntryVisit(id)
         val revision = scene.revision
         fun live() = interval == epoch && scene.generation == session && scene.nodes[id] === node &&
-            node.mountedAt == mounted && scene.enclosingEntryVisit(id) == visit && isCanvasTargetLive(scene, id, generation) &&
-            node.isPressable && !node.isDisabled && active() && stillCurrent()
+            node.mountedAt == mounted && scene.enclosingEntryVisit(id) == visit &&
+            isCanvasTargetLive(scene, id, generation, root()) && node.isPressable && !node.isDisabled && active() && stillCurrent()
         if (!live()) return {}
         return release@{
             if (sequence != held) return@release

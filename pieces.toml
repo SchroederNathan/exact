@@ -3318,7 +3318,7 @@ grow = [
   [25, "Size a contained image from the sizes its style gives, once its host has measured it, without passing the image's own ratio to the boxes around it (LLP 1186.000)."],
   [414, "Place blocks under legacy text alignment, and find the gap between floats that Chromium takes for a box or a line, including floats whose edges cross and floats without height (LLP 1186.000 S4.2, S4.4, S7.2)."],
   [119, "Keep per box whether its style suits the cold flex path, so that a first layout does not ask again, and store what a resize replaces once for its root and in smaller records (LLP 1186.006 D6)."],
-  [193, "Choose the breaks of balanced flex lines, and resolve the gaps and limits of ordinary wrapping at the fitted width as Chromium does (LLP 1186.000 S5.3)."],
+  [170, "Release, compare and store the layouts a resize replaces with fewer steps and allocations, and keep the rows of a list as places where an edit can stop (LLP 1186, 1186.006)."],
 ]
 
 [[piece]]

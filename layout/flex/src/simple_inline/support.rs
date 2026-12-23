@@ -1093,11 +1093,10 @@ pub(super) fn validate_flex_children(
         }
     };
     if let Some(g) = nat_gen.filter(|_| cache_root) {
-        let mark = |slot| arena.natural_flag(node, g, slot);
-        let children = prev.is_some() && mark(SIMPLE_CHILDREN_SLOT).is_some();
-        let whole = Some(true)
-            .filter(|_| children)
-            .or_else(|| mark(SIMPLE_FLEX_SLOT));
+        let slots = [SIMPLE_FLEX_SLOT, SIMPLE_CHILDREN_SLOT];
+        let [whole, levels] = arena.natural_flag_pair(node, g, slots);
+        let children = prev.is_some() && levels.is_some();
+        let whole = if children { Some(true) } else { whole };
         if whole == Some(false) {
             return None;
         }
