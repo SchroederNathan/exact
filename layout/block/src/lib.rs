@@ -288,7 +288,9 @@ pub(crate) struct BlockExtras {
     pub(crate) bubbles: VecDeque<Bubble>,
     pub(crate) float_bottom: U,
     pub(crate) float_top: Option<U>,
+    /// Leftmost edge among the positive-width left floats seen so far.
     pub(crate) left_start: Option<U>,
+    /// Rightmost edge among the positive-width right floats seen so far.
     pub(crate) right_end: Option<U>,
     pub(crate) adjoining_floats: u8,
     pub(crate) clear_bottom: [Option<U>; 2],

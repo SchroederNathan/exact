@@ -65,7 +65,7 @@ pub(super) struct Child {
 enum Justify {
     #[default]
     Normal,
-    /// Legacy text alignment positions a normal block at its used width.
+    /// Keep the block's used width and place overflow at inline-start.
     Legacy(SelfPosition),
     /// A positional alignment fits the content and can request safe overflow.
     Fit(SelfPosition, bool),
@@ -181,8 +181,9 @@ pub(super) fn alignment_offset((position, safe): (SelfPosition, bool), spare: U)
 
 /// A frame without alignment rules refuses a box that requests an inline
 /// position or a positioned box that requests a block-axis position.
-/// A scan of authored edges must also see the container across a boxless
-/// child whose own position and float have no effect on its descendants.
+/// At `display: contents`, link the parent's rule when scanning DOM edges.
+/// The parent places its grandchildren even if the wrapper is floated
+/// or positioned.
 #[inline(never)]
 pub fn requests_alignment(child: &BoxStyle, parent: &BoxStyle) -> bool {
     !child.rendered_legend
@@ -535,8 +536,9 @@ impl Child {
         let [left, right] = bands.edges(y, y + height.max(U::from_raw(1)));
         (self.l, self.r) = clip([left, right]);
         self.band_closed = false;
-        // A later float can bound a strip above it only when it reaches
-        // the opposite edge. Otherwise the strip must extend below it.
+        // When an edge lies beyond every opposite float, a later float
+        // can close the strip below the probe. Check the rest of the flow
+        // before accepting the strip.
         let beyond = left.zip(ex.right_end).is_some_and(|(l, r)| l > r)
             || right.zip(ex.left_start).is_some_and(|(r, l)| r < l);
         if !self.float && (self.l > self.r || beyond) {
