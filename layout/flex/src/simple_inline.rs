@@ -30,7 +30,7 @@ use support::{
     ratio_transfer, reads_incoming_percent, reads_main, resolve_line_flex,
     root_container_is_simple, stands_at_its_size, validate_flex_children, ContainerMetrics, OptU,
     PrebuiltGuard, SimpleBox, SimpleItem, SimpleLine, ALLOW_BLOCK, ALLOW_GRID, ALLOW_LEAF,
-    MAX_INLINE_ITEMS, MAX_VEC_INLINE_ITEMS,
+    MAX_INLINE_ITEMS, MAX_VEC_INLINE_ITEMS, READER_LEVELS,
 };
 
 #[inline(never)]
@@ -818,7 +818,13 @@ fn solve_simple_flex_items(
             );
             let became_definite = |it: &SimpleItem| {
                 !it.cross_known.is_some()
-                    && reads_incoming_percent(tree, it.node, b, b == 1 && !it.max[1].is_some(), 8)
+                    && reads_incoming_percent(
+                        tree,
+                        it.node,
+                        b,
+                        b == 1 && !it.max[1].is_some(),
+                        READER_LEVELS,
+                    )
             };
             if final_cross == it.prebuilt_size[b]
                 && (it.cross_known.is_some() || stands_at_its_size(it, b, m, ctx, cold))

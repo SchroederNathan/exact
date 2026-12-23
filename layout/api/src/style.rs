@@ -896,7 +896,8 @@ pub trait LayoutTree {
     fn style_epoch(&self, node: NodeKey) -> Epoch {
         self.epoch(node)
     }
-    /// Generation bumped on any style, structure, text, or leaf-contract change.
+    /// Generation bumped on any style, structure, text, or leaf-contract change, but for one
+    /// of a size from some pixels to others: an answer cached for it must not read how many.
     /// Returns `None` when the tree does not track a subtree-validity generation.
     fn natural_gen(&self) -> Option<u64> {
         None

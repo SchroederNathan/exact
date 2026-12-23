@@ -4778,6 +4778,7 @@ grow = [
   [-110, "Share Swift source selection with UIKit and reserve 250 recovered lines for AppKit changes (LLP 1252 D1)."],
   [5, "Five lines let a click in an empty toolbar strip under a transparent title bar reach the content that draws there."],
   [10, "Gives a Mac app the standard Hide, Hide Others and Show All commands and returns their shortcuts when an app's own command for the same keys cannot act."],
+  [17, "18 lines draw the focus ring in the shape a button shows, read a glass button's radius, and ask AppKit for a new ring when a focused button changes shape."],
 ]
 
 [[piece]]

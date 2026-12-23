@@ -242,6 +242,31 @@ fn boxes_inside_each_other_laid_out_again_do_not_multiply_the_work() {
     );
 }
 
+/// A positioned box reads its container's final height, so a percentage height of one does
+/// not have the boxes around it laid out again. Deeper than the search for a reader goes,
+/// each box around it is laid out again once.
+#[test]
+fn a_positioned_box_far_inside_does_not_lay_out_the_boxes_around_it_again() {
+    let cost = |depth, height| {
+        let mut outer = vec![rigid(FlexDirection::Column); depth];
+        outer[0].size[1] = LengthValue::Px(300.);
+        outer[depth - 1].position = Position::Relative;
+        let positioned = BoxStyle {
+            position: Position::Absolute,
+            ..sized([LengthValue::Px(20.), height])
+        };
+        let boxes = [sized([40., 16.].map(LengthValue::Px)), positioned];
+        check(|| boxes_in(AlignItems::Stretch, &outer, &boxes)).0
+    };
+    let percent = |depth| cost(depth, LengthValue::Percent(1.));
+    assert_eq!(percent(14), cost(14, LengthValue::Px(16.)));
+    let (shallow, deep) = (percent(24), percent(48));
+    assert!(
+        deep <= 3 * shallow,
+        "{shallow} charges at 24 levels, {deep} at 48"
+    );
+}
+
 /// A box is measured at its content height and then laid out at the height it is given. A
 /// resize reuses the first layout in the second, as a first layout does.
 #[test]

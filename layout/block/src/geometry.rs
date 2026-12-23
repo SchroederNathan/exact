@@ -255,7 +255,7 @@ impl Metrics {
         }) {
             self.size[1] = Some(block);
             self.definite[1] |= self.definite[0];
-        } else if let [Some(w), None] = self.size {
+        } else if let ([Some(w), None], false) = (self.size, sp.ignore_own_size[1]) {
             self.size[1] = Some(self.clamp(1, raw(w, 1)));
             self.definite[1] = self.definite[0];
             self.grows[1] = sp.ratio_block_grows_to_content(s);

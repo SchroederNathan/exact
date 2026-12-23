@@ -161,7 +161,11 @@ fn transactional_fact(plan: &Plan) -> bool {
         || plan.facts.local_style_turn()
         || crate::window_mode::enabled(plan)
         || extended_events(plan)
-        || (crate::projection::nodes::controlled(plan) && !crate::control::admission::outside(plan))
+        // A live page without turns gets the resource script, which has no writer for a control.
+        // A list with `virtualized` makes a page live on its own.
+        || (crate::projection::nodes::controlled(plan)
+            && (!crate::control::admission::outside(plan)
+                || crate::active::events::reach::enabled(plan)))
         || sources::platforms(plan)
         || crate::admission::auth::declared(plan)
         || sources::keyed(plan)

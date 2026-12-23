@@ -599,6 +599,11 @@ impl GridFrame {
         self.measure_column(ctx, index).map(Some)
     }
 
+    /// Items stacked in lanes read percentages from the container and do not stretch.
+    fn stacks_items(&self) -> bool {
+        self.lanes.as_ref().is_some_and(|l| l.grid_axis == 0)
+    }
+
     fn measure_column(
         &mut self,
         ctx: &StepContext<'_>,
@@ -618,7 +623,8 @@ impl GridFrame {
             row_dependent || child.part == Some(BoxPart::TableCell) && has_inline_sizes(child);
         // A replaced item's ratio can come from its host. Measure the
         // leaf again once the rows supply the missing block constraint.
-        let (block_basis, definite_block) = if !child.leaf_sizing.is_replaced() {
+        let waits_for_rows = child.leaf_sizing.is_replaced() && !self.stacks_items();
+        let (block_basis, definite_block) = if !waits_for_rows {
             (parent.basis[1].filter(|_| !row_dependent), None)
         } else if matches!(self.phase, Phase::ReviewInline) {
             let rows = self.axes[1].as_ref().unwrap();
@@ -758,6 +764,12 @@ impl GridFrame {
         let max_bound = resolve_length(style.max_size[child_axis], None, calc)?
             .map_or(LayoutUnit::MAX, outer_size);
         let limits = [min_bound, max_bound];
+        // A replaced item's cyclic percentage can shrink its min-content
+        // contribution to the independent minimum. Its max-content size
+        // still uses the natural dimensions (CSS Sizing 3 §5.2.2).
+        let shrinks = child_axis == 0
+            && style.leaf_sizing.is_replaced()
+            && (style.size[0].reads_basis(calc) || style.max_size[0].reads_basis(calc));
         let MinMaxSizes {
             min_content,
             max_content,
@@ -769,12 +781,7 @@ impl GridFrame {
                 style.size[0].intrinsic_keyword(),
                 preferred.map(outer_size),
             );
-            // A replaced item's cyclic percentage can shrink its min-content
-            // contribution to the independent minimum. Its max-content size
-            // still uses the natural dimensions (CSS Sizing 3 §5.2.1).
-            if style.leaf_sizing.is_replaced()
-                && (style.size[0].reads_basis(calc) || style.max_size[0].reads_basis(calc))
-            {
+            if shrinks {
                 sizes.min_content = limits[0];
             } else if let Some(block) = parent.basis[1] {
                 sizes.max_content = sizes
@@ -785,8 +792,7 @@ impl GridFrame {
             sizes
         } else if let Some(ratio) = column_ratio {
             let rows = self.axes[1].as_ref().unwrap();
-            // Items stacked in lanes read percentages from the container and do not stretch.
-            let stacked = self.lanes.as_ref().is_some_and(|l| l.grid_axis == 0);
+            let stacked = self.stacks_items();
             let row = if stacked {
                 parent.basis[1]
             } else {
@@ -813,7 +819,11 @@ impl GridFrame {
             content
         } else {
             let specified = preferred.filter(|_| !style.has_intrinsic_bounds(child_axis));
-            content.constrained(limits, None, specified.map(outer_size))
+            let mut sizes = content.constrained(limits, None, specified.map(outer_size));
+            if shrinks {
+                sizes.min_content = limits[0];
+            }
+            sizes
         };
         let mut baseline = None;
         let align = item_alignment(ctx.tree.style(ctx.node), style, axis).0;
