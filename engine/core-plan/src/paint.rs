@@ -1267,6 +1267,7 @@ fn bind<const ROWS: u32, const DYNAMIC: bool, const OPEN_FILTERS: bool>(
     p: &Plan,
     b: &BindingsRow,
     parse: StyleLink,
+    _: Option<crate::Mounted<'_>>,
 ) -> Option<Box<dyn crate::BoundStyle>> {
     use crate::{vocab::StyleId, BindingKey};
     let mut keys = Keys::default();

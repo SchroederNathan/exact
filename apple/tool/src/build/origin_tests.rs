@@ -178,6 +178,7 @@ fn frame_health_requires_the_app_window_delegate() {
         health_app("account-health", &account, manifest),
     ] {
         let result = origin::compile_for_build(
+            None,
             &app.source(),
             origin::Target::Standalone(&app.0, false),
             true,
