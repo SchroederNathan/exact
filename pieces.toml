@@ -2314,6 +2314,7 @@ grow = [
   [124, "Apps can distinguish provisional text from a confirmed word on UIKit and get a build-time remedy on hosts without a completion signal."],
   [1, "The shipping iOS session builds without warnings: the shared spacing reader is compiled only where something reads it."],
   [44, "Headings in a bundled or generic font are drawn on iOS at the weight they are measured with."],
+  [7, "IOS accepts a grouped list that fills a flex row again: its default bottom padding cannot change its width."],
 ]
 
 [[piece]]
@@ -3310,6 +3311,7 @@ grow = [
   [154, "Put an edited box's new layout in the answers of the boxes above it, and keep from one resize to the next what a search below a box found (LLP 1186.006, 1186.007 E11)."],
   [25, "Size a contained image from the sizes its style gives, once its host has measured it, without passing the image's own ratio to the boxes around it (LLP 1186.000)."],
   [414, "Place blocks under legacy text alignment, and find the gap between floats that Chromium takes for a box or a line, including floats whose edges cross and floats without height (LLP 1186.000 S4.2, S4.4, S7.2)."],
+  [119, "Keep per box whether its style suits the cold flex path, so that a first layout does not ask again, and store what a resize replaces once for its root and in smaller records (LLP 1186.006 D6)."],
 ]
 
 [[piece]]
