@@ -468,6 +468,41 @@ fn a_positioned_flex_box_needs_the_viewport_along_the_document_block_axis() {
 }
 
 #[test]
+fn an_orthogonal_flex_box_fits_its_inline_size_to_the_containing_height() {
+    let page = r#"<style>
+        body {margin:0}
+        #t {display:flex;flex-wrap:balance;writing-mode:vertical-lr;
+            position:absolute;top:0;left:0}
+        #t > div {width:20px;height:50px;flex:none}
+        </style>
+        <div id="t" data-expected-width="80">
+            <div></div><div></div><div></div><div></div>
+        </div>"#;
+    // All four items fit in the viewport. The empty document would
+    // instead give each item its own column and pass a wrong width.
+    for sizing in [
+        "",
+        "height:fit-content",
+        "bottom:0;height:20px;min-height:fit-content",
+        "bottom:0;height:200px;max-height:fit-content",
+    ] {
+        refuse(
+            &page.replace("left:0", &format!("left:0;{sizing}")),
+            CHECK,
+            "flex viewport height",
+        );
+    }
+    let local = page.replace("margin:0", "margin:0;position:relative");
+    admit(&local, CHECK);
+    refuse(&local, READY, "harness log");
+    let definite = local
+        .replace("margin:0", "margin:0;height:200px")
+        .replace(r#"width="80""#, r#"width="20""#);
+    admit(&definite, READY);
+    admit(&page.replace("left:0", "left:0;height:50px"), CHECK);
+}
+
+#[test]
 fn an_appended_log_can_stretch_a_flex_row_before_the_first_check() {
     let row = r#"<style>
         body {margin:0;position:relative}

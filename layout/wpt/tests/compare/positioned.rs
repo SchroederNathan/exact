@@ -5,10 +5,17 @@ fn reads_block_size(s: &BoxStyle, containing: Writing, calc: &CalcTable) -> bool
     let [lo, hi] = containing.axis_sides(1);
     let physical = usize::from(!containing.mode.is_vertical());
     let axis = physical ^ usize::from(s.writing.mode.is_vertical());
-    if s.inset[lo].reads_basis(calc)
+    // An orthogonal box fits its automatic inline size to the available
+    // block size even when only the start inset is specified.
+    if axis == 0 && s.size[0] == LengthValue::Auto
+        || s.inset[lo].reads_basis(calc)
         || [s.size[axis], s.min_size[axis], s.max_size[axis]]
             .iter()
-            .any(|v| v.reads_basis(calc) || v.is_stretch())
+            .any(|v| {
+                v.reads_basis(calc)
+                    || v.is_stretch()
+                    || *v == LengthValue::Keyword(SizeKeyword::FitContent)
+            })
     {
         return true;
     }
