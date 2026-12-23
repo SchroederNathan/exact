@@ -2308,6 +2308,7 @@ grow = [
   [93, "Native apps can use Forma number tokens for opacity, flex growth and press feedback even when a conditional action or component argument supplies the token."],
   [4, "The engine decides from the node a style is mounted at whether the host needs a size that moves no layout box, so that launching an app does not search its whole plan for each computed width and height."],
   [17, "Hold a reload's visits and the send counter of development engines in one named allocation, so that an engine without them stays within the terminal host's size (LLP 1172.006)."],
+  [43, "Android apps include the localized link label only when a control can be a link, even when its role and destination depend on the same state."],
 ]
 
 [[piece]]
