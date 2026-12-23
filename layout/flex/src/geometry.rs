@@ -170,7 +170,7 @@ pub(crate) struct Container {
     pub text_orientation: TextOrientation,
 }
 
-// A fitted inline size resolves that gap even with an indefinite flex basis.
+// A fitted inline size resolves percentage column gaps even when the flex basis is indefinite.
 pub(crate) fn gaps(
     style: &BoxStyle,
     basis: [Option<U>; 2],
