@@ -457,6 +457,61 @@ fn a_content_basis_measures_wrapped_lines_at_the_preferred_height() {
 }
 
 #[test]
+fn an_item_uses_its_fitted_parents_width_for_a_calculated_minimum() {
+    use LengthValue::{Auto, Calc, Px};
+    for direction in [FlexDirection::Row, FlexDirection::Column] {
+        for wrap in [FlexWrap::Nowrap, FlexWrap::Wrap, FlexWrap::Balance] {
+            let build = || {
+                let (mut tree, root) = flat(container(), &[]);
+                let parent = tree.insert(
+                    Some(root),
+                    BoxStyle {
+                        flex_wrap: wrap,
+                        flex_direction: direction,
+                        size: [Auto; 2],
+                        ..container()
+                    },
+                );
+                let minimum = tree.calc.insert(CalcExpression {
+                    px: 20.,
+                    fraction: 0.5,
+                    ..Default::default()
+                });
+                let child = BoxStyle {
+                    min_size: [Calc(minimum), Auto],
+                    size: [Px(5.), Px(10.)],
+                    ..container()
+                };
+                let item = tree.insert(Some(parent), child);
+                (tree, root, parent, item)
+            };
+            let (tree, root, parent, item) = build();
+            let expected = shapes(&turn(tree, root, general_flex_factory, false));
+            for (node, width) in [(parent, 20.), (item, 30.)] {
+                let (_, size, _) = expected.iter().find(|s| s.0 == node).unwrap();
+                assert_eq!(size.width, px(width), "{direction:?} {wrap:?}");
+            }
+            for whole in [true, false] {
+                let (tree, root, _, _) = build();
+                let fresh = turn(tree, root, flex_factory, whole);
+                assert_eq!(
+                    shapes(&fresh),
+                    expected,
+                    "{direction:?} {wrap:?} whole {whole}"
+                );
+                let (mut tree, root, _, item) = build();
+                let style = tree.style(item).clone();
+                let mut before = style.clone();
+                before.min_size[0] = Auto;
+                tree.set_style(item, before);
+                let edited = edits::relaid_by(flex_factory, whole, tree, root, &[(item, style)]);
+                assert_eq!(edited, expected, "{direction:?} {wrap:?} whole {whole}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_flex_box_keeps_the_fixed_part_of_a_cyclic_block_minimum() {
     use FlexDirection::{Column, Row};
     use FlexWrap::{Balance, Nowrap, Wrap};

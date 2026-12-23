@@ -220,29 +220,16 @@ impl ScrollContent {
         );
     }
 
-    /// An in-flow box's visual contribution wholly in the unreachable region
+    /// A visual contribution wholly in the unreachable region
     /// of either axis extends neither (CSS Overflow 3 §2.2). The region lies
     /// before the scrollport's start edge, the end edge of a reversed axis;
     /// content alignment opens no start side (the pinned browser's
     /// `scroll-content-alignment` controls). The box's flow contribution,
     /// which places end padding, is included separately.
-    pub fn include_in_flow(
+    pub fn include_reachable(
         &mut self,
         overflow: LayoutRect,
         offset: LayoutPoint,
-        port: LayoutRect,
-        reverse: [bool; 2],
-    ) {
-        self.include_positioned(overflow, offset, LayoutSize::default(), port, reverse);
-    }
-
-    /// A positioned box past the unreachable side of either axis cannot
-    /// extend overflow on the other axis (CSS Overflow 3 §2.2).
-    pub fn include_positioned(
-        &mut self,
-        overflow: LayoutRect,
-        offset: LayoutPoint,
-        size: LayoutSize,
         port: LayoutRect,
         reverse: [bool; 2],
     ) {
@@ -253,17 +240,10 @@ impl ScrollContent {
         if !has_scrollable_area(overflow) {
             return;
         }
-        // With no border area, reachability belongs to the overflow itself.
-        let (ox, oy, w, h) = if size.width > Z && size.height > Z {
-            (offset.x, offset.y, size.width, size.height)
-        } else {
-            (
-                offset.x + overflow.x,
-                offset.y + overflow.y,
-                overflow.width,
-                overflow.height,
-            )
-        };
+        // What counts is where the overflow lies, not the box: Chromium scrolls to the
+        // content of a box that is itself out of reach.
+        let (ox, oy) = (offset.x + overflow.x, offset.y + overflow.y);
+        let (w, h) = (overflow.width, overflow.height);
         for (axis, (origin, extent, start, length)) in
             [(port.x, port.width, ox, w), (port.y, port.height, oy, h)]
                 .into_iter()

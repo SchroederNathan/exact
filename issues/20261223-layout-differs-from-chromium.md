@@ -25,3 +25,14 @@ does not.
   number of rows that fit their own row's height, which is definite by then (CSS Grid 2 §6.2, §7.2.3.2).
   Chromium's lanes measure that width as if one repetition fitted, so two 200px texts in two lanes
   are in a box 400px wide. A grid around the same lanes gives 200px in Chromium too.
+- An item placed automatically goes to the first free place after the one before it (CSS Grid 2
+  §8.5, "sparse"). After an item over several rows whose column was automatic too, Chromium can skip a
+  row that has room: in three columns, with an item in the first, one over three rows, and one at
+  column 2 and row 2, an item over two columns fits row 3. Chromium puts it in row 4.
+- An implicit track is maximized by itself (CSS Grid 2 §12.6). Chromium first shares the free space
+  among groups of equal tracks and counts a run of implicit ones as one group: in 320px, a `1fr`
+  column, a 200px text and a 200px text over three implicit columns get 0, 120 and 200px here, and
+  20, 100 and 200px there.
+- Grid lanes are never less than 0px high (CSS Sizing 3 §2.1). In Chromium, items whose negative
+  margins take more than the gap after them give their lanes a negative automatic height, which moves
+  the boxes below up.

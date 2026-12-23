@@ -105,11 +105,45 @@ change can start evaluation again.
 
 ### D7 — Presentations and keyboards
 
+Document dialogs and banners keep their logical parent for actions
+and inheritance. Measure them in the document viewport. Stop the
+geometry, native chain and inset walks at the top-layer box. A scroll
+or clip above it cannot consume the document band. If a native sheet
+or anchored popover supplies an allocation there, use that allocation
+instead. Use the same rule for descendants of the box.
+
+In UIKit, a nontransparent background color on the dialog itself at
+mount gives the author its surface. Present it over the document and
+keep modal focus and dismissal. To center a box, set
+`position="absolute" inset=0 margin="auto"` with a width and
+`height="fit-content"`. A manual popover with its own background
+and no light dismissal can draw a banner. Set `top=0 left=0 right=0`
+on the absolute box. Leave controls outside the banner reachable.
+An explicit sheet height or grabber takes precedence over paint.
+A background on a child leaves the presentation alone.
+
 An anchored native popover owns its content. The controller supplies
 the bounds and safe area. Use the controller’s own guide even when
 the arrow changes sides. UIKit can draw the arrow outside those
 bounds. Do not add a second allowance for it. The presenting
 controller’s edges remain available through the native hierarchy.
+
+A named UIKit panel opts into sheet adaptation with explicit
+`navigationDetent` heights. For example, on a `column` with
+`id="details" popover="manual" navigationDetent="medium large"`, use
+`width="100%" height="100%"` to fill the safe rectangle in both
+presentations. UIKit chooses the floating size and when to adapt.
+Give the popover’s `adaptiveSheetPresentationController` the requested
+heights and grabber. Never feed a measured sheet size back as the
+popover’s preferred size. A fold can change the presentation while
+preserving the controller, anchor and content.
+
+An anchored panel without heights stays a popover and uses the authored size.
+The HTML popover mode controls light dismissal independently of this
+choice. The portable document validates the sheet settings and keeps
+its popover. Only UIKit adapts the panel. Keep menu and alert
+presentation separate. Reserve intrinsic
+`fit-content` measurement for a sheet with a content-driven height.
 
 Use the immediate presenter for nested sheets. Follow the presented
 controller through detents, adaptation and dismissal. Determine docking
@@ -266,6 +300,13 @@ edge while keeping its first item clear. A composer or another pane
 between the scroller and the edge breaks that adjacency. Check drawing,
 hit testing and the visible accessibility frame separately.
 
+For a photo at a safe edge, extend only its paint (LLP 1263.001 D2).
+Keep its frame and the sharp bitmap inside the guide. In Duo Lab,
+`duo_extension_keeps_the_photo_inside_the_safe_guide` checks the top
+and bottom through a navigation round trip. On AppKit,
+`image_extension_follows_the_local_title_bar_with_one_bitmap` moves
+the same photo between owners and changes the local insets.
+
 ### D14 — Scroll insets and edge effects
 
 Give each scroll view one writer. Start with the host’s automatic
@@ -363,7 +404,7 @@ animation, focus or pixels.
 | C18, C24a, C26 | Changing stops changes local bounds, background interaction and residual keyboard clearance. | `duo_sheet_detents_follow_the_live_presentation` checks the undimmed stop and types into the Medium sheet. Compare each scroll view with its own guide and the keyboard. |
 | C19, C20 | Floating and compact-height sheets follow their own guides. | `duo_form_sheet_follows_the_window_edge` and `duo_sheet_detents_follow_the_live_presentation` check floating placement and edge attachment through rotation. |
 | C21, C22 | Full-screen and nested presentations resolve the immediate owner. | `duo_fullscreen_clears_the_window_and_restores_the_presenter` and `duo_nested_sheets_follow_the_immediate_presenter`. |
-| C24, C24b | Content-sized sheets and adapting popovers settle against native placement. | `fit_sheet_measures_children_while_owner_updates_edges_and_width` checks layout. `duo_sheet_detents_follow_the_live_presentation` checks the mounted sheet after growth and shrinkage. `duo_popover_moves_between_anchors_without_inheriting_the_presenter` checks a compact popover on both sides of its anchors. Compact adaptation to a sheet still needs a separate check. |
+| C24, C24b | Content-sized sheets and adapting popovers settle against native placement. | `fit_sheet_measures_children_while_owner_updates_edges_and_width` checks layout. `duo_sheet_detents_follow_the_live_presentation` checks the mounted sheet after growth and shrinkage. `duo_popover_moves_between_anchors_without_inheriting_the_presenter` checks a compact popover on both sides of its anchors. `duo_adaptive_popover_follows_the_granted_sheet` checks the compact sheet, dismissal and a subsequent fixed panel. `document_dialog_and_banner_observe_only_their_overlap` checks geometry and inset lengths inside a clip. `duo_document_dialog_and_banner_follow_the_session` checks placement, modality and taps outside the banner. |
 | C24c | The lower pane fits its content plus its own safe area. | `duo_fitted_pane_measures_content_independently_of_the_allocation` checks growth and shrinkage. `fitted_panes` compares the mounted frames in a split. |
 | C25, C27, C28, C29, C29a | Docked, floating and hardware keyboards preserve reveal, resize policy and tracking. | D7 and LLP 1263.002. In Duo Lab, use Keyboard List for reveal across a fold, Resizes Content for the four region choices and Keyboard Tracking for the guide and edge constraints. Check floating and hardware keyboards separately. |
 | C30, C31, C32 | Artwork can reach an edge while its controls honour an opt-out and minimum padding. | D4, D5 and LLP 1263.001. In Duo Lab, `duo_art_and_edge_choices_follow_the_page` checks the picture, captions and both bottom treatments against UIKit. `duo_padding_is_local_and_reversible` checks the larger of the side band and 16 points, plus fixed and automatic reservations through removal and restoration. |

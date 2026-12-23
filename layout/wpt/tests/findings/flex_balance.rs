@@ -91,6 +91,34 @@ fn the_fixed_part_of_a_cyclic_flex_minimum_survives_a_smaller_maximum() {
 }
 
 #[test]
+fn a_grid_resolves_a_balanced_items_minimum_again_after_sizing_its_row() {
+    for bound in ["height:5px", "max-height:5px"] {
+        let page = format!(
+            r#"<div id="t" style="display:grid;grid-template-columns:100px"
+                data-expected-height="20">
+                <div style="display:flex;flex-flow:column balance;
+                    min-height:calc(20px + 50%);{bound}" data-expected-height="30"></div>
+            </div>"#
+        );
+        admit(&page, CHECK);
+    }
+}
+
+#[test]
+fn a_balanced_line_counts_the_fixed_part_of_a_cyclic_inline_minimum() {
+    for direction in ["row", "column"] {
+        let page = format!(
+            r#"<div id="t" style="display:inline-flex;flex-flow:{direction} balance"
+                data-expected-width="20">
+                <div style="width:5px;min-width:calc(20px + 50%)"
+                    data-expected-width="30"></div>
+            </div>"#
+        );
+        admit(&page, CHECK);
+    }
+}
+
+#[test]
 fn the_ratio_limits_column_breaks_before_child_percentages_resolve() {
     for wrap in ["wrap", "balance"] {
         let page = format!(

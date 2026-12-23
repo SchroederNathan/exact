@@ -22,6 +22,7 @@ pub(super) enum ItemNat {
         padding: LayoutSides,
         baseline: Option<LayoutUnit>,
         fixed_x: Option<(LayoutUnit, Definite)>,
+        fitted: bool,
     },
     Container {
         overflow: LayoutRect,
@@ -410,6 +411,8 @@ pub(super) fn positioned_item_offset(
     Some((offset, [ox, oy]))
 }
 
+/// `fitted`: the item's width is fitted to its content. `kept`: the run's observation from an
+/// earlier turn stands if it covers this one.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn record_grid_child_obs(
     arena: &FragmentArena,
@@ -419,6 +422,7 @@ pub(super) fn record_grid_child_obs(
     cols: &[crate::tracks::Track],
     (c0, c1, row_auto): (usize, usize, bool),
     (cid, child_run): (FragmentId, u64),
+    (fitted, kept): (bool, bool),
 ) {
     use crate::tracks::Breadth;
     let child = (ch, display.child_solver(), child_run);
@@ -427,9 +431,14 @@ pub(super) fn record_grid_child_obs(
     let col_auto = cols[c0..c1]
         .iter()
         .any(|c| c.min == Breadth::Auto || c.max == Breadth::Auto);
-    let ineligible =
-        (col_auto && space.fixed[0].is_some()) || (row_auto && space.fixed[1].is_some());
-    cold.record_obs(ColdObs { ineligible, ..obs });
+    // An automatic track took its size from the item's content, which a layout that reads
+    // the track's size does not show.
+    let reads = |axis: usize| space.fixed[axis].is_some() || space.percent_basis[axis].is_some();
+    let ineligible = fitted || (col_auto && reads(0)) || (row_auto && reads(1));
+    let obs = ColdObs { ineligible, ..obs };
+    if !kept || !cold.observed(&obs) {
+        cold.record_obs(obs);
+    }
 }
 
 pub(crate) type ChildlessSolved = (
@@ -732,7 +741,7 @@ pub(super) fn intrinsic_inline_bounds(
 ) -> Option<(LayoutUnit, LayoutUnit, LayoutUnit)> {
     let edges = box_edges(style, None, calc).ok()?[0];
     let border = |v| style.specified_border_size(v, 0, edges);
-    let min = resolve_length(style.min_size[0], None, calc)
+    let min = resolve_minimum(style.min_size[0], None, calc)
         .ok()?
         .map_or(edges, border);
     let max = resolve_length(style.max_size[0], None, calc)
@@ -752,7 +761,7 @@ fn specified_minimum(
     let preferred = resolve_length(style.size[0], None, calc).ok()?;
     let border = preferred.map(|v| style.specified_border_size(v, 0, edges));
     if border.is_none()
-        && resolve_length(style.min_size[0], None, calc)
+        && resolve_minimum(style.min_size[0], None, calc)
             .ok()?
             .is_none()
     {

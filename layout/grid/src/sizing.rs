@@ -230,7 +230,6 @@ pub(crate) struct AxisSizing {
     pub fit_range: Option<Range<i64>>,
     covered: i64,
     pub cyclic_percentages: bool,
-    pub rows: bool,
     pub used_by_columns: bool,
     pub fit: TrackFit,
 }
@@ -346,12 +345,6 @@ impl AxisSizing {
         while !self.fit.step(&mut self.tracks) {}
     }
 
-    /// The rows of grid lanes without items give it no height, as in Chromium.
-    #[cold]
-    pub fn fit_no_items(&mut self) {
-        self.fit.inner = self.fit.min;
-    }
-
     // A definite grid can size a flexible track without measuring its
     // items. The track still excludes cyclic baselines (CSS Grid 2 §11.5).
     pub fn intrinsic_or_flexible(&self, span: &Range<usize>) -> bool {
@@ -414,7 +407,6 @@ impl AxisSizing {
             Some(LayoutUnit::ZERO)
         };
         if let Some(max) = max.filter(|_| contribution.cap_automatic_minimum) {
-            contribution.fixed_max = Some(max);
             contribution.minimum = contribution
                 .minimum
                 .min(max)
@@ -442,15 +434,6 @@ impl AxisSizing {
             }
         }
         if single && !flexible {
-            if self.constrained() && !self.fit.min_content {
-                // Under a min-content constraint an auto track takes just
-                // the minimum. Otherwise cap each item before merging them.
-                let cap = match self.tracks[span.start].max {
-                    Breadth::Fit(size) | Breadth::Fixed(size) => size,
-                    _ => LayoutUnit::MAX,
-                };
-                contribution.minimum = contribution.min_content.min(cap).max(contribution.minimum);
-            }
             if self.single_nonflex_slot.is_empty() {
                 self.single_nonflex_slot.resize(self.count, u32::MAX);
             }
@@ -493,12 +476,6 @@ impl AxisSizing {
         } else {
             self.span_groups.push((key, vec![(span, contribution)]));
         }
-    }
-
-    /// Whether the grid is sized under a min-content or max-content constraint, which only
-    /// an inline size is (CSS Grid 2 §12.5).
-    fn constrained(&self) -> bool {
-        self.fit.basis.is_none() && !self.rows
     }
 
     pub fn gap(&self) -> LayoutUnit {
@@ -708,9 +685,7 @@ impl AxisSizing {
                     self.group_index += 1;
                     let flexible = self.group_key.0;
                     let spanning = range.len() > 1;
-                    let target =
-                        self.intrinsic_stage
-                            .value(*c, self.constrained(), spanning, flexible);
+                    let target = self.intrinsic_stage.value(*c, spanning, flexible);
                     if !spanning && !(flexible && self.has_spanning_flex) {
                         let index = range.start;
                         if self.intrinsic_stage.grows_base() {
@@ -994,6 +969,9 @@ impl TrackFit {
         // An automatic track absorbs the remaining space during alignment.
         // Its stretched extent already includes the preferred block size.
         let stretch = self.align == ContentAlign::Stretch && self.auto_count > 0;
+        if self.basis.is_none() && self.intrinsic_bounds[0] {
+            self.min = self.min.max(used);
+        }
         self.inner = if self.ratio_minimum {
             preferred.max(used)
         } else {
@@ -1001,19 +979,30 @@ impl TrackFit {
         }
         .min(self.max)
         .max(self.min);
-        // Chromium aligns the tracks before a keyword minimum or maximum height applies.
         self.free = i64::from(self.inner.raw()) - self.total();
-        if self.intrinsic_bounds[1] && !stretch {
-            self.inner = self.inner.min(used).max(self.min);
-        }
-        if self.intrinsic_bounds[0] {
-            self.inner = self.inner.max(used);
+        if self.intrinsic_bounds != [false; 2] {
+            self.apply_keyword_limits(stretch);
         }
         self.index = 0;
         self.offset = 0;
         self.prefix = 0;
         self.distributed = 0;
         self.phase = FitPhase::Align;
+    }
+
+    /// Chromium aligns the tracks in a definite height before its keyword limits apply. The
+    /// content height these refer to then includes the space put between the tracks.
+    #[cold]
+    fn apply_keyword_limits(&mut self, stretch: bool) {
+        let between = self.alignment().1 - i64::from(self.gap.raw());
+        let gutters = (self.active_count as i64 - 1).max(0);
+        let content = unit(self.total() + between * gutters);
+        if self.intrinsic_bounds[1] && !stretch {
+            self.inner = self.inner.min(content).max(self.min);
+        }
+        if self.intrinsic_bounds[0] {
+            self.inner = self.inner.max(content);
+        }
     }
 
     // Quantize the alignment share once per gutter (CSS Grid 2 §11.1).

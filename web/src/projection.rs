@@ -44,6 +44,8 @@ pub(crate) struct Page {
     pub edit_activation: Option<String>,
     pub region_edits: Vec<crate::regions::Edit>,
     pub(crate) region_draft: Option<crate::regions::Draft>,
+    /// Bytes of data and scripts between the rendered markup and the activation.
+    pub tail: usize,
     pub request_head: crate::routes::requests::Launch,
     pub initial_read: bool,
     pub boot: crate::tx_lazy::Boot,
@@ -465,9 +467,8 @@ pub(crate) fn project_plan<'p>(
     );
     // The cold doors write only scripts.
     page.has_inline_script |= page.html.len() > before;
-    if !page.shape_data.is_empty() {
-        page.html.push_str(&page.shape_data);
-    }
+    let tail = page.html.len();
+    page.html.push_str(&page.shape_data);
     if plan
         .facts
         .part_rules
@@ -494,6 +495,7 @@ pub(crate) fn project_plan<'p>(
         crate::shortcuts::publish(policy, &mut page);
     }
     crate::routes::requests::join_constant_launch(&mut page, context.census);
+    page.tail = page.html.len() - tail;
     if !context.census.defer_activation() {
         page.html.push_str(&page.activation);
     }

@@ -27,6 +27,24 @@ pub(crate) fn side_array(s: LayoutSides) -> [U; 4] {
     [s.top, s.right, s.bottom, s.left]
 }
 
+/// The synchronous paths leave stretch and intrinsic keywords to the
+/// general solver. Their boxes have no reserved scrollbar gutter.
+#[inline]
+pub(crate) fn simple_minimum(
+    style: &BoxStyle,
+    axis: usize,
+    basis: Option<U>,
+    edges: U,
+    calc: &CalcTable,
+) -> Option<U> {
+    let value = style.min_size[axis];
+    if matches!(value, LengthValue::Keyword(_)) {
+        return None;
+    }
+    let size = resolve_minimum(value, basis, calc).ok()?;
+    Some(size.map_or(edges, |v| style.box_sizing.border_size(v, edges).max(edges)))
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct BoxMetrics {
     pub padding: LayoutSides,
@@ -69,24 +87,30 @@ impl BoxMetrics {
         let mut size = [None; 2];
         let mut max = [None; 2];
         for a in 0..2 {
-            let resolve = |value: LengthValue, percent_basis| {
+            let border = |n| s.box_sizing.border_size(n, authored_edges[a]).max(edges[a]);
+            let resolve = |value: LengthValue| {
                 if value.is_stretch() {
                     if let Some(space) = container {
                         return space.border_size(s, a, value, edges[a], calc);
                     }
                     return resolve_stretch(s, a, basis[a], inline_basis, edges[a], calc);
                 }
-                Ok(resolve_length(value, percent_basis, calc)?
-                    .map(|n| s.box_sizing.border_size(n, authored_edges[a]).max(edges[a])))
+                Ok(resolve_length(value, basis[a], calc)?.map(border))
             };
-            if s.min_size[a] != LengthValue::Auto && !s.min_size[a].is_zero_px() {
-                min[a] = resolve(s.min_size[a], minimum_basis(a, basis[a]))?.unwrap_or(edges[a]);
+            let minimum = s.min_size[a];
+            if minimum != LengthValue::Auto && !minimum.is_zero_px() {
+                min[a] = if minimum.is_stretch() {
+                    resolve(minimum)?
+                } else {
+                    resolve_minimum(minimum, basis[a], calc)?.map(border)
+                }
+                .unwrap_or(edges[a]);
             }
             if s.size[a] != LengthValue::Auto {
-                size[a] = resolve(s.size[a], basis[a])?;
+                size[a] = resolve(s.size[a])?;
             }
             if s.max_size[a] != LengthValue::Auto {
-                max[a] = resolve(s.max_size[a], basis[a])?;
+                max[a] = resolve(s.max_size[a])?;
             }
         }
         let ratio = AspectRatio::preferred(s.aspect_ratio)?;

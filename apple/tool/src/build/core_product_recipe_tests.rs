@@ -341,6 +341,64 @@ fn only_macos_release_archives_merge_functions_and_tails() {
 }
 
 #[test]
+fn position_blocks_require_a_keyed_translation_and_a_release_uikit_reader() {
+    let compile = |body: &str| {
+        contract::compile(&format!(
+            "component App:\n  state t = 0\n  view:\n    column:\n{body}\n"
+        ))
+        .unwrap()
+    };
+    let moving = compile("      for i in range(3) key=i:\n        box translate=`${t + i}px`");
+    let outside = compile(
+        "      box translate=`${t}px`\n      for i in range(3) key=i:\n        box width=i",
+    );
+    let fixed = compile("      for i in range(3) key=i:\n        box translate=\"2px\"");
+    let mut enabled = Vec::new();
+    for (name, plan) in [
+        ("keyed", &moving),
+        ("images", &moving),
+        ("gestures", &moving),
+        ("canvas", &moving),
+        ("development", &moving),
+        ("shared", &moving),
+        ("mac", &moving),
+        ("outside", &outside),
+        ("fixed", &fixed),
+    ] {
+        let dev = matches!(name, "development" | "shared");
+        let mut own = Selected::for_build(&BuildAction::LinkOwn(Own::Core), dev);
+        own.configure_plan_providers(
+            plan,
+            &serde_json::json!({}),
+            (name == "canvas", false, false),
+        )
+        .unwrap();
+        own.config.gestures = name == "gestures";
+        own.config.appkit_host = name == "mac";
+        register(
+            &mut own,
+            plan,
+            name == "images",
+            true,
+            name == "canvas",
+            ("", ""),
+        );
+        let target = if name == "mac" {
+            "aarch64-apple-darwin"
+        } else {
+            "aarch64-apple-ios"
+        };
+        let archive = own.ios_plan(dev, ("rust-native", target, "session"), true);
+        let args =
+            core_archive_recipe("out", &archive, (name != "shared").then_some("links.rs")).unwrap();
+        if args.iter().any(|arg| arg.contains("exact_positions")) {
+            enabled.push(name);
+        }
+    }
+    assert_eq!(enabled, ["keyed", "images", "gestures"]);
+}
+
+#[test]
 fn core_image_shims_wire_real_image_sizes_entry_for_plain_and_captured_sessions() {
     let plan = contract::compile_path(&root().join("apps/hello/app.contract")).unwrap();
     for own in [Own::Core, Own::Tier2, Own::DynamicCore] {

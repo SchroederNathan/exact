@@ -408,3 +408,118 @@ fn popover_follows_the_arrow_and_releases_its_controller() {
     sync_snapshot(&mut engine, &mut scene);
     assert_eq!(node_frame(&mut engine, &scene, "panel").2, 820.);
 }
+
+#[cfg(exact_native)]
+#[test]
+fn adaptive_panel_preserves_its_kind_and_uses_the_granted_size() {
+    let plan = compile(
+        r#"component App:
+  view:
+    column:
+      button "Open" popovertarget="panel"
+      column id="panel" popover="manual" navigationDetent="medium large" navigationGrabber="visible" width="100%" height="100%" testId="panel":
+        column width="50cqw" height="50cqh" testId="probe"
+        button "Done" popovertarget="panel" popovertargetaction="hide"
+"#,
+    );
+    let mut engine = grouped::uikit(&plan, host(sample_at(820., 1000.).viewport()));
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let owner = mounted(&mut engine, &scene, "panel");
+    for (width, height, bottom) in [
+        (320., 288., 0.),
+        (390., 480., 34.),
+        (390., 800., 34.),
+        (320., 288., 0.),
+    ] {
+        let report = OwnerSample {
+            width,
+            height,
+            cover: 0,
+            safe_area: SafeAreaInsets {
+                top: 0.,
+                right: 0.,
+                bottom,
+                left: 0.,
+            },
+        };
+        assert_eq!(
+            engine.update_controller(owner, report, None, [16., 16.]),
+            Verdict::Accepted
+        );
+        sync_snapshot(&mut engine, &mut scene);
+        let (row, value) = scene
+            .row::<exact_scene::Dialog>(node_id(&mut engine, "panel"))
+            .unwrap();
+        assert_eq!(
+            (
+                row.kind,
+                row.closedby,
+                row.has_detents,
+                row.grabber,
+                value.as_str()
+            ),
+            (3, 0, 1, 1, "medium large")
+        );
+        assert_eq!(
+            node_frame(&mut engine, &scene, "panel"),
+            (0., 0., width, height - bottom)
+        );
+        assert_eq!(
+            node_frame(&mut engine, &scene, "probe"),
+            (0., 0., width / 2., (height - bottom) / 2.)
+        );
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn document_dialog_and_banner_observe_only_their_overlap() {
+    let plan = compile(
+        r#"
+type Insets = { top: number, bottom: number }
+type Observed = { safeArea: Insets? }
+type Report = { observations: Observed? }
+fn edges(b: Report) -> string = match b.observations { case some(o) => match o.safeArea { case some(i) => `${i.top} ${i.bottom}`, case none => "absent" }, case none => "absent" }
+component App:
+  view:
+    Panels()
+component Panels:
+  resource card = exactGeometry("card") as shape Report
+  resource banner = exactGeometry("banner") as shape Report
+  view:
+    main overflow="hidden" viewport-fit="auto" width="100%" height="100%":
+      button "Open" command="show-modal" commandfor="card"
+      button "Show" popovertarget="banner"
+      dialog id="card" position="absolute" inset=0 margin="auto" width=280 height="fit-content" background-color="white" testId="card":
+        column height=180
+      column id="banner" popover="manual" position="absolute" top=0 left=0 right=0 height=125 background-color="white" testId="banner":
+        column testId="local" height="var(--exact-safe-area-inset-top, 1px)"
+      text (edges(card)) testId="card-insets"
+      text (edges(banner)) testId="banner-insets"
+"#,
+    );
+    let mut engine = grouped::uikit(&plan, host(sample_at(390., 844.).viewport()));
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    for (w, h, top) in [(390., 844., 47.), (844., 390., 0.), (390., 844., 59.)] {
+        let mut document = sample_at(w, h);
+        document.safe_area.top = top;
+        document.safe_area.bottom = 34.;
+        engine.resize_with_sample(document);
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(
+            node_frame(&mut engine, &scene, "card"),
+            ((w - 280.) / 2., (h - 180.) / 2., 280., 180.)
+        );
+        assert_eq!(node_frame(&mut engine, &scene, "banner"), (0., 0., w, 125.));
+        assert_eq!(node_frame(&mut engine, &scene, "local").3, top);
+        assert_eq!(node_text(&mut engine, &scene, "card-insets"), "0 0");
+        assert_eq!(
+            node_text(&mut engine, &scene, "banner-insets"),
+            format!("{top} 0")
+        );
+    }
+}

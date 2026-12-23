@@ -437,7 +437,7 @@ pub(crate) fn simple_min_content_width(
             resolve_nonneg_edges(&s.padding, None, calc).ok()?
         };
         let edges = pad[3] + pad[1] + s.border.left + s.border.right;
-        let min_x = resolve_x(s.min_size[0], None, s.box_sizing, edges, calc)?.unwrap_or(edges);
+        let min_x = simple_minimum(s, 0, None, edges, calc)?;
         let max_x = resolve_x(s.max_size[0], None, s.box_sizing, edges, calc)?;
         let clamp = |v: U| v.min(max_x.unwrap_or(U::MAX)).max(min_x);
         if let Some(fixed) = resolve_x(s.size[0], None, s.box_sizing, edges, calc)? {
@@ -501,7 +501,7 @@ pub(crate) fn simple_max_content_width(
         resolve_nonneg_edges(&s.padding, None, calc).ok()?
     };
     let edges = pad[3] + pad[1] + s.border.left + s.border.right;
-    let min_x = resolve_x(s.min_size[0], None, s.box_sizing, edges, calc)?.unwrap_or(edges);
+    let min_x = simple_minimum(s, 0, None, edges, calc)?;
     let max_x = resolve_x(s.max_size[0], None, s.box_sizing, edges, calc)?;
     let clamp = |v: U| v.min(max_x.unwrap_or(U::MAX)).max(min_x);
     if let Some(fixed) = resolve_x(s.size[0], None, s.box_sizing, edges, calc)? {
@@ -697,7 +697,7 @@ fn simple_flex_intrinsic(
     let min_x = if ignore_inline_bounds || s.min_size[0].is_zero_px() {
         edges
     } else {
-        resolve_x(s.min_size[0], percent_basis_x, s.box_sizing, edges, calc)?.unwrap_or(edges)
+        simple_minimum(s, 0, percent_basis_x, edges, calc)?
     };
     let max_x = if ignore_inline_bounds {
         None
@@ -764,7 +764,7 @@ fn simple_flex_intrinsic(
         let cmin = if cs.min_size[0].is_zero_px() {
             cedges
         } else {
-            resolve_x(cs.min_size[0], None, cs.box_sizing, cedges, calc)?.unwrap_or(cedges)
+            simple_minimum(cs, 0, None, cedges, calc)?
         };
         let cmax = resolve_x(cs.max_size[0], None, cs.box_sizing, cedges, calc)?;
         let csize = resolve_x(cs.size[0], None, cs.box_sizing, cedges, calc)?;

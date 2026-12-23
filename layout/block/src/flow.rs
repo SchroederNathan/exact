@@ -752,10 +752,12 @@ impl Child {
         f.place(ctx, id, visual);
         let parent_padding = f.metrics.padding;
         if let Some(scroll) = f.scroll_content_mut() {
-            let mut margin = logical::flow_sides(parent_writing, self.m);
+            let mut sides = logical::flow_sides(parent_writing, self.m);
             if self_collapsing && !self.float {
-                margin.top = Z;
-                margin.bottom = Z;
+                sides.top = Z;
+                sides.bottom = Z;
+            } else {
+                sides.bottom = sum(margin(end_margin_strut, sides.bottom));
             }
             scroll.include_flow(
                 p,
@@ -763,7 +765,7 @@ impl Child {
                     width: child_inline,
                     height: child_block,
                 },
-                margin,
+                sides,
                 logical::flow_sides(parent_writing, parent_padding),
                 logical::flow_reverse(parent_writing),
             );

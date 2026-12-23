@@ -5,6 +5,9 @@ use crate::no_std_prelude::*;
 use crate::*;
 use alloc::rc::Rc;
 
+mod memo;
+use memo::*;
+
 type U = LayoutUnit;
 const ZERO: U = U::ZERO;
 
@@ -50,6 +53,9 @@ pub struct LeafMetrics {
     pub contributions: [MinMaxSizes; 2],
     pub ratio: Option<f64>,
     pub baseline: Option<U>,
+    /// The widest line of text, which can exceed the inline size it was given. An answer
+    /// read from a memo has zero: its lines fit, or its style shows none past the box.
+    pub widest_line: U,
 }
 
 /// A read of immutable, already acquired host data. A changed source is installed
@@ -59,6 +65,10 @@ pub trait MeasureLeaf {
     /// these determine every retained answer. Recheck at the given width.
     fn text_offer(&self, _: Option<U>) -> Result<Option<[U; 3]>, LeafFailure> {
         Ok(None)
+    }
+    /// Whether the source is text that shows past its box, not a control that scrolls it.
+    fn text_can_overflow(&self) -> bool {
+        false
     }
     /// Unwrapped text width, height and baseline when no minimum is requested.
     fn unwrapped_text(&self) -> Result<Option<[U; 3]>, LeafFailure> {
@@ -95,7 +105,15 @@ impl LeafMetrics {
             contributions: size.map(MinMaxSizes::fixed),
             ratio: None,
             baseline: None,
+            widest_line: ZERO,
         }
+    }
+
+    /// Whether lines reach past the box. One within a unit of its offer fits.
+    #[inline]
+    fn overflows(&self) -> bool {
+        self.widest_line > self.size[0] + U::from_raw(1)
+            || self.contributions[1].max_content > self.size[1]
     }
 
     fn cacheable(&self, width: Option<U>) -> bool {
@@ -424,113 +442,6 @@ pub(crate) fn answer_inline(
     }
 }
 
-#[inline]
-fn baseline_safe(baseline: i32, cap: i32, req_h: Option<U>) -> bool {
-    cap == NO_LEAF_UNIT
-        || req_h.is_some_and(|h| h.raw() == cap)
-        || baseline == NO_LEAF_UNIT
-        || baseline < cap
-}
-
-#[inline]
-fn memo_baseline(baseline: i32) -> Option<U> {
-    (baseline != NO_LEAF_UNIT).then(|| U::from_raw(baseline))
-}
-
-#[inline]
-fn lookup_memo(
-    memo: &LeafMemo,
-    source: Option<&dyn MeasureLeaf>,
-    known: [Option<U>; 2],
-    allow_definite_reuse: bool,
-) -> Option<LeafMetrics> {
-    let metrics = |w, nat_h, baseline| {
-        let h = known[1].unwrap_or(nat_h);
-        let mut out = LeafMetrics::fixed([w, h]);
-        out.baseline = memo_baseline(baseline);
-        if out.baseline > Some(h) && source.is_none_or(|s| s.baseline_stays_in_box()) {
-            out.baseline = Some(h);
-        }
-        out.contributions[1] = MinMaxSizes::fixed(nat_h);
-        out
-    };
-    if let Some(w) = known[0] {
-        if memo.last_w == w.raw()
-            && baseline_safe(memo.last_baseline, memo.last_block_cap, known[1])
-        {
-            return Some(metrics(w, U::from_raw(memo.last_h), memo.last_baseline));
-        }
-    }
-    if !baseline_safe(memo.nat_baseline, memo.nat_block_cap, known[1]) {
-        return None;
-    }
-    let nat_h = U::from_raw(memo.nat_h);
-    if let Some(w) = known[0] {
-        if (memo.max_w != NO_LEAF_UNIT && w.raw() >= memo.max_w)
-            || (memo.invariant_from != NO_LEAF_UNIT && w.raw() >= memo.invariant_from)
-        {
-            return Some(metrics(w, nat_h, memo.nat_baseline));
-        }
-        if allow_definite_reuse && memo.max_w != NO_LEAF_UNIT {
-            return Some(metrics(w, known[1]?, memo.nat_baseline));
-        }
-        return None;
-    }
-    if memo.min_w == NO_LEAF_UNIT || memo.max_w == NO_LEAF_UNIT {
-        return None;
-    }
-    let mut out = metrics(U::from_raw(memo.max_w), nat_h, memo.nat_baseline);
-    out.contributions[0].min_content = U::from_raw(memo.min_w);
-    Some(out)
-}
-
-#[inline]
-fn record_memo(memo: &mut LeafMemo, known: [Option<U>; 2], m: &LeafMetrics, inv: Option<U>) {
-    let baseline = m.baseline.map_or(NO_LEAF_UNIT, U::raw);
-    let cap = known[1].map_or(NO_LEAF_UNIT, U::raw);
-    let nat_h = m.contributions[1].max_content.raw();
-    if let Some(w) = known[0] {
-        memo.last_w = w.raw();
-        memo.last_h = nat_h;
-        memo.last_baseline = baseline;
-        memo.last_block_cap = cap;
-        let Some(floor) = inv.filter(|&f| f <= w && cap == NO_LEAF_UNIT) else {
-            return;
-        };
-        if memo.invariant_from == NO_LEAF_UNIT || floor.raw() < memo.invariant_from {
-            memo.invariant_from = floor.raw();
-        }
-        if memo.max_w != NO_LEAF_UNIT && memo.nat_block_cap == NO_LEAF_UNIT {
-            return;
-        }
-    } else {
-        if memo.min_w != NO_LEAF_UNIT && cap != NO_LEAF_UNIT {
-            return;
-        }
-        // A capped intrinsic probe can fill in the widths without replacing a known baseline.
-        let has_natural = memo.max_w != NO_LEAF_UNIT || memo.invariant_from != NO_LEAF_UNIT;
-        memo.min_w = m.contributions[0].min_content.raw();
-        memo.max_w = m.contributions[0].max_content.raw();
-        if has_natural && memo.nat_block_cap == NO_LEAF_UNIT && cap != NO_LEAF_UNIT {
-            return;
-        }
-    }
-    memo.nat_h = nat_h;
-    memo.nat_baseline = baseline;
-    memo.nat_block_cap = cap;
-}
-
-impl Pages<LeafMemo> {
-    fn current(&mut self, node: NodeKey, epoch: Epoch, env: EnvRevision) -> &mut LeafMemo {
-        let entry = self.get_or_insert_with(node, || LeafMemo::empty(epoch, env));
-        if entry.epoch != epoch || entry.env != env {
-            core::hint::cold_path();
-            *entry = LeafMemo::empty(epoch, env);
-        }
-        entry
-    }
-}
-
 #[inline(never)]
 fn read_memoized_miss(
     source: Option<&dyn MeasureLeaf>,
@@ -541,15 +452,41 @@ fn read_memoized_miss(
     memos: &mut Pages<LeafMemo>,
 ) -> Result<LeafMetrics, LayoutRefusal> {
     let m = read(source, ctx, known)?;
-    if m.cacheable(known[0]) {
-        let inv = known[0].and_then(|_| source?.width_invariant_from());
-        record_memo(memos.current(ctx.node, epoch, env), known, &m, inv);
+    if let Some(source) = source.filter(|_| m.cacheable(known[0])) {
+        if !(m.overflows() && shows_overflow(source, ctx.tree, ctx.node)) {
+            let inv =
+                known[0].and_then(|_| invariant_from(source, ctx.tree, ctx.node, m.widest_line));
+            record_memo(memos.current(ctx.node, epoch, env), known, &m, inv);
+        }
     }
     Ok(m)
 }
 
+/// Whether lines that reach past the box show there.
+#[cold]
+fn shows_overflow(source: &dyn MeasureLeaf, tree: &dyn LayoutTree, node: NodeKey) -> bool {
+    source.text_can_overflow() && tree.style(node).overflow.contains(&Overflow::Visible)
+}
+
+/// The inline size from which a memoized answer holds. Below its longest line, text that
+/// shows reaches past the box by another amount at each size.
+fn invariant_from(
+    source: &dyn MeasureLeaf,
+    tree: &dyn LayoutTree,
+    node: NodeKey,
+    line: U,
+) -> Option<U> {
+    let floor = source.width_invariant_from()?;
+    Some(if floor < line && shows_overflow(source, tree, node) {
+        line
+    } else {
+        floor
+    })
+}
+
 /// Measures a `natural_block_is_final()` leaf using the session `LeafMemo` cache.
-/// Returns `(min_w, max_w, nat_h, baseline)` (with `min_w == max_w == w` when `known[0]` is `Some(w)`).
+/// Returns `(min_w, max_w, nat_h, baseline)` (with `min_w == max_w == w` when `known[0]` is `Some(w)`),
+/// or `None` for text that shows outside its box: only the general solver reports its overflow.
 #[inline(never)]
 pub fn measure_leaf_cached(
     tree: &dyn LayoutTree,
@@ -566,10 +503,16 @@ pub fn measure_leaf_cached(
         .and_then(|m| lookup_memo(m, Some(src), known, false));
     let m = hit.or_else(|| {
         let m = src.measure(known).ok().filter(|m| m.cacheable(known[0]))?;
-        let inv = known[0].and_then(|_| src.width_invariant_from());
+        if m.overflows() && shows_overflow(src, tree, node) {
+            return None;
+        }
+        let inv = known[0].and_then(|_| invariant_from(src, tree, node, m.widest_line));
         record_memo(leaf_memos.current(node, epoch, env), known, &m, inv);
         Some(m)
     })?;
+    if m.overflows() && shows_overflow(src, tree, node) {
+        return None;
+    }
     Some((
         known[0].unwrap_or(m.contributions[0].min_content),
         known[0].unwrap_or(m.contributions[0].max_content),
@@ -617,7 +560,7 @@ pub fn measure_leaf_natural(
             memo.nat_baseline,
             memo.nat_block_cap,
         ) = (w.raw(), h.raw(), b.raw(), NO_LEAF_UNIT);
-        if let Some(floor) = src.width_invariant_from().filter(|&f| f < w) {
+        if let Some(floor) = invariant_from(src, tree, node, w).filter(|&f| f < w) {
             memo.invariant_from = floor.raw();
         }
         return Ok(Some((None, w, h, Some(b))));
@@ -669,7 +612,15 @@ impl LeafConstraints {
         {
             [ZERO; 2]
         } else {
-            resolve_axis(style.min_size)?.map(Option::unwrap_or_default)
+            let mut min = resolve_axis(style.min_size)?;
+            for a in 0..2 {
+                if min[a].is_none() {
+                    min[a] = space
+                        .border_minimum(style, a, edges[a], calc)?
+                        .map(|v| v - edges[a]);
+                }
+            }
+            min.map(Option::unwrap_or_default)
         };
         if intrinsic_query && style.leaf_sizing.is_replaced() && space.percent_basis[0].is_none() {
             if let Some(v) = resolve_length(style.min_size[0], Some(ZERO), calc)? {
@@ -877,7 +828,10 @@ fn answer(
     let LeafConstraints { min, max, known } =
         LeafConstraints::new(style, space, edges, calc, intrinsic_query, content)?;
     let clamp = |a: usize, v: U| v.min(max[a]).max(min[a]);
-    let allow_definite_reuse = style.aspect_ratio.is_none() && !style.leaf_sizing.is_replaced();
+    // Both sizes can be known and still not tell how far text reaches past them.
+    let allow_definite_reuse = style.aspect_ratio.is_none()
+        && !style.leaf_sizing.is_replaced()
+        && !source.is_some_and(|source| source.text_can_overflow());
     let authored = AspectRatio::preferred(style.aspect_ratio)?.filter(|_| {
         !matches!(
             style.leaf_sizing,
@@ -903,7 +857,7 @@ fn answer(
         known
     };
     let publish =
-        |size, baseline| leaf_fragment(ctx, space, style, padding, size, baseline, known[1]);
+        |size, text: &LeafMetrics| leaf_fragment(ctx, space, style, padding, size, text, known[1]);
     // A question that reads no min-content contribution takes the natural size
     // alone, so a text leaf asks its host for no minimum. A box offered a definite or
     // max-content inline size reads only the measured size.
@@ -1012,12 +966,10 @@ fn answer(
         }
     }
     let final_known = [0, 1].map(|a| Some(size[a] - edges[a]));
-    let baseline = if final_known.map(Option::unwrap) == measured.size {
-        measured.baseline
-    } else {
-        measure(final_known)?.baseline
-    };
-    Ok(publish(size, baseline))
+    if final_known.map(Option::unwrap) != measured.size {
+        measured = measure(final_known)?;
+    }
+    Ok(publish(size, &measured))
 }
 
 /// The border-box height of the leaf at its used width, which its `min-content` and other
@@ -1257,7 +1209,7 @@ fn answer_complex(
             style,
             padding,
             [width + edges[0], height + edges[1]],
-            measured.baseline,
+            &measured,
             known[1],
         ));
     }
@@ -1344,14 +1296,38 @@ fn answer_complex(
         size[1] = size[1].max(floor);
     }
     let final_known = [0, 1].map(|a| Some(size[a] - edges[a]));
-    let baseline = if final_known.map(Option::unwrap) == measured.size {
-        measured.baseline
-    } else {
-        read(source, ctx, final_known)?.baseline
-    };
+    if final_known.map(Option::unwrap) != measured.size {
+        measured = read(source, ctx, final_known)?;
+    }
     Ok(leaf_fragment(
-        ctx, space, style, padding, size, baseline, known[1],
+        ctx, space, style, padding, size, &measured, known[1],
     ))
+}
+
+/// The box with the lines that reach past it. A line wider than the box starts at the
+/// box's start edge (CSS Text 3 §6.1).
+#[cold]
+#[inline(never)]
+fn text_overflow(
+    style: &BoxStyle,
+    size: LayoutSize,
+    [top, right, left]: [U; 3],
+    measured: &LeafMetrics,
+) -> LayoutRect {
+    let inset = style.padding_edge_inset();
+    let width = measured.widest_line.max(measured.size[0]);
+    let text = LayoutSize {
+        width,
+        height: measured.contributions[1].max_content,
+    };
+    let x = match style.writing.direction {
+        Direction::Ltr => left + inset.left,
+        Direction::Rtl => size.width - right - inset.right - width,
+    };
+    let y = top + inset.top;
+    let mut bounds = ScrollContent::default();
+    bounds.include(border_box(text), LayoutPoint { x, y });
+    bounds.border_overflow(size)
 }
 
 #[inline]
@@ -1361,7 +1337,7 @@ fn leaf_fragment(
     style: &BoxStyle,
     [top, right, bottom, left]: [U; 4],
     size: [U; 2],
-    baseline: Option<U>,
+    measured: &LeafMetrics,
     known_block: Option<U>,
 ) -> FrameAnswer {
     let border = style.padding_edge_inset();
@@ -1370,7 +1346,7 @@ fn leaf_fragment(
         WritingMode::VerticalRl | WritingMode::SidewaysRl => right + border.right,
         WritingMode::VerticalLr | WritingMode::SidewaysLr => left + border.left,
     };
-    let baseline = baseline.map(|b| b + block_start);
+    let baseline = measured.baseline.map(|b| b + block_start);
     let [width, height] = if style.writing.mode.is_vertical() {
         [size[1], size[0]]
     } else {
@@ -1383,14 +1359,22 @@ fn leaf_fragment(
             ScrollContent::default().finish(style, size, space.writing.reversed_physical_axes())
         })
         .flatten();
+    let source = || ctx.tree.leaf_source(ctx.node).flatten();
+    let shows_text = measured.overflows()
+        && style.writing.mode == WritingMode::HorizontalTb
+        && source().is_some_and(|source| shows_overflow(&**source, ctx.tree, ctx.node));
     FrameAnswer::Layout(ctx.arena.insert(Fragment {
         node: ctx.node,
         key: ctx.key.unwrap(),
         size,
-        overflow: LayoutRect {
-            width,
-            height,
-            ..Default::default()
+        overflow: if shows_text {
+            text_overflow(style, size, [top, right, left], measured)
+        } else {
+            LayoutRect {
+                width,
+                height,
+                ..Default::default()
+            }
         },
         padding: LayoutSides {
             top,

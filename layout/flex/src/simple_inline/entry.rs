@@ -164,14 +164,8 @@ pub(super) fn solve_simple_flex(
     for axis in 0..2 {
         if !space.ignore_own_bounds[axis] {
             if s.min_size[axis] != LengthValue::Auto && !s.min_size[axis].is_zero_px() {
-                c_min[axis] = resolve_border_axis(
-                    s.min_size[axis],
-                    minimum_basis(axis, space.percent_basis[axis]),
-                    s.box_sizing,
-                    c_edges[axis],
-                    calc,
-                )?
-                .unwrap_or(c_edges[axis]);
+                c_min[axis] =
+                    simple_minimum(s, axis, space.percent_basis[axis], c_edges[axis], calc)?;
             }
             if s.max_size[axis] != LengthValue::Auto {
                 cold_path();

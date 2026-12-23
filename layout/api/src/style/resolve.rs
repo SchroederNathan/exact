@@ -58,16 +58,9 @@ impl BoxStyle {
     }
 }
 
-/// An indefinite block size makes the percentage in a minimum contribute
-/// zero. A calculated minimum still has its fixed terms.
-#[inline]
-pub fn minimum_basis(axis: usize, basis: Option<LayoutUnit>) -> Option<LayoutUnit> {
-    basis.or((axis == 1).then_some(LayoutUnit::ZERO))
-}
-
 pub fn min_block_is_zero_or_unresolved(style: &BoxStyle, calc: &CalcTable) -> bool {
     matches!(
-        resolve_length(style.min_size[1], minimum_basis(1, None), calc),
+        resolve_minimum(style.min_size[1], None, calc),
         Ok(None) | Ok(Some(LayoutUnit::ZERO))
     )
 }
@@ -363,14 +356,33 @@ impl crate::ConstraintSpace {
         edges: LayoutUnit,
         calc: &CalcTable,
     ) -> Result<[LayoutUnit; 2], UnitDiagnostic> {
-        let basis = minimum_basis(axis, self.percent_basis[axis]);
-        let min = self.border_size_at(style, axis, style.min_size[axis], basis, edges, calc)?;
-        let max = self.border_size(style, axis, style.max_size[axis], edges, calc)?;
-        Ok([min.unwrap_or(edges), max.unwrap_or(LayoutUnit::MAX)])
+        Ok([
+            self.border_minimum(style, axis, edges, calc)?
+                .unwrap_or(edges),
+            self.border_size(style, axis, style.max_size[axis], edges, calc)?
+                .unwrap_or(LayoutUnit::MAX),
+        ])
+    }
+
+    /// The minimum size to the border box.
+    #[inline]
+    pub fn border_minimum(
+        &self,
+        style: &BoxStyle,
+        axis: usize,
+        edges: LayoutUnit,
+        calc: &CalcTable,
+    ) -> Result<Option<LayoutUnit>, UnitDiagnostic> {
+        let value = style.min_size[axis];
+        if let (LengthValue::Calc(_), None) = (value, self.percent_basis[axis]) {
+            let size = resolve_minimum(value, None, calc)?;
+            return Ok(size.map(|v| style.specified_border_size(v, axis, edges)));
+        }
+        self.border_size(style, axis, value, edges, calc)
     }
 
     /// Resolve a preferred size or limit to the border box (CSS Sizing 4 §3.2).
-    #[inline]
+    #[inline(never)]
     pub fn border_size(
         &self,
         style: &BoxStyle,
@@ -379,34 +391,15 @@ impl crate::ConstraintSpace {
         edges: LayoutUnit,
         calc: &CalcTable,
     ) -> Result<Option<LayoutUnit>, UnitDiagnostic> {
-        self.border_size_at(style, axis, value, self.percent_basis[axis], edges, calc)
-    }
-
-    #[inline(never)]
-    fn border_size_at(
-        &self,
-        style: &BoxStyle,
-        axis: usize,
-        value: LengthValue,
-        basis: Option<LayoutUnit>,
-        edges: LayoutUnit,
-        calc: &CalcTable,
-    ) -> Result<Option<LayoutUnit>, UnitDiagnostic> {
         if value == LengthValue::Auto {
             return Ok(None);
         }
+        let basis = self.percent_basis[axis];
         if value.is_stretch() {
             if let Some(room) = self.stretch_fit[axis] {
                 return Ok(Some(room.max(edges)));
             }
-            return resolve_stretch(
-                style,
-                axis,
-                self.percent_basis[axis],
-                self.padding_basis(),
-                edges,
-                calc,
-            );
+            return resolve_stretch(style, axis, basis, self.padding_basis(), edges, calc);
         }
         let size = resolve_length(value, basis, calc)?;
         Ok(size.map(|v| style.specified_border_size(v, axis, edges)))
@@ -495,6 +488,26 @@ fn resolve_length_slow(
         }
     };
     LayoutUnit::saturating_from_f64(px, Rounding::Trunc).map(Some)
+}
+
+/// A minimum size. Without a basis the percentage in a sum counts as zero and the rest
+/// still holds (CSS Sizing 3 §5.2.1).
+#[inline]
+pub fn resolve_minimum(
+    value: LengthValue,
+    basis: Option<LayoutUnit>,
+    calc: &CalcTable,
+) -> Result<Option<LayoutUnit>, UnitDiagnostic> {
+    let cyclic = basis.is_none() && matches!(value, LengthValue::Calc(_));
+    resolve_length(
+        value,
+        if cyclic {
+            Some(LayoutUnit::ZERO)
+        } else {
+            basis
+        },
+        calc,
+    )
 }
 
 /// Resolve each length against its own axis basis.

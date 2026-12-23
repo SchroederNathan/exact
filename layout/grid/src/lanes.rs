@@ -126,13 +126,18 @@ impl LaneState {
         include_lines(&mut self.baselines, lines, top);
     }
 
-    /// The extent of the stacked items, which is negative when the last one's margins take
-    /// more than the gap after it.
-    fn content(&self, gap: LayoutUnit) -> LayoutUnit {
+    /// The end of the longest lane, past the gap after its last item.
+    fn end(&self) -> i64 {
         let ends = self.ends.iter().copied().filter(|&end| end != NO_ROOM);
-        match ends.max() {
-            Some(end) if end > 0 => unit(end - i64::from(gap.raw())),
-            _ => LayoutUnit::ZERO,
+        ends.max().unwrap_or(0)
+    }
+
+    /// The automatic extent of the stacked items, which is negative when the last one's
+    /// margins take more than the gap after it.
+    fn content(&self, gap: LayoutUnit) -> LayoutUnit {
+        match self.end() {
+            0 => ZERO,
+            end => unit(end - i64::from(gap.raw())),
         }
     }
 
@@ -364,8 +369,13 @@ impl GridFrame {
     /// Fits the stacking axis to what the lanes hold.
     pub(crate) fn fit_stack(&mut self) {
         let lanes = self.lanes.as_ref().unwrap();
-        let content = lanes.state.content(lanes.gap);
-        let sizing = self.axes[1 - lanes.grid_axis].as_mut().unwrap();
+        let stack = 1 - lanes.grid_axis;
+        // Alignment in a definite size reads the end past the gap even if that is zero.
+        let content = match self.geometry.as_ref().unwrap().basis[stack] {
+            Some(_) => unit(lanes.state.end() - i64::from(lanes.gap.raw())),
+            None => lanes.state.content(lanes.gap),
+        };
+        let sizing = self.axes[stack].as_mut().unwrap();
         sizing.fit_stack(content);
     }
 
@@ -417,8 +427,9 @@ impl GridFrame {
             let placement = self.placement.as_ref().unwrap();
             let start = i64::from(geometry.start[stack].raw());
             let gap = i64::from(lanes.gap.raw());
-            let end = geometry.basis[stack].unwrap_or_else(|| lanes.state.content(lanes.gap));
-            let mut next = vec![start + i64::from(end.raw()) + gap; lanes.state.ends.len()];
+            let own_end = geometry.basis[stack].map(|size| i64::from(size.raw()) + gap);
+            let end = own_end.unwrap_or_else(|| lanes.state.end());
+            let mut next = vec![start + end; lanes.state.ends.len()];
             for (index, laid_out) in self.laid_out.iter_mut().enumerate().rev() {
                 let own = placement.items[index].range(axis, placement.first[axis]);
                 let geometry = &mut laid_out.geometry;
