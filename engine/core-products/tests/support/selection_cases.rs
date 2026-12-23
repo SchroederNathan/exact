@@ -24,6 +24,21 @@ pub const UIKIT: &[(&str, &str, &str, &str)] = &[
         "",
     ),
     (
+        "blur-identical",
+        r#"component App:
+  state ok = true
+  state query = ""
+  derive effect = ok ? "blur(2px)" : "blur(2px)"
+  view:
+    column:
+      let empty = query == ""
+      text "Lake" filter=effect
+      text "Peak" filter=(empty ? "none" : "none")
+"#,
+        "blur(2px)",
+        "none",
+    ),
+    (
         "blur-query",
         r#"component App:
   state query = " "

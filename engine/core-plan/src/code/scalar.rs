@@ -164,17 +164,18 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
     let rotation = crate::paint::rotates(b);
     let guard_calls = SELECT & crate::GUARD_CALLS != 0 && checked.calls;
     let computed = || FILTER && ROWS == 2;
-    let guard = guard_calls && matches!(goal, Goal::Choice | Goal::Input(..));
+    let guard = matches!(goal, Goal::Choice | Goal::Input(..));
     // Direct calls use the guard table. A call inside a typed input still
     // lets a call-free condition use arithmetic on the result.
     let code = plan.code_at(b.expr);
     let direct = FILTER
         && guard
+        && guard_calls
         && match resume.as_deref().and_then(Resume::mode) {
             Some(mode) => mode == Expression::TypedGuard,
             None => super::Scan::instructions(&code).any(|s| s.op == Op::Call),
         };
-    let producer = || computed() && !direct;
+    let producer = || computed() && !guard;
     let mode = if producer() {
         Expression::Producer
     } else if !FILTER {
@@ -348,7 +349,7 @@ fn result<const COMPONENTS: bool, const SELECT: u32, const FILTER: bool, const R
             return types.element(plan, value);
         }
         Goal::Positions => return (result == List).then_some((List, value)),
-        Goal::Producer(ty, _) | Goal::Input(ty, _) if producer() => {
+        Goal::Producer(ty, _) if computed() => {
             types.assign(plan, (result, value), ty)?;
             return Some((result, value));
         }

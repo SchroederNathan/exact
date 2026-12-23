@@ -99,6 +99,26 @@ fn grouped_button_uses_both_colours_when_disabled_depends_on_trim() {
 }
 
 #[test]
+fn identical_filter_arms_need_no_guard_calls() {
+    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/blur-identical.with.rs"));
+    let plan = Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/blur-identical.plan"
+    )))
+    .unwrap();
+    assert_eq!(LINKS.selection() & GUARD_CALLS, 0);
+    let uikit = Links {
+        native: Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST),
+        ..LINKS
+    };
+    let gaps = uikit
+        .admit_linked::<{ LINKS.data.is_some() }, { LINKS.selection() }>(&plan)
+        .unwrap()
+        .missing;
+    assert!(gaps.is_empty(), "{gaps:?}");
+}
+
+#[test]
 fn the_blur_guard_follows_keyed_labels_across_remounts() {
     const WITH: Links = include!(concat!(env!("OUT_DIR"), "/blur-query.with.rs"));
     const PLAIN: Links = include!(concat!(env!("OUT_DIR"), "/blur-query.without.rs"));

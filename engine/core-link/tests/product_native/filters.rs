@@ -216,8 +216,8 @@ fn blur_guards_choose_only_supported_filter_literals() {
         source.replace("blur(64px)", "blur(65px)"),
         source.replace("blur(64px)", "brightness(2)"),
         source
-            .replace("query.trim().isEmpty()", "1 + 1 == 2")
-            .replace("blur(64px)", "none"),
+            .replace("none", "blur(65px)")
+            .replace("blur(64px)", "blur(65px)"),
     ] {
         let p = contract::compile(&refused).unwrap();
         assert!(exact_core_link::admit_ios(&p, false).is_err(), "{refused}");
@@ -489,7 +489,7 @@ fn an_unrelated_display_condition_does_not_select_a_filter_reader() {
     let equal = source
         .replace(r#"query == " ""#, "1 + 1 == 2")
         .replace("blur(4px)", "none");
-    assert!(emit(&equal).is_err());
+    assert!(!emit(&equal).unwrap().contains("style_in_scope"));
 }
 
 #[test]
@@ -653,6 +653,39 @@ fn a_blur_selects_only_the_row_inputs_its_condition_reads() {
     let wrong = exact_plan::Plan::decode(&wrong.encode()).unwrap();
     for invalid in [wrong, contract::compile(&sliced).unwrap()] {
         assert_eq!(missing(&invalid).get("style-binding.computed"), Some(&1));
+    }
+}
+
+#[test]
+fn a_computed_row_source_does_not_relax_a_sibling_filter_guard() {
+    let source = r#"component App:
+  state query = " "
+  state names = ["Lake"]
+  resource item = get() as shape bool
+  derive empty = query.trim().isEmpty()
+  derive effect = item ? "none" : "blur(2px)"
+  view:
+    column:
+      text "Peak" filter=(empty ? "none" : "blur(2px)")
+"#;
+    let sibling = r#"      for name, i in names.slice(0, 1) key=i:
+        text name filter=(i > 0 && query.trim().isEmpty() ? "none" : "blur(2px)")
+"#;
+    for suffix in ["", sibling] {
+        let app = format!("{source}{suffix}");
+        let emit = |src: &str| {
+            let plan = contract::compile(src).unwrap();
+            exact_core_link::emit_uikit(&plan, false, false, true, false)
+        };
+        let control = emit(&app).unwrap();
+        let rows = if suffix.is_empty() { 0 } else { 2 };
+        assert!(control.contains(&format!("style_in_scope::<false, false, {rows}>")));
+        for invalid in [
+            app.replace("empty ?", "empty && pending(item) ?"),
+            app.replace(r#"(empty ? "none" : "blur(2px)")"#, "effect"),
+        ] {
+            assert!(emit(&invalid).unwrap_err().contains("filter"), "{invalid}");
+        }
     }
 }
 

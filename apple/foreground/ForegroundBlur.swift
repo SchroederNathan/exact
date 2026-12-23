@@ -110,7 +110,10 @@ extension CIContext {
     let scale = source.scale
     let blurred = CIImage(cgImage: pixels).applyingGaussianBlur(sigma: Double(radius * scale))
     let extent = blurred.extent.integral
-    let image = renderer.createCGImage(blurred, from: extent)
+    guard let image = renderer.createCGImage(blurred, from: extent) else {
+      layer.contents = nil
+      return
+    }
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     view.clipsToBounds = false

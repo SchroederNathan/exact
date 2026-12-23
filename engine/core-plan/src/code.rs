@@ -704,12 +704,10 @@ mod domain {
             let repeated_policy = b.kind == exact_plan::BindingKind::Style
                 && (b.id == StyleId::SafeArea as u16 && steps.len() > 1
                     || b.id == StyleId::Transition as u16);
-            // The filter reader decides whether a named predicate can
-            // select the same paint on both arms.
             let single = allow_identical_arms
                 || crate::paint::rotates(b)
                 || b.is_style(StyleId::PressHaptic)
-                || SELECT & crate::GUARD_CALLS != 0 && b.is_style(StyleId::Filter);
+                || b.is_style(StyleId::Filter);
             if values.len() < 2 && !single && !repeated_policy {
                 return None;
             }

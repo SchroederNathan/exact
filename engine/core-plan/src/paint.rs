@@ -1025,13 +1025,11 @@ pub fn direct_filter_calls(p: &Plan, b: &BindingsRow) -> Option<bool> {
 }
 
 pub(super) fn filter_inputs<const INDIRECT: bool>(p: &Plan, b: &BindingsRow) -> Option<bool> {
-    let calls = if INDIRECT {
-        filter_calls(p, b)
+    if INDIRECT {
+        Some(filter_calls(p, b))
     } else {
-        direct_filter_calls(p, b)?
-    };
-    // A guard without calls still requires two distinct alternatives.
-    (calls || crate::code::closed_values(p, b, |_| Some(())).is_some()).then_some(calls)
+        direct_filter_calls(p, b)
+    }
 }
 
 pub const FIXED: PaintUnit = fixed_with::<0>();
@@ -1071,17 +1069,9 @@ pub const fn dynamic_bound_with<const ROWS: u32>() -> PaintUnit {
 pub const fn loader_with<const ROWS: u32, const PREVIEW: bool>() -> PaintUnit {
     PaintUnit {
         bind: Some(bind::<ROWS, true, PREVIEW>),
-        filter: Some(
-            &const {
-                crate::sites::FilterChecks::new::<true>(Some(if PREVIEW {
-                    |p, b| Some(filter_calls(p, b))
-                } else {
-                    filter_inputs::<true>
-                }))
-            },
-        ),
         ..dynamic_bound_with::<ROWS>()
     }
+    .filter_checks::<true, true, true>()
 }
 
 fn corner_index(ordinal: u16) -> Option<usize> {
