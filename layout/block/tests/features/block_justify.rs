@@ -30,7 +30,7 @@ fn legacy_alignment_places_normal_blocks_at_their_used_width() {
     for budget in [1, u32::MAX] {
         let mut tree = SimpleTree::default();
         let mut parent = aligned(AlignSelf::Center);
-        parent.block_style_mut().legacy_text_align = true;
+        parent.grid_container.legacy_text_align = true;
         let root = tree.insert(None, parent);
         let normal = |width| {
             let mut child = sized(width, 8.);
@@ -373,31 +373,48 @@ fn edited_aligned_layouts_equal_fresh_layouts() {
 /// rules is laid out, so the refusal is the frame's.
 #[test]
 fn a_frame_without_alignment_refuses_an_aligned_child() {
-    let mut parent = block();
-    assert!(!exact_layout_block::requests_alignment(&block(), &parent));
-    parent.block_style_mut().legacy_text_align = true;
-    assert!(exact_layout_block::requests_alignment(&block(), &parent));
-    let mut stretched = block();
-    stretched.grid_item.justify_self = GridAlignment::Standard(AlignSelf::Stretch);
-    assert!(!exact_layout_block::requests_alignment(&stretched, &parent));
-
-    let Built { tree, root, .. } = build(2, AlignSelf::Center);
-    let mut job = session(tree);
-    job.start(root, space(300), Solver::Block).unwrap();
-    let refusal = loop {
-        match job.step(&mut Budget::new(64)) {
-            Poll::Refused(reason) => break Some(reason),
-            Poll::Done(_) => break None,
-            _ => (),
-        }
+    let check = |tree: SimpleTree, root| {
+        let mut job = session(tree);
+        job.start(root, space(300), Solver::Block).unwrap();
+        let refusal = loop {
+            match job.step(&mut Budget::new(u32::MAX)) {
+                Poll::Refused(reason) => break Some(reason),
+                Poll::Done(_) => break None,
+                _ => (),
+            }
+        };
+        assert_eq!(
+            refusal,
+            Some(LayoutRefusal::UnlinkedSolver("block alignment"))
+        );
     };
-    assert_eq!(
-        refusal,
-        Some(LayoutRefusal::UnlinkedSolver("block alignment"))
-    );
     let Built { tree, root, .. } = build(2, AlignSelf::Center);
-    let built = Rc::new(Cell::new(0));
+    check(tree, root);
+    let Built { tree, root, .. } = build(2, AlignSelf::Center);
     let releases = LayoutReleases::default();
-    let mut job = releases.job(1, 1, tree, counting(built, root, false));
+    let mut job = releases.job(1, 1, tree, aligned_registry());
     lay_out(&mut job, root, 300);
+
+    let legacy = || {
+        let mut tree = SimpleTree::default();
+        let mut parent = block();
+        parent.grid_container.legacy_text_align = true;
+        let root = tree.insert(None, parent);
+        tree.set_text_style(
+            root,
+            TextStyle {
+                text_align: TextAlign::Right,
+                ..Default::default()
+            },
+        );
+        tree.insert(Some(root), sized(30., 5.));
+        (tree, root)
+    };
+    let (tree, root) = legacy();
+    check(tree, root);
+    let (tree, root) = legacy();
+    let mut job = releases.job(1, 1, tree, aligned_registry());
+    let id = lay_out(&mut job, root, 300);
+    let x = job.arena().get(id).children.get(0).unwrap().offset.x;
+    assert_eq!(x, px(270));
 }

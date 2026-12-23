@@ -173,7 +173,7 @@ pub fn requests_alignment(child: &BoxStyle, parent: &BoxStyle) -> bool {
 }
 
 fn legacy_alignment(child: &BoxStyle, parent: &BoxStyle) -> bool {
-    parent.block.as_ref().is_some_and(|b| b.legacy_text_align)
+    parent.grid_container.legacy_text_align
         && !positioned(child)
         && child.float == FloatSide::None
         && matches!(

@@ -49,6 +49,11 @@ pub(super) fn plain_align(a: GridAlignment) -> bool {
     )
 }
 
+#[inline]
+pub(super) fn plain_justify_items(s: &BoxStyle) -> bool {
+    !s.grid_container.legacy_text_align && plain_align(s.grid_container.justify_items)
+}
+
 /// Placement inputs shared by cold block layout and incremental row reuse.
 #[inline]
 pub(super) fn plain_placement(s: &BoxStyle) -> bool {

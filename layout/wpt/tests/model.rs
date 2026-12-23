@@ -929,9 +929,7 @@ pub fn convert_with_overrides(
         };
         let align = styles[index].text_align;
         style.text.text_align = align.line;
-        if align.name.starts_with("-webkit-") {
-            style.style.block_style_mut().legacy_text_align = true;
-        }
+        style.style.grid_container.legacy_text_align = align.name.starts_with("-webkit-");
         style.text.vertical_align = styles[index].vertical_align;
         style.text.unicode_bidi = styles[index].bidi;
 

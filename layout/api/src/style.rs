@@ -324,6 +324,9 @@ pub struct GridContainerStyle {
     pub auto_tracks: [Vec<GridTrackSize>; 2],
     pub auto_repeat: [Option<GridAutoRepeat>; 2],
     pub justify_items: GridAlignment,
+    /// In block flow only, the container's text alignment also places
+    /// normally aligned blocks (`-webkit-left`, `-webkit-center`, `-webkit-right`).
+    pub legacy_text_align: bool,
     pub align_items: GridAlignment,
     pub flow_tolerance: GridFlowTolerance,
     /// Both axes share parent tracks. The parent places the projected
@@ -402,15 +405,12 @@ pub struct SizeContainment {
     pub block: Option<LayoutUnit>,
 }
 
-/// Optional block properties share one allocation. Any of them
-/// disqualifies a box from the simple layout paths.
+/// Columns, breaks and size containment share one optional allocation.
+/// Any of them disqualifies a box from the simple layout paths.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BlockStyle {
     pub columns: ColumnStyle,
     pub size_containment: Option<SizeContainment>,
-    /// The container's text alignment also places normally aligned
-    /// block children (`-webkit-left`, `-webkit-center`, `-webkit-right`).
-    pub legacy_text_align: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -566,7 +566,7 @@ impl Default for ColumnStyle {
 }
 
 impl BoxStyle {
-    pub fn block_style_mut(&mut self) -> &mut BlockStyle {
+    fn block_style_mut(&mut self) -> &mut BlockStyle {
         self.block.get_or_insert_with(Default::default)
     }
     pub fn size_containment(&self) -> Option<&SizeContainment> {

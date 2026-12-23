@@ -63,7 +63,7 @@ fn simple_child_ok(
             if !info.children.is_empty() {
                 return depth < MAX_BLOCK_INLINE_DEPTH
                     && !info.has_leaf
-                    && plain_align(cs.grid_container.justify_items)
+                    && plain_justify_items(cs)
                     && !content_alignment::Alignment::new(cs).is_active();
             }
             return !info.has_leaf
@@ -149,7 +149,7 @@ fn try_answer_cold_block_inner(
         || s.block.is_some()
         || s.uses_intrinsic_keyword(0)
         || !zero_gutter_overflow(s)
-        || !plain_align(s.grid_container.justify_items)
+        || !plain_justify_items(s)
         || content_alignment::Alignment::new(s).is_active()
         || info.has_text
         || info.has_leaf
