@@ -297,11 +297,6 @@ mod seeds {
         let pair = r#"<div class="t" style="height:10px" data-expected-height="10"></div><div class="t" id="u" data-expected-height="0"></div>"#;
         vec![
             same("control", control.clone(), "pass"),
-            same("legacy-text-align", legacy.clone(), "pass"),
-            Seed {
-                edit: Some(("text-align:-webkit-center;", "text-align:center;")),
-                ..same("lost-block-alignment", legacy, "reading-differs")
-            },
             same("flex-minimums", minimums.clone(), "pass"),
             Seed {
                 edit: Some(("width:32px;", "width:40px;")),
@@ -374,6 +369,11 @@ mod seeds {
             Seed {
                 edit: Some(("grid-column-end:1;", "grid-column-end:auto;")),
                 ..same("lost-grid-end", area, "reading-differs")
+            },
+            same("legacy-text-align", legacy.clone(), "pass"),
+            Seed {
+                edit: Some(("text-align:-webkit-center;", "text-align:center;")),
+                ..same("lost-block-alignment", legacy, "reading-differs")
             },
             same("absolute-grid-alignment", aligned.clone(), "pass"),
             Seed {
