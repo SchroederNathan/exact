@@ -248,12 +248,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
   Only the named logical box properties map to physical properties. The root
   must have zero margin and retain normal placement in the initial containing
   block. [CSS Values 4 §10](https://www.w3.org/TR/css-values-4/#calc-notation)
-- **[Flex basis](flex-columns.md#flex-basis).** Keep the flex factors
-  together. On in-flow items, `content` measures the content even when
-  `auto` would use a preferred size. With `stretch`, fit the margin box
-  to the container's inner main size.
-- **[Balanced wrapping](flex-columns.md#balanced-wrapping).** Pass `balance`
-  to the flex solver before it distributes free space on each line.
+- **[Flex items and lines](flex-columns.md).** Keep the grow and shrink
+  factors together. Resolve the flex basis before balancing lines.
+  Distribute free space separately on each line.
 - **Size containment.** A horizontal inline block directly under an
   unstyled body can use `contain: size`. An empty `div`, `span` or
   `button` may have a generated block. Keep the button's native font
