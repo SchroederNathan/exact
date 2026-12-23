@@ -547,7 +547,12 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                     continue;
                 }
                 Op::Return => {
-                    let [value] = stack[..] else { return None };
+                    let [mut value] = stack[..] else { return None };
+                    // An empty result has no element to inspect. Its declaration
+                    // supplies the item type but cannot encode a zero maximum.
+                    if let (true, Some(ty), (List, Empty)) = (producer, expected, value) {
+                        value = self.limit(plan, declared(plan, ty), Some(0))?;
+                    }
                     return (locals.is_empty()
                         && callbacks.is_empty()
                         && joins.is_empty()

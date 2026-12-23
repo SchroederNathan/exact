@@ -117,15 +117,22 @@ component Card(query: string, effect: enum<"none", "blur(4px)">):
 }
 
 #[test]
-fn a_named_empty_slice_does_not_raise_the_concatenation_bound() {
-    for (prefix, subject) in [
-        ("names.slice(0, 0)", "INPUT.concat(names)"),
+fn a_named_empty_prefix_does_not_raise_the_concatenation_bound() {
+    let concat = "INPUT.concat(names)";
+    for (prefix, nonempty, subject) in [
+        ("names.slice(0, 0)", "names.slice(0, 1)", concat),
         (
             "some(names.slice(0, 0))",
+            "some(names.slice(0, 1))",
             "match INPUT { case some(xs) => xs.concat(names), case none => names }",
         ),
+        (r#"[].map(x => "Lake")"#, r#"[1].map(x => "Lake")"#, concat),
+        (
+            "match none { case some(x) => names.slice(0, 0), case none => [] }",
+            "names.slice(0, 1)",
+            concat,
+        ),
     ] {
-        let nonempty = prefix.replace("0, 0", "0, 1");
         for input in [prefix, "prefix", "alias"] {
             let rows = subject.replace("INPUT", input);
             let mut p = plan(&format!(
