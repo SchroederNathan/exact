@@ -199,6 +199,81 @@ fn a_later_float_closes_the_band_only_if_the_opposite_edges_cross() {
 }
 
 #[test]
+fn a_centered_block_uses_the_first_bounded_gap_that_still_fits() {
+    for (first, short, later, last, expected) in [
+        (20., 10., 20., 170., 95),
+        (20., 10., 20., 10., 105),
+        (100., 40., 20., 170., 145),
+        (100., 40., 50., 170., 120),
+        (100., 40., 100., 170., 145),
+    ] {
+        for height in [0., 10.] {
+            for budget in [1, u32::MAX] {
+                let mut tree = SimpleTree::default();
+                let root = centered_root(&mut tree);
+                tree.insert(Some(root), float(first, 50., FloatSide::Left));
+                tree.insert(Some(root), float(short, height, FloatSide::Right));
+                for (width, side) in [(later, FloatSide::Right), (last, FloatSide::Left)] {
+                    let mut next = float(width, 50., side);
+                    next.clear = ClearSide::Both;
+                    tree.insert(Some(root), next);
+                }
+                let mut item = sized(10., 10.);
+                item.display = Display::FlowRoot;
+                item.margin[0] = LengthValue::Px(height + 1.);
+                tree.insert(Some(root), item);
+                let mut job = aligned_job(tree);
+                let id = run(&mut job, root, 200, budget).root;
+                let (at, _) = child(&job, id, 4);
+                assert_eq!([at.x, at.y], [px(expected), px(height as i32 + 1)]);
+            }
+        }
+    }
+}
+
+#[test]
+fn clearing_a_float_can_change_the_gap_without_moving_the_float() {
+    for budget in [1, u32::MAX] {
+        let mut tree = SimpleTree::default();
+        let root = centered_root(&mut tree);
+        tree.insert(Some(root), float(170., 10., FloatSide::Left));
+        let wrapper = tree.insert(Some(root), block());
+        let next = tree.insert(Some(wrapper), float(40., 10., FloatSide::Left));
+        for (side, width, height) in [
+            (FloatSide::Right, 90., 50.),
+            (FloatSide::Left, 90., 30.),
+            (FloatSide::Right, 120., 30.),
+        ] {
+            let mut other = float(width, height, side);
+            other.clear = ClearSide::Both;
+            tree.insert(Some(root), other);
+        }
+        let mut item = sized(10., 10.);
+        item.display = Display::FlowRoot;
+        item.margin[0] = LengthValue::Px(21.);
+        tree.insert(Some(root), item);
+        let mut job = aligned_job(tree);
+        for (clear, expected) in [
+            (ClearSide::Both, 50),
+            (ClearSide::None, 95),
+            (ClearSide::Both, 50),
+        ] {
+            let mut style = float(40., 10., FloatSide::Left);
+            style.clear = clear;
+            assert_eq!(
+                job.write(move |t| t.set_style(next, style)),
+                WriteDisposition::Applied
+            );
+            let id = run(&mut job, root, 200, budget).root;
+            let (at, wrapper) = child(&job, id, 1);
+            assert_eq!(at.y + wrapper.children.get(0).unwrap().offset.y, px(10));
+            let (at, _) = child(&job, id, 5);
+            assert_eq!([at.x, at.y], [px(expected), px(21)], "{clear:?}");
+        }
+    }
+}
+
+#[test]
 fn the_first_float_to_narrow_a_band_decides_whether_it_closes() {
     for (middle, end, height, expected) in [
         (None, 170., 50., [0, 50]),

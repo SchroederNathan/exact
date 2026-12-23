@@ -507,6 +507,9 @@ impl Hash for ConstraintSpace {
 pub struct ExclusionRect {
     pub rect: LayoutRect,
     pub side: crate::style::FloatSide,
+    /// The float tried to fit beside a preceding float, even if it then
+    /// dropped to the same position that explicit clearance would give it.
+    pub tested_floats: bool,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ExclusionSpace {

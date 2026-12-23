@@ -128,7 +128,11 @@ record!(PositioningContainer {
     writing,
     scrolls
 });
-record!(ExclusionRect { rect, side });
+record!(ExclusionRect {
+    rect,
+    side,
+    tested_floats
+});
 record!(ExclusionSpace { rects });
 record!(PlacedChild { offset, fragment });
 record!(ConstraintSpace {

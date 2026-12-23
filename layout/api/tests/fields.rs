@@ -79,6 +79,7 @@ fn exclusion(arena: &FragmentArena, v: i32) -> ExclusionSpaceId {
         .intern_exclusions(ExclusionSpace {
             rects: vec![ExclusionRect {
                 side: FloatSide::Left,
+                tested_floats: false,
                 rect: LayoutRect {
                     x: u(v),
                     ..Default::default()
@@ -88,6 +89,25 @@ fn exclusion(arena: &FragmentArena, v: i32) -> ExclusionSpaceId {
         })
         .unwrap()
 }
+
+#[test]
+fn equal_float_rectangles_can_have_different_clearance_histories() {
+    let arena = FragmentArena::default();
+    let cleared = exclusion(&arena, 5);
+    let mut space = arena.exclusions(cleared);
+    space.rects[0].tested_floats = true;
+    let tested = arena.intern_exclusions(space).unwrap();
+    assert_ne!(cleared, tested);
+    let bytes = |id| {
+        let root = arena.insert(Fragment {
+            exclusions_out: Some(id),
+            ..Default::default()
+        });
+        canonicalize_fragment_tree(&arena, root).to_bytes()
+    };
+    assert_ne!(bytes(cleared), bytes(tested));
+}
+
 #[test]
 fn all_fragment_fields_survive_canonical_serialization() {
     let arena = FragmentArena::default();

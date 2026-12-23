@@ -37,6 +37,7 @@ pub(super) struct Child {
     strut: MarginStrut,
     bfc: bool,
     float: bool,
+    tested_floats: bool,
     clearance: Option<U>,
     /// Clearance separates an empty block's margins or a float from
     /// the adjoining margin that would otherwise move it.
@@ -527,34 +528,43 @@ impl Child {
         let bands = &ex.exclusion_bands;
         let low = f.metrics.start.x;
         let high = low + f.metrics.inner(0).unwrap_or(U::MAX);
-        let clip = |[l, r]: [Option<U>; 2]| {
-            (
-                l.map_or(low, |v| low.max(v - origin.x)),
-                r.map_or(high, |v| high.min(v - origin.x)),
-            )
-        };
-        let bottom = y + height.max(U::from_raw(1));
-        let [left, right] = bands.edges(y, bottom);
-        (self.l, self.r) = clip([left, right]);
-        self.band_closed = left.zip(right).is_some_and(|(l, r)| l > r);
-        if !self.float && !self.band_closed && self.l > self.r {
-            #[cfg(debug_assertions)]
+        let height = height.max(U::from_raw(1));
+        let bottom = y + height;
+        let active = bands.edges(y, bottom);
+        (self.l, self.r) = active.clipped(origin.x, low, high);
+        self.band_closed = active.crossed();
+        if self.float {
+            self.tested_floats |= ex.clear_bottom.iter().any(|&b| b > Some(y));
+        } else if !self.band_closed {
+            if self.l > self.r {
+                #[cfg(debug_assertions)]
+                {
+                    f.exclusion_visits += 1;
+                }
+                let edges = bands.edges(y, U::MAX);
+                self.band_closed = edges.crossed();
+                (self.l, self.r) = edges.clipped(origin.x, low, high);
+            } else if ex.rects.last().is_some_and(|e| e.rect.y >= bottom)
+                && ex.float_starts.can_narrow(active)
             {
-                f.exclusion_visits += 1;
+                #[cfg(debug_assertions)]
+                {
+                    f.exclusion_visits += 1;
+                }
+                let area = LayoutRect {
+                    x: origin.x + low,
+                    width: high - low,
+                    y,
+                    height,
+                };
+                match ex
+                    .float_starts
+                    .opening(bands, &ex.rects, area, self.required, active)
+                {
+                    Some(edges) => (self.l, self.r) = edges.clipped(origin.x, low, high),
+                    None => self.band_closed = true,
+                }
             }
-            let edges = bands.edges(y, U::MAX);
-            self.band_closed = edges[0].zip(edges[1]).is_some_and(|(l, r)| l > r);
-            (self.l, self.r) = clip(edges);
-        } else if !self.float
-            && !self.band_closed
-            && (left.is_some() && ex.clear_bottom[1].is_some_and(|b| b >= bottom)
-                || right.is_some() && ex.clear_bottom[0].is_some_and(|b| b >= bottom))
-        {
-            #[cfg(debug_assertions)]
-            {
-                f.exclusion_visits += 1;
-            }
-            self.band_closed = ex.float_starts.closes(&ex.rects, bottom, [left, right]);
         }
         // Inline-end cannot push the available point past inline-start.
         if f.rtl_placement(parent) {
@@ -917,7 +927,12 @@ impl Child {
             } else {
                 FloatSide::Right
             };
-            f.extras().add_float(ExclusionRect { rect, side }, origin.y);
+            let exclusion = ExclusionRect {
+                rect,
+                side,
+                tested_floats: self.tested_floats,
+            };
+            f.extras().add_float(exclusion, origin.y);
         } else {
             if f.independent {
                 let inner_w = f.metrics.inner(0).unwrap_or(Z);
