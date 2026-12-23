@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn an_inherited_float_must_narrow_the_aligned_box_to_limit_its_child() {
+    for (direction, side, start) in [
+        (Direction::Ltr, FloatSide::Left, 3),
+        (Direction::Rtl, FloatSide::Right, 1),
+    ] {
+        for budget in [1, u32::MAX] {
+            let mut tree = SimpleTree::default();
+            let mut style = block();
+            style.writing.direction = direction;
+            let root = tree.insert(None, style.clone());
+            tree.insert(Some(root), float(50., 50., side));
+            style.size[0] = LengthValue::Px(40.);
+            style.margin[start] = LengthValue::Auto;
+            let wrapper = tree.insert(Some(root), style);
+            let mut item = sized(42., 20.);
+            item.display = Display::FlowRoot;
+            tree.insert(Some(wrapper), item);
+            let mut job = session(tree);
+            for (width, y) in [(90, 0), (89, 50), (91, 0)] {
+                let id = run(&mut job, root, width, budget).root;
+                let (at, wrapper) = child(&job, id, 1);
+                let offset = wrapper.children.get(0).unwrap().offset;
+                assert_eq!(at.y + offset.y, px(y), "{direction:?} {width}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_zero_width_box_needs_one_inline_position_throughout_its_height() {
     for (height, x, y) in [(30., 1, 0), (31., 50, 30)] {
         for budget in [1, u32::MAX] {

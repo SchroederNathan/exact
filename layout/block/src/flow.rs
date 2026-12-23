@@ -516,7 +516,9 @@ impl Child {
         self.band_closed = !self.float
             && self.r < self.l
             && (self.l > low && right > Some(self.y) || self.r < high && left > Some(self.y));
-        if l.is_some() || r.is_some() {
+        // An inherited float outside this content box leaves the full width
+        // available, even to a child that overflows it.
+        if self.l > low || self.r < high {
             self.next = bands.next_bottom(y).map(|end| end - origin.y + start);
         }
     }
