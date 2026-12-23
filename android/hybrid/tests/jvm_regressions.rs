@@ -337,6 +337,7 @@ object PlainStubParityTest {
         check(!LAYOUT_PANS)
         check(!EXACT_NATIVE_VIEWS_ENABLED) { "stub build must compile with EXACT_NATIVE_VIEWS_ENABLED=false" }
         check(!EXACT_FIELD_SIZING_ENABLED) { "stub build must compile with EXACT_FIELD_SIZING_ENABLED=false" }
+        check(!MATERIAL_BACKDROPS)
         check(!EXACT_PAGE)
         check(!EXACT_WALL_CLOCK) { "stub build must compile with EXACT_WALL_CLOCK=false" }
         check(!SCROLL_SNAP)
@@ -502,6 +503,7 @@ object PlainStubParityTest {
     fs::remove_file(stub_classes.join("exact/android/ListRevealsStubKt.class")).unwrap();
     fs::remove_file(stub_classes.join("exact/android/SceneOverflowStubKt.class")).unwrap();
     fs::remove_file(stub_classes.join("exact/android/ChildOrderStubKt.class")).unwrap();
+    fs::remove_file(stub_classes.join("exact/android/MaterialBackdropStubKt.class")).unwrap();
     for class in ["PlacementStubKt", "PlacementStub", "PlacementNative"] {
         fs::remove_file(stub_classes.join(format!("exact/android/{class}.class"))).unwrap();
     }
@@ -532,6 +534,7 @@ object PlainStubParityTest {
                 "ExactGradientsStubKt",
                 "FieldCommandsStubKt",
                 "ListRevealsStubKt",
+                "MaterialBackdropStubKt",
                 "RoundedClipsStubKt",
                 "outsideRoundedClip",
                 "clipRadii",
@@ -561,6 +564,7 @@ object PlainStubParityTest {
         for name in [
             "GestureController$ScaleSlot.class",
             "ChildOrder.class",
+            "MaterialBackdrop.class",
             "GrowingEditText.class",
             "OpenUrlNative.class",
             "PageNative.class",
@@ -762,6 +766,7 @@ object PlainStubParityTest {
     fs::remove_file(stub_video_classes.join("exact/android/ListRevealsStubKt.class")).unwrap();
     fs::remove_file(stub_video_classes.join("exact/android/SceneOverflowStubKt.class")).unwrap();
     fs::remove_file(stub_video_classes.join("exact/android/ChildOrderStubKt.class")).unwrap();
+    fs::remove_file(stub_video_classes.join("exact/android/MaterialBackdropStubKt.class")).unwrap();
     fs::remove_file(stub_video_classes.join("exact/android/FieldCommandsStubKt.class")).unwrap();
     fs::remove_file(stub_video_classes.join("exact/android/SceneCommandsKt.class")).unwrap();
     fs::remove_file(stub_video_classes.join("exact/android/LayoutPanStubKt.class")).unwrap();
@@ -853,7 +858,7 @@ object PlainStubParityTest {
         "java GradientCanvasTest",
     );
     assert!(
-        gradient_stdout.contains("GradientCanvasTest: all 6 suites passed"),
+        gradient_stdout.contains("GradientCanvasTest: all 7 suites passed"),
         "unexpected GradientCanvasTest output: {gradient_stdout}"
     );
     let video_controls_stdout = run_checked(
