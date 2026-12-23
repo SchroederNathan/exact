@@ -109,6 +109,7 @@ serde_json = "1"
 # Only Linux desktop builds link GTK (LLP 1231.000).
 [features]
 bitmap-wrap = ["dep:exact-text"]
+glass = ["smooth-pictures"]
 smooth-pictures = []
 smooth-view-pictures = ["smooth-pictures"]
 paired-arrows = []

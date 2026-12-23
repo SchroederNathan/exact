@@ -200,6 +200,28 @@ extension SceneVideoView {
     guard let player, player.currentItem != nil else { fatalError("missing outgoing item") }
     return player
   }
+
+  /// A video the app keeps plays from its folders, and its name cannot leave them.
+  fileprivate func checkKeptFile(_ clip: URL) {
+    let folder = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("tmp")
+    try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let kept = folder.appendingPathComponent("\(UUID().uuidString).mp4")
+    defer { try? FileManager.default.removeItem(at: kept) }
+    try! FileManager.default.copyItem(at: clip, to: kept)
+    configure(source: "app:/tmp/\(kept.lastPathComponent)", flags: 6, fit: 0, label: "")
+    guard let queue = player else { fatalError("no player for saved video") }
+    waitFor("saved video did not play") {
+      queue.currentItem?.status == .readyToPlay && queue.rate > 0 && playerLayer.isReadyForDisplay
+    }
+    // The empty source leaves the view as the next check expects it.
+    for name in [
+      "app:/tmp/\(UUID().uuidString).mp4", "app:/tmp/../tmp/\(kept.lastPathComponent)",
+      "app:/tmp/", "",
+    ] {
+      configure(source: name, flags: 5, fit: 0, label: "")
+      precondition(player == nil, "\(name) opened a file")
+    }
+  }
 }
 
 @main
@@ -223,6 +245,7 @@ struct VideoRetirement {
         view.removeFromSuperview()
         window.isHidden = true
       }
+      view.checkKeptFile(clip)
       retired = view
       view.checkPlayback(clip)
       return view.checkRetirement(clip)

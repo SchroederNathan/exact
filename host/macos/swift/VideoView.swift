@@ -186,6 +186,10 @@ final class SceneVideoView: NSView, MacBorderSurface {
   private func resolveURL() -> URL? {
     guard !source.isEmpty else { return nil }
     if !playback.bundled {
+      if source.hasPrefix("app:/") {
+        let mac = (Bundle.main.bundleIdentifier ?? "", NSTemporaryDirectory())
+        return ExactAppFiles(home: NSHomeDirectory(), mac: mac).url(source)
+      }
       guard let url = URL(string: source), let scheme = url.scheme?.lowercased(),
         scheme == "https" || scheme == "http", url.host?.isEmpty == false
       else { return nil }
@@ -194,20 +198,10 @@ final class SceneVideoView: NSView, MacBorderSurface {
     var rel = source.trimmingCharacters(in: .whitespacesAndNewlines)
     while rel.hasPrefix("./") { rel.removeFirst(2) }
     while rel.hasPrefix("/") { rel.removeFirst() }
-    guard !rel.isEmpty, !rel.contains("\\"), !rel.contains("%") else { return nil }
-    let segments = rel.split(separator: "/", omittingEmptySubsequences: false)
-    if segments.contains(where: { $0.isEmpty || $0 == ".." || $0.hasPrefix(".") }) { return nil }
     let lower = rel.lowercased()
     guard lower.hasSuffix(".mp4") || lower.hasSuffix(".m4v") else { return nil }
-    guard let resDir = Bundle.main.resourceURL else { return nil }
-    let path = rel.hasPrefix("assets/") ? rel : "assets/\(rel)"
-    func resource(_ name: String) -> URL {
-      resDir.appendingPathComponent(name).resolvingSymlinksInPath().standardizedFileURL
-    }
-    let assetsRoot = resource("assets")
-    let candidate = resource(path)
-    guard candidate.path.hasPrefix(assetsRoot.path + "/") else { return nil }
-    return FileManager.default.fileExists(atPath: candidate.path) ? candidate : nil
+    guard let resources = Bundle.main.resourceURL else { return nil }
+    return ExactAppFiles.bundledMedia(rel, in: resources)
   }
 
   private func observeItem(_ item: AVPlayerItem?) {
