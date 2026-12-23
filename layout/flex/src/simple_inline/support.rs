@@ -652,7 +652,11 @@ fn read_stands(
         let grid = s.display.child_solver() == Solver::Grid;
         // An edit does not tell a general answer it finds again from the cold solvers' own,
         // which hold no column that breaks and no grid that reads its height.
-        return !(grid && s.max_size[1] != LengthValue::Auto)
+        // Lanes align their content in a minimum height only once that height is given.
+        let aligns = s.display == Display::GridLanes
+            && s.min_size[1] != LengthValue::Auto
+            && (m.a == 0 || m.c_definite[1]);
+        return !(aligns || grid && s.max_size[1] != LengthValue::Auto)
             && (cold.answers_generally()
                 || !crate::intrinsic::breaks_at_content_height(ctx.tree, node)
                     && !(grid && own_reads_block_basis(s, false, ctx.tree.calc_table())));

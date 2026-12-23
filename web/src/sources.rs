@@ -131,11 +131,15 @@ fn decode_reply(
                 );
                 format!("(v=>{{if(![{words}].includes(v))throw Error('expected an enum member');return v}})({value})")
             }
-            Form::Scalar(t) => format!(
-                "{}({value},'{}')",
-                if strict { "$scalar" } else { "scalar" },
-                t
-            ),
+            Form::Scalar(t) => {
+                let scalar = if strict {
+                    "$scalar"
+                } else {
+                    plan.facts.scalar_decoder.set(true);
+                    "scalar"
+                };
+                format!("{scalar}({value},'{t}')")
+            }
             Form::Option => {
                 let elem = row.elem.ok_or("option element")?;
                 if plan.type_(elem).kind == TypeKind::Option {
@@ -153,7 +157,12 @@ fn decode_reply(
                         .unwrap_or_default();
                     format!("pageList($array({value}),v=>{item},charge{bound})")
                 } else {
-                    let array = if strict { "$array" } else { "array" };
+                    let array = if strict {
+                        "$array"
+                    } else {
+                        plan.facts.array_decoder.set(true);
+                        "array"
+                    };
                     let list =
                         crate::list_maximum::limit(plan, ty, &format!("{array}({value})"), path);
                     format!("{list}.map(v=>{item})")

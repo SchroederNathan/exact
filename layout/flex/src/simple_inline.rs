@@ -877,9 +877,12 @@ fn solve_simple_flex_items(
                 && !it.basis_definite()
                 && it.prebuilt_size[1] == it.target + it.edges[1];
             let reads_height = content_height && reads_main(it, a, tree);
-            if reads_height
-                || (b == 0 && !single_line && it.holds_taken_answer() && cold.answers_generally())
-            {
+            // A wrapping column in it can break its lines again at its new width.
+            let relines = b == 0
+                && !single_line
+                && (it.holds_taken_answer() && cold.answers_generally()
+                    || crate::intrinsic::breaks_at_content_height(tree, it.node));
+            if reads_height || relines {
                 return None;
             }
             let child_space =
