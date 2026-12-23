@@ -511,3 +511,38 @@ fn a_wrapping_column_keeps_the_fixed_part_of_a_cyclic_minimum() {
         }
     }
 }
+
+#[test]
+fn the_automatic_minimum_breaks_columns_at_the_height_from_the_ratio() {
+    use LengthValue::{Auto, Percent, Px};
+    let parent = BoxStyle {
+        align_items: AlignItems::FlexStart,
+        ..container()
+    };
+    for (flex_wrap, ratio, expected) in [
+        (FlexWrap::Nowrap, 2., [80., 40., 0.]),
+        (FlexWrap::Wrap, 2., [40., 20., 40.]),
+        (FlexWrap::Balance, 2., [40., 20., 40.]),
+        (FlexWrap::Balance, 1., [40., 40., 0.]),
+        (FlexWrap::Balance, 4., [80., 20., 40.]),
+    ] {
+        let column = BoxStyle {
+            aspect_ratio: Some(AspectRatio::new(ratio, 1.)),
+            flex_wrap,
+            ..wrapping()
+        };
+        let actual = in_column(parent.clone(), column.clone(), 20., 0.);
+        assert_eq!(actual, expected.map(px), "{flex_wrap:?} {ratio}");
+        if flex_wrap != FlexWrap::Nowrap {
+            let capped = BoxStyle {
+                max_size: [Auto, Px(25.)],
+                ..parent.clone()
+            };
+            let cyclic = BoxStyle {
+                max_size: [Auto, Percent(0.8)],
+                ..column
+            };
+            assert_eq!(in_column(capped, cyclic, 20., 0.), actual);
+        }
+    }
+}

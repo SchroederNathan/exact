@@ -80,6 +80,24 @@ fn a_column_keeps_the_fixed_part_of_a_cyclic_minimum() {
 }
 
 #[test]
+fn the_ratio_limits_column_breaks_before_child_percentages_resolve() {
+    for wrap in ["wrap", "balance"] {
+        let page = format!(
+            r#"<style>
+            #t {{display:flex;flex-direction:column;align-items:flex-start;max-height:25px}}
+            #t > div {{display:flex;flex-flow:column {wrap};width:50px;padding:5px;
+                box-sizing:border-box;aspect-ratio:4/1}}
+            #t > div > div {{width:40px;height:calc(5px + 25%)}}
+            </style>
+            <div id="t"><div data-expected-height="13">
+                <div></div><div></div><div></div>
+            </div></div>"#
+        );
+        admit(&page, CHECK);
+    }
+}
+
+#[test]
 fn a_negative_margin_can_shorten_a_column_without_breaking_it() {
     for wrap in ["wrap", "wrap-reverse", "balance", "wrap-reverse balance"] {
         let page = format!(

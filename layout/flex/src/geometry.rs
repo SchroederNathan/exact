@@ -160,9 +160,8 @@ pub(crate) struct Container {
     pub inner: [Option<U>; 2],
     block_basis: Option<U>,
     pub definite: [bool; 2],
-    /// The border-box height at which a column breaks its lines: its own height, or else its
-    /// maximum. It holds even while the column is measured for its content height, without
-    /// them.
+    /// The border-box height at which to break columns while measuring
+    /// their content, even when the measurement ignores the used height.
     pub break_height: Option<U>,
     pub ratio_axis: Option<usize>,
     pub main: usize,
@@ -211,10 +210,16 @@ impl Container {
                     v => !v.is_percentage(),
                 }
         };
-        let height = metrics.size[1]
-            .filter(|_| resolves(s.size[1]))
-            .or(metrics.max[1].filter(|_| resolves(s.max_size[1])));
-        let break_height = height.map(|v| metrics.clamp(1, v));
+        // The fitted width can limit a column's lines through its ratio
+        // while child percentages still lack a definite height.
+        let preferred = if space.ignore_own_size[1] && s.size[1] == LengthValue::Auto {
+            space.fixed[0].and_then(|(width, _)| metrics.ratio(s, 1, width))
+        } else {
+            metrics.size[1].filter(|_| resolves(s.size[1]))
+        };
+        let break_height = preferred
+            .or(metrics.max[1].filter(|_| resolves(s.max_size[1])))
+            .map(|v| metrics.clamp(1, v));
         for a in 0..2 {
             if space.ignore_own_bounds[a] {
                 metrics.min[a] = metrics.edges[a];
