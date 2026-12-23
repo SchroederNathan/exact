@@ -25,6 +25,24 @@ pub fn border_box(size: LayoutSize) -> LayoutRect {
     }
 }
 
+/// Whether a box without children still has content size in each axis: the explicit
+/// tracks of a grid, which exist without items (CSS Grid 2 §7.1).
+pub fn sized_by_tracks(s: &BoxStyle) -> [bool; 2] {
+    let grid = matches!(s.display, Display::Grid | Display::GridLanes);
+    let repeats = &s.grid_container.auto_repeat;
+    [
+        grid && (!s.grid.columns.is_empty() || repeats[0].is_some()),
+        grid && (!s.grid.rows.is_empty() || repeats[1].is_some()),
+    ]
+}
+
+/// Whether only the grid solver can lay out a box without children: its rows give it a
+/// height, or it scrolls to its columns.
+pub fn childless_needs_tracks(s: &BoxStyle) -> bool {
+    let [columns, rows] = sized_by_tracks(s);
+    rows || columns && s.is_scroll_container()
+}
+
 impl FragmentArena {
     /// Reads the answer `id` for a parent that forwards no out-of-flow box. Releases it
     /// and returns `None` when it has one.

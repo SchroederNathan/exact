@@ -81,6 +81,11 @@ pub(crate) struct BoxGeometry {
 }
 
 impl BoxGeometry {
+    /// Whether nothing keeps the block size below the content's.
+    pub(super) fn block_holds_content(&self) -> bool {
+        self.basis[1].is_none() && self.limits[1][1] == LayoutUnit::MAX
+    }
+
     fn inline_transfer(&self, style: &BoxStyle) -> Option<InlineTransfer> {
         let block = self.basis[1].map(|h| h + self.edges[1]);
         let limits = self.limits[1].map(|h| h + self.edges[1]);
@@ -849,6 +854,21 @@ pub(super) fn inline_content(space: &ConstraintSpace, epoch: Epoch) -> Intrinsic
         ignore_preferred_inline_size: true,
         ignore_inline_bounds: true,
         ..space.intrinsic_input(epoch)
+    }
+}
+
+/// The content sizes that give an item its fit-content inline size.
+pub(super) fn fit_content_input(
+    space: &ConstraintSpace,
+    style: &BoxStyle,
+    epoch: Epoch,
+) -> IntrinsicInput {
+    let has_kw = style.uses_intrinsic_keyword(0);
+    IntrinsicInput {
+        ignore_preferred_inline_size: has_kw,
+        ignore_inline_bounds: has_kw || space.orthogonal_flow,
+        definite_block: space.fixed[1].filter(|v| v.1 .0).map(|v| v.0),
+        ..inline_content(space, epoch)
     }
 }
 

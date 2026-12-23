@@ -37,18 +37,23 @@ fn flex(direction: FlexDirection, edit: impl Fn(&mut BoxStyle)) -> BoxStyle {
     edit(&mut s);
     s
 }
-fn row(edit: impl Fn(&mut BoxStyle)) -> BoxStyle {
+pub(super) fn row(edit: impl Fn(&mut BoxStyle)) -> BoxStyle {
     flex(FlexDirection::Row, edit)
 }
-fn column(edit: impl Fn(&mut BoxStyle)) -> BoxStyle {
+pub(super) fn column(edit: impl Fn(&mut BoxStyle)) -> BoxStyle {
     flex(FlexDirection::Column, edit)
 }
-fn root() -> (SimpleTree, NodeKey) {
+pub(super) fn root() -> (SimpleTree, NodeKey) {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, row(|s| s.size[0] = LengthValue::Px(300.)));
     (tree, root)
 }
-fn text(tree: &mut SimpleTree, parent: NodeKey, words: i32, edit: impl Fn(&mut BoxStyle)) {
+pub(super) fn text(
+    tree: &mut SimpleTree,
+    parent: NodeKey,
+    words: i32,
+    edit: impl Fn(&mut BoxStyle),
+) {
     let mut style = row(edit);
     style.display = Display::Block;
     style.leaf_sizing = LeafSizing::BlockText;
@@ -228,4 +233,49 @@ fn a_wrapping_column_takes_items_of_fixed_width_on_the_fast_path() {
     assert_eq!(shapes(&fast), shapes(&reference));
     assert_eq!(shapes(&fast).last().unwrap().2[2].x, px(150.));
     assert!(took_fast);
+}
+
+#[test]
+fn a_percentage_padding_adds_to_a_width_found_from_the_content() {
+    // 10% of 300 px beside a 40 px word.
+    for direction in [FlexDirection::Row, FlexDirection::Column] {
+        let build = || {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(
+                None,
+                flex(direction, |s| {
+                    s.size[0] = LengthValue::Px(300.);
+                    s.align_items = AlignItems::FlexStart;
+                }),
+            );
+            let padded = tree.insert(
+                Some(root),
+                row(|s| s.padding[1] = LengthValue::Percent(0.1)),
+            );
+            text(&mut tree, padded, 1, |_| ());
+            (tree, root)
+        };
+        let (fast, reference, _) = solve(build);
+        assert_eq!(shapes(&fast), shapes(&reference), "{direction:?}");
+        let padded = shapes(&reference).into_iter().rev().nth(1).unwrap();
+        assert_eq!(padded.1.width, px(70.), "{direction:?}");
+    }
+}
+
+#[test]
+fn a_column_item_with_a_negative_margin_inside_holds_its_widest_text() {
+    // The row's max-content sum is 37 px, less than its 40 px word.
+    let mut tree = SimpleTree::default();
+    let sized = |s: &mut BoxStyle| {
+        s.size[0] = LengthValue::Px(300.);
+        s.align_items = AlignItems::FlexEnd;
+    };
+    let root = tree.insert(None, column(sized));
+    let wrapping = tree.insert(Some(root), row(|s| s.flex_wrap = FlexWrap::Wrap));
+    text(&mut tree, wrapping, 1, |_| ());
+    let narrowing = row(|s| s.margin[1] = LengthValue::Px(-3.));
+    tree.insert(Some(wrapping), narrowing);
+    let layout = shapes(&turn(tree, root, general_flex_factory, false));
+    let wrapping = layout.iter().find(|s| s.0 == wrapping).unwrap();
+    assert_eq!(wrapping.1.width, px(40.));
 }

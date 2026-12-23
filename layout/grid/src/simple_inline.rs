@@ -139,7 +139,9 @@ impl ItemSolvers {
                     .flatten()
                     .is_some_and(|src| src.natural_block_is_final())
         } else {
-            solver && (style.aspect_ratio.is_none() || style.display == Display::Block)
+            solver
+                && (style.aspect_ratio.is_none() || style.display == Display::Block)
+                && !childless_needs_tracks(style)
         };
         (supported && non_scrolling_overflow(style)).then_some((has_kids, is_leaf))
     }
@@ -649,7 +651,7 @@ pub(crate) fn try_answer_cold_grid(
             insert_or_reuse_childless(ctx.arena, cold, slot, node, &fgeo.space, solved)
         };
 
-        let Some((offset, oy)) = positioned_item_offset(&fgeo, cs, child.size, calc) else {
+        let Some((offset, flow)) = positioned_item_offset(&fgeo, cs, child.size, calc) else {
             ctx.arena.release(cid);
             return None;
         };
@@ -657,7 +659,7 @@ pub(crate) fn try_answer_cold_grid(
             &mut baselines,
             idx,
             item_len - 1,
-            oy,
+            flow[1],
             child.size.height,
             child.baselines,
         );
@@ -670,7 +672,9 @@ pub(crate) fn try_answer_cold_grid(
                 bottom: fgeo.margin[1][1].unwrap_or_default(),
                 left: fgeo.margin[0][0].unwrap_or_default(),
             };
-            scroll.include_flow(offset, child.size, margin, geom.padding, [false, false]);
+            let [x, y] = flow.map(unit);
+            let flow = LayoutPoint { x, y };
+            scroll.include_flow(flow, child.size, margin, geom.padding, [false, false]);
             scroll.include_in_flow(
                 child.overflow,
                 offset,

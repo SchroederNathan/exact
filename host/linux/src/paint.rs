@@ -257,19 +257,19 @@ fn paint_surface(view: &View<'_>, surface: Option<Surface>, native: &mut impl Na
         dark: surface.is_some_and(|s| s.dark),
         ..Palette::default()
     };
-    let nav = Navigation::read(view.snapshot, view.companion, None, palette);
-    let effect = |_| Effect::default();
-    let pixels = Vec::new();
     paint_with::<false>(
         view,
+        #[cfg(feature = "smooth-view-pictures")]
+        crate::frame::Sampling::Linear,
+        #[cfg(not(feature = "smooth-view-pictures"))]
         Default::default(),
-        &nav,
+        &Navigation::read(view.snapshot, view.companion, None, palette),
         palette,
         None,
-        pixels,
+        Vec::new(),
         native,
         None,
-        &effect,
+        &|_| Effect::default(),
         None,
         surface,
     )

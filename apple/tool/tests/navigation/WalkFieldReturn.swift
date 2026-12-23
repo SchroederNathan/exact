@@ -451,6 +451,12 @@ extension FrameObserver {
       reading["navigation"] = controller(page.navigationController)
       reading["tab"] = controller(page.tabBarController)
     }
+    if steps.first?["check-regions"] != nil {
+      let nav = h.navigation.values.first {
+        $0.viewIfLoaded?.window === window && !$0.view.isHidden
+      }
+      reading["pageRegions"] = regionActivity(nav?.topViewController?.viewIfLoaded)
+    }
     if steps.first?["check-sheet-access"] != nil {
       let sheet = window.rootViewController?.presentedViewController as? UINavigationController
       reading["pageRegions"] = regionActivity(

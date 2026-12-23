@@ -877,6 +877,10 @@ fn solve_simple_flex_items(
         let item_extras = it.margin_sum(a) + i64::from(edges[a].raw());
         let item_outer = item_extras + i64::from(hyp.raw());
         if !single_line {
+            // The line can break at its own content size: its first items take more.
+            if item_outer < 0 && wrap_limit.is_none() {
+                return None;
+            }
             let cur = lines.last_mut();
             if cur.end > cur.start
                 && wrap_limit.is_some_and(|lim| {
@@ -1166,7 +1170,8 @@ fn solve_simple_flex_items(
     }
 
     // Pass 4: Place children per line and assemble parent fragment.
-    let packing = Packing::justify(s.justify_content, false);
+    let reversed = s.flex_direction == FlexDirection::RowReverse;
+    let packing = Packing::justify(s.justify_content, reversed);
     let origin = [c_pad[3] + c_border.left, c_pad[0] + c_border.top];
     let size = LayoutSize {
         width: inner[0] + c_edges[0],
@@ -1186,12 +1191,13 @@ fn solve_simple_flex_items(
     let mut baselines = Baselines::default();
     let mut proved = true;
     let mut can_bookmark = cold.recording_obs() && patch::can_bookmark_flex_column(s, m, inner[1]);
-    let [m_before, m_after] = if a == 0 { [3, 1] } else { [0, 2] };
+    let [m_before, m_after] = [[3, 1], [0, 2], [1, 3]][if reversed { 2 } else { a }];
     let [c_before, c_after] = if b == 0 { [3, 1] } else { [0, 2] };
 
     for (li, line) in lines.as_slice().iter().enumerate() {
         let final_line_cross = line.cross;
         let line_len = line.end - line.start;
+        let edge = |last: bool| if last { line.end - 1 } else { line.start };
         let free_main = i64::from(used_main.raw()) - line.extras - line.main_used;
         let distribute_auto = line.auto_main_margins > 0 && free_main > 0;
         let mut main_cursor = 0i64;
@@ -1216,11 +1222,14 @@ fn solve_simple_flex_items(
             main_cursor += i64::from(it.margin[m_before].raw());
             auto_idx += usize::from(it.auto_side(m_before));
             let main_off = if distribute_auto {
-                share_prefix(free_main, auto_idx, line.auto_main_margins, false)
+                share_prefix(free_main, auto_idx, line.auto_main_margins, reversed)
             } else {
                 packing.before(idx - line.start, line_len, free_main)
             };
-            let main_pos = main_cursor + main_off;
+            let mut main_pos = main_cursor + main_off;
+            if reversed {
+                main_pos = i64::from((inner[0] - main_border).raw()) - main_pos;
+            }
             auto_idx += usize::from(it.auto_side(m_after));
             main_cursor += i64::from(main_border.raw())
                 + i64::from(it.margin[m_after].raw())
@@ -1405,10 +1414,10 @@ fn solve_simple_flex_items(
             } else {
                 bounds.include(child_overflow, offset);
             }
-            if li == 0 && idx == line.start {
+            if li == 0 && idx == edge(reversed) {
                 baselines.first = Some(flow_offset.y + child_bl.first.unwrap_or(h));
             }
-            if li == num_lines - 1 && idx + 1 == line.end {
+            if li == num_lines - 1 && idx == edge(!reversed) {
                 baselines.last = Some(flow_offset.y + child_bl.last.unwrap_or(h));
             }
         }

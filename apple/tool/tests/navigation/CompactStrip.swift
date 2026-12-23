@@ -190,7 +190,6 @@ extension FoldHostProbeMain {
     }
   }
 
-  // The phone can show every card in landscape without any side inset.
   static func standaloneStrip() {
     let host = SessionView(frame: CGRect(x: 0, y: 0, width: 466, height: 200))
     host.snapshot?.header.revision = 9
@@ -215,6 +214,42 @@ extension FoldHostProbeMain {
     }
     page.extraRight = 84
     sample(0, 84)
+    // The page can narrow while the strip still has its old layout width.
+    // The old right inset survives one more report on the overhanging rail.
+    strip.contentSize.width = 2460
+    for move in [CGFloat(0), 1] {
+      strip.contentOffset.x = 2078
+      page.frame.size.width = 951
+      strip.frame = strip.stripFrame(CGRect(x: 0, y: 0, width: 867, height: 140))
+      sample(0, 84)
+      check(strip.contentOffset.x == 1593, "opening lost the last card")
+      page.frame.size.width = 466
+      host.terms.overlap.right = 84
+      host.applyReportedInsets()
+      check(strip.contentOffset.x == 1677, "missing intermediate end")
+      strip.contentOffset.x -= move
+      host.applyReportedInsets()
+      strip.frame = strip.stripFrame(CGRect(x: 0, y: 0, width: 382, height: 140))
+      host.terms.overlap.right = 0
+      sample(0, 84)
+      check(
+        strip.contentOffset.x == (move == 0 ? 2078 : 1676),
+        "closing lost the trailing reader: \(strip.contentOffset.x)")
+    }
+    // With no side bar, this can still be the only scroller on the page.
+    page.extraRight = 0
+    page.frame.size.width = 382
+    sample(0, 0)
+    strip.contentOffset.x = 2078
+    for width in [CGFloat(867), 382] {
+      page.frame.size.width = width
+      strip.frame = strip.stripFrame(CGRect(x: 0, y: 0, width: width, height: 140))
+      sample(0, 0)
+      check(strip.contentOffset.x == 2460 - width, "single rail lost the end without a bar")
+    }
+    page.frame.size.width = 466
+    page.extraRight = 84
+    sample(0, 84)
     strip.contentOffset.x = 120
     page.extraRight = 0
     page.extraLeft = 84
@@ -230,6 +265,7 @@ extension FoldHostProbeMain {
     check(strip.frame.width == 381, "a narrower rail reached the page edge")
   }
 
+  // The phone can show every card in landscape without any side inset.
   static func compactStrip() {
     standaloneStrip()
     checkEditorReveal()

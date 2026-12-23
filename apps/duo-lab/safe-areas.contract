@@ -454,7 +454,7 @@ component ReservedRegions:
         column gap=2:
           text `${item.kind} ${item.id}  ${item.active ? "active" : "inactive"}` testId=`${name}-region-${item.id}`
           text regionFrame(item) testId=`${name}-frame-${item.id}`
-          text `Margins  ${describe(item.margins)}` color="-exact-secondary-label"
+          text `Margins  ${describe(item.margins)}` color="-exact-secondary-label" testId=`${name}-margins-${item.id}`
 
 component DetentScreen:
   props:
@@ -807,3 +807,77 @@ component Carousel:
             for n in range(12) key=n:
               column width="10rem" height="7.5rem" flex-shrink=0 border-radius=12 padding=12 background-color="-exact-secondary-background" justify-content="flex-end" testId=`carousel-card-${n}`:
                 text `Card ${n + 1}` testId=`carousel-name-${n}`
+
+type RegionBox = { frame: Frame?, ownerSize: Size?, regions: ReservedRegion[]? }
+
+fn contentBox(box: RegionBox) -> Reading = Reading(frame=box.frame, ownerSize=box.ownerSize)
+fn localRegions(box: RegionBox) -> ReservedRegion[] = match box.regions { case some(rows) => rows, case none => [] }
+
+component Camera:
+  props:
+    routeKey: string
+  resource chain = exactNativeChain("camera-root") as shape Hierarchy
+  resource box = exactGeometry("camera-root") as shape RegionBox
+  derive occlusions = localRegions(box).filter(r => r.kind == "occlusion")
+  view:
+    column navigationKey=routeKey navigationScroll="camera-root" class=Surface testId="camera-page":
+      header testId="camera-header":
+        text "Camera" role="heading" aria-level=2
+      scroll id="camera-root" testId="camera-scroll" flex=1 min-height=0:
+        column padding=16 gap=12:
+          text "Compare the occlusions UIKit reports on each display. A region can be inactive, and its type alone cannot identify the camera." testId="camera-intro"
+          row gap=8 testId="camera-occlusion":
+            text "Occlusion" flex=1 font-weight=600
+            text (match box.regions { case some(rows) => occlusions.length > 0 ? "listed" : "not listed", case none => "unavailable" }) testId="camera-occlusion-value"
+          ReservedRegions(name="camera", items=box.regions)
+          RootChecks(name="camera", box=contentBox(box), chain=chain)
+
+type SegmentViewport = { devicePosture: string, horizontalViewportSegments: number, verticalViewportSegments: number, segments: Frame[] }
+
+fn divides(f: Frame, size: Size) -> bool = f.height >= f.width ? (f.height > 0 && f.y + f.height > 0 && f.y < size.height && f.x > 0 && f.x + f.width < size.width) : (f.width > 0 && f.x + f.width > 0 && f.x < size.width && f.y > 0 && f.y + f.height < size.height)
+fn separates(r: ReservedRegion, size: Size) -> bool = r.kind == "division" && r.active && (match r.frame { case some(f) => divides(f, size), case none => false })
+fn localDivision(box: RegionBox) -> Frame? = match box.ownerSize { case some(size) => match localRegions(box).filter(r => separates(r, size)).at(0) { case some(r) => r.frame, case none => none }, case none => none }
+fn segmentEdge(f: Frame, across: bool, end: bool) -> number = across ? f.x + (end ? f.width : 0) : f.y + (end ? f.height : 0)
+fn segmentReading(probe: Probe) -> string = match probe.frame { case some(f) => `${f.width}`, case none => "Waiting" }
+fn checkSegment(probe: Probe, expected: number) -> string = match probe.frame { case some(f) => compare(f.width, expected), case none => "Waiting" }
+
+component Segments:
+  props:
+    routeKey: string
+  resource viewport = exactViewport() as shape SegmentViewport
+  resource chain = exactNativeChain("segments-root") as shape Hierarchy
+  resource box = exactGeometry("segments-root") as shape RegionBox
+  resource first = exactGeometry("segments-first-end-probe") as shape Probe
+  resource second = exactGeometry("segments-second-start-probe") as shape Probe
+  derive hinge = localDivision(box)
+  derive firstEnd = match hinge { case some(f) => segmentEdge(f, f.height >= f.width, false), case none => 7 }
+  derive secondStart = match hinge { case some(f) => segmentEdge(f, f.height >= f.width, true), case none => 7 }
+  derive across = viewport.horizontalViewportSegments == 2
+  derive origin = match entries(chain).at(0) { case some(b) => match b.frame { case some(f) => across ? f.x : f.y, case none => 0 }, case none => 0 }
+  derive extent = match box.ownerSize { case some(s) => across ? s.width : s.height, case none => 0 }
+  derive left = match viewport.segments.at(0) { case some(f) => segmentEdge(f, across, true) - origin, case none => 0 }
+  derive right = match viewport.segments.at(1) { case some(f) => segmentEdge(f, across, false) - origin, case none => 0 }
+  derive spans = viewport.segments.length == 2 && left > 0 && right < extent
+  view:
+    column navigationKey=routeKey navigationScroll="segments-root" class=Surface testId="segments-page":
+      header testId="segments-header":
+        text "Segments" role="heading" aria-level=2
+      scroll id="segments-root" testId="segments-scroll" flex=1 min-height=0:
+        column padding=16 gap=12:
+          text "Partly fold the display. The two edges should match the document in this page’s coordinates. Each reads 7 when the page has no active division." testId="segments-intro"
+          text `${viewport.devicePosture}, ${viewport.horizontalViewportSegments} across, ${viewport.verticalViewportSegments} down` testId="segments-posture" font-weight=600
+          text (viewport.segments.length == 0 ? "One continuous viewport" : viewport.segments.map(s => `${s.width} × ${s.height} at ${s.x}, ${s.y}`).join(" · ")) testId="segments-document"
+          row gap=8 testId="segments-first-end":
+            text "First ends" flex=1
+            text segmentReading(first) testId="segments-first-end-value"
+            text checkSegment(first, spans ? left : 7) testId="segments-first-end-verdict"
+          row gap=8 testId="segments-second-start":
+            text "Second starts" flex=1
+            text segmentReading(second) testId="segments-second-start-value"
+            text checkSegment(second, spans ? right : 7) testId="segments-second-start-verdict"
+          column testId="segments-division":
+            ReservedRegions(name="segments", items=box.regions)
+          RootChecks(name="segments", box=contentBox(box), chain=chain)
+          column position="absolute" top=0 left=0 width=0 height=0 overflow="hidden" aria-hidden=true:
+            column id="segments-first-end-probe" testId="segments-first-end-probe" position="absolute" height=1 width=firstEnd
+            column id="segments-second-start-probe" testId="segments-second-start-probe" position="absolute" height=1 width=secondStart

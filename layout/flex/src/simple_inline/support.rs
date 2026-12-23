@@ -632,7 +632,11 @@ pub(super) fn root_container_is_simple(tree: &dyn LayoutTree, node: NodeKey, s: 
     s.display == Display::Flex
         && s.writing == Writing::default()
         && matches!(s.flex_wrap, FlexWrap::Nowrap | FlexWrap::Wrap)
-        && matches!(s.flex_direction, FlexDirection::Row | FlexDirection::Column)
+        && match s.flex_direction {
+            FlexDirection::Row | FlexDirection::Column => true,
+            FlexDirection::RowReverse => !s.is_scroll_container(),
+            FlexDirection::ColumnReverse => false,
+        }
         && zero_gutter_overflow(s)
         && s.block.is_none()
         && !s.uses_intrinsic_keyword(0)

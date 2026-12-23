@@ -177,3 +177,182 @@ fn regions_require_an_optional_typed_list() {
         assert!(refused.contains("resources.geometry-fields"), "{refused}");
     }
 }
+
+fn duo_page(
+    name: &str,
+    sample: ViewportSample,
+) -> (
+    CoreEngine,
+    Snapshot,
+    ContentOwnerId,
+    OwnerSample,
+    NativeBand,
+) {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/duo-lab/app.contract");
+    let plan = contract::compile_path(&path).unwrap();
+    let mut engine = grouped::uikit(&plan, host(sample.viewport()));
+    engine.open(&format!("/safe-areas/{name}")).unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let owner = mounted(&mut engine, &scene, &format!("{name}-page"));
+    let area = sample.safe_area;
+    let page = OwnerSample {
+        width: sample.width,
+        height: sample.height,
+        cover: 1,
+        safe_area: area,
+    };
+    let band = NativeBand {
+        available: 1,
+        frame: [0., 0., sample.width, sample.height],
+        insets: [area.top, area.right, area.bottom, area.left],
+        ..Default::default()
+    };
+    (engine, scene, owner, page, band)
+}
+
+#[test]
+fn duo_uses_the_routes_own_regions_through_fixed_size_folds() {
+    let (book, laptop) = duo_poses();
+    for (sample, across) in [(book, true), (laptop, false)] {
+        let (mut engine, mut scene, owner, mut local, mut band) = duo_page("segments", sample);
+        let mut document = sample;
+        let mut hinge = ReservedRegion {
+            id: 1,
+            frame: if across {
+                [455.5, 0., 40., 669.]
+            } else {
+                [0., 455.5, 669., 40.]
+            },
+            ..Default::default()
+        };
+        let camera = ReservedRegion {
+            id: 2,
+            kind: 1,
+            active: 1,
+            frame: [70., 0., 44., 90.],
+            ..Default::default()
+        };
+        for (active, local_active, origin, span, expected) in [
+            (false, false, 0., 951., [7., 7.]),
+            (true, true, 0., 951., [455.5, 495.5]),
+            // A stale controller report must fail the comparison with the document.
+            (true, false, 0., 951., [7., 7.]),
+            (true, true, 20., 931., [435.5, 475.5]),
+            (true, true, 495.5, 455.5, [7., 7.]),
+            (true, true, 0., 951., [455.5, 495.5]),
+            (false, false, 0., 951., [7., 7.]),
+        ] {
+            document.fold = if active {
+                sample.fold
+            } else {
+                ViewportFold::continuous()
+            };
+            assert!(matches!(
+                engine.resize_with_sample(document),
+                Verdict::Accepted | Verdict::Idle
+            ));
+            let axis = usize::from(!across);
+            hinge.active = u8::from(local_active);
+            hinge.frame[axis] = 455.5 - origin;
+            band.frame[axis] = origin;
+            band.frame[axis + 2] = span;
+            if across {
+                local.width = span;
+            } else {
+                local.height = span;
+            }
+            let report = NativeReport {
+                bands: &[band],
+                reserved: Some(&[camera, hinge]),
+            };
+            assert!(matches!(
+                engine.update_controller_native(
+                    owner,
+                    local,
+                    None,
+                    [0.; 2],
+                    Default::default(),
+                    report
+                ),
+                Verdict::Accepted | Verdict::Idle
+            ));
+            sync_snapshot(&mut engine, &mut scene);
+            for (edge, value) in ["first-end", "second-start"].into_iter().zip(expected) {
+                assert_eq!(
+                    node_frame(&mut engine, &scene, &format!("segments-{edge}-probe")).2,
+                    value,
+                    "{edge} {active} {origin}"
+                );
+                assert_eq!(
+                    node_text(&mut engine, &scene, &format!("segments-{edge}-verdict")),
+                    if active == local_active {
+                        "holds"
+                    } else {
+                        "differs"
+                    }
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn duo_camera_keeps_activity_separate_from_clearance() {
+    let (mut engine, mut scene, owner, page, band) = duo_page("camera", duo_poses().0);
+    let bands = [band];
+    let mut sensor = ReservedRegion {
+        id: 3,
+        kind: 1,
+        frame: [-3., 21., 42., 45.],
+        margins: [1., 2., 3., 4.],
+        ..Default::default()
+    };
+    let mut resting = None;
+    for active in [None, Some(0), Some(1), Some(0), None] {
+        sensor.active = active.unwrap_or_default();
+        let reserved = if active.is_some() {
+            std::slice::from_ref(&sensor)
+        } else {
+            &[]
+        };
+        let report = NativeReport {
+            bands: &bands,
+            reserved: Some(reserved),
+        };
+        assert_eq!(
+            engine.update_controller_native(owner, page, None, [0.; 2], Default::default(), report),
+            Verdict::Accepted
+        );
+        sync_snapshot(&mut engine, &mut scene);
+        let frame = node_frame(&mut engine, &scene, "camera-scroll");
+        assert_eq!(frame, *resting.get_or_insert(frame));
+        assert_eq!(
+            node_text(&mut engine, &scene, "camera-occlusion-value"),
+            if active.is_some() {
+                "listed"
+            } else {
+                "not listed"
+            }
+        );
+        if let Some(value) = active {
+            assert_eq!(
+                node_text(&mut engine, &scene, "camera-region-3"),
+                if value == 1 {
+                    "occlusion 3  active"
+                } else {
+                    "occlusion 3  inactive"
+                }
+            );
+            assert_eq!(
+                node_text(&mut engine, &scene, "camera-frame-3"),
+                "42 × 45 at -3, 21"
+            );
+            assert_eq!(
+                node_text(&mut engine, &scene, "camera-margins-3"),
+                "Margins  1  2  3  4"
+            );
+        }
+    }
+}
