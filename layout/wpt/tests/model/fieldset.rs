@@ -5,18 +5,19 @@ use crate::mutations::ScriptAction;
 
 pub(super) fn prepare(
     doc: &Document<'_>,
-    styles: &[Resolved],
+    styles: &mut [Resolved],
     computed: &mut [parity::Computed],
 ) -> Result<(), String> {
-    let mut boxes = doc
+    let boxes: Vec<_> = doc
         .elements
         .iter()
         .enumerate()
         .filter(|(i, e)| {
             matches!(e.name.as_str(), "fieldset" | "legend") && styles[*i].intrinsic_box.is_none()
         })
-        .peekable();
-    if boxes.peek().is_none() {
+        .map(|(id, _)| id)
+        .collect();
+    if boxes.is_empty() {
         return Ok(());
     }
     if !doc.stable_when_logging()
@@ -27,7 +28,8 @@ pub(super) fn prepare(
     {
         return Err("fieldset context".into());
     }
-    for (id, element) in boxes {
+    for id in boxes {
+        let element = &doc.elements[id];
         let parent = element.parent.ok_or("fieldset parent")?;
         let style = &mut computed[id].style;
         if element.name == "legend" {
@@ -35,21 +37,39 @@ pub(super) fn prepare(
                 return Err("legend parent".into());
             }
             style.part = Some(BoxPart::RenderedLegend);
-        } else if !atomic(styles[parent].display)
-            || style.flex_item_keywords != FlexItemKeywords::default()
-            || style.min_size[1] != LengthValue::Auto
-        {
-            return Err("fieldset context".into());
+        } else {
+            let legendless_flex = !element.children.iter().any(
+                |child| matches!(child, Child::Element(i) if doc.elements[*i].name == "legend"),
+            ) && style.display == Display::Flex
+                && styles[parent].display == Display::Block;
+            if !legendless_flex
+                && (!atomic(styles[parent].display)
+                    || style.flex_item_keywords != FlexItemKeywords::default()
+                    || style.min_size[1] != LengthValue::Auto)
+            {
+                return Err("fieldset context".into());
+            }
+        }
+        let legendless_flex = element.name == "fieldset"
+            && !element.children.iter().any(
+                |child| matches!(child, Child::Element(i) if doc.elements[*i].name == "legend"),
+            )
+            && style.display == Display::Flex
+            && styles[parent].display == Display::Block;
+        if legendless_flex {
+            style.justify_content = JustifyContent::FlexStart;
+            styles[id].reading.push_str("justify-content:flex-start;");
         }
         if styles[id].hidden
-            || style.display != Display::Block
-            || style.position != Position::Static
+            || (!legendless_flex
+                && (style.display != Display::Block
+                    || style.position != Position::Static
+                    || style.size != [LengthValue::Auto; 2]
+                    || style.max_size != [LengthValue::Auto; 2]
+                    || style.aspect_ratio.is_some()
+                    || style.align_content != AlignContent::Normal))
             || style.float != FloatSide::None
             || style.writing != styles[parent].writing
-            || style.size != [LengthValue::Auto; 2]
-            || style.max_size != [LengthValue::Auto; 2]
-            || style.aspect_ratio.is_some()
-            || style.align_content != AlignContent::Normal
             || style.overflow != [Overflow::Visible; 2]
             || style.block.is_some()
             || styles[id].margin_trim.is_some()
@@ -88,7 +108,12 @@ impl Build<'_, '_, '_> {
                 }
                 _ => None,
             });
-        let legend = legends.next().ok_or("fieldset legend")?;
+        let Some(legend) = legends.next() else {
+            if self.computed[index].style.display == Display::Flex {
+                return Ok(());
+            }
+            return Err("fieldset legend".into());
+        };
         if legends.next().is_some() {
             return Err("multiple legends".into());
         }

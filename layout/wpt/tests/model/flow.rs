@@ -67,11 +67,7 @@ pub(super) fn only_child(doc: &Document<'_>, i: usize) -> Option<usize> {
     Some(*id)
 }
 
-pub(super) fn local_absolute(
-    doc: &Document<'_>,
-    computed: &[parity::Computed],
-    i: usize,
-) -> bool {
+pub(super) fn local_absolute(doc: &Document<'_>, computed: &[parity::Computed], i: usize) -> bool {
     let item = &computed[i].style;
     item.position == Position::Absolute
         && item.inset.into_iter().all(LengthValue::is_nonneg_finite_px)
@@ -568,6 +564,31 @@ fn independent_text(
             {
                 continue;
             }
+            labels.insert(i);
+            continue;
+        }
+        if node.name == "p"
+            && node.parent == Some(body)
+            && styles[i].unstyled
+            && doc.single_static_check()
+            && node.attrs.is_empty()
+            && node
+                .children
+                .iter()
+                .filter(
+                    |child| matches!(child, Child::Element(id) if doc.elements[*id].name == "br"),
+                )
+                .count()
+                == 1
+            && node.children.iter().all(|child| match child {
+                Child::Text(_) => true,
+                Child::Element(id) => {
+                    doc.elements[*id].name == "br"
+                        && styles[*id].unstyled
+                        && doc.elements[*id].attrs.is_empty()
+                }
+            })
+        {
             labels.insert(i);
             continue;
         }

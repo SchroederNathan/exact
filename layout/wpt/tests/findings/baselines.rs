@@ -367,6 +367,28 @@ fn fieldset_admission_requires_a_single_in_flow_legend_and_independent_lines() {
 }
 
 #[test]
+fn a_legendless_fieldset_column_uses_its_flex_content_box() {
+    let page = r#"<style>
+        fieldset {display:flex;flex-flow:column;justify-content:center;align-items:center;
+        width:200px;min-height:200px;padding:0;border:1px solid;position:relative}
+        .item {height:100px;width:100px}
+        </style><fieldset id="t"><div class="item" data-offset-y="0"></div></fieldset>"#;
+    admit(page, CHECK);
+}
+
+#[test]
+fn fieldset_explanation_with_a_plain_break_is_admitted() {
+    let page = r#"<style>
+        fieldset {display:flex;flex-flow:column;justify-content:center;align-items:center;
+        width:200px;min-height:200px;padding:0;border:1px solid;position:relative}
+        .item {height:100px;width:100px}
+        </style><p>Pass Condition: orange square is at top of black square.<br>
+        The explanation has no measured geometry.</p>
+        <fieldset><div id="t" class="item" data-offset-y="0"></div></fieldset>"#;
+    admit(page, CHECK);
+}
+
+#[test]
 fn seeded_revealed_atomic_lines_keep_the_forced_break() {
     let page = r#"<style>
         #t {display:none;position:relative;font-size:20px;line-height:0}

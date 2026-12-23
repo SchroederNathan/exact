@@ -954,7 +954,7 @@ pub fn convert_with_overrides(
             &mut tree.calc,
         )?;
     }
-    fieldset::prepare(doc, &styles, &mut computed)?;
+    fieldset::prepare(doc, &mut styles, &mut computed)?;
     let generated = before_boxes.iter().any(Option::is_some);
     let formatted = first_line::prepare(doc, &styles, &computed, generated, &tree.calc)?;
     let intrinsic_boxes = styles.iter().any(|s| s.intrinsic_box.is_some());
