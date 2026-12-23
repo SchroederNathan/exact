@@ -1,15 +1,15 @@
 //! Lazy, deduplicated lowering storage for [`super::Forest`].
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
-use alloc::collections::BTreeMap;
+use crate::mounted::{body_hash, FastMap};
 use alloc::rc::Rc;
+use alloc::{string::String, vec::Vec};
 use exact_core::keyed::tree::{FieldEntry, FieldRun};
-use exact_core_eval::{run, Scope, Step, Trap};
-use exact_plan::{BindingsId, Code, NodesId, Opcode, Plan, RegionKind, SlotsId, Value};
+use exact_core_eval::{op, ResourcePart, Scope, Step, Trap};
+use exact_plan::{
+    ArmsId, BindingsId, Code, ComponentUsesId, NodesId, Opcode, Plan, RegionKind, SlotsId, Value,
+};
 
 use super::components::ComponentScope;
-use super::Lower;
+use super::{selectors::Deferred, Group, Lower, Site};
 
 pub(super) const LITERAL_BODY: u32 = u32::MAX;
 
@@ -62,62 +62,129 @@ pub(super) fn check_bindings<E: From<&'static str>>(
     )
 }
 
-/// Validate every distinct bytecode body reachable in the forest, including closed arms,
-/// without retaining any lowered step vectors or maps after lowering completes.
-pub(super) fn validate_bodies(
-    template: &super::Template,
-    p: &Plan,
-    lower: Lower,
-) -> Result<(), String> {
-    let mut checked_strings: Vec<u64> = Vec::new();
-    let mut seen_bodies = exact_plan::code_pool::CodeInterner::new(p);
-    let mut validate = |code: Code| -> Result<(), String> {
-        if code.len == 6 {
-            let bytes = p.code_at(code);
-            if let Some((Opcode::Str, id)) = literal(&bytes) {
-                let index = id as usize;
-                if index < p.strings.len() {
-                    if mark_bit(&mut checked_strings, p.strings.len(), index)
-                        && lower(&bytes)?.len() != 2
-                    {
-                        return Err("regions.arm-bindings".into());
+impl super::Forest {
+    pub(super) fn check_arm(&self, p: &Plan, arm: u32) -> Result<(), Trap> {
+        if !self.checked(arm) {
+            self.validate_bodies(p, Group::Arm(arm)).map_err(|reason| {
+                let trap = match reason.as_str() {
+                    "regions.depth" => {
+                        Trap::Constraint("regions.depth. Reduce nesting to 128 levels.")
                     }
-                    return Ok(());
+                    _ => Trap::ArmBindings(reason),
+                };
+                trap.at(exact_core_eval::ReadSite::Region(
+                    p.arms[arm as usize].region.0,
+                ))
+            })?;
+        }
+        Ok(())
+    }
+
+    /// The selector and key belong to the enclosing group. Stop at each choice
+    /// and slot outlet until the renderer knows which arm or fill to enter.
+    pub(super) fn validate_bodies(&self, p: &Plan, group: Group) -> Result<(), String> {
+        let mut seen = exact_plan::code_pool::CodeInterner::new(p);
+        let lower = self.bodies.borrow().lower;
+        self.check_group(p, group, 0, None, &mut |code, _| {
+            seen.get_or_try_insert(code, |bytes| {
+                let steps = lower(bytes)?;
+                if matches!(literal(bytes), Some((Opcode::Str, _))) && steps.len() != 2 {
+                    return Err("regions.arm-bindings".into());
                 }
+                Ok(())
+            })
+        })
+    }
+
+    // Mount validates the arms it enters. Selection also visits the other
+    // arms and late arguments without marking them as mounted.
+    pub(super) fn check_group(
+        &self,
+        p: &Plan,
+        group: Group,
+        depth: usize,
+        mut all: Option<&mut Deferred>,
+        check: &mut dyn FnMut(Code, Option<ArmsId>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if depth > 128 {
+            return Err("regions.depth".into());
+        }
+        if let Group::Arm(id) = group {
+            if all.is_none() && self.checked(id) {
+                return Ok(());
+            }
+            for &(_, slot) in self.arm_slots(id) {
+                check(p.slot(slot).init, Some(ArmsId(id)))?;
             }
         }
-        seen_bodies.get_or_try_insert(code, |bytes| lower(bytes).map(drop))
-    };
-    check_bindings(
-        p,
-        &template.tree,
-        &template.scopes,
-        |_| Ok(()),
-        |binding| {
-            // Admission checks the literal shape of rows with no runtime reader.
-            if !template.unread.is_some_and(|unread| unread(binding)) {
-                validate(binding.expr)?;
+        for child in self.tree.children(group) {
+            match child.unpack() {
+                Site::Node(id) => {
+                    let node = p.node(NodesId(id));
+                    for id in node.bindings.iter() {
+                        let binding = p.binding(id);
+                        if all.is_some() || !self.unread.is_some_and(|skip| skip(&binding)) {
+                            check(binding.expr, node.arm)?;
+                        }
+                    }
+                    if let Some(all) = all.as_deref_mut() {
+                        if node.surface.is_some() {
+                            return Err("surface arguments".into());
+                        }
+                        for h in node.handlers.iter() {
+                            for a in p.handler(h).args.iter() {
+                                all.args.push((p.arg(a).expr, node.arm));
+                            }
+                        }
+                    }
+                    self.check_group(p, Group::Node(id), depth + 1, all.as_deref_mut(), check)?;
+                }
+                Site::Branch(id) => {
+                    let r = &p.regions[id as usize];
+                    check(r.subject, r.arm)?;
+                    if r.kind == RegionKind::Each {
+                        check(r.key, Some(ArmsId(r.arms.start)))?;
+                    }
+                    if let Some(all) = all.as_deref_mut() {
+                        for arm in r.arms.iter() {
+                            if self.checked(arm.0) {
+                                all.entered.push(arm.0);
+                            } else {
+                                all.cold.push(arm.0);
+                            }
+                        }
+                    }
+                }
+                Site::Use(id) => {
+                    let call = &p.component_uses[id as usize];
+                    for arg in call.args.iter() {
+                        check(p.arg(arg).expr, call.arm)?;
+                    }
+                    if let Some(all) = all.as_deref_mut() {
+                        if let Some(frame) = p.use_frame(ComponentUsesId(id)) {
+                            for action in frame.action_args.iter() {
+                                for a in p.component_use_action(action).curried.iter() {
+                                    all.args.push((p.arg(a).expr, call.arm));
+                                }
+                            }
+                        }
+                        // Arguments belong to each call. Check the shared body once.
+                        if !all.defs.insert(call.def.0) {
+                            continue;
+                        }
+                    }
+                    let body = Group::Arm(p.component_def(call.def).arm.0);
+                    self.check_group(p, body, depth + 1, all.as_deref_mut(), check)?;
+                }
+                Site::Slot(_) if all.is_some() => return Err("caller slot".into()),
+                Site::Slot(_) => {}
             }
-            Ok::<_, String>(())
-        },
-    )?;
-    for r in &p.regions {
-        validate(r.subject)?;
-        if r.kind == RegionKind::Each {
-            validate(r.key)?;
         }
-    }
-    for s in &p.slots {
-        if s.owner.is_some() {
-            validate(s.init)?;
+        if let (Group::Arm(id), None) = (group, all) {
+            self.arms.mark(id as usize, super::ArmFlags::CHECKED);
         }
+        Ok(())
     }
-    for caller in &p.component_uses {
-        for arg in caller.args.iter() {
-            validate(p.arg(arg).expr)?;
-        }
-    }
-    Ok(())
 }
 
 /// Inspect the literal without allocating a value or a step vector.
@@ -155,116 +222,119 @@ pub(crate) fn eval_literal(p: &Plan, code: Code) -> Result<Value, Trap> {
 #[derive(Clone, Copy)]
 pub(crate) enum DirectOp {
     Item(u16),
-    ItemField(u16, u16),
     Index(u16),
     Bound(u16),
     Slot(u32),
     Derive(u32),
     Prop(u32),
+    Resource(u32, ResourcePart),
 }
 
 impl DirectOp {
-    #[inline]
-    pub(crate) fn return_pc(self) -> usize {
+    fn len(self) -> usize {
         match self {
             Self::Item(_) | Self::Index(_) | Self::Bound(_) => 3,
-            Self::ItemField(_, _) => 6,
-            Self::Slot(_) | Self::Derive(_) | Self::Prop(_) => 5,
+            _ => 5,
         }
     }
 
-    #[inline]
-    pub(crate) fn run(self, p: &Plan, scope: &mut dyn Scope, depth: usize) -> Result<Value, Trap> {
+    fn run(self, p: &Plan, scope: &mut dyn Scope, depth: usize) -> Result<Value, Trap> {
         match self {
             Self::Item(d) => scope.item(d, 0),
-            Self::ItemField(d, field) => match scope.item(d, 0)? {
-                Value::Record(fields) => {
-                    fields.get(field as usize).cloned().ok_or(Trap::BadField {
-                        pc: 3,
-                        index: field,
-                    })
-                }
-                _ => Err(Trap::TypeMismatch {
-                    pc: 3,
-                    op: Opcode::Field,
-                }),
-            },
             Self::Index(d) => scope.index(d, 0),
             Self::Bound(d) => scope.bound(d, 0),
             Self::Slot(id) => {
+                let slot = SlotsId(id);
                 if depth != 0
-                    && p.slot(SlotsId(id))
+                    && p.slot(slot)
                         .owner
-                        .is_some_and(|o| scope.cut(Some(p.arm(o).region.0)).is_none())
+                        .is_some_and(|a| scope.cut(Some(p.arm(a).region.0)).is_none())
                 {
                     return Err(Trap::BadScope { pc: 0, depth: 0 });
                 }
-                scope.slot(SlotsId(id), 0)
+                scope.slot(slot, 0)
             }
             Self::Derive(id) => scope.derive(id, 0),
-            Self::Prop(id) => exact_core_eval::op::direct_derive(p, scope, id, depth),
+            Self::Prop(id) => op::direct_derive(p, scope, id, depth),
+            Self::Resource(id, part) => scope.resource(id, part, 0),
         }
     }
 }
 
-#[inline]
-fn direct_op(p: &Plan, bytes: &[u8]) -> Option<DirectOp> {
-    const RET: u8 = Opcode::Return as u8;
-    const FIELD: u8 = Opcode::Field as u8;
-    const ITEM: u8 = Opcode::LoadItem as u8;
-    match *bytes {
-        [ITEM, a, b, FIELD, c, d, RET] => Some(DirectOp::ItemField(
-            u16::from_le_bytes([a, b]),
-            u16::from_le_bytes([c, d]),
-        )),
-        [op, a, b, RET] => {
-            let depth = u16::from_le_bytes([a, b]);
-            match Opcode::from_wire(op)? {
-                Opcode::LoadItem => Some(DirectOp::Item(depth)),
-                Opcode::LoadIndex => Some(DirectOp::Index(depth)),
-                Opcode::LoadBound => Some(DirectOp::Bound(depth)),
-                _ => None,
+fn direct_op(p: &Plan, bytes: &[u8]) -> Option<ExecBody> {
+    use DirectOp::*;
+    let (&wire, args) = bytes.strip_suffix(&[Opcode::Return as u8])?.split_first()?;
+    let opcode = Opcode::from_wire(wire)?;
+    let (args, field) = match args {
+        [load @ .., op, a, b] if *op == Opcode::Field as u8 && matches!(load.len(), 2 | 4) => {
+            (load, Some(u16::from_le_bytes([*a, *b])))
+        }
+        _ => (args, None),
+    };
+    let load = match (opcode, args) {
+        (Opcode::LoadItem, [a, b]) => Item(u16::from_le_bytes([*a, *b])),
+        (Opcode::LoadIndex, [a, b]) => Index(u16::from_le_bytes([*a, *b])),
+        (Opcode::LoadBound, [a, b]) => Bound(u16::from_le_bytes([*a, *b])),
+        (_, [a, b, c, d]) => {
+            let id = u32::from_le_bytes([*a, *b, *c, *d]);
+            match opcode {
+                Opcode::LoadSlot if (id as usize) < p.slots.len() => Slot(id),
+                Opcode::LoadDerive if !p.derives.get(id as usize)?.unsettled => Derive(id),
+                Opcode::LoadDerive if p.component_prop(id).is_some() => Prop(id),
+                _ if id as usize >= p.resources.len() => return None,
+                Opcode::FailureMoreResource => return None,
+                op => Resource(id, ResourcePart::from_opcode(op)?),
             }
         }
-        [op, a, b, c, d, RET] => {
-            let id = u32::from_le_bytes([a, b, c, d]);
-            match Opcode::from_wire(op)? {
-                Opcode::LoadSlot if (id as usize) < p.slots.len() => Some(DirectOp::Slot(id)),
-                Opcode::LoadDerive if p.derives.get(id as usize)?.unsettled => {
-                    p.component_prop(id).map(|_| DirectOp::Prop(id))
-                }
-                Opcode::LoadDerive => Some(DirectOp::Derive(id)),
-                _ => None,
-            }
-        }
-        _ => None,
-    }
+        _ => return None,
+    };
+    Some(ExecBody::Direct(load, field))
 }
 
 /// An executable bytecode unit: a direct literal, a single-load fast path, or shared steps.
 #[derive(Clone)]
 pub(crate) enum ExecBody {
     Literal(Code),
-    Direct(DirectOp),
+    Direct(DirectOp, Option<u16>),
     Steps(Rc<[Step]>),
 }
 
 impl ExecBody {
     #[inline]
+    pub(crate) fn direct_item0(&self) -> Option<Option<u16>> {
+        match self {
+            Self::Direct(DirectOp::Item(0), field) => Some(*field),
+            _ => None,
+        }
+    }
+
+    #[inline]
     pub(crate) fn return_pc(&self) -> usize {
         match self {
             Self::Literal(code) => code.len as usize - 1,
-            Self::Direct(op) => op.return_pc(),
+            Self::Direct(load, field) => load.len() + usize::from(field.is_some()) * 3,
             Self::Steps(s) => s.last().map_or(0, |st| st.pc),
         }
     }
 
     #[inline]
     pub(crate) fn run(&self, p: &Plan, scope: &mut dyn Scope) -> Result<Value, Trap> {
+        self.run_at_depth(p, scope, 0)
+    }
+
+    pub(crate) fn run_at_depth(
+        &self,
+        p: &Plan,
+        scope: &mut dyn Scope,
+        depth: usize,
+    ) -> Result<Value, Trap> {
         match self {
             Self::Literal(code) => eval_literal(p, *code),
-            Self::Direct(op) => op.run(p, scope, 0),
-            Self::Steps(s) => run(s, p, scope),
+            Self::Direct(load, None) => load.run(p, scope, depth),
+            Self::Direct(load, Some(i)) => {
+                op::record_field(&load.run(p, scope, depth)?, *i, load.len())
+            }
+            Self::Steps(s) => exact_core_eval::run_at_depth(s, p, scope, depth),
         }
     }
 
@@ -285,8 +355,8 @@ impl ExecBody {
 pub(super) struct StepArena {
     lower: Lower,
     bodies: Vec<(Code, ExecBody)>,
-    by_span: BTreeMap<(u32, u32), u32>,
-    by_hash: BTreeMap<u64, u32>,
+    by_span: FastMap<(u32, u32), u32>,
+    by_hash: FastMap<u64, u32>,
 }
 
 impl StepArena {
@@ -294,8 +364,8 @@ impl StepArena {
         Self {
             lower,
             bodies: Vec::new(),
-            by_span: BTreeMap::new(),
-            by_hash: BTreeMap::new(),
+            by_span: FastMap::new(),
+            by_hash: FastMap::new(),
         }
     }
 
@@ -308,9 +378,7 @@ impl StepArena {
         if let Some(&id) = self.by_span.get(&key) {
             return Ok(id);
         }
-        let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
-            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-        });
+        let hash = body_hash(&bytes);
         if let Some(&id) = self.by_hash.get(&hash) {
             if p.code_at(self.bodies[id as usize].0) == bytes {
                 self.by_span.insert(key, id);
@@ -318,7 +386,7 @@ impl StepArena {
             }
         }
         let entry = match direct_op(p, &bytes) {
-            Some(op) => ExecBody::Direct(op),
+            Some(body) => body,
             None => ExecBody::Steps(Rc::from(
                 (self.lower)(&bytes).map_err(|_| Trap::Malformed { pc: 0 })?,
             )),
@@ -394,7 +462,7 @@ impl super::Forest {
             .evaluate(entry, id, key, |fe| evaluate(fe, bodies.entry(fe.body)))
     }
 
-    pub(super) fn region_exec(&self, p: &Plan, region: u32) -> Result<crate::Region, Trap> {
+    pub(crate) fn region_exec(&self, p: &Plan, region: u32) -> Result<crate::Region, Trap> {
         let r = &p.regions[region as usize];
         let mut regions = self.regions.borrow_mut();
         let entry = regions.get_or_try_insert(region, || {
@@ -408,7 +476,10 @@ impl super::Forest {
                 key,
                 computed: !matches!(
                     bodies.entry(subject),
-                    Some(ExecBody::Direct(DirectOp::Slot(_) | DirectOp::Derive(_)))
+                    Some(ExecBody::Direct(
+                        DirectOp::Slot(_) | DirectOp::Derive(_),
+                        None
+                    ))
                 ),
             })
         })?;

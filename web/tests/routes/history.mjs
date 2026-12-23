@@ -244,8 +244,8 @@ export function historyTests({test,tab,afterAll}){
   ['popped pane releases its DOM','retired pane can be collected',
    s=>once(s,'const heading=pane?.querySelector','document.body.heldPane=pane;const heading=pane?.querySelector')],
   ['a delivered action selects an existing tab without landing','delivered tab selection leaves focus with the browser',
-   s=>once(s,'!tabChanged&&traversing!==true&&now.length>=old.length&&',
-    'traversing!==true&&(tabChanged||now.length>=old.length)&&')],
+   s=>once(s,'!tabChanged&&traversing!==true&&now.length>=old.length',
+    'traversing!==true&&(tabChanged||now.length>=old.length)')],
   ['a surviving editor owns focus','surviving editor keeps focus and selection',
    s=>once(s,eligibility,'false')],
   ['destination effect and user focus win','focus set after commit stays with the editor',
@@ -255,7 +255,7 @@ export function historyTests({test,tab,afterAll}){
   ['new navigation supersedes a queued landing','only the winning visit lands',
    s=>once(once(s,visitCheck,''),eligibility,'false')],
   ['query and fragment keep the current focus','same-visit query does no landing',
-   s=>once(s,"(prev[0]!==top[0]||prev[2].split('?')[0]!==url.split('?')[0])",'true')],
+   s=>once(s,'if(published&&moved&&!tabChanged','if(published&&changed&&!tabChanged')],
   ['refusal and abort preserve the restored target','refusal preserves Forward focus',
    s=>once(s,'let node=routeNode(record.focus',`
     if(window.seenFocusRefusal&&location.pathname==='/products/a')
@@ -429,15 +429,31 @@ export function historyTests({test,tab,afterAll}){
  }
  acceptance('window-scroll',windowScroll,'window');
  test('routed history refuses a missing document navigation reset',async()=>{
-  await assert.rejects(()=>run(windowScroll,s=>once(s,"if(published&&changed&&!traversing&&!target)scrollTo({left:0,top:0,behavior:'instant'});",''),'window'),e=>e.code==='ERR_ASSERTION');
+  await assert.rejects(()=>run(windowScroll,s=>once(s,"if(published&&moved&&traversing!==true&&!target)scrollTo({left:0,top:0,behavior:'instant'});",''),'window'),e=>e.code==='ERR_ASSERTION');
  },120000);
- async function lateScroll(p){
-  await p.evaluate(`document.querySelector('[data-testid=scroller]').scrollTop=230`);await click(p,'push-product');await click(p,'shrink');await traverse(p,-1);
+ const lateScrollAfter=input=>async p=>{
+  await dom(p,"node('scroller').scrollTop=230");
+  await click(p,'push-product');
+  await click(p,'shrink');
+  await traverse(p,-1);
   assert.equal((await offsets(p)).own[1],0,'short pending content cannot reach saved offset');
-  await click(p,'expand');await settle(p);assert.equal((await offsets(p)).own[1],230,'restore once later content has its extent');
- }
+  if(input==='pointerdown'){
+   const point=await dom(p,"const b=node('expand').getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2}");
+   for(const type of ['mousePressed','mouseReleased'])await p.call('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1});
+   await settle(p);
+  }else{
+   if(input==='keydown')for(const type of ['keyDown','keyUp'])await p.call('Input.dispatchKeyEvent',
+    {type,key:'PageDown',code:'PageDown',windowsVirtualKeyCode:34});
+   await click(p,'expand');
+  }
+  assert.ok(await dom(p,"const s=node('scroller');return s.scrollHeight-s.clientHeight>=230"),'expanded content can reach the saved offset');
+  assert.equal((await offsets(p)).own[1],input?0:230,input?'late content respects '+input:'restore once later content has its extent');
+ };
+ const lateScroll=lateScrollAfter();
  acceptance('late-scroll',lateScroll);
  acceptance('late-scroll-release',lateScroll,'release');
+ for(const input of ['pointerdown','keydown'])for(const mode of ['dev','release'])
+  acceptance('late-scroll yields to '+input+'/'+mode,lateScrollAfter(input),mode);
  test('routed history scroll restoration rejects lost offsets and late stale restores',async()=>{
   await assert.rejects(()=>run(lateScroll,s=>once(s,'function routeScrollRestore(restore,task){','function routeScrollRestore(restore,task){return;')),
    e=>e.code==='ERR_ASSERTION'&&e.message.split('\n',1)[0]==='restore once later content has its extent');
@@ -460,7 +476,7 @@ export function historyTests({test,tab,afterAll}){
   }
   for(const mode of ['dev','release']){
    await run(supersedingTab,undefined,mode);
-   await assert.rejects(()=>run(supersedingTab,s=>once(s,"if(!traversing&&place)routeScrollRestore(!published&&!foreign)","if(!traversing&&place&&!published)routeScrollRestore(!foreign)"),mode),
+   await assert.rejects(()=>run(supersedingTab,s=>once(s,"if(place)routeScrollRestore(!published&&!foreign)","if(place&&!published)routeScrollRestore(!foreign)"),mode),
     e=>e.code==='ERR_ASSERTION'&&e.message.split('\n',1)[0]==='the superseding tab settles at the top');
   }
   console.info('HISTORY_SEED_REFUSED=scroll restoration and superseding tab');

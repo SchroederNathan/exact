@@ -1,6 +1,72 @@
 use super::{finding, finding_sites, run};
 
 #[test]
+fn android_checks_only_selected_module_manifests() {
+    let mut files: [(&str, &[u8]); 5] = [
+        (
+            "app.json",
+            br#"{"app":{"id":"example.recorder","name":"Recorder"},"packages":["local/recorder"]}"#,
+        ),
+        (
+            "app.contract",
+            br#"use start from "local/recorder"
+component App:
+  mutation started as shape string
+  action record:
+    send started = start()
+  view:
+    button "Record" press=record
+"#,
+        ),
+        (
+            "modules/recorder/module.contract",
+            b"module:\n  present start() -> string\n",
+        ),
+        (
+            "modules/recorder/android/Recorder.kt",
+            b"package exact.local.recorder\n",
+        ),
+        (
+            "modules/recorder/android/AndroidManifest.xml",
+            br#"<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application><service android:name="example.RecorderService"/></application>
+        </manifest>"#,
+        ),
+    ];
+    for command in [
+        "exact check android",
+        "exact check android --strict",
+        "exact build android --profile app-drop --plan",
+    ] {
+        let (out, _) = run(command, &files);
+        assert_eq!(out.exit_code, 1, "{command}: {:?}", out.findings);
+        let message = &out.findings[0].message;
+        for detail in [
+            "local/recorder -> AndroidManifest.xml",
+            "application/service example.RecorderService",
+            "LLP 1172.008.003 D2–D3",
+        ] {
+            assert!(message.contains(detail), "{command}: {message}");
+        }
+    }
+    let mut unused = files;
+    unused[1].1 = b"component App:\n  view:\n    text \"Ready\"\n";
+    let (out, _) = run("exact check android --strict", &unused);
+    assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+
+    // A source check must also work on a machine without the packaging tools.
+    files[4].1 = b"<manifest><application/></manifest>";
+    let app = super::Scratch::new(&files);
+    let check = std::process::Command::new(env!("CARGO_BIN_EXE_exact"))
+        .current_dir(&app.0)
+        .env("PATH", &app.0)
+        .args(["check", "android", "--strict"])
+        .output()
+        .unwrap();
+    assert!(check.status.success(), "{check:?}");
+}
+
+#[test]
 fn android_check_admits_dialog_detents_and_refuses_non_dialog_targets() {
     let valid = br#"component App:
   state compact = false
@@ -14,6 +80,7 @@ fn android_check_admits_dialog_detents_and_refuses_non_dialog_targets() {
         &[("app.contract", valid)],
     );
     assert_eq!(ok.exit_code, 0, "{:?}", ok.findings);
+    assert!(ok.findings.is_empty(), "{:?}", ok.findings);
 
     let non_dialog = br#"component App:
   view:
@@ -34,6 +101,191 @@ fn android_check_admits_dialog_detents_and_refuses_non_dialog_targets() {
     }
 }
 
+const ROUTED: &str = r#"routes nav:
+  home "/" render=build:
+    sheet "/sheet" modal render=build
+  notfound render=build
+component App:
+  view:
+    main navigationKey=`${top(nav).id}`:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}`:
+          text e.name
+"#;
+
+fn run_app(command: &str, source: &str) -> exact_op::Envelope {
+    run(
+        command,
+        &[
+            ("app.contract", source.as_bytes()),
+            (
+                "app.json",
+                br#"{"app":{"id":"org.exact.test","name":"Test"}}"#,
+            ),
+        ],
+    )
+    .0
+}
+
+#[test]
+fn android_locates_range_inputs_and_accepts_buttons_for_the_same_action() {
+    let source = r#"component App:
+  state level = 3
+  action update(value: number):
+    level = value
+  view:
+    column:
+      text `Level ${level}`
+      button "Set seven" press=update(7)
+      input type="range" min=0 max=10 step=1 value=level input=update aria-label="Level"
+      input type="range" bind=level aria-label="Other level"
+"#;
+    let (buttons, _) = source.split_once("      input").unwrap();
+    for command in [
+        "exact check android --strict",
+        "exact build android --profile app-drop --plan",
+    ] {
+        let out = run_app(command, source);
+        assert_eq!(out.exit_code, 1, "{command}: {:?}", out.findings);
+        assert_eq!(
+            finding_sites(&out, "input.range"),
+            [("app.contract", 9), ("app.contract", 10)]
+        );
+        let issue = finding(&out, "input.range").unwrap();
+        assert!(issue.expected.as_deref().unwrap().contains("button"));
+        let fixed = run_app(command, buttons);
+        assert_eq!(fixed.exit_code, 0, "{command}: {:?}", fixed.findings);
+    }
+    for command in ["exact check ios", "exact check web"] {
+        let other = run_app(command, source);
+        assert_eq!(other.exit_code, 0, "{command}: {:?}", other.findings);
+    }
+}
+
+#[test]
+fn android_locates_both_refresh_attributes_and_accepts_the_button_alone() {
+    let source = r#"keyframes breathe:
+  0%, 100% opacity=1
+  50% opacity=0.4
+
+component App:
+  state count = 0
+  action reload:
+    count = count + 1
+  view:
+    column:
+      button "Refresh" press=reload -exact-press-opacity=0.5
+      scroll height=120 refresh=reload refreshing=false:
+        text `Refreshed ${count}` animation="breathe 1s infinite"
+      list height=120 refreshing=false:
+        text "Items"
+"#;
+    let fixed = source
+        .replace(" refresh=reload", "")
+        .replace(" refreshing=false", "");
+    for command in [
+        "exact check android --strict",
+        "exact build android --profile app-drop --plan",
+    ] {
+        let out = run_app(command, source);
+        assert_eq!(out.exit_code, 1, "{command}: {:?}", out.findings);
+        let issue = finding(&out, "host.android.pull-to-refresh").unwrap();
+        let sites = issue
+            .range
+            .iter()
+            .chain(issue.related.iter().map(|r| &r.range))
+            .map(|r| (r.line, &source[r.start..r.end]))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            sites,
+            [(12, "refresh"), (12, "refreshing"), (14, "refreshing")]
+        );
+        assert!(issue.expected.as_deref().unwrap().contains("button"));
+        let ok = run_app(command, &fixed);
+        assert_eq!(ok.exit_code, 0, "{command}: {:?}", ok.findings);
+    }
+    let ios = run_app("exact check ios --strict", source);
+    assert_eq!(ios.exit_code, 0, "{:?}", ios.findings);
+}
+
+#[test]
+fn route_detent_refusal_gives_a_working_android_repair() {
+    let attr = r#"navigationDetent="medium large" "#;
+    let source = ROUTED.replace("column ", &format!("column {attr}"));
+    let key = "prop.navigationDetent";
+    let bad = run_app("exact check android", &source);
+    assert_eq!(bad.exit_code, 1);
+    assert_eq!(finding_sites(&bad, key), [("app.contract", 9)]);
+    let issue = finding(&bad, key).unwrap();
+    let hint = issue.expected.as_deref().unwrap();
+    assert!(
+        hint.contains("Remove `navigationDetent`") && hint.contains("dialog"),
+        "{hint}"
+    );
+    assert!(!issue.message.contains("`detents`"), "{}", issue.message);
+
+    let fixed = source.replace(attr, "");
+    for command in [
+        "exact check android",
+        "exact build android --profile app-drop --plan",
+    ] {
+        let ok = run_app(command, &fixed);
+        assert_eq!(ok.exit_code, 0, "{:?}", ok.findings);
+        assert!(ok.findings.is_empty(), "{:?}", ok.findings);
+    }
+    let ios = run_app("exact check ios", &source);
+    assert!(finding(&ios, key)
+        .unwrap()
+        .message
+        .contains("declare `detents`"));
+    assert!(run_app("exact check web", &source).findings.is_empty());
+}
+
+#[test]
+fn route_detents_warn_only_on_android_and_keep_the_build_admitted() {
+    let source = ROUTED.replace("modal", r#"modal detents="medium large""#);
+    let shared = source.replace("modal", r#"modal android.detents="50%,large""#);
+    for (source, field) in [(&source, "detents"), (&shared, "android.detents")] {
+        let checked = run_app("exact check android", source);
+        assert_eq!(checked.exit_code, 0, "{:?}", checked.findings);
+        assert_eq!(checked.result["errors"], 0);
+        let [warning] = checked.findings.as_slice() else {
+            panic!("expected one warning, got {:?}", checked.findings);
+        };
+        assert_eq!(warning.severity, exact_diag::Severity::Warning);
+        assert!(warning
+            .message
+            .contains("Android does not yet apply the sheet heights"));
+        let range = warning.range.as_ref().unwrap();
+        assert_eq!(&source[range.start..range.end], field);
+    }
+
+    let build = run_app(
+        "exact build android --profile app-drop --plan --strict",
+        &source,
+    );
+    assert_eq!(build.exit_code, 0, "{:?}", build.findings);
+    for command in ["exact check ios", "exact check web", "exact check"] {
+        let other = run_app(command, &source);
+        assert!(other.findings.is_empty(), "{command}: {:?}", other.findings);
+    }
+
+    let both = source
+        .replace("modal", "modal-on-compact")
+        .replace("column ", r#"column navigationDetent="medium" "#);
+    let mixed = run_app("exact check android", &both);
+    assert_eq!(mixed.exit_code, 1);
+    assert_eq!(mixed.result["errors"], 1);
+    assert_eq!(
+        finding_sites(&mixed, "route.detents"),
+        [("app.contract", 3)]
+    );
+    assert_eq!(
+        finding_sites(&mixed, "prop.navigationDetent"),
+        [("app.contract", 9)]
+    );
+}
+
 #[test]
 fn check_and_build_locate_unplayed_transitions_and_patterned_borders() {
     let source = r##"component App:
@@ -51,6 +303,7 @@ fn check_and_build_locate_unplayed_transitions_and_patterned_borders() {
       view border-top-style=(on ? "dotted" : "solid") border-top-color="#ffffff"
       view border="1px solid #ffffff"
       view border-left="1px dashed #ffffff"
+      text "Turn" rotate=(on ? "180deg" : "0deg") transition="rotate 200ms ease"
 "##;
     let files = [("app.contract", source.as_bytes())];
     for command in [
@@ -84,6 +337,12 @@ fn check_and_build_locate_unplayed_transitions_and_patterned_borders() {
             "opacity",
         );
         check(
+            "host.android.transition.rotate",
+            &[16],
+            "transition",
+            "rotate",
+        );
+        check(
             "host.android.border-pattern",
             &[10, 13, 15],
             "border-style",
@@ -103,6 +362,7 @@ fn immediate_changes_and_scale_timing_pass() {
       view translate=(on ? "240px 0px" : "0px 0px") opacity=(on ? 0.1 : 1)
       view scale=1.25 transition="scale 150ms ease" -exact-layout-transition="200ms linear"
       view transition="opacity 1s, opacity 0s, translate 0s"
+      text "Turn" rotate=(on ? "180deg" : "0deg") transition="rotate 1s, rotate 0s"
       view transition="none" border-style=(on ? "solid" : "none") border-color="#ffffff"
 "##;
     let (out, _) = run("exact check android", &[("app.contract", source)]);
@@ -110,29 +370,34 @@ fn immediate_changes_and_scale_timing_pass() {
 }
 
 #[test]
-fn android_open_url_admits_only_the_standalone_call_without_a_reply() {
-    let check = |args: &str, manifest: &[u8]| {
+fn android_and_preview_admit_open_url_without_a_reply() {
+    let check = |host: &str, args: &str, manifest: &[u8]| {
         let source = format!(
-            "component App:\n  action go:\n    openURL({args})\n  view:\n    button id=\"status\" press=go:\n      text \"Settings\"\n"
+            "component App:\n  action go:\n    openURL(\"https://example.org\")\n    openURL({args})\n  view:\n    button id=\"status\" press=go:\n      text \"Settings\"\n"
         );
         run(
-            "exact check android",
+            &format!("exact check {host}"),
             &[("app.contract", source.as_bytes()), ("app.json", manifest)],
         )
         .0
     };
     let app = br#"{"app":{"id":"org.exact.settings","name":"Settings"}}"#;
-    let open = check("\"app-settings:\"", app);
-    assert_eq!(open.verdict, super::Verdict::Pass, "{:?}", open.findings);
-    let reply = check("\"https://example.com\", \"status\"", app);
-    assert!(
-        finding(&reply, "command.openURL.reply")
-            .and_then(|d| d.expected.as_deref())
-            .is_some_and(|hint| hint.contains("Call openURL(url)")),
-        "{:?}",
-        reply.findings
-    );
+    for host in ["android", "--strict"] {
+        let open = check(host, "\"app-settings:\"", app);
+        assert_eq!(open.verdict, super::Verdict::Pass, "{:?}", open.findings);
+        let reply = check(host, "\"https://example.com\", \"status\"", app);
+        let key = "command.openURL.reply";
+        assert_eq!(finding_sites(&reply, key), [("app.contract", 4)]);
+        assert!(
+            finding(&reply, key)
+                .and_then(|d| d.expected.as_deref())
+                .is_some_and(|hint| hint.contains("Call openURL(url)")),
+            "{:?}",
+            reply.findings
+        );
+    }
     let world = check(
+        "android",
         "\"app-settings:\"",
         br#"{"app":{"id":"org.exact.game","name":"Game"},"worlds":{"world":"game"}}"#,
     );
@@ -141,6 +406,40 @@ fn android_open_url_admits_only_the_standalone_call_without_a_reply() {
         "{:?}",
         world.findings
     );
+}
+
+#[test]
+fn android_checks_http_imports_in_reachable_packages() {
+    let source = br#"component App:
+  mutation saved as shape string
+  action persist:
+    send saved = save()
+  view:
+    button "Save" press=persist
+"#;
+    let files: super::Files = &[
+        ("app.contract", source),
+        (
+            "app.ts",
+            br#"import { fetch } from "save";
+export const grants = "net.fetch https://api.example.test";
+export function save() { return fetch("https://api.example.test", "POST"); }"#,
+        ),
+        (
+            "node_modules/save/package.json",
+            br#"{"name":"save","exports":"./index.ts"}"#,
+        ),
+        (
+            "node_modules/save/index.ts",
+            br#"export { fetch } from "exact:http";"#,
+        ),
+    ];
+    let (out, _) = run("exact check android", files);
+    assert_ne!(out.exit_code, 0, "{:?}", out.findings);
+    assert!(out
+        .findings
+        .iter()
+        .any(|d| d.message.contains("exact:http")));
 }
 
 #[test]
@@ -164,4 +463,92 @@ fn check_accepts_initial_end_only_on_the_standalone_host() {
         "{:?}",
         refused.findings
     );
+}
+
+#[test]
+fn show_modal_needs_a_dialog_even_beside_a_valid_panel_opener() {
+    for role in ["", r#" role="dialog""#] {
+        let app = format!(
+            r#"component App
+  action open
+    showModal("m")
+  view
+    column
+      button "Open" press=open
+      button "Panel" popovertarget="m"
+      column id="m" popover="auto"{role} aria-label="Choices"
+        text "Item"
+"#
+        );
+        for host in ["android", "ios", "macos"] {
+            let (out, _) = run(
+                &format!("exact check {host}"),
+                &[("app.contract", app.as_bytes())],
+            );
+            let key = "command.showModal.target";
+            assert_eq!(
+                finding_sites(&out, key),
+                [("app.contract", 8)],
+                "{host} {role}: {:?}",
+                out.findings
+            );
+            assert!(finding(&out, key)
+                .unwrap()
+                .expected
+                .as_deref()
+                .unwrap()
+                .contains("dialog"));
+        }
+    }
+}
+
+#[test]
+fn inactive_dialog_cannot_mask_an_ordinary_popover() {
+    let source = br#"component App:
+  action go:
+    showModal("m")
+  state show = false
+  view:
+    main:
+      button "Go" press=go
+      if show:
+        dialog id="m":
+          text "Dialog"
+      else:
+        column id="m" popover="auto":
+          text "X"
+"#;
+    for host in ["android", "macos", "ios"] {
+        let (out, _) = run(&format!("exact check {host}"), &[("app.contract", source)]);
+        assert_eq!(
+            finding_sites(&out, "command.showModal.target"),
+            [("app.contract", 12)],
+            "{host}"
+        );
+    }
+}
+
+#[test]
+fn android_paint_diagnostics_point_to_the_literal_and_leave_open_values_to_the_reader() {
+    for (property, fix, expected) in [
+        ("border-width", "0.5px", "border-width=0.5"),
+        ("z-index", "1", "integer"),
+    ] {
+        let source = |value: &str| {
+            format!("component App:\n  state n = 1\n  view:\n    view {property}={value}\n")
+        };
+        for value in [r#""0.5""#, r#"(n == 1 ? "0.5" : "0")"#] {
+            let source = source(value);
+            let out = run_app("exact check android", &source);
+            let issue = finding(&out, "[lower-attr-value]").unwrap();
+            let range = issue.range.as_ref().unwrap();
+            assert_eq!(&source[range.start..range.end], r#""0.5""#);
+            assert!(issue.message.contains(expected), "{}", issue.message);
+            let repaired = source.replace("0.5", fix);
+            let ok = run_app("exact check android", &repaired);
+            assert_eq!(ok.exit_code, 0, "{:?}", ok.findings);
+        }
+        let open = run_app("exact check android", &source("`0.${n}`"));
+        assert_eq!(open.exit_code, 0, "{:?}", open.findings);
+    }
 }

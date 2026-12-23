@@ -18,11 +18,6 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
-internal fun GestureController.TransformState?.heightOr(layoutHeight: Float): Float {
-    val sampled = this?.heightOverride ?: return layoutHeight
-    return if (sampled.isFinite() && sampled >= 0f) sampled else layoutHeight
-}
-
 /**
  * UI-thread session-scoped gesture controller for the Android hybrid canvas (LLP 1215.002).
  *
@@ -41,30 +36,7 @@ class GestureController(
     private val onTransformsChanged: () -> Unit = {},
 ) {
     internal var onTransformUpdated: (() -> Unit)? = null
-    class TransformState {
-        var tx: Float = 0f
-        var ty: Float = 0f
-        var scale: Float = 1f
-        var rotateDeg: Float = 0f
-        var opacity: Float = 1f
-        var heightOverride: Float = Float.NaN
-
-        internal fun readSample(values: DoubleArray) {
-            tx = values[0].toFloat()
-            ty = values[1].toFloat()
-            scale = values[2].toFloat().coerceAtLeast(0.05f)
-            rotateDeg = values[3].toFloat()
-            opacity = values[4].toFloat().coerceIn(0f, 1f)
-            heightOverride = values[5].toFloat()
-        }
-
-        fun hasNonIdentity(): Boolean =
-            abs(tx) > 0.01f ||
-                abs(ty) > 0.01f ||
-                abs(scale - 1f) > 0.0005f ||
-                abs(rotateDeg) > 0.01f ||
-                abs(opacity - 1f) > 0.002f
-    }
+    class TransformState : GestureTransform()
 
     enum class TouchDecision {
         PASS_THROUGH,
@@ -180,8 +152,7 @@ class GestureController(
             val dt = if (lastFrameS > 0.0) (nowS - lastFrameS).coerceIn(0.0, 0.05) else 0.0
             lastFrameS = nowS
             Native.gestureAdvance(handle, nowS)
-            drainHaptics()
-            drainCommits()
+            deliverGestures()
             var anyActive = stepReorderAutoScroll(nowS, dt)
             if (sampleReorderNow(nowS)) anyActive = true
             if (sampleVisuals(nowS)) anyActive = true
@@ -504,7 +475,7 @@ class GestureController(
             writeF32(origin[1])
             writeF32(node.width)
             writeF32(node.height)
-            writeF32(node.scrollY)
+            writeF32(scene.shownScrollY(node))
             writeF32(node.maxScrollY)
             writeF32(maxOf(node.contentHeight, node.height))
             writeStr(list.listId)
@@ -533,8 +504,7 @@ class GestureController(
         val prevHidden = hiddenReorderRowId
         val hadOffsets = reorderSiblingOffsets.isNotEmpty()
         reorderActive = Native.gestureSyncReorder(h, out.toByteArray(), nowS)
-        drainHaptics()
-        drainCommits()
+        deliverGestures()
         val vis = sampleReorderNow(nowS)
         if (reorderActive || vis) {
             ensureAnimating()
@@ -556,12 +526,12 @@ class GestureController(
             if (rootOverride != 0 && pid == rootOverride) {
                 if (p.isScrollable) {
                     x -= p.scrollX
-                    y -= p.scrollY
+                    y -= scene.shownScrollY(p)
                 }
                 break
             }
             x += p.x - if (p.isScrollable) p.scrollX else 0f
-            y += p.y - if (p.isScrollable) p.scrollY else 0f
+            y += p.y - if (p.isScrollable) scene.shownScrollY(p) else 0f
             pid = p.parentId
             steps++
         }
@@ -719,10 +689,7 @@ class GestureController(
         val h = handle
         if (h == 0L) return false
         val ok = Native.gestureReorderStepAction(h, handleNode.toLong(), kind, targetListNode, nowSeconds())
-        if (ok) {
-            drainHaptics()
-            drainCommits()
-        }
+        if (ok) deliverGestures()
         return ok
     }
 
@@ -840,7 +807,6 @@ class GestureController(
                 activePointerIds.remove(pid)
                 val nowS = nowSeconds()
                 stepPointer(pid, PHASE_UP, event.getX(idx), event.getY(idx), nowS, EMPTY_LONGS)
-                drainCommits()
                 sampleAllNow(nowS)
                 ensureAnimating()
                 return if (gestureRecognized) TouchDecision.CLAIMED else TouchDecision.PASS_THROUGH
@@ -863,7 +829,6 @@ class GestureController(
                 val idx = event.actionIndex
                 val pid = event.getPointerId(idx)
                 stepPointer(pid, PHASE_UP, event.getX(idx), event.getY(idx), nowS, EMPTY_LONGS)
-                drainCommits()
                 sampleAllNow(nowS)
                 ensureAnimating()
                 resetTouchState()
@@ -913,8 +878,7 @@ class GestureController(
                     h, pid, PHASE_DOWN,
                     (event.x / density).toDouble(), (event.y / density).toDouble(), nowS, chain,
                 )
-                drainHaptics()
-                drainCommits()
+                deliverGestures()
                 if ((bits and 2) != 0) {
                     reorderArmed = true
                     reorderPointerId = pid
@@ -931,8 +895,7 @@ class GestureController(
                     h, reorderPointerId, PHASE_MOVE,
                     (event.getX(idx) / density).toDouble(), (event.getY(idx) / density).toDouble(), nowS, EMPTY_LONGS,
                 )
-                drainHaptics()
-                drainCommits()
+                deliverGestures()
                 if ((bits and 4) != 0) {
                     reorderDragging = true
                     sampleReorderNow(nowS)
@@ -962,8 +925,7 @@ class GestureController(
                 reorderArmed = false
                 reorderDragging = false
                 reorderPointerId = -1
-                drainHaptics()
-                drainCommits()
+                deliverGestures()
                 val prevHidden = hiddenReorderRowId
                 val hadOffsets = reorderSiblingOffsets.isNotEmpty()
                 val vis = sampleReorderNow(nowS)
@@ -1067,12 +1029,12 @@ class GestureController(
             if (rootOverride != 0 && pid == rootOverride) {
                 if (p.isScrollable) {
                     ax -= p.scrollX
-                    ay -= p.scrollY
+                    ay -= scene.shownScrollY(p)
                 }
                 break
             }
             ax += p.x - if (p.isScrollable) p.scrollX else 0f
-            ay += p.y - if (p.isScrollable) p.scrollY else 0f
+            ay += p.y - if (p.isScrollable) scene.shownScrollY(p) else 0f
             pid = p.parentId
             steps++
         }
@@ -1103,8 +1065,7 @@ class GestureController(
         val state = Native.gestureStepPointer(
             h, pointerId, phase, relX, relY, timeS, leading, trailing, hitNodes,
         )
-        drainHaptics()
-        drainCommits()
+        deliverGestures()
         if (phase == PHASE_CANCEL || phase == PHASE_UP) {
             for (id in activeHitChain) {
                 val binding = registrations[id.toInt()] ?: continue
@@ -1128,8 +1089,7 @@ class GestureController(
             gestureRecognized = true
             ensureAnimating()
         }
-        drainHaptics()
-        drainCommits()
+        deliverGestures()
         sampleAllNow(advanceS)
         scheduleDeadline(advanceS)
     }
@@ -1172,11 +1132,10 @@ class GestureController(
         }
     }
 
-    private fun drainHaptics() {
+    private fun deliverGestures() {
         val h = handle
         if (h == 0L) return
-        val cues = Native.gestureTakeHaptics(h) ?: return
-        for (wire in cues) {
+        Native.gestureTakeHaptics(h)?.forEach { wire ->
             val constant = when (wire) {
                 0 -> HapticFeedbackConstants.CLOCK_TICK
                 1 -> HapticFeedbackConstants.KEYBOARD_TAP
@@ -1189,6 +1148,7 @@ class GestureController(
             }
             hostView.performHapticFeedback(constant)
         }
+        drainCommits()
     }
 
     private fun ensureAnimating() {

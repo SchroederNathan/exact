@@ -24,10 +24,12 @@ pub use activities::option_type as activity_option_type;
 mod bounds;
 mod calls;
 mod checks;
+pub use checks::style_value;
 mod closed;
 mod collections;
 pub use collections::collection_count_error;
 mod component;
+mod declared;
 mod decorations;
 mod each;
 mod enums;
@@ -49,6 +51,7 @@ mod match_arms;
 mod media;
 mod mutations;
 pub mod native_view;
+mod optional_chain;
 mod owned;
 mod pages;
 pub use pages::page_status;
@@ -57,6 +60,7 @@ mod persist;
 /// Router declaration checking and compile-time path expansion (LLP 1038 D2/D3).
 pub mod placeholder;
 mod posts;
+mod prop_defaults;
 mod properties;
 pub mod records;
 mod refinements;
@@ -66,6 +70,7 @@ mod shadows;
 mod sink;
 pub(crate) use sink::{err, err_dependent, err_for_type, Sink};
 pub use sink::{TypeError, MAX_REFUSALS};
+mod slots;
 mod static_data;
 mod surface_arguments;
 use surface_arguments::SurfaceArguments;
@@ -182,6 +187,8 @@ pub struct Shapes {
     pub route_query_kinds: BTreeMap<(String, String), contract_syntax::RouteParamKindAst>,
     /// Declared tab root route names (`LLP 1212` E5).
     pub route_tabs: std::collections::BTreeSet<String>,
+    /// Root resource slot and record type behind the reserved media name.
+    media_viewport: Option<Box<(u32, String)>>,
     /// Shape name → fields in order.
     pub map: BTreeMap<String, Vec<(String, Ty)>>,
     /// Lazily populated field-name → position index per wide shape (`records::ShapeFieldIndexes`).
@@ -193,9 +200,13 @@ pub struct Shapes {
     pub declared: std::collections::BTreeSet<String>,
     /// `fn` name → (parameter types, result type) (LLP 1017 P5).
     pub fns: BTreeMap<String, (Vec<Ty>, Ty)>,
+    /// A declared `source`'s name → its parameters' types (`declared.rs`).
+    pub(crate) declared_sources: BTreeMap<String, Vec<Option<Ty>>>,
     /// Validated build-time `data` bindings: name → (resolved type, canonical `Value::to_bytes()`) (`LLP 1234`).
     /// Stored as `Arc<[u8]>` so `Shapes` / `Checked` remain `Send + Sync` across thread boundaries.
     pub static_data: BTreeMap<String, (Ty, Arc<[u8]>)>,
+    /// Calls in prop defaults keep their file scope wherever expansion copies them.
+    default_calls: std::collections::BTreeSet<Span>,
     /// Which attribute names set style rows (lowering's table): their
     /// branches may mix a number and a string, one CSS value space.
     pub style_attr: Option<fn(&str) -> bool>,
@@ -224,6 +235,8 @@ pub struct Shapes {
     pub(crate) lengths: Arc<std::sync::Mutex<lists::LengthReads>>,
     /// Nominal shape resolved for each `base with { ... }` span (`records::RecordUpdateShapes`).
     pub(crate) record_updates: Arc<std::sync::Mutex<records::RecordUpdateShapes>>,
+    /// Which `?.` reads an option (`optional_chain::OptionalReads`).
+    pub(crate) optional_reads: Arc<std::sync::Mutex<optional_chain::OptionalReads>>,
     /// Set while the expanded root is checked: a comparison a substituted
     /// child body makes is flagged here, and judged as written
     /// (`enums::check_authored_root`).
@@ -518,7 +531,7 @@ impl Types {
     pub fn component_scope(&self, c: &Component, ct: &ComponentTypes) -> Scope {
         #[cfg(test)]
         component::SCOPE_BUILDS.with(|count| count.set(count.get() + 1));
-        let mut names = Vec::new();
+        let mut names = Vec::with_capacity(component::declaration_count(c));
         for (i, p) in c.props.iter().enumerate() {
             names.push((p.name.clone(), Ref::Prop(i as u32), ct.props[i].clone()));
         }
@@ -546,19 +559,22 @@ impl Types {
                 Ty::Option(Box::new(ct.mutations[i].clone())),
             ));
         }
-        if self
-            .shapes
-            .map
-            .contains_key(contract_syntax::EXACT_RM_SHAPE)
-            && !names
+        if let Some((slot, shape)) = self.shapes.media_viewport.as_deref() {
+            // Children type-check before inlining. Only the root owns the answer.
+            if !names
                 .iter()
                 .any(|(n, _, _)| n == contract_syntax::EXACT_RM_RESOURCE)
-        {
-            names.push((
-                contract_syntax::EXACT_RM_RESOURCE.into(),
-                Ref::Resource(u32::MAX),
-                Ty::Record(contract_syntax::EXACT_RM_SHAPE.into()),
-            ));
+            {
+                let root = self
+                    .components
+                    .first()
+                    .is_some_and(|first| first.name == c.name);
+                names.push((
+                    contract_syntax::EXACT_RM_RESOURCE.into(),
+                    Ref::Resource(if root { *slot } else { u32::MAX }),
+                    Ty::Record(shape.clone()),
+                ));
+            }
         }
         if self.shapes.route_components.contains(&c.name) {
             if let Some(slot) = &self.shapes.route_slot {
@@ -591,12 +607,14 @@ impl Types {
 
 /// A source's argument. The seam's signature (LLP 1027 D2) is built from
 /// the call sites, so a literal `[]` or `none` (or `some(…)` of one) passed
-/// to a source has nothing to complete its `?` and is refused here, at the
-/// argument. Any other argument is inferred as it stands: a state a later
-/// action writes is `?` now and complete once every body has been checked,
-/// which the seam's final pass confirms.
+/// to a source with no declared parameter to type it has nothing to complete
+/// its `?` and is refused here, at the argument. Any other argument is
+/// inferred as it stands: a state a later action writes is `?` now and
+/// complete once every body has been checked, which the seam's final pass
+/// confirms.
 pub(crate) fn source_argument(
     arg: &Expr,
+    index: usize,
     source: &str,
     scope: &Scope,
     shapes: &Shapes,
@@ -610,6 +628,9 @@ pub(crate) fn source_argument(
         }
     }
     let t = infer(arg, scope, shapes)?;
+    if let Some(declared) = declared::argument(arg, index, source, &t, scope, shapes) {
+        return Ok(declared);
+    }
     if t.is_complete() || !untyped_literal(arg) {
         return Ok(t);
     }
@@ -709,11 +730,7 @@ fn infer_unbounded(e: &Expr, scope: &Scope, shapes: &Shapes) -> Result<Ty, TypeE
                 Ty::List(Box::new(item))
             }
         }
-        Expr::Some(inner, _) => {
-            let t = infer(inner, scope, shapes)?;
-            held::value(&t, inner, "`some(…)`")?;
-            Ty::Option(Box::new(t))
-        }
+        Expr::Some(inner, _) => optional_chain::some(inner, scope, shapes)?,
         Expr::NamedArg(_, _, span) => {
             return err(
                 "type-named-argument",
@@ -745,7 +762,7 @@ fn infer_unbounded(e: &Expr, scope: &Scope, shapes: &Shapes) -> Result<Ty, TypeE
             }
             Some((_, t)) => t.clone(),
             None => {
-                if let Some((ty, _)) = shapes.static_data.get(name) {
+                if let Some((ty, _)) = shapes.data(name) {
                     return Ok(ty.clone());
                 }
                 if let Some(collections) = &shapes.collections {
@@ -790,6 +807,9 @@ fn infer_unbounded(e: &Expr, scope: &Scope, shapes: &Shapes) -> Result<Ty, TypeE
                 );
             }
             let t = infer(obj, scope, shapes)?;
+            if obj.in_optional_chain() {
+                return optional_chain::field(&t, field, *span, shapes);
+            }
             match &t {
                 Ty::Record(shape) => match shapes.field(shape, field) {
                     Some((_, ft)) => ft.clone(),
@@ -917,7 +937,7 @@ fn infer_unbounded(e: &Expr, scope: &Scope, shapes: &Shapes) -> Result<Ty, TypeE
                 }
                 BinOp::Eq | BinOp::Ne => {
                     ids::check_eq(&ta, &tb, a.span(), b.span(), *span, shapes)?;
-                    if ta.unify(&tb).is_none() {
+                    if !ids::can_unify_symmetric(&ta, &tb) {
                         return Err(checks::option_compare_error(&ta, &tb, *span));
                     }
                     Ty::Bool
@@ -1134,6 +1154,7 @@ pub fn check_declarations(
         strings,
         view_events: file.view_events.clone(),
         track_list_maxima: list_maximum::declared_in(file),
+        media_viewport: vnext::media_viewport(file),
         ..Shapes::default()
     };
     for c in &file.components {
@@ -1176,10 +1197,12 @@ pub fn check_declarations(
     check_shape_cycles(file, &shapes)?;
     tagged_enums::declare(file, &mut shapes)?;
     for s in &file.shapes {
-        let mut fields = Vec::new();
+        let mut fields = Vec::with_capacity(s.fields.len());
         for f in &s.fields {
-            let holder = format!("field `{}` of shape `{}`", f.name, s.name);
-            fields.push((f.name.clone(), shapes.resolve_value(&f.ty, &holder)?));
+            let ty = shapes.resolve_value_with(&f.ty, || {
+                format!("field `{}` of shape `{}`", f.name, s.name)
+            })?;
+            fields.push((f.name.clone(), ty));
         }
         shapes.map.insert(s.name.clone(), fields);
     }
@@ -1197,6 +1220,7 @@ pub fn check_declarations(
     shapes.collections = collections::declare(file, &shapes)?;
     shapes.refused = collections::unheld_fields(file, &shapes);
     static_data::declare(file, &mut shapes)?;
+    declared::record(file, &mut shapes);
     // `fn`s (LLP 1017 P5): signatures first, then each body in a scope of
     // its parameters only — pure by construction — against the declared
     // result; a cycle through calls is refused, since a body is expanded
@@ -1233,7 +1257,7 @@ pub fn check_declarations(
                 f.span,
             );
         }
-        let mut params = Vec::new();
+        let mut params = Vec::with_capacity(f.params.len());
         for p in &f.params {
             let Some(t) = &p.ty else {
                 return err(
@@ -1243,10 +1267,12 @@ pub fn check_declarations(
                 );
             };
             params.push(
-                shapes.resolve_value(t, &format!("parameter `{}` of `fn {}`", p.name, f.name))?,
+                shapes.resolve_value_with(t, || {
+                    format!("parameter `{}` of `fn {}`", p.name, f.name)
+                })?,
             );
         }
-        let ret = shapes.resolve_value(&f.ret, &format!("the result of `fn {}`", f.name))?;
+        let ret = shapes.resolve_value_with(&f.ret, || format!("the result of `fn {}`", f.name))?;
         shapes.fns.insert(f.name.clone(), (params, ret));
     }
     for f in &file.fns {
@@ -1392,7 +1418,7 @@ fn check_with_sites(
     posts::check_targets(file, &types.shapes.ambiguous, &mut sink);
     // Each component's calls of its own actions, expanded in its own scope
     // before any body is checked (LLP 1089 D7): a child's body holds them.
-    let (called, refused) = contract_syntax::inline::calls::expand_file(file);
+    let (mut called, refused) = contract_syntax::inline::calls::expand_file(file);
     if !refused.is_empty() {
         for e in refused {
             sink.push(TypeError::new(e.id, e.message, e.span));
@@ -1401,6 +1427,7 @@ fn check_with_sites(
         return (Err(sink.errors), sink.holes);
     }
     vnext::check_children(&called, &mut types, &mut sink);
+    prop_defaults::check(&mut called, &mut types, &mut sink);
     // The root is checked against its inlined view, so a handler's real call
     // site (behind a child's prop) types the action's parameters.
     // The expanded root (LLP 1017 P4c): the inlined view plus every stateful

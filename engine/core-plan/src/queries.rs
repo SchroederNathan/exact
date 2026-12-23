@@ -1,4 +1,5 @@
 use crate::code::{any_instruction, Scan};
+use crate::sites::BindingKey;
 use alloc::{collections::BTreeSet, string::String, vec::Vec};
 use exact_plan::{BindingKind, Code, EventKind, MutationMode, Opcode, Plan, Stdlib, StrId};
 use exact_schema::{PropId, StyleId};
@@ -65,10 +66,21 @@ pub fn root_font_command_required(plan: &Plan) -> bool {
 
 /// Select the native dialog action carrier from executable plan rows.
 pub fn dialog_commands_required(plan: &Plan) -> bool {
-    any_command(plan, |name, argc| {
-        matches!(name, "showModal" | "showPopover" | "hidePopover")
-            || (name == "close" && argc != 0)
-    })
+    #[cfg(exact_invokers)]
+    if !plan.regions.is_empty()
+        && crate::native_tables::listeners(plan, EventKind::Press).any(|(_, node)| {
+            crate::sites::node_bindings(plan, &node)
+                .any(|b| b.is_prop(PropId::Popovertarget) || b.is_prop(PropId::Commandfor))
+        })
+    {
+        return true;
+    }
+    let candidate =
+        |name: &str| matches!(name, "showModal" | "showPopover" | "hidePopover" | "close");
+    plan.strings.iter().any(candidate)
+        && any_command(plan, |name, argc| {
+            candidate(name) && (name != "close" || argc != 0)
+        })
 }
 
 /// Select the native feedback carrier only for executable `haptic(kind)` calls.
@@ -85,8 +97,7 @@ pub fn list_seek_required(plan: &Plan) -> bool {
 pub fn back_guards_required(plan: &Plan) -> bool {
     plan.router.is_some()
         && plan.bindings.iter().any(|b| {
-            b.kind == BindingKind::Prop
-                && b.id == PropId::NavigationBack as u16
+            b.is_prop(PropId::NavigationBack)
                 && crate::native_tables::literal_string(plan, b.expr).is_none_or(|s| !s.is_empty())
         })
 }

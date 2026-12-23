@@ -29,32 +29,33 @@ pub struct WallClockSample {
     pub locale: String,
     /// BCP 47 formatting locale tag (`Locale.getDefault(Category.FORMAT).toLanguageTag()`).
     pub format_locale: String,
+    /// Installed version name and decimal version code, supplied only at launch.
+    pub installed_version: Option<(String, String)>,
 }
 
 impl WallClockSample {
     /// Apply validated wall-clock and place fields onto `facts`, subtracting `elapsed_ms` to
     /// derive `epoch_at_zero`. Unavailable or malformed fields preserve the existing values.
     fn apply(&self, facts: &mut HostFacts, elapsed_ms: f64) {
-        if (0.0..=MAX_WALL_CLOCK_MS).contains(&self.epoch_ms)
-            && self.utc_offset_minutes.abs() <= MAX_UTC_OFFSET_MINUTES
-        {
+        if (0.0..=MAX_WALL_CLOCK_MS).contains(&self.epoch_ms) {
             let elapsed = if elapsed_ms.is_finite() && elapsed_ms >= 0.0 {
                 elapsed_ms
             } else {
                 0.0
             };
             let next_epoch = (self.epoch_ms - elapsed).max(0.0);
-            let next_offset = if self.utc_offset_minutes == 0.0 {
-                0.0
-            } else {
-                self.utc_offset_minutes
-            };
             if (facts.epoch_at_zero - next_epoch).abs() >= EPOCH_JITTER_MS
                 || (facts.epoch_at_zero == 0.0 && next_epoch > 0.0)
             {
                 facts.epoch_at_zero = next_epoch;
             }
-            facts.utc_offset = next_offset;
+        }
+        if self.utc_offset_minutes.abs() <= MAX_UTC_OFFSET_MINUTES {
+            facts.utc_offset = if self.utc_offset_minutes == 0.0 {
+                0.0
+            } else {
+                self.utc_offset_minutes
+            };
         }
         if valid_time_zone(&self.time_zone) {
             facts.time_zone.clone_from(&self.time_zone);
@@ -114,12 +115,19 @@ pub(crate) fn launch_facts(
     sample: Option<WallClockSample>,
 ) -> HostFacts {
     let mut facts = HostFacts::default();
-    if let Some(sample) =
-        sample.filter(|_| exact_origin_state::time::reads_wall_clock(engine.plan()))
-    {
+    let Some(sample) = sample else { return facts };
+    let clock = exact_origin_state::time::reads_wall_clock(engine.plan());
+    let version = exact_core_plan::host_facts::reads_bundle_version(engine.plan());
+    if clock || version {
         engine.update_host_facts(|dst| {
-            sample.apply(dst, 0.0);
-            copy_wall_clock_facts(&mut facts, dst);
+            if clock {
+                sample.apply(dst, 0.0);
+                copy_wall_clock_facts(&mut facts, dst);
+            }
+            if let Some((name, code)) = sample.installed_version.as_ref().filter(|_| version) {
+                dst.delivery.version.clone_from(name);
+                dst.delivery.build_number.clone_from(code);
+            }
         });
     }
     facts

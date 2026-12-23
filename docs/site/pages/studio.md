@@ -20,7 +20,7 @@ A scenarios file is a JSON array with one object per scenario. Save the example 
 
 Each fixture answers the requests that match its method and URL, after the route opens and after each input. A request that no fixture names gets no answer, so the screen stays in its loading state.
 
-The [Notes example](../../@main/apps/notes/README.md) loads its notes from `https://notes.example/notes`. This file declares three of its states: the list, one note, and the list when the request fails.
+The [Notes example](../../@main/apps/notes/app.contract) loads its notes from `https://notes.example/notes`. This file declares three of its states: the list, one note, and the list when the request fails.
 
 ```json
 [

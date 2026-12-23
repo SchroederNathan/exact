@@ -38,9 +38,9 @@ component Signup:
         text `Welcome, ${sent}` role="status"
 ```
 
-- A text field or a `select` passes a `string`, a range a `number`, and a checkbox or switch a `bool`. An optional last parameter of type `InputEvent` adds the selection and the kind of edit.
+- A text field or a `select` passes a `string`, a range a `number`, and a checkbox or switch a `bool`. An optional last parameter of type `InputEvent` adds the selection and the kind of edit. [Events](contract-grammar.md#events) lists every event and the fields of its record.
 - `textarea` takes the same `value`, `input` and `change` as a text field.
-- iOS refuses a plain checkbox. Use `input type="checkbox" switch` for a switch. Android accepts the switch, range and `select` above but does not draw native widgets for them yet. See [Controls on each host](controls.md).
+- iOS refuses a plain checkbox. Use `input type="checkbox" switch` for a switch. Android accepts the switch and `select` above but does not draw native widgets for them yet, and refuses the range (`input.range`). See [Controls on each host](controls.md).
 - The web, iOS and Linux refuse `input type="radio"`. Use a `select` for one choice among several.
 - Linux supports `input type="date"` and `input type="time"`. You can type a value or use the picker.
 
@@ -130,7 +130,30 @@ component Sort:
       text `Sorted by ${by}`
 ```
 
-- The web, macOS, Android and Linux draw a standalone menu like the one above. iOS refuses a standalone menu in the page body, and draws a native menu only in a routed navigation bar (`header` `row role="group"` inside a `navigationKey`) or as a long-press context menu on a routed `link`.
+The Sort menu works on the web, iOS, macOS, Android and Linux. On iOS, the Sort button opens a native pull-down in the page body.
+
+For an iOS page menu, put the menu and its only opener under the same parent. Give the menu a unique, nonempty constant ID. Set `popovertarget` on the opener and omit `popovertargetaction` and event handlers. Keep the menu flat, with one text label and a `press` action on each item.
+
+You can repeat the items with `for`. Keep the opener and menu outside the loop. To show a checkmark beside the current choice, set `role="menuitemradio"` and bind `aria-checked` on each item. Choose Second, then reopen the menu to see the checkmark move.
+
+```contract
+component App:
+  state picked = "First"
+  action pick(value: string):
+    picked = value
+  view:
+    main:
+      row:
+        button popovertarget="picker" aria-haspopup="menu" testId="choose":
+          text "Choose"
+        column id="picker" popover="auto" role="menu":
+          for a in ["First", "Second"] key=a:
+            button press=pick(a) popovertarget="picker" popovertargetaction="hide" role="menuitemradio" aria-checked=(a == picked) testId=a:
+              text a
+      text picked
+```
+
+- iOS also draws a native menu in a routed navigation bar (`header` `row role="group"` inside a `navigationKey`).
 - A long-press menu is the same column, named by `contextPopover` on the element, with a `contextmenu` action. The web, macOS and Android draw it on elements, and iOS draws it on routed `link` elements.
 - A route with `navigationPresentation="modal"` is a sheet. The web, iOS, macOS and Android present it, and Linux refuses it. `contract vocab modal` shows one.
 
@@ -158,13 +181,15 @@ component Chapters:
 ```
 
 - Every host sends `scroll` and `scrollend`.
-- Android refuses `scrollIntoView` for an element. The list form, `scrollIntoView("list-id", key)`, scrolls to a row of a virtualized list on the web, iOS, macOS and Linux. Android accepts it, but does not scroll yet.
+- Use `scrollIntoView("end")` for the last element in this example. For a virtualized row, use `scrollIntoView("list-id", key)`. The Android presenter handles both.
 - `scrollBy("id", x, y)` works on the web, iOS and macOS.
 - There is no `scrollTo`.
 
 ### Pull to refresh
 
-`refresh` on a `list` or a `scroll` calls an action when the person pulls down, and `refreshing` shows the spinner while it is true. Only iOS draws pull to refresh. The web, macOS and Linux refuse it, and Android accepts it but draws nothing yet.
+On iOS, macOS and the web, set `refresh=reload` on a `list` or `scroll` to run `reload` when someone pulls down from the top and releases. Use a trackpad on macOS or a touch screen on the web. Set `refreshing` to `true` while the request runs and clear it on success or failure.
+
+Android has no pull-to-refresh control. Both `exact check android` and `exact build android` reject either attribute, even `refreshing=false`. For a screen shared with Android or Linux, omit both attributes and use a button such as `button "Refresh" press=reload`.
 
 ## Long and grouped lists
 
@@ -207,6 +232,38 @@ component Groceries:
 - iOS, macOS and Android draw swipe to delete. The web and Linux refuse it.
 - The web refuses a `list` with a `for` that is not virtualized.
 
+### Confirm before removing a row
+
+On the web, put one `dialog` beside the `column` of repeated rows because a dialog inside a row disappears without firing `close` when that row is removed. Save the order ID before calling `showModal` so the title and the action still refer to that order if the selection changes.
+
+```contract
+component Orders:
+  state orders: string[64] = ["A12", "B34"]
+  state pendingId = ""
+  state confirmed = false
+  action ask(id: string):
+    pendingId = id
+    showModal("remove")
+  action confirm:
+    confirmed = true
+  action finish:
+    if confirmed && orders.includes(pendingId):
+      orders = orders.filter(id => id != pendingId)
+    pendingId = ""
+    confirmed = false
+  view:
+    column:
+      column:
+        for id in orders key=id:
+          button `Remove order ${id}` press=ask(id)
+      dialog id="remove" role="alertdialog" aria-labelledby="question" close=finish:
+        text `Remove order ${pendingId}?` id="question"
+        button "Cancel" commandfor="remove" command="close"
+        button "Remove" press=confirm destructive=true commandfor="remove" command="close"
+```
+
+On confirmation, `finish` removes the order only if its ID is still in `orders`. Binding `finish` to `close` clears `pendingId` once after Remove, Cancel or Escape.
+
 ### Card insets
 
 A list with `listStyle="inset-grouped"` leaves space on both sides of each rounded card. By default, the platform chooses that space. On iOS it can change when the controller reports its margins.
@@ -236,7 +293,9 @@ A `link` with `draggable=true` and a `dataTransfer` is a drag source. An element
 
 On Linux the drop target needs a source in the same app. Give both the same literal type, such as `dataTransfer=DataTransfer(text="Peak", type="x-exact/card", data="item-41")` on the link and `dropAccept="x-exact/card"` on the target.
 
-To let the person reorder the rows of a virtualized list, give each row a grip with `reorderFor` naming the list and `touch-action="none"`, and give the list a `reorderdrop` action. The web, iOS, Android and Linux reorder rows. macOS accepts it but does not reorder yet.
+To reorder rows in a virtualized list, use a stable string key for each row. Give each row a grip with `reorderFor` naming the list, `touch-action="none"` and an accessible name. In the list’s `reorderdrop` action, move the first key before the second key, or to the end if the second key is `none`.
+
+The web, iOS, Android, Linux and macOS support reordering within a list. On macOS, leave `reorderGroup` unset. Drag a grip toward either edge to scroll. Escape cancels the drag. With the grip focused, press Command+Option+Up or Command+Option+Down to move one row. VoiceOver offers Move up and Move down where those moves are available.
 
 ## Gestures and pointer events
 
@@ -290,4 +349,8 @@ component Talk:
 
 ## Haptics
 
-The `haptic(kind)` action plays a haptic on iOS. `kind` is `"selection"`, `"success"`, `"warning"`, `"error"` or an impact such as `"impact-light"`. The web refuses it, and the other hosts accept it and play nothing.
+Call `haptic(kind)` in an action to request feedback after the action commits. Use `"selection"`, an impact such as `"impact-light"`, or an outcome such as `"success"`, `"warning"` or `"error"`.
+
+On iOS the command plays a haptic. On the web it uses `navigator.vibrate` when available. Selection and impacts request one pulse, success and warning request two, and error requests three. The browser and device decide whether to vibrate.
+
+To replace an iOS cue with your own pattern, see [Core Haptics patterns on iOS](ios-haptics.md).

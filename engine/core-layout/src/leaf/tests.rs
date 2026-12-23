@@ -4,6 +4,27 @@ use exact_core::{
     style_ir::{StyleOperand, StylePropId, StyleValue},
 };
 
+impl CoreLeaf {
+    pub(crate) fn new(
+        kind: LayoutKind,
+        text: DriverText,
+        font: FontSize,
+        measurer: Rc<RefCell<TextSource>>,
+        asked: Rc<Cell<u64>>,
+    ) -> Self {
+        Self::with_natural(kind, text, None, font, None, None, measurer, asked)
+    }
+}
+
+/// The leaf a node with these measurement typography rows is given.
+pub(crate) fn styled(base: CoreLeaf, typography: TypographyRows) -> Rc<dyn MeasureLeaf> {
+    Rc::new(TypographicLeaf {
+        base,
+        typography: Some(typography),
+        runs: None,
+    })
+}
+
 #[test]
 fn plain_text_leaf_attaches_only_measurement_typography() {
     assert_eq!(std::mem::size_of::<FontSize>(), 24);
@@ -253,6 +274,10 @@ fn fixed_text_skips_measurement_and_invalidates_on_change() {
                 StylePropId::SHRINK,
                 Some(StyleOperand::Value(StyleValue::Factor(0.0f32.to_bits()))),
             )?;
+            for axis in [StylePropId::OVERFLOW_X, StylePropId::OVERFLOW_Y] {
+                let hidden = StyleOperand::Value(StyleValue::Keyword(1));
+                turn.set_style_value(text_id, axis, Some(hidden))?;
+            }
             turn.set_text(text_id, "100")?;
             Ok(())
         })
@@ -536,6 +561,83 @@ fn webview_leaf_accepts_intrinsic_size_and_updates_auto_height() {
 }
 
 #[test]
+fn leaf_edits_leave_other_slots_alone_and_roll_back_across_flushes() {
+    let mut driver = crate::inspectable_driver();
+    driver.set_native_button_sizing(true);
+    let [root, image, label, other, button, caption] = [0, 1, 2, 3, 4, 5].map(SlotId::initial);
+    let style = ComputedStyle::default();
+    let source = TextSource::default();
+    let run = |size| {
+        Some(
+            vec![OwnedTextRun {
+                text: "A".into(),
+                size,
+                ..Default::default()
+            }]
+            .into_boxed_slice(),
+        )
+    };
+    driver.begin();
+    driver
+        .mount(
+            root,
+            None,
+            LayoutKind::Container,
+            &style,
+            "",
+            Some(Constraints::new(6400, 6400)),
+        )
+        .unwrap();
+    for (id, parent, kind) in [
+        (image, root, LayoutKind::Image),
+        (label, root, LayoutKind::Text),
+        (other, root, LayoutKind::Text),
+        (button, root, LayoutKind::Button),
+        (caption, button, LayoutKind::Text),
+    ] {
+        driver
+            .mount(id, Some(parent), kind, &style, "A", None)
+            .unwrap();
+    }
+    driver.set_intrinsic_size(image, Some((10., 20.))).unwrap();
+    for id in [label, other] {
+        driver.set_text_reservation(id, Some("ABC")).unwrap();
+        driver.set_text_runs(id, run(12.)).unwrap();
+    }
+    driver.set_covered(label, true).unwrap();
+    driver.flush_sync(&source, &mut |_| Ok(())).unwrap();
+    while !driver.commit() {}
+    driver.settle();
+    let before = driver.state_text();
+    let references = |d: &crate::CoreLayoutDriver| {
+        (
+            Rc::strong_count(&d.reservations[&other]),
+            Rc::strong_count(&d.text_runs[&other]),
+        )
+    };
+    let kept = references(&driver);
+    driver.begin();
+    driver.set_covered(label, false).unwrap();
+    driver.set_text(caption, "B").unwrap();
+    driver.set_intrinsic_size(image, Some((30., 40.))).unwrap();
+    driver.set_text_reservation(label, Some("DEF")).unwrap();
+    driver.set_text_runs(label, run(16.)).unwrap();
+    assert_eq!(references(&driver), kept);
+    assert!(driver.dirty_buttons.contains(&button));
+    driver.flush_sync(&source, &mut |_| Ok(())).unwrap();
+    assert!(driver.dirty_buttons.is_empty());
+    for id in [image, label] {
+        while !driver.unmount(id).unwrap() {}
+    }
+    driver.flush_sync(&source, &mut |_| Ok(())).unwrap();
+    while driver.rollback().is_none() {}
+    assert!(driver.dirty_buttons.is_empty());
+    assert!(driver.covered.contains(&label));
+    assert_eq!(driver.text_runs[&label][0].size, 12.);
+    assert_eq!(driver.state_text(), before);
+}
+
+#[test]
 fn text_replacements_save_only_the_old_label_until_another_property_changes() {
     let mut registry = SolverRegistry::new(exact_layout_block::block_factory_with_measured_leaves);
     registry.register_measured_leaves();
@@ -636,12 +738,13 @@ fn a_text_replacement_matching_the_only_offer_avoids_a_solve() {
         let before = session.layout_output(text).unwrap();
         session.turn(|turn| turn.set_text(text, "second")).unwrap();
         assert_eq!(session.layout_output(text).unwrap(), before);
-        assert_eq!(session.layout_counters().host_measurements, 1);
-        assert_eq!(
-            session.layout_counters().solver_work,
-            0,
-            "matched text repeated its solve"
-        );
+        // A release build counts nothing.
+        #[cfg(debug_assertions)]
+        {
+            let work = session.layout_counters();
+            assert_eq!(work.host_measurements, 1);
+            assert_eq!(work.solver_work, 0, "matched text repeated its solve");
+        }
         assert!(session
             .turn(|turn| turn.set_text(text, "refuse once"))
             .is_err());
@@ -662,6 +765,7 @@ fn a_text_replacement_matching_the_only_offer_avoids_a_solve() {
         // The fresh source has a single offer again. A baseline change alone
         // needs a new fragment, even at the same width and height.
         session.turn(|turn| turn.set_text(text, "normal")).unwrap();
+        #[cfg(debug_assertions)]
         assert!(session.layout_counters().solver_work > 0);
         assert_eq!(session.layout_output(text).unwrap().baseline, 14 * 64);
         session.turn(|turn| turn.set_text(text, "taller")).unwrap();
@@ -691,21 +795,32 @@ fn a_text_replacement_matching_the_only_offer_avoids_a_solve() {
             })
             .unwrap();
         session.turn(|turn| turn.set_text(text, "hidden")).unwrap();
+        #[cfg(debug_assertions)]
         assert_eq!(session.layout_counters().host_measurements, 0);
     }
 }
 
 #[test]
-fn a_second_width_or_intrinsic_answer_disqualifies_a_text_offer() {
+fn a_second_width_an_intrinsic_answer_or_a_line_past_the_box_disqualifies_a_text_offer() {
     let u = |n| LayoutUnit::from_raw(n * 64);
-    for second in [Some(u(90)), None] {
-        let leaf = CoreLeaf::new(
+    let leaf = || {
+        CoreLeaf::new(
             LayoutKind::Text,
             DriverText::from_owned("a b c".into()),
             font_size(LayoutKind::Text, &ComputedStyle::default()),
             Default::default(),
             Default::default(),
-        );
+        )
+    };
+    let wide = leaf();
+    wide.measure([Some(u(10)), None]).unwrap();
+    assert!(wide.text_offer(None).unwrap().is_some());
+    let (width, mut line) = wide.at_width.get().unwrap();
+    line.width = width + 2;
+    wide.at_width.set(Some((width, line)));
+    assert!(wide.text_offer(None).unwrap().is_none());
+    for second in [Some(u(90)), None] {
+        let leaf = leaf();
         assert!(leaf.text_offer(None).unwrap().is_none());
         let width = Some(u(100));
         let natural = leaf.measure([width, None]).unwrap();
@@ -745,6 +860,7 @@ fn text_offers_cannot_alias_saved_rows_across_flushes() {
     }
     driver.flush_sync(&source, &mut |_| Ok(())).unwrap();
     while !driver.commit() {}
+    driver.settle();
     let post = |driver: &mut crate::CoreLayoutDriver, id, text: &str| {
         let (_, key) = driver.solver_box(id).unwrap();
         let leaf = CoreLeaf::new(
@@ -869,4 +985,208 @@ fn a_fitting_flex_label_defers_its_minimum_until_shrink() {
     });
     assert!(result.is_err());
     assert_eq!(session.layout_output(text).unwrap(), prior);
+}
+
+fn symbol_button(
+    column: bool,
+    with_text: bool,
+    gap_px: f32,
+    sym_pt: f32,
+) -> (exact_core::CoreSession, SlotId, SlotId) {
+    use exact_core::scene_delta::StringProperty;
+    use exact_core::style_ir::FlexDirection;
+
+    let mut inputs = SessionInputs::from(1);
+    inputs.native_button_sizing = true;
+    let mut s = inputs.session();
+    s.set_layout_driver(Some(crate::driver_all_without_inline()));
+    let (button, img) = s
+        .turn(|t| {
+            let root = t.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                Constraints::new(400 * 64, 400 * 64),
+                Default::default(),
+            )?;
+            let btn = t.layout_node(
+                "",
+                Some(root),
+                LayoutKind::Button,
+                Constraints::default(),
+                Default::default(),
+            )?;
+            if column {
+                t.set_style_value(
+                    btn,
+                    StylePropId::FLEX_DIRECTION,
+                    Some(StyleOperand::Value(StyleValue::FlexDirection(
+                        FlexDirection::Column,
+                    ))),
+                )?;
+            }
+            if gap_px > 0.0 {
+                t.set_style_value(
+                    btn,
+                    StylePropId::GAP,
+                    Some(StyleOperand::Value(StyleValue::Length(
+                        (gap_px * 64.0) as i32,
+                    ))),
+                )?;
+            }
+            let img = t.layout_node(
+                "",
+                Some(btn),
+                LayoutKind::Image,
+                Constraints::default(),
+                Default::default(),
+            )?;
+            t.set_style_value(
+                img,
+                StylePropId::FONT_SIZE,
+                Some(StyleOperand::Value(StyleValue::Points(sym_pt.to_bits()))),
+            )?;
+            t.set_string_property(img, StringProperty::ImageSource, "symbol:sf/star")?;
+            if with_text {
+                t.layout_node(
+                    "Favorite",
+                    Some(btn),
+                    LayoutKind::Text,
+                    Constraints::default(),
+                    Default::default(),
+                )?;
+            }
+            Ok((btn, img))
+        })
+        .unwrap();
+    (s, button, img)
+}
+
+#[test]
+fn button_symbol_gap_and_icon_only_size_without_button_metrics() {
+    let measure = |column, with_text, gap_px, sym_pt| {
+        let (s, button, _) = symbol_button(column, with_text, gap_px, sym_pt);
+        let r = s.layout_output(button).unwrap().rect;
+        [r.width, r.height]
+    };
+
+    let row_no_gap = measure(false, true, 0.0, 20.0);
+    let row_with_gap = measure(false, true, 12.0, 20.0);
+    assert_eq!(
+        row_with_gap[0] - row_no_gap[0],
+        12 * 64,
+        "row gap widens button"
+    );
+    let col_no_gap = measure(true, true, 0.0, 20.0);
+    let col_with_gap = measure(true, true, 10.0, 20.0);
+    assert_eq!(
+        col_with_gap[1] - col_no_gap[1],
+        10 * 64,
+        "column gap tallens button"
+    );
+    assert!(
+        col_with_gap[1] > row_no_gap[1],
+        "column stacks symbol over title"
+    );
+    let icon_small = measure(false, false, 0.0, 20.0);
+    let icon_large = measure(false, false, 0.0, 36.0);
+    assert_eq!(
+        icon_large[0] - icon_small[0],
+        16 * 64,
+        "icon-only width follows symbol size"
+    );
+    assert!(
+        icon_large[1] > icon_small[1],
+        "icon-only height follows symbol size"
+    );
+}
+
+#[test]
+fn pending_button_symbols_keep_their_estimated_size() {
+    let size = |title, points| {
+        let (s, button, _) = symbol_button(false, title, 12., points);
+        let r = s.layout_output(button).unwrap().rect;
+        [r.width, r.height]
+    };
+    assert_eq!(
+        [size(true, 20.), size(false, 20.), size(false, 36.)],
+        [[120, 34], [44, 34], [60, 48]].map(|pair| pair.map(|px| px * 64))
+    );
+}
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn appkit_uses_the_last_reported_face_until_the_next_measurement() {
+    use exact_core::scene_delta::StringProperty::ImageSource;
+
+    let (mut s, button, img) = symbol_button(false, true, 12., 20.);
+    let check = |s: &exact_core::CoreSession, width, height| {
+        let r = s.layout_output(button).unwrap().rect;
+        assert_eq!((r.width, r.height), (width * 64, height * 64));
+    };
+    s.turn(|t| t.set_intrinsic_size(img, Some((132., 38.))))
+        .unwrap();
+    for name in [
+        "symbol:star",
+        "symbol:sf/heart",
+        "symbol:sf/exact.unavailable",
+    ] {
+        s.turn(|t| t.set_string_property(img, ImageSource, name))
+            .unwrap();
+        check(&s, 132, 38);
+    }
+    s.turn(|t| t.set_intrinsic_size(img, Some((0., 0.))))
+        .unwrap();
+    check(&s, 88, 34);
+    s.turn(|t| t.set_string_property(img, ImageSource, "symbol:sf/star"))
+        .unwrap();
+    check(&s, 88, 34);
+    s.turn(|t| t.set_intrinsic_size(img, Some((132., 38.))))
+        .unwrap();
+    check(&s, 132, 38);
+}
+
+#[test]
+fn reported_button_face_skips_the_fallback_floor() {
+    let (mut icon_s, icon_btn, icon_img) = symbol_button(false, false, 0., 12.);
+    icon_s
+        .turn(|t| t.set_intrinsic_size(icon_img, Some((24., 24.))))
+        .unwrap();
+    let icon_rect = icon_s.layout_output(icon_btn).unwrap().rect;
+    assert_eq!(
+        (icon_rect.width, icon_rect.height),
+        (24 * 64, 24 * 64),
+        "icon-only button with reported platform face must not inflate to default fallback floor"
+    );
+
+    let (mut titled_s, titled_btn, titled_img) = symbol_button(false, true, 4., 12.);
+    titled_s
+        .turn(|t| t.set_intrinsic_size(titled_img, Some((185., 28.))))
+        .unwrap();
+    let titled_rect = titled_s.layout_output(titled_btn).unwrap().rect;
+    assert_eq!(
+        (titled_rect.width, titled_rect.height),
+        (185 * 64, 28 * 64),
+        "titled symbol button must take reported platform face width and compact height"
+    );
+
+    // Clearing a removed or failed symbol's face reverts layout to the title-only estimate.
+    use exact_core::scene_delta::StringProperty::ImageSource;
+    titled_s
+        .turn(|t| {
+            t.set_string_property(titled_img, ImageSource, "")?;
+            t.set_intrinsic_size(titled_img, None)
+        })
+        .unwrap();
+    let cleared_rect = titled_s.layout_output(titled_btn).unwrap().rect;
+    let (mut control_s, control_btn, control_img) = symbol_button(false, true, 4., 12.);
+    control_s
+        .turn(|t| t.set_string_property(control_img, ImageSource, ""))
+        .unwrap();
+    let control_rect = control_s.layout_output(control_btn).unwrap().rect;
+    assert_eq!(
+        (cleared_rect.width, cleared_rect.height),
+        (control_rect.width, control_rect.height),
+        "clearing the symbol face must revert to the exact title-only estimate"
+    );
 }

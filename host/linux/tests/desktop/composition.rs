@@ -33,7 +33,7 @@ fn seeded_composition_refresh_reads_the_current_visit_without_an_edit() {
     assert_eq!(frames.len(), 2);
     let frame = &frames[1];
     assert_eq!(frame.edit, 0);
-    assert!(!frame.activation);
+    assert!(!frame.expedite);
     let title = frame.controls.iter().find(|c| c.target == field).unwrap();
     assert_eq!(title.title, "draft");
 }
@@ -140,11 +140,12 @@ fn seeded_composition_protects_the_native_editor_across_app_writes() {
     {
         fields += 1;
         let (tx, rx) = mpsc::channel();
-        let mut native = Native::create(
+        let mut native = Native::bind(
             c,
             tx,
             Rc::new(Cell::new(0)),
             &Default::default(),
+            None,
             #[cfg(feature = "providers")]
             &views::Registry::default(),
         )
@@ -316,11 +317,12 @@ fn seeded_composition_close_keeps_the_editor_until_surface_unmap() {
 }
 
 fn mounted_field(c: &Control, tx: mpsc::Sender<Action>) -> (Native, Widget) {
-    let mut native = Native::create(
+    let mut native = Native::bind(
         c,
         tx,
         Rc::new(Cell::new(0)),
         &Default::default(),
+        None,
         #[cfg(feature = "providers")]
         &views::Registry::default(),
     )
@@ -418,7 +420,9 @@ fn seeded_sticky_caret_reveals_the_active_line_on_input_only() {
         scroll.apply(&Port {
             extent: (320, 600),
             hide_bars: true,
+            joins_press: true,
             quiet: None,
+            program: None,
             rows: None,
             snap: Default::default(),
         });
@@ -519,7 +523,9 @@ fn seeded_windowed_caret_tracks_the_displayed_rows_and_ignores_app_writes() {
     let port = |rows| Port {
         extent: (960, 1200),
         hide_bars: true,
+        joins_press: true,
         quiet: None,
+        program: None,
         rows,
         snap: Default::default(),
     };
@@ -666,7 +672,9 @@ fn seeded_candidate_location_follows_composing_fields_through_scroll() {
         scroll.apply(&Port {
             extent: (640, 720),
             hide_bars: true,
+            joins_press: true,
             quiet: None,
+            program: None,
             rows: None,
             snap: Default::default(),
         });
@@ -863,11 +871,12 @@ fn seeded_text_commands_follow_the_live_selection_once() {
             .unwrap();
         let (tx, rx) = mpsc::channel();
         let serial = Rc::new(Cell::new(0));
-        let mut native = Native::create(
+        let mut native = Native::bind(
             c,
             tx.clone(),
             serial.clone(),
             &Default::default(),
+            None,
             #[cfg(feature = "providers")]
             &views::Registry::default(),
         )
@@ -1193,7 +1202,9 @@ fn seeded_held_row_keeps_wheel_travel_when_focus_leaves() {
     list.apply(&Port {
         extent: (320, 1600),
         hide_bars: true,
+        joins_press: true,
         quiet: None,
+        program: None,
         rows: Some((0, 1200)),
         snap: Default::default(),
     });
@@ -1339,10 +1350,24 @@ fn seeded_list_query_preserves_only_the_held_button() {
         // One hover listener anywhere in the batch requires native controls.
         let last = count - 1;
         controls.as_mut_slice()[last].meta.has_hover = true;
-        list.project_rows(port.target, &mut controls, &tx, true, &mut HashMap::new());
+        list.project_rows(
+            port.target,
+            &mut controls,
+            &tx,
+            true,
+            None,
+            &mut HashMap::new(),
+        );
         assert_eq!(controls.len(), count);
         controls.as_mut_slice()[last].meta.has_hover = false;
-        list.project_rows(port.target, &mut controls, &tx, true, &mut HashMap::new());
+        list.project_rows(
+            port.target,
+            &mut controls,
+            &tx,
+            true,
+            None,
+            &mut HashMap::new(),
+        );
         assert_eq!(controls.len(), 0);
         // The surrounding window already owns focus before a list appears.
         list.window.set_focusable(true);

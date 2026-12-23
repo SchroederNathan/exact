@@ -1,16 +1,14 @@
 #[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
-#[cfg(exact_core_no_std)]
 use alloc::collections::BTreeMap as HashMap;
 use alloc::rc::Rc;
+use alloc::{boxed::Box, vec, vec::Vec};
 use core::ops::Range;
 #[cfg(not(exact_core_no_std))]
 use std::collections::HashMap;
 
 #[cfg(test)]
 pub(crate) mod work {
-    include!("work.rs");
+    include!("work_tests.rs");
 }
 #[cfg(test)]
 use work::{Entries, Positions};
@@ -48,19 +46,7 @@ pub struct MeasurementToken {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct RowHeight {
     height: f64,
-    generation: u64,
-    measured_epoch: Option<u64>,
-}
-
-impl RowHeight {
-    fn estimated(height: f64, generation: &mut u64) -> Result<Self, IndexError> {
-        *generation = next_generation(*generation)?;
-        Ok(Self {
-            height,
-            generation: *generation,
-            measured_epoch: None,
-        })
-    }
+    epoch: u32,
 }
 
 /// A position before an edit. The caller knows which old rows survive.
@@ -80,10 +66,10 @@ pub struct Anchor {
     raw: f64,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Row {
     key: Rc<str>,
-    size: RowHeight,
+    generation: u64,
 }
 
 /// The middle stays in place across end edits. The prefix grows in reverse order.
@@ -119,14 +105,14 @@ impl Membership {
         }
     }
 
-    fn size_mut(&mut self, i: usize) -> &mut RowHeight {
+    fn generation_mut(&mut self, i: usize) -> &mut u64 {
         let p = self.prefix.len();
         if i < p {
-            &mut self.prefix[p - 1 - i].size
+            &mut self.prefix[p - 1 - i].generation
         } else if i < p + self.rows.len() {
-            &mut self.rows[i - p].size
+            &mut self.rows[i - p].generation
         } else {
-            &mut self.suffix[i - p - self.rows.len()].size
+            &mut self.suffix[i - p - self.rows.len()].generation
         }
     }
 }
@@ -134,7 +120,7 @@ impl Membership {
 #[derive(Debug, Clone, PartialEq)]
 /// The visible rows and the segments the host must mount.
 pub struct Window {
-    /// The contiguous geometric band before pins and zero-height omissions.
+    /// The destination band before pins, a deferred host band and zero-height omissions.
     pub overscan: Range<usize>,
     /// Sorted, nonempty, disjoint positive-height runs plus at most two pins.
     /// Interior zero-height rows are excluded unless explicitly pinned.
@@ -163,6 +149,18 @@ pub struct SizeIndex {
 /// every host, whatever the extent; a reader a whole pixel up is not.
 pub(crate) const END_SLACK: f64 = 1.0;
 
+/// Result of replacing keys in a `SizeIndex`.
+pub(crate) struct ReplaceSummary {
+    /// Count of old keys that survived into the new list.
+    pub(crate) survived: usize,
+    /// Surviving rows that held a measured height: `(old_idx, new_idx)`.
+    pub(crate) survived_measured: Vec<(usize, usize)>,
+    /// True when the leading rows are a newly prepended page: either all rows before the
+    /// surviving old row 0 are new (`first_new > 0`), or old row 0 stayed at 0 and all rows
+    /// strictly between 0 and surviving old row 1 (`second_new > 1`) are new.
+    pub(crate) start_paged: bool,
+}
+
 impl SizeIndex {
     /// Zero estimates are legal, but cannot bootstrap a visible row by geometry.
     /// Choose a positive estimate for unmeasured content; measured zeroes are fine.
@@ -170,7 +168,7 @@ impl SizeIndex {
         let estimate = valid_height(estimated_height)?;
         Ok(Self {
             members: Membership::new(Vec::new(), Default::default()),
-            tree: SumTree::new(&[])?,
+            tree: SumTree::empty(0, 0)?,
             estimate,
             epoch: 1,
             next_generation: 0,
@@ -179,58 +177,133 @@ impl SizeIndex {
         })
     }
 
-    /// Rebuild membership, retaining heights and measurement tokens for surviving keys.
-    /// A deleted key gets a fresh generation if it returns.
-    pub fn replace_keys(
+    /// Rebuild membership from key slices, reusing surviving `Rc<str>` allocations
+    /// and returning survival summary for `List::replace`.
+    pub(crate) fn replace_key_strs<'a>(
         &mut self,
-        keys: Vec<Rc<str>>,
+        keys: impl ExactSizeIterator<Item = &'a str> + Clone,
         anchor: Option<&mut Anchor>,
-    ) -> Result<(), IndexError> {
-        if self.len() == keys.len()
+    ) -> Result<ReplaceSummary, IndexError> {
+        let old_len = self.len();
+        let new_len = keys.len();
+        if old_len == new_len
             && keys
-                .iter()
+                .clone()
                 .enumerate()
-                .all(|(i, key)| self.key(i) == Some(key.as_ref()))
+                .all(|(i, k)| self.key(i) == Some(k))
         {
-            return Ok(());
+            return Ok(ReplaceSummary {
+                survived: new_len,
+                survived_measured: (0..new_len)
+                    .filter(|&i| self.tree.leaf(i).epoch != 0)
+                    .map(|i| (i, i))
+                    .collect(),
+                start_paged: false,
+            });
         }
         #[cfg(not(exact_core_no_std))]
-        let mut positions = HashMap::with_capacity(keys.len());
+        let mut positions = HashMap::with_capacity(new_len);
         #[cfg(exact_core_no_std)]
         let mut positions = HashMap::new();
-        for (i, key) in keys.iter().enumerate() {
-            if positions.insert(key.clone(), i).is_some() {
+        let mut rows = Vec::with_capacity(new_len);
+        let mut tree = SumTree::empty(new_len, self.tree.epoch_base)?;
+        tree.head = (tree.base - new_len) / 2;
+        tree.len = new_len;
+        let mut generation = self.next_generation;
+        let mut survived = 0;
+        let mut survived_measured = Vec::new();
+        // Track the first two surviving positions in the new list so `List::replace`
+        // can detect a prepended page in O(1) instead of scanning all old rows.
+        let (mut first_survivor, mut second_survivor) = (None, None);
+        let (mut old0_pos, mut old1_pos) = (None, None);
+        #[cfg(test)]
+        work::count(new_len);
+        for (i, key) in keys.enumerate() {
+            let old = (old_len > 0).then(|| self.position(key)).flatten();
+            let (row, size) = if let Some(at) = old {
+                survived += 1;
+                let _ = first_survivor.get_or_insert(i);
+                if survived == 2 {
+                    second_survivor = Some(i);
+                }
+                match at {
+                    0 => old0_pos = Some(i),
+                    1 => old1_pos = Some(i),
+                    _ => {}
+                }
+                let size = self.tree.leaf(at);
+                if size.epoch != 0 {
+                    survived_measured.push((at, i));
+                }
+                (self.members.get(at).unwrap().clone(), size)
+            } else {
+                generation = next_generation(generation)?;
+                (
+                    Row {
+                        key: Rc::from(key),
+                        generation,
+                    },
+                    self.estimate(),
+                )
+            };
+            if positions.insert(row.key.clone(), i).is_some() {
                 return Err(IndexError::DuplicateKey);
             }
+            rows.push(row);
+            let slot = tree.base + tree.head + i;
+            tree.sums[slot] = size.height;
+            tree.measured[slot] = size.epoch;
+            tree.zeros += usize::from(size.height == 0.);
         }
-        if let Some(anchor) = anchor {
+        tree.rebuild();
+        if !tree.total().is_finite() {
+            return Err(IndexError::ExtentOverflow);
+        }
+        let start_paged = survived > 0
+            && old0_pos.is_some_and(|first| match first {
+                0 if old_len == 1 => new_len > 1,
+                0 => old1_pos.is_some_and(|s| s > 1 && second_survivor == Some(s)),
+                _ => first_survivor == Some(first),
+            });
+        if let Some(anchor) = anchor.filter(|_| survived > 0) {
             self.retarget_anchor(anchor, |old| {
-                (old..self.len())
+                (old..old_len)
                     .chain((0..old).rev())
                     .find(|&i| self.key(i).is_some_and(|key| positions.contains_key(key)))
             });
         }
-        let mut rows = Vec::with_capacity(keys.len());
-        let mut generation = self.next_generation;
-        #[cfg(test)]
-        work::count(keys.len());
-        for key in keys {
-            let size = match self.position(&key) {
-                Some(i) => self.members.get(i).unwrap().size,
-                None => RowHeight::estimated(self.estimate, &mut generation)?,
-            };
-            rows.push(Row { key, size });
-        }
-        let tree = SumTree::new(&rows)?;
-        let members = Membership::new(rows, positions.into());
-        let old = core::mem::replace(&mut self.members, members);
+        let old = core::mem::replace(&mut self.members, Membership::new(rows, positions.into()));
         let old_tree = core::mem::replace(&mut self.tree, tree);
-        if let Some(journal) = &mut self.journal {
+        if let Some(journal) = active_journal(&mut self.journal) {
             journal
                 .undo
                 .push(Undo::Membership(Box::new((old, old_tree))));
         }
         self.next_generation = generation;
+        Ok(ReplaceSummary {
+            survived,
+            survived_measured,
+            start_paged,
+        })
+    }
+
+    pub(crate) fn compact_after_trim(&mut self) -> Result<(), IndexError> {
+        let oversized = |cap, len| (cap > 64 && len * 4 < cap) || (len == 0 && cap > 16);
+        // Later trims still pop the two ends independently of the middle rows.
+        let m = &mut self.members;
+        for end in [&mut m.prefix, &mut m.suffix] {
+            if oversized(end.capacity(), end.len()) {
+                end.shrink_to_fit();
+            }
+        }
+        #[cfg(not(exact_core_no_std))]
+        if oversized(m.positions.capacity(), m.positions.len()) {
+            m.positions.shrink_to_fit();
+        }
+        if oversized(self.tree.base, self.tree.len) {
+            self.tree
+                .resize(self.tree.len, active_journal(&mut self.journal))?;
+        }
         Ok(())
     }
 
@@ -244,21 +317,27 @@ impl SizeIndex {
         self.push(key, true)
     }
 
+    fn estimate(&self) -> RowHeight {
+        RowHeight {
+            height: self.estimate,
+            epoch: 0,
+        }
+    }
+
     fn push(&mut self, key: Rc<str>, front: bool) -> Result<(), IndexError> {
         if self.members.positions.contains_key(&*key) {
             return Err(IndexError::DuplicateKey);
         }
-        let mut generation = self.next_generation;
-        let size = RowHeight::estimated(self.estimate, &mut generation)?;
-        self.insert(Row { key, size }, front)?;
+        let generation = next_generation(self.next_generation)?;
+        self.insert(Row { key, generation }, self.estimate(), front)?;
         self.next_generation = generation;
         Ok(())
     }
 
-    fn insert(&mut self, row: Row, front: bool) -> Result<(), IndexError> {
+    fn insert(&mut self, row: Row, size: RowHeight, front: bool) -> Result<(), IndexError> {
         let len = self.len();
         self.tree
-            .push(row.size, front, self.journal.as_deref_mut())?;
+            .push(size, front, active_journal(&mut self.journal))?;
         let m = &mut self.members;
         if front {
             m.origin = m.origin.wrapping_sub(1);
@@ -269,7 +348,7 @@ impl SizeIndex {
                 .insert(row.key.clone(), m.origin.wrapping_add(len));
             m.suffix.push(row);
         }
-        if let Some(journal) = &mut self.journal {
+        if let Some(journal) = active_journal(&mut self.journal) {
             journal.undo.push(Undo::Push(front));
         }
         Ok(())
@@ -286,28 +365,11 @@ impl SizeIndex {
             m.origin = m.origin.wrapping_add(1);
         }
         m.positions.remove(&row.key);
-        self.tree.pop(front);
-        if let Some(journal) = &mut self.journal {
-            journal.undo.push(Undo::Pop(front, row));
+        if let Some(journal) = active_journal(&mut self.journal) {
+            let at = if front { 0 } else { self.tree.len - 1 };
+            journal.undo.push(Undo::Pop(front, row, self.tree.leaf(at)));
         }
-    }
-
-    /// Everything a membership change decides, for comparing two paths.
-    #[cfg(test)]
-    pub(crate) fn fingerprint(&self) -> String {
-        let rows: Vec<_> = (0..self.len())
-            .map(|i| self.members.get(i).unwrap())
-            .collect();
-        let positions: std::collections::BTreeMap<_, _> = self
-            .members
-            .positions
-            .iter()
-            .map(|(k, &v)| (k, v.wrapping_sub(self.members.origin)))
-            .collect();
-        format!(
-            "{rows:?} {positions:?} {} {} {:?} {:?}",
-            self.next_generation, self.epoch, self.tree.sums, self.tree.measured
-        )
+        self.tree.pop(front);
     }
 
     /// Number of logical rows, including unmounted rows.
@@ -331,7 +393,7 @@ impl SizeIndex {
 
     /// The measured or provisional extent at this position.
     pub fn height(&self, index: usize) -> Option<f64> {
-        self.members.get(index).map(|row| row.size.height)
+        (index < self.len()).then(|| self.tree.leaf(index).height)
     }
 
     /// Height of rows `[0, end)`, including `end == len()`; O(log N).
@@ -370,15 +432,8 @@ impl SizeIndex {
     pub fn measurement_token_at(&self, index: usize) -> Option<MeasurementToken> {
         self.members.get(index).map(|row| MeasurementToken {
             epoch: self.epoch,
-            generation: row.size.generation,
+            generation: row.generation,
         })
-    }
-
-    #[cfg(test)]
-    pub fn is_measured_at(&self, index: usize) -> bool {
-        self.members
-            .get(index)
-            .is_some_and(|row| row.size.measured_epoch == Some(self.epoch))
     }
 
     /// Current measurements for a nonempty geometric band, in O(log N).
@@ -386,10 +441,21 @@ impl SizeIndex {
         !range.is_empty() && self.tree.min_epoch(range) >= self.epoch
     }
 
+    /// Both the destination and a deferred clip can require fresh measurements.
+    pub(crate) fn bands_measured(&self, bands: [Range<usize>; 2]) -> bool {
+        bands
+            .into_iter()
+            .all(|band| band.is_empty() || self.range_measured(band))
+    }
+
     /// O(1) invalidation for width/typography/global content changes. No row scan
     /// or height reset: existing heights remain estimates until measured again.
     pub fn invalidate_all(&mut self) -> Result<(), IndexError> {
         self.epoch = next_generation(self.epoch)?;
+        if self.epoch - self.tree.epoch_base >= u64::from(u32::MAX) {
+            self.tree
+                .rebase(self.epoch - 1, active_journal(&mut self.journal));
+        }
         Ok(())
     }
 
@@ -398,10 +464,8 @@ impl SizeIndex {
         let i = self.position(key).ok_or(IndexError::UnknownKey)?;
         let generation = next_generation(self.next_generation)?;
         self.next_generation = generation;
-        self.note_row(i);
-        let row = self.members.size_mut(i);
-        row.generation = generation;
-        row.measured_epoch = None;
+        self.note_row(i, self.tree.leaf(i));
+        *self.members.generation_mut(i) = generation;
         self.tree.set_epoch(i, 0);
         Ok(MeasurementToken {
             epoch: self.epoch,
@@ -420,31 +484,33 @@ impl SizeIndex {
         if self.measurement_token_at(i) != Some(token) {
             return Ok(false);
         }
-        let previous = self.members.get(i).unwrap().size;
+        let previous = self.tree.leaf(i);
         let same = previous.height.to_bits() == height.to_bits();
-        if same && previous.measured_epoch == Some(self.epoch) {
+        if same && previous.epoch == self.tree.pack_epoch(self.epoch) {
             return Ok(true);
         }
-        self.note_row(i);
+        self.note_row(i, previous);
         if !same {
             self.tree.set(i, height)?;
         }
-        let epoch = self.epoch;
-        let row = self.members.size_mut(i);
-        row.height = height;
-        row.measured_epoch = Some(epoch);
-        self.tree.set_epoch(i, epoch);
+        self.tree.set_epoch(i, self.epoch);
         Ok(true)
     }
 
-    #[cfg(test)]
-    pub fn window(
+    /// Overscan includes both outermost positive rows, even when empty rows
+    /// split its interior into several mounted segments.
+    pub(crate) fn window_band(
         &self,
         offset: f64,
         viewport: f64,
-        pins: [Option<&str>; 2],
-    ) -> Result<Window, IndexError> {
-        self.window_led(offset, viewport, [viewport, viewport], pins)
+        lead: [f64; 2],
+    ) -> Result<Range<usize>, IndexError> {
+        let offset = self.clamp_offset(offset, viewport)?;
+        let end = (offset + viewport).min(self.total_height());
+        Ok(self.band(
+            (offset - lead[0]).max(0.0),
+            (end + lead[1]).min(self.total_height()),
+        ))
     }
 
     /// Clamp overscroll and extend the viewport by the requested lead on each side.
@@ -456,18 +522,37 @@ impl SizeIndex {
         lead: [f64; 2],
         pins: [Option<&str>; 2],
     ) -> Result<Window, IndexError> {
-        let offset = self.clamp_offset(offset, viewport)?;
-        let end = (offset + viewport).min(self.total_height());
-        let overscan = self.band(
-            (offset - lead[0]).max(0.0),
-            (end + lead[1]).min(self.total_height()),
-        );
-        let mut segments = self.tree.positive_ranges(&overscan);
-        for key in pins.into_iter().flatten() {
-            if let Some(i) = self.position(key) {
-                segments.push(i..i + 1);
-            }
+        let overscan = self.window_band(offset, viewport, lead)?;
+        let pins = pins.map(|key| key.and_then(|key| self.position(key)));
+        let extra = pins.iter().flatten().count();
+        let mut segments = self.tree.positive_ranges(&overscan, extra);
+        if extra != 0 {
+            segments.extend(pins.into_iter().flatten().map(|i| i..i + 1));
+            Self::merge_segments(&mut segments);
         }
+        Ok(Window { overscan, segments })
+    }
+
+    /// A host offset includes the leading inset. Allow a viewport of travel
+    /// on each side before another report reaches core.
+    pub(crate) fn host_band(&self, offset: f64, viewport: f64) -> Result<Range<usize>, IndexError> {
+        self.window_band(offset - self.leading(), viewport, [viewport; 2])
+    }
+
+    /// Keep the host and destination bands separate. A large insertion
+    /// must not mount or wait for measurements of the intervening rows.
+    /// Return only a band that needs a separate measurement check.
+    pub(crate) fn cover(&self, window: &mut Window, band: Range<usize>) -> Range<usize> {
+        if band.start < window.overscan.start || band.end > window.overscan.end {
+            window.segments.extend(self.tree.positive_ranges(&band, 0));
+            Self::merge_segments(&mut window.segments);
+            band
+        } else {
+            0..0
+        }
+    }
+
+    fn merge_segments(segments: &mut Vec<Range<usize>>) {
         segments.sort_unstable_by_key(|range| range.start);
         segments.dedup_by(|next, last| {
             if next.start > last.end {
@@ -476,7 +561,6 @@ impl SizeIndex {
             last.end = last.end.max(next.end);
             true
         });
-        Ok(Window { overscan, segments })
     }
 
     /// O(log N), no key copy. `follow_end` opts into following only if the clamped
@@ -502,10 +586,9 @@ impl SizeIndex {
         let (row, prefix) = if offset <= 0.0 && !follows_end {
             (None, 0.)
         } else {
-            match self.tree.find_with_prefix(offset, false) {
-                Some((i, prefix)) => (Some(i), prefix),
-                None => (None, 0.),
-            }
+            self.tree
+                .find_with_prefix(offset, false)
+                .map_or((None, 0.), |(i, p)| (Some(i), p))
         };
         Ok(Anchor {
             row,
@@ -578,11 +661,11 @@ impl SizeIndex {
     /// A port in the padding before the first row (a negative offset, LLP
     /// 1010 §6.9) is at the rows' start.
     fn clamp_offset(&self, offset: f64, viewport: f64) -> Result<f64, IndexError> {
-        if !offset.is_finite() {
-            return Err(IndexError::InvalidGeometry);
-        }
         valid_geometry(viewport)?;
-        Ok(offset.min(self.max_offset(viewport)).max(0.0))
+        offset
+            .is_finite()
+            .then(|| offset.min(self.max_offset(viewport)).max(0.0))
+            .ok_or(IndexError::InvalidGeometry)
     }
 }
 
@@ -604,82 +687,78 @@ fn valid_geometry(value: f64) -> Result<(), IndexError> {
 }
 
 /// A turn's changes to an index, oldest first, after its scalars as armed.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Journal {
-    scalars: (u64, u64, [f64; 2]),
+    scalars: Option<(u64, u64, [f64; 2])>,
     undo: Vec<Undo>,
 }
 
 #[derive(Debug)]
 enum Undo {
-    Row(usize, RowHeight),
+    Row(usize, RowHeight, u64),
     Push(bool),
-    Pop(bool, Row),
+    Pop(bool, Row, RowHeight),
     Tree(Box<SumTree>),
     Membership(Box<(Membership, SumTree)>),
+}
+
+fn active_journal(journal: &mut Option<Box<Journal>>) -> Option<&mut Journal> {
+    journal.as_deref_mut().filter(|j| j.scalars.is_some())
 }
 
 impl SizeIndex {
     /// Record changes from the first call until the turn commits or rolls back.
     pub fn arm(&mut self) {
-        if self.journal.is_none() {
-            self.journal = Some(Box::new(Journal {
-                scalars: (self.epoch, self.next_generation, self.padding),
-                undo: Vec::new(),
-            }));
-        }
+        let journal = self.journal.get_or_insert_with(Default::default);
+        journal
+            .scalars
+            .get_or_insert((self.epoch, self.next_generation, self.padding));
     }
 
     /// The turn stood: nothing more is recorded.
     pub fn disarm(&mut self) {
-        self.journal = None;
+        if let Some(journal) = &mut self.journal {
+            journal.scalars = None;
+            journal.undo.clear();
+            journal.undo.shrink_to(64);
+        }
     }
 
     /// The turn was refused: the index as it was armed.
     pub fn rollback(&mut self) {
-        let Some(journal) = self.journal.take() else {
+        let Some(mut journal) = self.journal.take() else {
             return;
         };
-        for undo in journal.undo.into_iter().rev() {
-            match undo {
-                Undo::Row(i, row) => {
-                    self.tree
-                        .set(i, row.height)
-                        .expect("a recorded height fits");
-                    self.tree.set_epoch(i, row.measured_epoch.unwrap_or(0));
-                    *self.members.size_mut(i) = row;
+        if let Some(scalars) = journal.scalars.take() {
+            for undo in journal.undo.drain(..).rev() {
+                match undo {
+                    Undo::Row(i, row, generation) => {
+                        self.tree
+                            .set(i, row.height)
+                            .expect("a recorded height fits");
+                        self.tree.set_epoch_raw(self.tree.head + i, row.epoch);
+                        *self.members.generation_mut(i) = generation;
+                    }
+                    Undo::Push(front) => self.pop(front),
+                    Undo::Pop(front, row, size) => {
+                        self.insert(row, size, front).expect("restored row fits")
+                    }
+                    Undo::Tree(tree) => self.tree = *tree,
+                    Undo::Membership(old) => (self.members, self.tree) = *old,
                 }
-                Undo::Push(front) => self.pop(front),
-                Undo::Pop(front, row) => self.insert(row, front).expect("restored row fits"),
-                Undo::Tree(tree) => self.tree = *tree,
-                Undo::Membership(old) => (self.members, self.tree) = *old,
             }
+            (self.epoch, self.next_generation, self.padding) = scalars;
         }
-        (self.epoch, self.next_generation, self.padding) = journal.scalars;
+        journal.undo.shrink_to(64);
+        self.journal = Some(journal);
     }
 
-    fn note_row(&mut self, i: usize) {
-        let row = self.members.get(i).unwrap().size;
-        if let Some(journal) = &mut self.journal {
-            journal.undo.push(Undo::Row(i, row));
+    fn note_row(&mut self, i: usize, size: RowHeight) {
+        if let Some(journal) = active_journal(&mut self.journal) {
+            let generation = self.members.get(i).unwrap().generation;
+            journal.undo.push(Undo::Row(i, size, generation));
         }
     }
 }
 
 include!("sum_tree.rs");
-
-#[test]
-fn growing_either_end_keeps_the_membership_in_place() {
-    let mut index = SizeIndex::new(44.).unwrap();
-    let key = Rc::from("old");
-    index.replace_keys(vec![Rc::clone(&key)], None).unwrap();
-    let before = index.fingerprint();
-    let owners = Rc::strong_count(&key);
-    for push in [SizeIndex::push_back, SizeIndex::push_front] {
-        index.arm();
-        push(&mut index, Rc::from("new")).unwrap();
-        assert_eq!(Rc::strong_count(&key), owners);
-        index.rollback();
-        assert_eq!(index.fingerprint(), before);
-    }
-}

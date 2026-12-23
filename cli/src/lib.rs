@@ -30,22 +30,50 @@ use std::time::Instant;
 
 use exact_diag::{ids, Applicability, Diagnostic, Fix};
 use exact_op::{Envelope, Outcome, Receipt};
+use exact_toolchain::Use;
 use serde_json::Value;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+pub fn install_parts(root: &Path, usage: Use, app: &Path) -> exact_toolchain::Result<()> {
+    let core = exact_toolchain::manifest(root).map_err(|error| {
+        let path = root.join("manifest.json");
+        let fix = "For a source build, unset EXACT_TOOLCHAIN_ROOT.";
+        let message = format!("Cannot use {} ({}). {fix}", path.display(), error.reason);
+        exact_toolchain::Refusal::new("toolchain.invalid-root", message)
+    })?;
+    #[cfg(unix)]
+    if usage == Use::Browser {
+        let unset = "set CHROME to an installed Chrome or Chromium executable";
+        let missing = |why: &str| exact_toolchain::Refusal::new("toolchain.browser-missing", why);
+        let chrome = std::env::var_os("CHROME").ok_or_else(|| missing(unset))?;
+        use std::os::unix::fs::PermissionsExt;
+        let chrome = Path::new(&chrome);
+        let executable = |path: &Path| {
+            path.metadata()
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        };
+        let found = if chrome.components().count() > 1 {
+            executable(chrome)
+        } else {
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+                .any(|dir| executable(&dir.join(chrome)))
+        };
+        if !found {
+            let none = "CHROME names no executable; set it to an installed Chrome or Chromium";
+            return Err(missing(none));
+        }
+    }
+    exact_toolchain::install_core_parts(root, &core, usage, app)?;
+    Ok(())
+}
+
 #[cfg(unix)]
 pub const APP_BUILDER: exact_session::cli::AppBuilder = exact_session::cli::AppBuilder {
-    typescript: |app, declarations, expected| {
-        use exact_js_ts_build::{app_bytecode, BuildMode};
-        app_bytecode(
-            app,
-            declarations,
-            expected,
-            BuildMode::Development {
-                skip_typecheck: false,
-            },
-        )
+    typescript: |input| {
+        use exact_js_ts_build::{calls, PublicEnv};
+        let env = PublicEnv::for_app(input.settings, input.api_bases.keys().cloned());
+        calls::compile(input.app, input.declarations, input.sources, false, &env)
     },
     rust: rust_answers,
 };
@@ -115,9 +143,12 @@ pub fn run(args: &[String], cwd: &Path) -> Envelope {
     match parse::parse(&grammar(), args, cwd) {
         Ok((op, request)) => {
             let outcome = (op.handler)(&request);
-            let receipt = receipt(request.argv.clone(), request.input(), started);
-            let env = Envelope::new(Some(op.verb), outcome, receipt, request.flag("strict"));
-            ops::feedback::record_cli_exit(cwd, op.verb, request.host, &env);
+            let strict = request.flag("strict");
+            let host = request.host;
+            let input = op.receipt_input(&request);
+            let receipt = receipt(request.argv, input, started);
+            let env = Envelope::new(Some(op.verb), outcome, receipt, strict);
+            ops::feedback::record_cli_exit(cwd, op.verb, host, &env);
             env
         }
         Err(findings) => {
@@ -126,7 +157,7 @@ pub fn run(args: &[String], cwd: &Path) -> Envelope {
                 .find(|a| !a.starts_with('-'))
                 .and_then(|w| operation(w))
                 .map(|o| o.verb);
-            let argv = parse::CommandLine::new(args).argv;
+            let argv = parse::argv_with_exact(args);
             let strict = args.iter().any(|a| a == "--strict");
             Envelope::new(
                 verb,
@@ -146,13 +177,13 @@ pub fn public_location(file: &str) -> String {
     if !path.has_root() {
         return file.replace(std::path::MAIN_SEPARATOR, "/");
     }
-    let parts: Vec<String> = path
+    let parts: Vec<std::borrow::Cow<'_, str>> = path
         .components()
-        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .map(|c| c.as_os_str().to_string_lossy())
         .collect();
     match parts.iter().rposition(|p| p == "src") {
         Some(at) if at >= 1 => parts[at - 1..].join("/"),
-        _ => parts.last().cloned().unwrap_or_default(),
+        _ => parts.last().map(|s| s.to_string()).unwrap_or_default(),
     }
 }
 
@@ -207,14 +238,15 @@ pub fn output_failed(stream: &str, error: &str) -> Diagnostic {
     ))
 }
 
-/// Arguments the OS gave, as text: each that is not UTF-8 is refused by
-/// name, since every verb reads its words as text.
-fn decode(args: &[OsString]) -> Result<Vec<String>, Vec<Diagnostic>> {
-    let lossy: Vec<String> = args
-        .iter()
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
-    let line = parse::CommandLine::new(&lossy);
+/// [`run`], refusing each argument that is not UTF-8 by name. Both the
+/// range and the receipt refer to the same redacted command line.
+pub fn run_os(args: &[OsString], cwd: &Path) -> Envelope {
+    let started = Instant::now();
+    let words = os_words(args);
+    if args.iter().all(|a| a.to_str().is_some()) {
+        return run(&words, cwd);
+    }
+    let line = parse::CommandLine::new(&words);
     let refusals: Vec<Diagnostic> = args
         .iter()
         .enumerate()
@@ -228,7 +260,7 @@ fn decode(args: &[OsString]) -> Result<Vec<String>, Vec<Diagnostic>> {
             .expected("UTF-8 text")
             .actual(format!(
                 "`{}`, each byte that is not UTF-8 shown as U+FFFD",
-                lossy[i]
+                line.argv[i + 1]
             ))
             .fix(Fix::command(
                 "Give it in UTF-8, such as through a symbolic link with a UTF-8 name",
@@ -237,33 +269,18 @@ fn decode(args: &[OsString]) -> Result<Vec<String>, Vec<Diagnostic>> {
             ))
         })
         .collect();
-    if refusals.is_empty() {
-        Ok(lossy)
-    } else {
-        Err(refusals)
-    }
+    Envelope::new(
+        None,
+        Outcome::refused(refusals),
+        receipt(line.argv, Value::Null, started),
+        words.iter().any(|a| a == "--strict"),
+    )
 }
 
-/// [`run`], for arguments as the OS gives them.
-pub fn run_os(args: &[OsString], cwd: &Path) -> Envelope {
-    let started = Instant::now();
-    match decode(args) {
-        Ok(args) => run(&args, cwd),
-        Err(findings) => {
-            let lossy: Vec<String> = args
-                .iter()
-                .map(|a| a.to_string_lossy().into_owned())
-                .collect();
-            let argv = parse::CommandLine::new(&lossy).argv;
-            let strict = lossy.iter().any(|a| a == "--strict");
-            Envelope::new(
-                None,
-                Outcome::refused(findings),
-                receipt(argv, Value::Null, started),
-                strict,
-            )
-        }
-    }
+fn os_words(args: &[OsString]) -> Vec<String> {
+    args.iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect()
 }
 
 /// Prints an envelope (as JSON under `--json`; for a terminal on `out` when
@@ -319,11 +336,7 @@ fn emit_std(envelope: &Envelope, json: bool) -> i32 {
 /// with its code, under either panic strategy.
 pub fn main(args: Vec<OsString>) -> i32 {
     let json = args.iter().any(|a| a == "--json");
-    let lossy: Vec<String> = args
-        .iter()
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
-    let argv = parse::CommandLine::new(&lossy).argv;
+    let argv = parse::argv_with_exact(&os_words(&args));
     let started = Instant::now();
     std::panic::set_hook(Box::new(move |info| {
         let outcome = Outcome::refused(vec![panic_record(info)]);

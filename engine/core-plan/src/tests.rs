@@ -29,7 +29,7 @@ fn the_uikit_viewport_follows_the_presenter_even_with_shared_web_metrics() {
 
 /// The dynamic loader's links, for this crate's own tests.
 pub(crate) const DYNAMIC: Links = Links {
-    decoder: Decoder::with_failures(u32::MAX, true),
+    decoder: Decoder::with_timer_delays(u32::MAX, true, true),
     product: None,
     clipboard: Some(admit_clipboard::<true>),
     opcodes: exact_core_eval::supports,
@@ -58,7 +58,7 @@ pub(crate) const DYNAMIC: Links = Links {
     styles: Some(&StyleUnit {
         borders: Some(exact_core::layout_seam::read_border),
         block: Some(unsupported_blocks::<true>),
-        display_scope: Some(display_in_scope::<true>),
+        display_scope: Some(style_in_scope::<true, true>),
         grid: Some(grid::LINK),
         offsets: Some(&OFFSET_BASES),
         math: Some(dynamic_style::math::attach),
@@ -71,7 +71,7 @@ pub(crate) const DYNAMIC: Links = Links {
         paint: Some(
             const {
                 &paint::dynamic_bound_with::<{ UNREAD_ROWS | GUARD_CALLS }>()
-                    .with_rotation::<true, true>()
+                    .rotation_checks::<{ presentation::ROTATION_GUARDS }, true>()
                     .with_scale_origin()
             },
         ),
@@ -296,6 +296,21 @@ fn seeded_opcode_claim_is_refused_by_translation() {
     println!("{reason}");
 }
 
+const APPKIT_WHEEL_KEYS: &str =
+    "prop.navigationHistory handlers.event.wheel handlers.event.historyswipe";
+
+#[test]
+fn appkit_wheel_events_require_native_rows_in_products() {
+    let lookup = DYNAMIC.target_lookup::<UNREAD_ROWS>(AdmissionHost::AppKit);
+    for key in APPKIT_WHEEL_KEYS.split_whitespace() {
+        assert_eq!(
+            lookup(key).is_some(),
+            cfg!(any(not(exact_core_product), exact_native)),
+            "{key}"
+        );
+    }
+}
+
 #[test]
 fn schema_entries_have_one_disposition_and_no_stale_positive_rows() {
     use exact_core::style_ir::StylePropId;
@@ -480,6 +495,8 @@ component App:
     change(tick)
   task frameBeat mount:
     every(frame, tick)
+  task retry key=count:
+    after(count + 1, tick)
   view:
     column contextmenu=tick:
       text `${count}/${reading.timestamp}`
@@ -509,7 +526,17 @@ component App:
     let poll_plan = Plan::decode(&poll_builder.finish().unwrap().encode()).unwrap();
     let clock = &poll_plan.resources[0];
     assert_eq!((clock.args.len, clock.context), (1, 1));
+    let literals = Links {
+        decoder: Decoder::new(TIMERS, false),
+        ..DYNAMIC
+    };
+    assert_eq!(
+        literals.admitted_tables_mask() & exact_plan::table_id::TIMER_MASK,
+        0
+    );
+    assert!(literals.admit(&poll_plan).is_err());
     let poll_adm = DYNAMIC.admit(&poll_plan).unwrap();
+    assert_eq!(poll_adm.used.get("table.timer_delays"), Some(&1));
     assert_eq!(poll_adm.used.get("resources.context"), Some(&1));
     assert!(poll_adm.missing.is_empty(), "{:?}", poll_adm.missing);
     keys.extend(
@@ -601,6 +628,7 @@ component App:
     );
     let pan = ["handlers.event.pan", "handlers.event.pancancel"];
     keys.extend(pan.map(String::from));
+    keys.extend(APPKIT_WHEEL_KEYS.split_whitespace().map(String::from));
     for host in [
         AdmissionHost::AppKit,
         AdmissionHost::UIKit,
@@ -664,24 +692,20 @@ component App:
             }
             assert!(matches!(lookup("style.rotate_axis"), Some(Lower::Metadata)));
         }
+        assert!(matches!(
+            lookup("style.control_size"),
+            Some(Lower::Style(StylePropId::CONTROL_SIZE))
+        ));
         if host != AdmissionHost::UIKit {
             assert!(matches!(
                 lookup("style.press_haptic"),
                 Some(Lower::Metadata)
             ));
-            for key in [
-                "style.filter",
-                "style.control_size",
-                "style.scroll_snap_stop",
-            ] {
+            for key in ["style.filter", "style.scroll_snap_stop"] {
                 assert!(expected.remove(key), "{key}");
                 assert!(lookup(key).is_none(), "{key}");
             }
         } else {
-            assert!(matches!(
-                lookup("style.control_size"),
-                Some(Lower::Style(StylePropId::CONTROL_SIZE))
-            ));
             assert!(matches!(
                 lookup("style.scroll_snap_stop"),
                 Some(Lower::Style(StylePropId::SCROLL_SNAP_STOP))
@@ -693,13 +717,21 @@ component App:
         if host != AdmissionHost::AppKit {
             assert!(expected.remove("stdlib.rangeFrame"));
             assert!(lookup("stdlib.rangeFrame").is_none());
-            for key in appkit_keys {
+            // UIKit also presents commanded popovers; the toggle event stays AppKit's.
+            let uikit = host == AdmissionHost::UIKit;
+            for key in appkit_keys
+                .into_iter()
+                .filter(|k| !uikit || !k.starts_with("command."))
+            {
                 assert!(expected.remove(key), "{key}");
                 assert!(lookup(key).is_none(), "{key}");
             }
             assert!(expected.remove("style.resize"));
             assert!(lookup("style.resize").is_none());
         } else {
+            if cfg!(any(not(exact_core_product), exact_native)) {
+                expected.extend(APPKIT_WHEEL_KEYS.split_whitespace().map(String::from));
+            }
             assert!(matches!(lookup("style.resize"), Some(Lower::Metadata)));
         }
         if host == AdmissionHost::Portable {

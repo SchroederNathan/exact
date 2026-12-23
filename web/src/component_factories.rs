@@ -11,6 +11,7 @@
 //! - Supports dynamic numeric/length/px/color/text/prop bindings fed by component value props
 //!   (`$p[idx]`) and def-local derives.
 
+use crate::events::Template;
 use crate::{
     census::Census,
     expr::{self, Scope},
@@ -19,9 +20,7 @@ use crate::{
     resource::quote,
 };
 use exact_kernel_style::StyleId;
-use exact_plan::{
-    BindingsRow, Code, ComponentDefsId, ComponentUsesId, DerivesId, Opcode, TypeKind,
-};
+use exact_plan::{BindingsRow, Code, ComponentUsesId, DerivesId, Opcode, TypeKind};
 
 /// Format a numeric or tint binding that reads a component prop.
 pub(crate) fn dynamic_style(
@@ -47,9 +46,7 @@ pub(crate) fn dynamic_style(
         _ if style_id == StyleId::TextColor => {}
         _ => return Ok(None),
     }
-    let ops = exact_plan::bytecode::instructions(plan.code(b.expr))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("{e:?}"))?;
+    let ops = crate::plan::decode(plan, b.expr).map_err(|e| format!("{e:?}"))?;
     if style_id == StyleId::TextColor {
         let [load, ret] = ops.as_slice() else {
             return Ok(None);
@@ -123,78 +120,66 @@ fn svg_tint_style(
         0 => None,
         1 => colors.into_values().next(),
         _ => {
-            let entries = colors
-                .into_iter()
-                .map(|(k, css)| format!("{k}:{css}"))
-                .collect::<Vec<_>>()
-                .join(",");
+            let entries =
+                crate::resource::comma(colors.into_iter().map(|(k, css)| format!("{k}:{css}")));
             Some(format!("({{{entries}}}[$p[{index}]])"))
         }
     })
 }
 
-fn def_has_slot(plan: &Plan, def_id: ComponentDefsId) -> bool {
-    plan.component_slots.iter().any(|sl| sl.def == def_id)
-}
-
-/// Emit a compiled-once component factory `_c<def_id>(k[,$p][,$a][,$s])` if not yet emitted
-/// in `census`, returning its function name.
-pub(crate) fn ensure_factory(
+/// Each render of an instance registers its def's timers with the page clock
+/// (`component_def_timers`, `clock-instances.js`): the clock reads each gate, key and
+/// delay before the turn commits and arms the instance's row as it arms the root's.
+fn def_timers(
     plan: &Plan,
-    def_id: ComponentDefsId,
+    def: exact_plan::ComponentDefsId,
     scope: &Scope,
     census: &mut Census,
-    split: bool,
-    emit_body: &mut impl FnMut(
-        &Plan,
-        exact_plan::ArmsId,
-        &mut Census,
-        &Scope,
-        bool,
-    ) -> Result<String, String>,
 ) -> Result<String, String> {
-    let idx = def_id.0;
-    let name = format!("_c{idx}");
-    if census.emitted_component_defs.contains(&idx) {
-        return Ok(name);
+    let Some(row) = plan.component_def_timers.iter().find(|r| r.def == def) else {
+        return Ok(String::new());
+    };
+    let &(owner, _) = plan
+        .local_slots(plan.component_def(def).arm)
+        .first()
+        .ok_or("a def's timers need its local state")?;
+    let mut out = format!("const $o=routeLocal({owner},k).identity;");
+    for index in row.timers.start..row.timers.start + row.timers.len {
+        let t = &plan.timers[index as usize];
+        let site = format!("def_timer:{index}");
+        let mut action_scope = scope.clone();
+        action_scope.ordered = true;
+        action_scope.timer_clock = crate::admission::clock::reads(plan, plan.action(t.action).body);
+        let sample = crate::admission::clock::action_sample(action_scope.timer_clock, t.frame);
+        let gate = if t.gated {
+            census.expression(plan, t.gate, scope, &format!("{site}:gate"))
+        } else {
+            "true".into()
+        };
+        let key = if t.keyed {
+            census.expression(plan, t.key, scope, &format!("{site}:key"))
+        } else {
+            "true".into()
+        };
+        let (interval, delay) = match plan.delay_for_timer(exact_plan::TimersId(index)) {
+            _ if t.frame => ("Infinity".into(), "null".into()),
+            Some(code) if t.interval_ms == 0 => (
+                "0".into(),
+                format!(
+                    "()=>{}",
+                    census.expression(plan, code, scope, &format!("{site}:delay"))
+                ),
+            ),
+            _ => (t.interval_ms.to_string(), "null".into()),
+        };
+        let action = census.action_expression(plan, t.action, &action_scope, &site);
+        out.push_str(&format!(
+            "clockTask($o,k+':t{index}',{interval},{},{},()=>({gate})?[{key}]:null,{delay},()=>{{{sample}{action}}});",
+            !t.once && !t.frame,
+            t.frame
+        ));
     }
-    census.emitted_component_defs.insert(idx);
-    let def = plan.component_def(def_id);
-    let df = plan.def_frame(def_id);
-    let has_props = def.props.len > 0;
-    let has_actions = df.is_some_and(|f| f.action_props.len > 0);
-    let has_slot = def_has_slot(plan, def_id);
-    let carrier_region = plan.arm(def.arm).region.0;
-    let mut def_scope = Scope::default();
-    def_scope.turns = scope.turns;
-    def_scope.flat = scope.flat;
-    def_scope.instances = scope.instances || df.is_some_and(|f| f.slots.len > 0);
-    def_scope.qualified_keys = scope.qualified_keys;
-    def_scope.guarded_resource = scope.guarded_resource;
-    def_scope.component_def = Some((idx, def.props.start, def.props.len, carrier_region));
-    def_scope.component_def_has_actions = has_actions;
-    def_scope.component_def_has_slot = has_slot;
-    // Push the carrier region frame so `owner_frames` / `scope.owner()` finds `def.arm`.
-    def_scope = def_scope.with(None, None, false).in_region(carrier_region);
-
-    // Emit def-local derives (if any) as local `const _d<k>=...;` bindings or lazy thunks
-    // when read inside the body; expressions evaluate them via `expr::lower` in `def_scope`.
-    let body = emit_body(plan, def.arm, census, &def_scope, split)?;
-    let mut params = vec!["k"];
-    if has_props {
-        params.push("$p");
-    }
-    if has_actions {
-        params.push("$f");
-    }
-    if has_slot {
-        params.push("$s");
-    }
-    let params = params.join(",");
-    census
-        .view_functions
-        .declare_named(&name, &params, &format!("return {body}"));
-    Ok(name)
+    Ok(out)
 }
 
 /// Emit one curried action-prop callback for a `component_use_actions` row.
@@ -279,7 +264,44 @@ pub(crate) fn emit_use_call(
     let def = plan.component_def(u.def);
     let df = plan.def_frame(u.def);
     let uf = plan.use_frame(use_id);
-    let factory = ensure_factory(plan, u.def, scope, census, split, &mut emit_body)?;
+    let idx = u.def.0;
+    let factory = format!("_c{idx}");
+    let has_props = !def.props.is_empty();
+    let has_actions = df.is_some_and(|f| !f.action_props.is_empty());
+    let has_slot = plan.component_slots.iter().any(|sl| sl.def == u.def);
+    // The declaration and every call use the same three optional arguments.
+    if census.emitted_component_defs.insert(idx) {
+        let carrier_region = plan.arm(def.arm).region.0;
+        let mut def_scope = Scope::default();
+        def_scope.turns = scope.turns;
+        def_scope.flat = scope.flat;
+        def_scope.instances = scope.instances || df.is_some_and(|f| f.slots.len > 0);
+        def_scope.qualified_keys = scope.qualified_keys;
+        def_scope.guarded_resource = scope.guarded_resource;
+        def_scope.component_def = Some((idx, def.props.start, def.props.len, carrier_region));
+        def_scope.component_def_has_actions = has_actions;
+        def_scope.component_def_has_slot = has_slot;
+        // Push the carrier region frame so `owner_frames` / `scope.owner()` finds `def.arm`.
+        def_scope = def_scope.with(None, None, false).in_region(carrier_region);
+
+        // Emit def-local derives (if any) as local `const _d<k>=...;` bindings or lazy thunks
+        // when read inside the body; expressions evaluate them via `expr::lower` in `def_scope`.
+        let body = emit_body(plan, def.arm, census, &def_scope, split)?;
+        let timers = def_timers(plan, u.def, &def_scope, census)?;
+        // The body initializes local state, including initializers that read props.
+        let body = if timers.is_empty() {
+            format!("return {body}")
+        } else {
+            format!("const $view={body};{timers}return $view")
+        };
+        let mut params = String::from("k");
+        params.push_if(has_props, ",$p");
+        params.push_if(has_actions, ",$f");
+        params.push_if(has_slot, ",$s");
+        census
+            .view_functions
+            .declare_named(&factory, &params, &body);
+    }
     let key_expr = if scope.qualified_keys {
         format!(
             "JSON.stringify([...JSON.parse(k||'[]'),['u',{}]])",
@@ -288,29 +310,21 @@ pub(crate) fn emit_use_call(
     } else {
         format!("k+':u{}'", use_id.0)
     };
-    let has_props = def.props.len > 0;
-    let has_actions = df.is_some_and(|f| f.action_props.len > 0);
-    let has_slot = def_has_slot(plan, u.def);
-
     let mut call_args = vec![key_expr];
     if has_props {
-        let mut args = Vec::with_capacity(u.args.len as usize);
-        for (i, arg_id) in u.args.iter().enumerate() {
-            let expr: Code = plan.arg(arg_id).expr;
+        let args = crate::resource::comma(u.args.iter().enumerate().map(|(i, arg)| {
             let site = format!("use:{}:{i}", use_id.0);
-            let js = census.expression(plan, expr, scope, &site);
-            args.push(js);
-        }
-        call_args.push(format!("[{}]", args.join(",")));
+            census.expression(plan, plan.arg(arg).expr, scope, &site)
+        }));
+        call_args.push(format!("[{args}]"));
     }
     if has_actions {
-        let mut actions = Vec::new();
-        if let Some(uf) = uf {
-            for (i, act_id) in uf.action_args.iter().enumerate() {
-                actions.push(emit_action_prop_arg(plan, act_id, use_id, i, scope, census));
-            }
-        }
-        call_args.push(format!("[{}]", actions.join(",")));
+        let ids = uf.into_iter().flat_map(|f| f.action_args.iter());
+        let actions = crate::resource::comma(
+            ids.enumerate()
+                .map(|(i, id)| emit_action_prop_arg(plan, id, use_id, i, scope, census)),
+        );
+        call_args.push(format!("[{actions}]"));
     }
     if has_slot {
         let slot_expr = match uf.and_then(|f| f.slot_arm) {
@@ -321,14 +335,13 @@ pub(crate) fn emit_use_call(
                 let slot_body = emit_body(plan, slot_arm, census, scope, split)?;
                 if scope.flat {
                     let env = crate::shapes::environment(plan, scope);
-                    let mut params = vec!["k".to_owned()];
-                    params.extend(env.clone());
+                    let params = crate::resource::comma(
+                        std::iter::once("k").chain(env.iter().map(String::as_str)),
+                    );
                     let helper = census
                         .view_functions
-                        .declare(&params.join(","), &format!("return {slot_body}"));
-                    let mut pass = vec!["k".to_owned()];
-                    pass.extend(env);
-                    format!("()=>{helper}({})", pass.join(","))
+                        .declare(&params, &format!("return {slot_body}"));
+                    format!("()=>{helper}({params})")
                 } else {
                     format!("()=>{slot_body}")
                 }
@@ -350,7 +363,7 @@ mod length_tests;
 #[cfg(test)]
 pub(crate) mod tests {
     use crate::chunk_api::{check_chunk_ratchets, FunctionSpan};
-    use crate::{build, build_unmeasured, Build};
+    use crate::tests::{app_index, build_app};
     use std::path::Path;
 
     pub(super) use super::component_dom::extract_scripts;
@@ -403,6 +416,13 @@ pub(crate) mod tests {
         spans
     }
 
+    #[track_caller]
+    fn component_page(manifest: &str, source: &str) -> String {
+        let (dir, result) = build_app(manifest, source, false);
+        assert_eq!(result.exit_code, 0, "{result:?}");
+        std::fs::read_to_string(dir.path().join("out/index.html")).unwrap()
+    }
+
     fn repeated_component_app(uses: usize) -> String {
         let variants = [
             "neutral", "info", "success", "warning", "danger", "accent", "muted",
@@ -441,40 +461,11 @@ component Badge
     /// `<= 96 B/use` JS growth, `0` nested closures >= 4,096 B, and body-span ratio <= 2.25x.
     #[test]
     fn web_component_factories_obey_w10_linear_js_and_hoisting_ratchets() {
-        let dir50 = tempfile::tempdir().unwrap();
-        let dir400 = tempfile::tempdir().unwrap();
         let app_json = r#"{"name":"badge-w10","id":"com.example.badgew10","app":{"id":"com.example.badgew10","name":"badge-w10"}}"#;
-        std::fs::write(dir50.path().join("app.json"), app_json).unwrap();
-        std::fs::write(dir400.path().join("app.json"), app_json).unwrap();
-        std::fs::write(
-            dir50.path().join("app.contract"),
-            repeated_component_app(50),
-        )
-        .unwrap();
-        std::fs::write(
-            dir400.path().join("app.contract"),
-            repeated_component_app(400),
-        )
-        .unwrap();
-        let out50 = dir50.path().join("dist");
-        let out400 = dir400.path().join("dist");
-        let env50 = build_unmeasured(&Build {
-            app: dir50.path().to_path_buf(),
-            out: out50.clone(),
-            development: false,
-            fragment: None,
-        });
-        assert_eq!(env50.exit_code, 0, "{env50:?}");
-        let env400 = build_unmeasured(&Build {
-            app: dir400.path().to_path_buf(),
-            out: out400.clone(),
-            development: false,
-            fragment: None,
-        });
-        assert_eq!(env400.exit_code, 0, "{env400:?}");
-
-        let js50 = extract_scripts(&std::fs::read_to_string(out50.join("index.html")).unwrap());
-        let js400 = extract_scripts(&std::fs::read_to_string(out400.join("index.html")).unwrap());
+        let scripts =
+            |uses| extract_scripts(&component_page(app_json, &repeated_component_app(uses)));
+        let js50 = scripts(50);
+        let js400 = scripts(400);
         assert!(
             js50.contains("function _c0(") && js400.contains("function _c0("),
             "expected top-level _c0 component factory in emitted JS"
@@ -507,17 +498,7 @@ component Badge
     /// compiled-once component emission (`apps/shop` factories are checked in `data_split_tests`).
     #[test]
     fn hello_stays_zero_js_with_component_factories_enabled() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let hello_tmp = tempfile::tempdir().unwrap();
-        let hello_out = hello_tmp.path().join("out");
-        let hello_env = build(&Build {
-            app: root.join("apps/hello"),
-            out: hello_out.clone(),
-            development: false,
-            fragment: None,
-        });
-        assert_eq!(hello_env.exit_code, 0, "{hello_env:?}");
-        let hello_html = std::fs::read_to_string(hello_out.join("index.html")).unwrap();
+        let hello_html = app_index("hello");
         assert!(!hello_html.contains("<script"), "hello must emit 0 B JS");
         assert_eq!(hello_html.len(), 286, "hello index.html must remain 286 B");
     }
@@ -539,6 +520,382 @@ component Badge
             }
         }
         s
+    }
+
+    /// The trace `script` prints for instance `a` of `def` in a page that shares it with a
+    /// second use, then in one with a single use, which inlines it.
+    fn shared_and_inline_traces(def: &str, script: &str) -> [String; 2] {
+        let app_json = r#"{"name":"timers","id":"com.example.timers","app":{"id":"com.example.timers","name":"timers"}}"#;
+        let page = |uses: &str| {
+            let js = extract_scripts(&component_page(
+                app_json,
+                &format!("component App\n  view\n    column\n{uses}\n{def}"),
+            ));
+            let trace = super::component_dom::run(&js, script);
+            let trace = trace
+                .trim_end()
+                .trim_end_matches("DOM_OK")
+                .trim()
+                .to_owned();
+            (js.contains("function _c0("), trace)
+        };
+        let (shared, two) = page("      Use(label=\"a\")\n      Use(label=\"b\")");
+        let (inlined, one) = page("      Use(label=\"a\")");
+        assert!(
+            shared && !inlined,
+            "two uses share the def and one inlines it"
+        );
+        [two, one]
+    }
+
+    /// A new key starts the delay from the current turn. An invalid delay preserves
+    /// both the previous key and the deadline.
+    #[test]
+    fn a_shared_instance_rekey_reads_its_delay_inside_the_turn_as_inline_does() {
+        let def = r#"component Use
+  props
+    label: string
+  state key = 0
+  state ms = 100
+  state rings = 0
+  action ring
+    rings = rings + 1
+  action later
+    key = 1
+    ms = 250
+  action never
+    key = 2
+    ms = 0
+  task t key=key
+    after(ms, ring)
+  view
+    column
+      button appearance="none" press=later
+        text "later"
+      button appearance="none" press=never
+        text "never"
+      text `${label} ${key} ${rings}`
+"#;
+        let script = r#"
+const a = () => walk(root).find(t => t.startsWith('a '));
+const out = [];
+advance(30); buttons(root)[0].onclick(ev());
+advance(60); buttons(root)[1].onclick(ev()); out.push(a());
+advance(279); out.push(a());
+advance(280); out.push(a());
+console.log(JSON.stringify(out));
+"#;
+        let [shared, inline] = shared_and_inline_traces(def, script);
+        assert_eq!(shared, inline, "shared and inline differ");
+        assert_eq!(inline, r#"["a 1 0","a 1 0","a 1 1"]"#);
+    }
+
+    #[test]
+    fn instance_tasks_keep_the_initial_value_and_the_last_accepted_props() {
+        let manifest = r#"{"name":"timers","id":"com.example.timers","app":{"id":"com.example.timers","name":"timers"}}"#;
+        let src = r#"component App:
+  state delta = 1
+  state delay = 300
+  action bad:
+    delta = 9
+    delay = 0
+  view:
+    column:
+      button "bad" press=bad
+      Bell(start=4, step=delta, ms=delay)
+      Bell(start=8, step=2, ms=500)
+component Bell(start: number, step: number, ms: number):
+  state count = start
+  action ring:
+    count = count + step
+  task bell key=step:
+    after(ms, ring)
+  view:
+    text `count ${count}`
+"#;
+        let js = extract_scripts(&component_page(manifest, src));
+        assert!(js.contains("function _c0("));
+        super::component_dom::run(
+            &js,
+            r#"
+const counts = () => walk(root).filter(t => t.startsWith('count ')).join(',');
+const trace = [counts()];
+advance(60); buttons(root)[0].onclick(ev());
+advance(300); trace.push(counts());
+advance(500); trace.push(counts());
+if (trace.join('/') !== 'count 4,count 8/count 5,count 8/count 5,count 10') throw Error(trace.join('/'));
+"#,
+        );
+    }
+
+    /// A shared `every(frame)` runs once per presented frame, not on the clock, and
+    /// retiring the page stops every instance's tasks.
+    #[test]
+    fn shared_frame_tasks_follow_the_page_frames_and_retirement_as_inline_does() {
+        let def = r#"component Use
+  props
+    label: string
+  state frames = 0
+  state beats = 0
+  state frameTime = 0
+  state beatTime = 0
+  action spin
+    frames = frames + 1
+    frameTime = performanceNow()
+  action beat
+    beats = beats + 1
+    beatTime = performanceNow()
+  task f mount
+    every(frame, spin)
+  task b mount
+    every(100, beat)
+  view
+    text `${label} ${frames} ${beats} ${frameTime} ${beatTime}`
+"#;
+        let script = r#"
+const a = () => walk(root).find(t => t.startsWith('a '));
+const out = [];
+frame(10); advance(100); out.push(a());
+advance(150); detach(); advance(500); frame(510); out.push(a());
+console.log(JSON.stringify(out));
+"#;
+        let [shared, inline] = shared_and_inline_traces(def, script);
+        assert_eq!(shared, inline, "shared and inline differ");
+        assert_eq!(inline, r#"["a 1 1 10 100","a 1 1 10 100"]"#);
+    }
+
+    /// A shared def's `every` and `after` tasks fire per instance on the web as CoreEngine fires them
+    /// (`shared_def_timers_keep_each_instance_on_its_own_clock`): each instance's timer
+    /// arms when its own state turns its gate on, on its own beat.
+    #[test]
+    fn shared_def_timers_fire_per_instance_on_the_web() {
+        let app_json = r#"{"name":"beats","id":"com.example.beats","app":{"id":"com.example.beats","name":"beats"}}"#;
+        let src = r##"component App
+  view
+    column
+      Blink(label="a")
+      Blink(label="b")
+
+component Blink
+  props
+    label: string
+  state n = 0
+  state running = false
+  state done = false
+  action start
+    running = true
+  action tick
+    n = n + 1
+  action land
+    done = true
+  task beat when running
+    every(100, tick)
+  task once when running
+    after(250, land)
+  view
+    button appearance="none" press=start
+      text `${label} ${n} ${done}`
+"##;
+        let js = extract_scripts(&component_page(app_json, src));
+        assert!(js.contains("function _c0("), "expected Blink compiled once");
+        super::component_dom::run(
+            &js,
+            r#"
+advance(30); buttons(root)[0].onclick(ev());
+advance(160); buttons(root)[1].onclick(ev());
+advance(450);
+const t = walk(root);
+if (JSON.stringify(t) !== JSON.stringify(['a 4 true', 'b 2 true'])) throw new Error('at 450 ms: ' + JSON.stringify(t));
+advance(300);
+const early = walk(root);
+if (JSON.stringify(early) !== JSON.stringify(['a 4 true', 'b 2 true'])) throw new Error('clock went back: ' + JSON.stringify(early));
+"#,
+        );
+    }
+
+    #[test]
+    fn a_framed_local_action_runs_its_action_prop_in_the_same_turn() {
+        let app_json = r#"{"name":"calls","id":"com.example.calls","app":{"id":"com.example.calls","name":"calls"}}"#;
+        let src = r##"component App
+  state total = 0
+  action add(k: number)
+    total = total + k
+  view
+    column
+      text `total:${total}`
+      Stepper(label="a", step=add)
+      Stepper(label="b", step=add)
+
+component Stepper
+  props
+    label: string
+    step: action(number)
+  state taps = 0
+  state seen = ""
+  action tap
+    let next = taps + 1
+    taps = next
+    step(next)
+    seen = `${label}${next}`
+  view
+    button appearance="none" press=tap
+      text `${label} ${taps} ${seen}`
+"##;
+        let js = extract_scripts(&component_page(app_json, src));
+        assert!(
+            js.contains("function _c0("),
+            "expected Stepper compiled once"
+        );
+        super::component_dom::run(
+            &js,
+            r#"
+buttons(root)[1].onclick(ev());
+buttons(root)[1].onclick(ev());
+const t = walk(root);
+if (JSON.stringify(t) !== JSON.stringify(['total:3', 'a 0 ', 'b 2 b2'])) {
+  throw new Error('after two taps on b: ' + JSON.stringify(t));
+}
+"#,
+        );
+    }
+
+    // A shared body's own role and a `focus` on its own element must reach each use's DOM.
+    #[test]
+    fn a_shared_body_keeps_its_role_and_focuses_its_own_element() {
+        let app_json = r#"{"name":"field","id":"com.example.field","app":{"id":"com.example.field","name":"field"}}"#;
+        let src = r##"component App
+  view
+    column
+      Field(id="a")
+      Field(id="b")
+
+component Field
+  props
+    id: string
+  action go
+    focus(id)
+  view
+    row role="region" aria-label=id
+      input id=id aria-label=id
+      button appearance="none" press=go
+        text id
+"##;
+        let html = component_page(app_json, src);
+        assert_eq!(html.matches(r#"role="region""#).count(), 2);
+        let js = extract_scripts(&html);
+        assert_eq!(js.matches("function _c0(").count(), 1);
+        assert!(js.contains("focusById,$p[0]"), "{js}");
+
+        let timed = src
+            .replace(
+                "  action go",
+                "  state ready = true\n  task once when ready\n    after(50, go)\n  action go",
+            )
+            .replace(
+                "      button appearance=\"none\" press=go\n        text id",
+                "",
+            );
+        let js = extract_scripts(&component_page(app_json, &timed));
+        assert!(js.contains("clockTask(") && js.contains("function focusById("));
+
+        let literal = src.replace("focus(id)", r#"focus("a")"#);
+        let js = extract_scripts(&component_page(app_json, &literal));
+        assert_eq!(js.matches("function _c0(").count(), 1);
+        let repeated = literal.replace(r#"id="b""#, r#"id="a""#);
+        for source in [&repeated, &literal.replace("id=id", r#"id="a""#)] {
+            let (_, result) = build_app(app_json, source, false);
+            assert_ne!(result.exit_code, 0);
+            assert!(
+                result
+                    .findings
+                    .iter()
+                    .any(|d| d.message.contains(r#"focus target "a" is ambiguous"#)),
+                "{result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_no_op_caller_action_passed_as_an_action_prop_does_nothing() {
+        let app_json = r#"{"name":"noop","id":"com.example.noop","app":{"id":"com.example.noop","name":"noop"}}"#;
+        let src = r##"component App
+  action ignore(i: number)
+    let n = i
+  view
+    column
+      Stepper(label="a", step=ignore)
+      Stepper(label="b", step=ignore)
+
+component Stepper
+  props
+    label: string
+    step: action(number)
+  state taps = 0
+  action tap
+    let next = taps + 1
+    taps = next
+    step(next)
+  view
+    button appearance="none" press=tap
+      text `${label} ${taps}`
+"##;
+        let js = extract_scripts(&component_page(app_json, src));
+        assert_eq!(js.matches("function _c0(").count(), 1);
+        super::component_dom::run(
+            &js,
+            r#"
+buttons(root)[1].onclick(ev());
+const t = walk(root);
+if (JSON.stringify(t) !== JSON.stringify(['a 0', 'b 1'])) {
+  throw new Error('after a tap on b: ' + JSON.stringify(t));
+}
+"#,
+        );
+    }
+
+    #[test]
+    fn a_refused_action_prop_points_at_the_callers_action() {
+        let app_json = r#"{"name":"spans","id":"com.example.spans","app":{"id":"com.example.spans","name":"spans"}}"#;
+        let src = r#"component App
+  state total = 0
+  action add(k: number)
+    total = total + sin(k)
+  action subtract(k: number)
+    total = total - sin(k)
+  action reset(base: number, k: number)
+    total = base + k
+  view
+    column
+      text `total:${total}`
+      Stepper(up=add, down=reset(sin(total)))
+      Stepper(up=reset(0), down=subtract)
+
+component Stepper
+  props
+    up: action(number)
+    down: action(number)
+  view
+    row
+      button "Up" press=up(1)
+      button "Down" press=down(1)
+"#;
+        let (_dir, env) = build_app(app_json, src, false);
+        let expected = [
+            ("use_action:0:0", 3, 3),
+            ("use_action:0:1:c0", 12, 7),
+            ("use_action:1:1", 5, 3),
+        ];
+        assert_eq!(env.findings.len(), expected.len(), "{:?}", env.findings);
+        for (d, (site, line, column)) in env.findings.iter().zip(expected) {
+            assert_eq!(d.actual.as_deref(), Some(site), "{d:?}");
+            assert!(d.message.contains("Sin"), "{d:?}");
+            let range = d
+                .range
+                .as_ref()
+                .unwrap_or_else(|| panic!("no range: {d:?}"));
+            assert!(range.file.ends_with("app.contract"), "{d:?}");
+            assert_eq!((range.line, range.column), (line, column), "{d:?}");
+        }
     }
 
     /// Slice B framed components on web (`LLP 1243.002` D3):
@@ -587,18 +944,7 @@ component ItemCard
         text `open:${id}`
       button "Pick" press=onPick(id)
 "##;
-        let dir_framed = tempfile::tempdir().unwrap();
-        std::fs::write(dir_framed.path().join("app.json"), app_json).unwrap();
-        std::fs::write(dir_framed.path().join("app.contract"), framed_src).unwrap();
-        let out_framed = dir_framed.path().join("dist");
-        let env = build_unmeasured(&Build {
-            app: dir_framed.path().to_path_buf(),
-            out: out_framed.clone(),
-            development: false,
-            fragment: None,
-        });
-        assert_eq!(env.exit_code, 0, "{env:?}");
-        let html = std::fs::read_to_string(out_framed.join("index.html")).unwrap();
+        let html = component_page(app_json, framed_src);
         let js = extract_scripts(&html);
         assert!(
             js.contains("function _c0(") && js.contains("function _c1("),
@@ -639,22 +985,7 @@ if (JSON.stringify(t2) !== JSON.stringify(['picked:second:b', 'Alpha', 'Toggle',
         );
 
         // 2. Curve D: depth-12 binary-branch slot wrappers (2^12 = 4,096 virtual leaf sites)
-        let dir_d = tempfile::tempdir().unwrap();
-        std::fs::write(dir_d.path().join("app.json"), app_json).unwrap();
-        std::fs::write(
-            dir_d.path().join("app.contract"),
-            curve_d_slot_wrapper_app(12),
-        )
-        .unwrap();
-        let out_d = dir_d.path().join("dist");
-        let env_d = build_unmeasured(&Build {
-            app: dir_d.path().to_path_buf(),
-            out: out_d.clone(),
-            development: false,
-            fragment: None,
-        });
-        assert_eq!(env_d.exit_code, 0, "{env_d:?}");
-        let html_d = std::fs::read_to_string(out_d.join("index.html")).unwrap();
+        let html_d = component_page(app_json, &curve_d_slot_wrapper_app(12));
         let js_d = extract_scripts(&html_d);
         let d_factories = (0..12)
             .filter(|i| js_d.contains(&format!("function _c{i}(")))

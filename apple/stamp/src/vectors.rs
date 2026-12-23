@@ -1,7 +1,7 @@
-//! The UIKit catalogue holds plan-site drawings followed, only when needed,
+//! The catalogue an iOS or macOS app reads holds plan-site drawings followed, only when needed,
 //! by named Forma templates. All shapes use the same vector record format.
+use exact_core_plan::icons::icon_of;
 use exact_plan::Plan;
-use exact_plan_kernel_helpers::bridge::icon_of;
 use exact_schema::{Icon, NodeType};
 use std::collections::BTreeMap;
 
@@ -16,7 +16,11 @@ pub fn needed(plan: &Plan) -> bool {
     plan.nodes
         .iter()
         .any(|n| n.node_type == NodeType::Svg as u8)
-        || templates(plan).next().is_some()
+        || has_templates(plan)
+}
+
+pub fn has_templates(plan: &Plan) -> bool {
+    templates(plan).next().is_some()
 }
 
 pub fn bake(plan: &Plan) -> Result<Vec<u8>, String> {

@@ -1,11 +1,9 @@
 //! Fixed declarations are shared by every mount of their plan node. An operation names
 //! its reader directly, so a product links only the readers its declarations use.
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
+use crate::sites::node_bindings;
 use crate::{Declaration, StyleLink};
-use alloc::borrow::Cow;
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::BTreeMap;
+use alloc::{boxed::Box, format, string::String, vec::Vec};
 use core::cell::{Cell, OnceCell, RefCell};
 use core::convert::identity;
 use exact_core::scene_delta::{Field, TextNode};
@@ -23,6 +21,8 @@ pub enum PaintValue {
     None,
     Current,
     Pair([u32; 2]),
+    /// A role's pair where the platform draws that role in the accent.
+    Accent([u32; 2]),
     Origin([u32; 2], u8),
     Rotation([u32; 3], u32),
     Fit(u32),
@@ -144,12 +144,14 @@ pub type Gradient = alloc::sync::Arc<LinearFill>;
 #[derive(Default)]
 pub struct PaintInputs<'a> {
     pub shadows: &'a [ShadowLayer],
-    pub owned_shadows: Option<ShadowList>,
     pub background: [u32; 2],
     pub gradient: Option<Gradient>,
     /// One plus the schema colour role of the background and each physical side.
     pub roles: [u8; 5],
     pub borders: [Option<[u32; 2]>; 4],
+    /// Accent marks for the background, then each physical side.
+    #[cfg(exact_native)]
+    pub accent: u8,
     /// Zero for an absent declaration, otherwise one plus the schema enum.
     pub object_fit: u32,
     pub press_haptic: u32,
@@ -158,14 +160,15 @@ pub struct PaintInputs<'a> {
     pub symbol_palette: Option<Palette>,
     pub tint: Option<Tint>,
     pub corners: [[f32; 2]; 4],
+    pub corners_written: bool,
     pub placeholder: Option<[u32; 2]>,
     pub z_index: Option<i32>,
     pub opacity: Option<f32>,
     pub fill: Option<VectorColor>,
     pub stroke: Option<VectorColor>,
-    /// Radius, stroke width and stroke opacity on an individual shape.
+    /// Radius, stroke width, stroke opacity, cx, cy, x, y, rx and ry, in field order.
     #[cfg(any(not(exact_core_product), exact_vectors))]
-    pub vector_metrics: [f32; 3],
+    pub vector_metrics: [f32; 9],
     pub translate: Option<[f32; 2]>,
     pub translate_percent: Option<[f32; 2]>,
     pub translate_z: Option<f32>,
@@ -187,8 +190,8 @@ pub struct PaintInputs<'a> {
     pub press_opacity_to: Option<f32>,
     pub press_scale: Option<f32>,
     pub press_background_color: Option<[u32; 2]>,
-    /// Enter and exit tracks borrow a compiled list or own a dynamic result.
-    pub animations: [Cow<'a, [AnimEntry]>; 2],
+    /// Enter and exit tracks borrow the selected operation, including dynamic choices.
+    pub animations: [&'a [AnimEntry]; 2],
     pub scroll_edge_effect: u16,
     pub scroll_edge_hidden: u8,
 }
@@ -352,6 +355,34 @@ impl PaintOp {
             |o, p, [s, _], _| o.borders[s as usize] = Some(p),
         )
     }
+    /// A literal link keeps the pair of a role the platform draws in the accent,
+    /// so a host can still follow the tint of the view it paints.
+    pub fn accent_background(pair: [u32; 2]) -> Self {
+        Self::new(
+            PaintField::Background,
+            PaintValue::Accent(pair),
+            |out, pair, _, _| {
+                out.background = pair;
+                #[cfg(exact_native)]
+                {
+                    out.accent |= 1;
+                }
+            },
+        )
+    }
+    pub fn accent_border(side: u8, pair: [u32; 2]) -> Self {
+        Self::new(
+            PaintField::Border(side),
+            PaintValue::Accent(pair),
+            |out, pair, [side, _], _| {
+                out.borders[side as usize] = Some(pair);
+                #[cfg(exact_native)]
+                {
+                    out.accent |= 2 << side;
+                }
+            },
+        )
+    }
     pub fn border_current(side: u8) -> Self {
         Self::new(
             PaintField::Border(side),
@@ -369,15 +400,18 @@ impl PaintOp {
     }
     corner!(points, Points, |out, [n, _], [i, _], _| {
         out.corners[i as usize] = [f32::from_bits(n); 2];
+        out.corners_written = true;
     });
     corner!(em, Em, |out, [n, _], [i, _], basis| {
         let font = basis.row.layout.map_or(16., |l| l.text.size(l.font_size));
         out.corners[i as usize] = [font * f32::from_bits(n); 2];
+        out.corners_written = true;
     });
     corner!(percent, Percent, |out, [n, _], [i, _], basis| {
         out.corners[i as usize] = basis.size.map(|v| {
             (f64::from(v) * f64::from(f32::from_bits(n)) / 100.).min(f64::from(f32::MAX)) as f32
         });
+        out.corners_written = true;
     });
     pub fn rem(i: u8, n: f32) -> Option<Self> {
         let valid = n >= 0. && (n * exact_core::style_ir::range::FONT_SIZE_END).is_finite();
@@ -388,6 +422,7 @@ impl PaintOp {
                 |out, [n, _], [i, _], basis| {
                     out.corners[i as usize] =
                         [basis.core.body_font().points() * f32::from_bits(n); 2];
+                    out.corners_written = true;
                 },
             )
         })
@@ -488,63 +523,64 @@ enum Source {
     Translate(u16, PaintField),
 }
 
-fn translate_kind(ordinal: u16) -> Option<PaintField> {
-    let id = crate::vocab::StyleId::from_bit(u32::from(ordinal))?;
-    field(id.name()).filter(|f| {
-        matches!(
-            f,
-            PaintField::Translate | PaintField::TranslatePercent | PaintField::TranslateZ
-        )
-    })
+pub(super) fn translate_kind(ordinal: u16) -> Option<PaintField> {
+    use crate::vocab::StyleId;
+    match ordinal {
+        x if x == StyleId::Translate as u16 => Some(PaintField::Translate),
+        x if x == StyleId::TranslatePercent as u16 => Some(PaintField::TranslatePercent),
+        x if x == StyleId::TranslateZ as u16 => Some(PaintField::TranslateZ),
+        _ => None,
+    }
 }
 
 impl Op {
     fn from(declaration: Declaration) -> Option<Self> {
+        use {PaintField as F, PaintValue as V};
         match declaration {
             Declaration::Paint(op) => {
                 let mut detail = match op.field {
                     #[cfg(any(not(exact_core_product), exact_vectors))]
-                    PaintField::VectorMetric(i) if i < 3 => [u32::from(i), 0],
-                    PaintField::Border(i) | PaintField::Corner(i) if i < 4 => [u32::from(i), 0],
-                    PaintField::VectorMetric(_)
-                    | PaintField::Border(_)
-                    | PaintField::Corner(_)
-                    | PaintField::SymbolPalette
-                    | PaintField::Shadows
-                    | PaintField::Gradient
-                    | PaintField::Animation
-                    | PaintField::ExitAnimation => return None,
+                    F::VectorMetric(i) if i < 9 => [u32::from(i), 0],
+                    F::Border(i) | F::Corner(i) if i < 4 => [u32::from(i), 0],
+                    F::VectorMetric(_)
+                    | F::Border(_)
+                    | F::Corner(_)
+                    | F::SymbolPalette
+                    | F::Shadows
+                    | F::Gradient
+                    | F::Animation
+                    | F::ExitAnimation => return None,
                     _ => [0; 2],
                 };
                 let value = match op.value {
-                    PaintValue::None | PaintValue::Current => [0; 2],
-                    PaintValue::Pair(pair) => pair,
-                    PaintValue::Rotation([x, y, z], degrees) => {
+                    V::None | V::Current => [0; 2],
+                    V::Pair(pair) | V::Accent(pair) => pair,
+                    V::Rotation([x, y, z], degrees) => {
                         detail = [z, degrees];
                         [x, y]
                     }
-                    PaintValue::Origin(pair, percent) => {
+                    V::Origin(pair, percent) => {
                         detail[0] = percent.into();
                         pair
                     }
-                    PaintValue::Role(id) => {
-                        detail[0] += u32::from(matches!(op.field, PaintField::Border(_)));
+                    V::Role(id) => {
+                        detail[0] += u32::from(matches!(op.field, F::Border(_)));
                         [id.into(), 0]
                     }
-                    PaintValue::Index(z) => [z.unwrap_or_default() as u32, z.is_some().into()],
-                    PaintValue::Opacity(n)
-                    | PaintValue::Fit(n)
-                    | PaintValue::Em(n)
-                    | PaintValue::Rem(n)
-                    | PaintValue::Points(n)
-                    | PaintValue::Percent(n) => [n, 0],
+                    V::Index(z) => [z.unwrap_or_default() as u32, z.is_some().into()],
+                    V::Opacity(n)
+                    | V::Fit(n)
+                    | V::Em(n)
+                    | V::Rem(n)
+                    | V::Points(n)
+                    | V::Percent(n) => [n, 0],
                 };
                 let scalar = Scalar {
                     apply: op.apply,
                     value,
                     detail,
                 };
-                Some(if matches!(op.value, PaintValue::Rem(_)) {
+                Some(if matches!(op.value, V::Rem(_)) {
                     Self::RootScalar(scalar)
                 } else {
                     Self::Scalar(scalar)
@@ -558,10 +594,10 @@ impl Op {
             Declaration::KeyframeAnims(a) => Some(Self::Anims(a)),
             Declaration::EmptyAnim(is_exit) => Some(Self::ClearAnims(is_exit)),
             Declaration::EmptyShadow | Declaration::Clear => Some(Self::Empty),
-            Declaration::PlaceholderColour(pair) => Some(Self::Scalar(Scalar {
+            Declaration::PlaceholderColour(value) => Some(Self::Scalar(Scalar {
                 apply: |out, pair, _, _| out.placeholder = Some(pair),
                 detail: [0; 2],
-                value: pair,
+                value,
             })),
             _ => None,
         }
@@ -610,11 +646,11 @@ impl OpSlab {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum DynamicKey {
-    None,
-    Number(u64),
-    Str(String),
+type BindingKey = (u16, bool, u32, u32);
+type BodyReads = BTreeMap<BindingKey, Option<bool>>;
+
+fn binding_key(b: &BindingsRow) -> BindingKey {
+    (b.id, b.written, b.expr.offset, b.expr.len)
 }
 
 #[derive(Default)]
@@ -623,11 +659,12 @@ struct PaintCache {
     pages: Vec<Option<Box<[u64; PAGE_SIZE]>>>,
     sources: Vec<Source>,
     winners: Vec<(u16, Source)>,
-    resolved: BTreeMap<(u16, bool, u32, u32), Option<Source>>,
+    resolved: BTreeMap<BindingKey, Option<Source>>,
     choices: Vec<Choices>,
     keys: Keys,
     dynamic_bindings: BTreeMap<(u32, u16), BindingsRow>,
-    dynamic_keys: BTreeMap<(u16, bool, DynamicKey), u32>,
+    dynamic_scalars: BTreeMap<(u16, bool, Option<u64>), u32>,
+    dynamic_strings: BTreeMap<(u16, bool), BTreeMap<Box<str>, u32>>,
 }
 
 impl PaintCache {
@@ -665,16 +702,19 @@ pub struct PaintRows {
     dynamic_ops: OpSlab,
     cache: RefCell<PaintCache>,
     prepare_node: fn(&PaintRows, &Plan, &mut PaintCache, u32) -> u64,
+    reads_body_cold: fn(&PaintRows, &Plan, u32, &mut BodyReads) -> bool,
     read: for<'a> fn(&'a PaintRows, &Plan, u32, Basis) -> Option<PaintInputs<'a>>,
 }
 impl PaintRows {
     fn ensure(&self, plan: &Plan, declaration: u32) -> u64 {
-        if declaration as usize >= plan.nodes.len() {
-            return 1;
-        }
         let cached = self.cache.borrow().tag(declaration);
         if cached != 0 {
             return cached;
+        }
+        if declaration as usize >= plan.nodes.len()
+            || plan.node(NodesId(declaration)).bindings.is_empty()
+        {
+            return 1;
         }
         let mut cache = self.cache.borrow_mut();
         let tag = (self.prepare_node)(self, plan, &mut cache, declaration);
@@ -698,44 +738,61 @@ impl PaintRows {
         (0..plan.nodes.len() as u32).any(|id| (self.prepare_node)(self, plan, &mut cache, id) >= 2)
     }
 
+    #[cfg(any(test, not(exact_core_no_std)))]
     pub(crate) fn reads_body(&self, plan: &Plan, id: u32) -> bool {
-        if !self.has_corner {
+        self.body_dependency(plan, id, &mut BodyReads::new())
+    }
+
+    fn body_dependency(&self, plan: &Plan, id: u32, cold: &mut BodyReads) -> bool {
+        if !self.has_corner || id as usize >= plan.nodes.len() {
             return false;
         }
-        let tag = self.ensure(plan, id);
         let cache = self.cache.borrow();
-        let reads = |i| matches!(self.ops.get(i), Some(Op::RootScalar(_)));
-        cache.slice(tag).is_some_and(|sources| {
-            sources.iter().any(|source| match *source {
-                Source::Fixed(i) => reads(i),
-                Source::Choice(_, at) => cache.choices[at as usize].ops.clone().any(reads),
-                Source::Dynamic(ordinal) => is_corner_style(ordinal),
-                Source::Translate(..) => false,
-            })
-        })
+        let tag = cache.tag(id);
+        if tag != 0 {
+            let reads = |i| matches!(self.ops.get(i), Some(Op::RootScalar(_)));
+            return cache.slice(tag).is_some_and(|sources| {
+                sources.iter().any(|source| match *source {
+                    Source::Fixed(i) => reads(i),
+                    Source::Choice(_, at) => cache.choices[at as usize].ops.clone().any(reads),
+                    Source::Dynamic(ordinal) => corner_index(ordinal).is_some(),
+                    Source::Translate(..) => false,
+                })
+            });
+        }
+        drop(cache);
+        (self.reads_body_cold)(self, plan, id, cold)
     }
 
     fn link_body_paint(&self, plan: &Plan, core: &mut CoreSession, order: &[NodesId]) {
-        let declarations: BTreeSet<_> = (0..plan.nodes.len() as u32)
+        // Repeated declarations share their operands. Keep just the dependency
+        // decision for this scan, so dormant nodes need no permanent paint rows.
+        let mut cold = BodyReads::new();
+        let declarations: Box<[u32]> = (0..plan.nodes.len() as u32)
             .filter(|&id| {
                 plan.node(NodesId(id)).bindings.iter().any(|b| {
                     let b = plan.binding(b);
                     b.kind == BindingKind::Style && may_read_body(plan, b)
-                }) && self.reads_body(plan, id)
+                }) && self.body_dependency(plan, id, &mut cold)
             })
             .collect();
         if declarations.is_empty() {
             core.clear_body_paint();
             return;
         }
-        let slots: BTreeSet<_> = order
+        let slots: Box<[u32]> = order
             .iter()
             .enumerate()
-            .filter_map(|(i, id)| declarations.contains(&id.0).then_some(i as u32))
+            .filter_map(|(i, id)| {
+                declarations
+                    .binary_search(&id.0)
+                    .is_ok()
+                    .then_some(i as u32)
+            })
             .collect();
         core.link_body_paint(move |slot, declaration| match declaration {
-            Some(id) => declarations.contains(&id),
-            None => slots.contains(&slot),
+            Some(id) => declarations.binary_search(&id).is_ok(),
+            None => slots.binary_search(&slot).is_ok(),
         });
     }
 
@@ -773,27 +830,41 @@ impl PaintRows {
         if !self.dynamic {
             return None;
         }
-        let key = match value {
-            Value::Option(None) => DynamicKey::None,
-            Value::Number(n) => DynamicKey::Number(n.to_bits()),
-            v => DynamicKey::Str(v.as_str()?.to_owned()),
+        let (id, written) = (binding.id, binding.written);
+        let parse = || {
+            let decl = match value {
+                Value::Option(None) if id == crate::vocab::StyleId::Animation as u16 => {
+                    Declaration::EmptyAnim(false)
+                }
+                Value::Option(None) if id == crate::vocab::StyleId::ExitAnimation as u16 => {
+                    Declaration::EmptyAnim(true)
+                }
+                Value::Option(None) => Declaration::Clear,
+                _ => (self.parse)(plan, binding, value)?,
+            };
+            self.dynamic_ops.push(Op::from(decl)?)
         };
-        let lookup = (binding.id, binding.written, key);
-        if let Some(&idx) = self.cache.borrow().dynamic_keys.get(&lookup) {
+        let mut cache = self.cache.borrow_mut();
+        let scalar = match value {
+            Value::Option(None) => None,
+            Value::Number(n) => Some(n.to_bits()),
+            _ => {
+                let text = value.as_str()?;
+                let strings = cache.dynamic_strings.entry((id, written)).or_default();
+                if let Some(&idx) = strings.get(text) {
+                    return Some(idx);
+                }
+                let idx = parse()?;
+                strings.insert(Box::from(text), idx);
+                return Some(idx);
+            }
+        };
+        let key = (id, written, scalar);
+        if let Some(&idx) = cache.dynamic_scalars.get(&key) {
             return Some(idx);
         }
-        let decl = match value {
-            Value::Option(None) if binding.id == crate::vocab::StyleId::Animation as u16 => {
-                Declaration::EmptyAnim(false)
-            }
-            Value::Option(None) if binding.id == crate::vocab::StyleId::ExitAnimation as u16 => {
-                Declaration::EmptyAnim(true)
-            }
-            Value::Option(None) => Declaration::Clear,
-            _ => (self.parse)(plan, binding, value)?,
-        };
-        let idx = self.dynamic_ops.push(Op::from(decl)?)?;
-        self.cache.borrow_mut().dynamic_keys.insert(lookup, idx);
+        let idx = parse()?;
+        cache.dynamic_scalars.insert(key, idx);
         Some(idx)
     }
 
@@ -944,26 +1015,78 @@ pub const fn dynamic_bound_with<const ROWS: u32>() -> PaintUnit {
     }
 }
 
-fn is_corner_style(ordinal: u16) -> bool {
-    crate::vocab::StyleId::from_bit(u32::from(ordinal))
-        .is_some_and(|id| matches!(field(id.name()), Some(PaintField::Corner(_))))
+fn corner_index(ordinal: u16) -> Option<usize> {
+    use crate::vocab::StyleId as S;
+    [
+        S::BorderRadiusTopLeft as u16,
+        S::BorderRadiusTopRight as u16,
+        S::BorderRadiusBottomRight as u16,
+        S::BorderRadiusBottomLeft as u16,
+    ]
+    .iter()
+    .position(|&s| s == ordinal)
 }
 
 fn may_read_body(p: &Plan, b: BindingsRow) -> bool {
-    if !is_corner_style(b.id) {
-        return false;
-    }
-    match crate::code::Scan::scalar(&p.code_at(b.expr)) {
-        None => true,
-        Some(crate::code::Value::Str(id)) => {
-            let s = p.str(id);
-            s.as_bytes()
-                .windows(3)
-                .any(|w| w.eq_ignore_ascii_case(b"rem"))
-                || crate::theme::any_token(p, s).is_some()
+    let has_rem = |s: &str| {
+        s.as_bytes()
+            .windows(3)
+            .any(|w| w.eq_ignore_ascii_case(b"rem"))
+    };
+    corner_index(b.id).is_some()
+        && match crate::code::Scan::scalar(&p.code_at(b.expr)) {
+            None => true,
+            Some(crate::code::Value::Str(id)) => {
+                let s = p.str(id);
+                has_rem(crate::theme::any_token(p, s).unwrap_or(s))
+            }
+            Some(_) => false,
         }
-        Some(_) => false,
+}
+
+fn parse_literal_op(rows: &PaintRows, p: &Plan, b: &BindingsRow, v: &Value) -> Option<Op> {
+    let token = v
+        .as_str()
+        .and_then(|s| crate::theme::any_token(p, s))
+        .map(Value::str);
+    let value = token.as_ref().unwrap_or(v);
+    rows.metric
+        .and_then(|(m, col)| m(p, b, value, col))
+        .or_else(|| (rows.parse)(p, b, value))
+        .and_then(Op::from)
+}
+
+fn reads_body_cold<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
+    rows: &PaintRows,
+    p: &Plan,
+    id: u32,
+    cold: &mut BodyReads,
+) -> bool {
+    let mut corner = [false; 4];
+    for b in p.node(NodesId(id)).bindings.iter().map(|i| p.binding(i)) {
+        let Some(index) = corner_index(b.id).filter(|_| is_paint_style::<ROWS>(b)) else {
+            continue;
+        };
+        let reads = cold.entry(binding_key(&b)).or_insert_with(|| {
+            if let Some(value) = crate::literal_value(p, &b) {
+                return parse_literal_op(rows, p, &b, &value)
+                    .map(|op| matches!(op, Op::RootScalar(_)));
+            }
+            if !BOUND {
+                return None;
+            }
+            if let Some(forms) = crate::guarded_forms::<ROWS>(p, &b, rows.parse) {
+                return forms.into_iter().try_fold(false, |reads, (_, decl)| {
+                    Op::from(decl).map(|op| reads || matches!(op, Op::RootScalar(_)))
+                });
+            }
+            (DYNAMIC && dynamic_paint::<ROWS>(p, &b)).then_some(true)
+        });
+        if let Some(reads) = *reads {
+            corner[index] = reads;
+        }
     }
+    corner.into_iter().any(identity)
 }
 
 fn is_paint_style<const ROWS: u32>(b: BindingsRow) -> bool {
@@ -1028,8 +1151,8 @@ fn read<'a, const BOUND: bool>(
             Op::Shadows(s) => (s.read)(s, &mut out),
             #[cfg(not(exact_core_no_std))]
             Op::Transition(list) => out.transition = Some(list),
-            Op::Anims(a) => out.animations[usize::from(a.is_exit())] = Cow::Borrowed(a.entries()),
-            Op::ClearAnims(exit) => out.animations[usize::from(*exit)] = Cow::Borrowed(&[]),
+            Op::Anims(a) => out.animations[usize::from(a.is_exit())] = a.entries(),
+            Op::ClearAnims(exit) => out.animations[usize::from(*exit)] = &[],
             Op::Empty => {}
         }
     }
@@ -1040,61 +1163,43 @@ type Literal<'a> = exact_core::style_ir::literal::Literal<'a>;
 
 #[path = "paint_choices.rs"]
 mod choice;
+use crate::StyleWrite;
 use choice::{Choices, Keys};
 
 impl crate::BoundStyle for (Keys, Choices) {
-    fn publish(
-        &self,
-        _: &Plan,
-        _: Option<&PaintRows>,
-        turn: &mut Turn<'_>,
-        site: SlotId,
-        field: Field,
-        value: &Value,
-        _: &mut Vec<String>,
-        _: u32,
-    ) -> Result<(), CoreFault> {
-        let Field::HostStyle(field) = field else {
+    fn publish(&self, value: &Value, write: StyleWrite<'_, '_>) -> Result<(), CoreFault> {
+        let Field::HostStyle(field) = write.field else {
             return Err(CoreFault::InvalidPlan);
         };
         let index = self.0.index(&self.1, value).ok_or(CoreFault::InvalidPlan)?;
-        turn.set_style_choice(site, field, index)
+        write.turn.set_style_choice(write.site, field, index)
     }
 }
 
 struct DynamicChoice(BindingsRow);
 
 impl crate::BoundStyle for DynamicChoice {
-    fn publish(
-        &self,
-        plan: &Plan,
-        paint: Option<&PaintRows>,
-        turn: &mut Turn<'_>,
-        site: SlotId,
-        field: Field,
-        value: &Value,
-        journal: &mut Vec<String>,
-        view: u32,
-    ) -> Result<(), CoreFault> {
-        let Field::HostStyle(ordinal) = field else {
+    fn publish(&self, value: &Value, write: StyleWrite<'_, '_>) -> Result<(), CoreFault> {
+        let Field::HostStyle(ordinal) = write.field else {
             return Err(CoreFault::InvalidPlan);
         };
+        let paint = write.paint.ok_or(CoreFault::InvalidPlan)?;
         if let Some(kind) = translate_kind(ordinal) {
-            return paint.ok_or(CoreFault::InvalidPlan)?.publish_translate(
-                plan,
+            return paint.publish_translate(
+                write.plan,
                 &self.0,
                 ordinal,
                 kind,
                 value,
-                turn,
-                site,
-                Some((journal, view)),
+                write.turn,
+                write.site,
+                Some((write.journal, write.view)),
             );
         }
         let idx = paint
-            .and_then(|rows| rows.intern_binding(plan, &self.0, value))
+            .intern_binding(write.plan, &self.0, value)
             .ok_or(CoreFault::InvalidPlan)?;
-        turn.set_style_choice(site, ordinal, idx)
+        write.turn.set_style_choice(write.site, ordinal, idx)
     }
 }
 
@@ -1132,13 +1237,8 @@ fn prepare_node<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
         return 1;
     }
     let winners = &mut cache.winners;
-    for b in node
-        .bindings
-        .iter()
-        .map(|id| p.binding(id))
-        .filter(|&b| is_paint_style::<ROWS>(b))
-    {
-        let key = (b.id, b.written, b.expr.offset, b.expr.len);
+    for b in node_bindings(p, &node).filter(|&b| is_paint_style::<ROWS>(b)) {
+        let key = binding_key(&b);
         // A fixed transition list supersedes earlier choices in the declaration's policy.
         if b.id == crate::vocab::StyleId::Transition as u16
             && crate::code::Scan::scalar(&p.code_at(b.expr)).is_some()
@@ -1148,17 +1248,10 @@ fn prepare_node<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
         }
         let source = cache.resolved.entry(key).or_insert_with(|| {
             if let Some(v) = crate::literal_value(p, &b) {
-                let token = v
-                    .as_str()
-                    .and_then(|s| crate::theme::any_token(p, s))
-                    .map(Value::str);
-                let value = token.as_ref().unwrap_or(&v);
-                let op = rows
-                    .metric
-                    .and_then(|(m, col)| m(p, &b, value, col))
-                    .or_else(|| (rows.parse)(p, &b, value))
-                    .and_then(Op::from)?;
-                return rows.ops.push(op).map(Source::Fixed);
+                return rows
+                    .ops
+                    .push(parse_literal_op(rows, p, &b, &v)?)
+                    .map(Source::Fixed);
             }
             if !BOUND {
                 return None;
@@ -1190,20 +1283,17 @@ fn prepare_node<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
             }
         }
     }
-    winners.retain(|(_, s)| {
-        !matches!(
-            s,
-            Source::Fixed(idx) if matches!(rows.ops.get(*idx), Some(Op::Empty | Op::ClearAnims(_)))
-        )
+    winners.retain(|(_, s)| match s {
+        Source::Fixed(i) => !matches!(rows.ops.get(*i), Some(Op::Empty | Op::ClearAnims(_))),
+        _ => true,
     });
-    if winners.is_empty() {
-        1
-    } else {
-        let start = cache.sources.len();
-        let len = winners.len();
-        cache.sources.extend(winners.drain(..).map(|(_, s)| s));
-        ((len as u64) << LENGTH_SHIFT) | start as u64
+    let len = winners.len();
+    if len == 0 {
+        return 1;
     }
+    let start = cache.sources.len();
+    cache.sources.extend(winners.drain(..).map(|(_, s)| s));
+    ((len as u64) << LENGTH_SHIFT) | start as u64
 }
 
 /// Each declaration resolves its winning paint operands lazily on first read and shares
@@ -1238,6 +1328,7 @@ fn prepare<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
         dynamic_ops: OpSlab::default(),
         cache: Default::default(),
         prepare_node: prepare_node::<BOUND, DYNAMIC, ROWS>,
+        reads_body_cold: reads_body_cold::<BOUND, DYNAMIC, ROWS>,
         read: read::<BOUND>,
     })
 }
@@ -1283,6 +1374,17 @@ impl<'a> Reader<'a> {
             size,
             row,
         };
-        (paint.read)(paint, self.plan, declaration, basis)
+        let input = (paint.read)(paint, self.plan, declaration, basis);
+        #[cfg(exact_positions)]
+        if let Some(offset) = self.core.position(row.id) {
+            let mut input = input?;
+            input.translate = Some(offset);
+            return Some(input);
+        }
+        input
     }
 }
+
+#[cfg(test)]
+#[path = "paint_link_tests.rs"]
+mod link_tests;

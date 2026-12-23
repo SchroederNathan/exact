@@ -1,6 +1,7 @@
-use super::index::{eval_literal, ChildItem, PlanIndex};
+use super::index::{eval_literal, PlanIndex};
 use super::*;
-use exact_kernel_style::{PropId, PropValue};
+use exact_core::keyed::schedule::Site;
+use exact_kernel_style::{safe_area::Policy, PropId, PropValue};
 
 pub(super) type SharedToken = Rc<(Vec<String>, String)>;
 pub(super) type SharedFrames = Rc<[Rc<DevFrame>]>;
@@ -18,11 +19,15 @@ pub(super) struct Builder<'a> {
     pub(super) eval: &'a EvalState,
     pub(super) ops: Vec<Op>,
     pub(super) next_id: ViewId,
+    pub(super) row_ordinals: bool,
     /// Dense table indexed by `(view_id - 1) as usize`.
     pub(super) sites: Vec<(NodesId, SharedFrames)>,
     pub(super) tokens: HashMap<(ViewId, StyleId), SharedToken>,
     /// Sparse non-zero mode tuples (`view_tuple_at` defaults to 0).
     pub(super) tuples: HashMap<ViewId, u32>,
+    pub(super) auto_padding: f32,
+    pub(super) safe_padding: HashMap<ViewId, [u16; 4]>,
+    pub(super) additional: HashMap<ViewId, [i16; 4]>,
     pub(super) collections: HashMap<ViewId, SsrCollection>,
     pub(super) active_regions: BTreeSet<(RegionsId, usize, Option<ComponentUsesId>)>,
     pub(super) journal: Vec<String>,
@@ -31,6 +36,7 @@ pub(super) struct Builder<'a> {
     templates: HashMap<(NodesId, u32), NodeTemplate>,
     frames: Vec<Rc<DevFrame>>,
     frames_cached: Option<SharedFrames>,
+    empty_frames: SharedFrames,
     slot_links: Vec<DevSlotLink>,
 }
 
@@ -86,8 +92,12 @@ impl<'a> Builder<'a> {
             eval,
             ops: Vec::with_capacity(est * 3),
             next_id: 1,
+            row_ordinals: false,
             sites: Vec::with_capacity(est),
             tokens: HashMap::new(),
+            auto_padding: 0.,
+            safe_padding: HashMap::new(),
+            additional: HashMap::new(),
             tuples: HashMap::new(),
             collections: HashMap::new(),
             active_regions: BTreeSet::new(),
@@ -97,6 +107,7 @@ impl<'a> Builder<'a> {
             templates: HashMap::with_capacity(plan.nodes.len()),
             frames: Vec::new(),
             frames_cached: None,
+            empty_frames: Rc::from([]),
             slot_links: Vec::new(),
         }
     }
@@ -112,6 +123,9 @@ impl<'a> Builder<'a> {
     }
 
     fn frames_snapshot(&mut self) -> SharedFrames {
+        if self.frames.is_empty() {
+            return Rc::clone(&self.empty_frames);
+        }
         Rc::clone(
             self.frames_cached
                 .get_or_insert_with(|| Rc::from(self.frames.as_slice())),
@@ -143,30 +157,26 @@ impl<'a> Builder<'a> {
         let items = self.index.children(parent, arm);
         out.reserve(items.len());
         for &item in items {
-            match item {
-                ChildItem::Node(node_id) => out.push(self.emit_node(node_id, tuple, use_id)),
-                ChildItem::Region(region_id) => self.emit_region(region_id, tuple, use_id, out),
-                ChildItem::Use(cid) => {
+            match item.unpack() {
+                Site::Node(id) => out.push(self.emit_node(NodesId(id), tuple, use_id)),
+                Site::Branch(id) => self.emit_region(RegionsId(id), tuple, use_id, out),
+                Site::Use(id) => {
+                    let cid = ComponentUsesId(id);
                     let u = self.plan.component_use(cid);
                     let def = self.plan.component_def(u.def);
                     let carrier_region = self.plan.arm(def.arm).region.0;
-                    let mut args = HashMap::with_capacity(u.args.len as usize);
-                    let mut values = HashMap::with_capacity(u.args.len as usize);
-                    for (arg_idx, arg_id) in u.args.iter().enumerate() {
+                    let mut props = Vec::with_capacity(u.args.len as usize);
+                    for (arg_id, prop_id) in u.args.iter().zip(def.props.iter()) {
                         let arg = self.plan.arg(arg_id);
-                        if let Some(prop_id) = def.props.iter().nth(arg_idx) {
-                            args.insert(prop_id.0, arg.expr);
-                            if let Ok(val) = self.eval.eval_in(self.plan, arg.expr, &self.frames) {
-                                values.insert(prop_id.0, val);
-                            }
-                        }
+                        let val = self.eval.eval_in(self.plan, arg.expr, &self.frames).ok();
+                        props.push((prop_id.0, arg.expr, val));
                     }
                     let slot_arm = self.plan.use_frame(cid).and_then(|uf| uf.slot_arm);
                     let caller_frames = slot_arm.map(|_| self.frames.clone()).unwrap_or_default();
                     self.push_frame(FrameKind::ComponentUse {
+                        id: cid,
                         carrier_region,
-                        args,
-                        values,
+                        props: props.into_boxed_slice(),
                     });
                     self.init_arm_slots(def.arm);
                     self.slot_links
@@ -175,8 +185,8 @@ impl<'a> Builder<'a> {
                     self.slot_links.pop();
                     self.pop_frame();
                 }
-                ChildItem::Slot(slot_id) => {
-                    let def = self.plan.component_slots[slot_id.0 as usize].def;
+                Site::Slot(id) => {
+                    let def = self.plan.component_slots[id as usize].def;
                     let Some(pos) = self.slot_links.iter().rposition(|l| l.0 == def) else {
                         continue;
                     };
@@ -201,7 +211,7 @@ impl<'a> Builder<'a> {
         let Some(owned_slots) = self.index.slots_by_owner.get(&arm) else {
             return;
         };
-        for &sid in owned_slots {
+        for &sid in owned_slots.iter() {
             if let Ok(v) = self
                 .eval
                 .eval_in(self.plan, self.plan.slot(sid).init, &self.frames)
@@ -211,12 +221,19 @@ impl<'a> Builder<'a> {
                     .and_then(Rc::get_mut)
                     .expect("initialize slots before sharing the new arm frame")
                     .slots
-                    .insert(sid.0, v);
+                    .push((sid.0, v));
             }
         }
     }
 
-    fn push_row_frame(&mut self, region_id: RegionsId, key_code: Code, item: &Value, index: usize) {
+    fn push_row_frame(
+        &mut self,
+        region_id: RegionsId,
+        key_code: Code,
+        item: &Value,
+        index: usize,
+        counts: &mut Option<HashMap<String, usize>>,
+    ) {
         self.push_frame(FrameKind::Row {
             region: region_id.0,
             item: item.clone(),
@@ -224,6 +241,7 @@ impl<'a> Builder<'a> {
             key: (key_code.len == 0)
                 .then(|| index.to_string())
                 .unwrap_or_default(),
+            ordinal: 0,
             key_value: Value::Number(index as f64),
         });
         if key_code.len == 0 {
@@ -241,11 +259,22 @@ impl<'a> Builder<'a> {
                 },
             );
         if let Some(DevFrame {
-            kind: FrameKind::Row { key, key_value, .. },
+            kind:
+                FrameKind::Row {
+                    key,
+                    key_value,
+                    ordinal,
+                    ..
+                },
             ..
         }) = self.frames.last_mut().and_then(Rc::get_mut)
         {
             (*key, *key_value) = next;
+            if let Some(counts) = counts {
+                let count = counts.entry(key.clone()).or_default();
+                *ordinal = *count;
+                *count += 1;
+            }
         }
     }
 
@@ -293,8 +322,9 @@ impl<'a> Builder<'a> {
                     self.active_regions.insert((region_id, 0, use_id));
                     out.reserve(items.len());
                 }
+                let mut counts = self.row_ordinals.then(HashMap::new);
                 for (index, item) in items.iter().enumerate() {
-                    self.push_row_frame(region_id, r.key, item, index);
+                    self.push_row_frame(region_id, r.key, item, index, &mut counts);
                     self.init_arm_slots(arm);
                     self.collect_children_into(None, Some(arm), tuple, use_id, out);
                     self.pop_frame();
@@ -303,20 +333,20 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn build_template(&self, node_id: NodesId) -> NodeTemplate {
+    fn build_template(plan: &Plan, node_id: NodesId) -> NodeTemplate {
         let (mut static_style, mut has_style, mut dyn_p, mut dyn_s) = (None, false, false, false);
         let (mut static_tokens, mut static_props, mut dynamic_bindings) =
             (Vec::new(), Vec::new(), Vec::new());
-        for b_id in self.plan.node(node_id).bindings.iter() {
-            let b = self.plan.binding(b_id);
-            let Some(val) = eval_literal(self.plan, b.expr) else {
+        for b_id in plan.node(node_id).bindings.iter() {
+            let b = plan.binding(b_id);
+            let Some(val) = eval_literal(plan, b.expr) else {
                 dyn_p |= b.kind == BindingKind::Prop;
                 dyn_s |= b.kind == BindingKind::Style;
                 dynamic_bindings.push(b_id);
                 continue;
             };
             match b.kind {
-                BindingKind::Prop => match (!dyn_p).then(|| eval_prop(self.plan, b.id, &val)) {
+                BindingKind::Prop => match (!dyn_p).then(|| eval_prop(plan, b.id, &val)) {
                     Some(Ok(pair)) => static_props.push(pair),
                     _ => {
                         dyn_p = true;
@@ -333,7 +363,7 @@ impl<'a> Builder<'a> {
                         continue;
                     }
                     let patch = static_style.get_or_insert_with(|| Box::new(StyleProps::default()));
-                    match apply_style_binding(self.plan, &b, &val, patch) {
+                    match apply_style_binding(plan, &b, &val, patch) {
                         Ok(tok) => {
                             has_style = true;
                             if let Some(tok) = tok {
@@ -397,11 +427,11 @@ impl<'a> Builder<'a> {
             .as_ref()
             .map(exact_kernel_style::style::theme::bind);
 
-        if !self.templates.contains_key(&(node_id, tuple)) {
-            let tpl = self.build_template(node_id);
-            self.templates.insert((node_id, tuple), tpl);
-        }
-        let tpl = &self.templates[&(node_id, tuple)];
+        let plan = self.plan;
+        let tpl = self
+            .templates
+            .entry((node_id, tuple))
+            .or_insert_with(|| Self::build_template(plan, node_id));
         for &(prop, ref value) in &tpl.static_props {
             let value = value.clone();
             self.ops.push(Op::SetProp { id, prop, value });
@@ -430,6 +460,34 @@ impl<'a> Builder<'a> {
                     let Some(style_id) = StyleId::from_bit(u32::from(b.id)) else {
                         continue;
                     };
+                    // The legacy snapshot byte holds edge waivers only. Preserve
+                    // all four lengths for both literal and computed reservations.
+                    if style_id == StyleId::SafeArea {
+                        match val
+                            .as_str()
+                            .and_then(|s| Policy::from_plan(s, self.auto_padding))
+                        {
+                            Some(Policy::Padding(edges)) => {
+                                self.safe_padding.insert(id, edges);
+                                continue;
+                            }
+                            Some(
+                                Policy::Additional(waiver, edges)
+                                | Policy::Controller(waiver, edges),
+                            ) => {
+                                self.additional.insert(id, edges);
+                                let patch = style_patch.get_or_insert_with(Default::default);
+                                patch.mask.set(style_id);
+                                if b.written {
+                                    patch.written.set(style_id);
+                                }
+                                patch.rare.safe_area = waiver.bits() as u8;
+                                has_style = true;
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
                     let patch = style_patch.get_or_insert_with(|| Box::new(StyleProps::default()));
                     match apply_style_binding(self.plan, &b, &val, patch) {
                         Ok(tok) => {
@@ -507,7 +565,7 @@ impl<'a> Builder<'a> {
         use_id: Option<ComponentUsesId>,
         children: &mut Vec<ViewId>,
     ) {
-        let Some(region_id) = self.index.each_by_parent[node_id.0 as usize] else {
+        let Some(&region_id) = self.index.each_by_parent.get(&node_id) else {
             self.collect_children_into(Some(node_id), arm, tuple, use_id, children);
             return;
         };
@@ -522,8 +580,9 @@ impl<'a> Builder<'a> {
                 let cap = items.len().min(32);
                 rows.reserve(cap);
                 children.reserve(cap);
+                let mut counts = self.row_ordinals.then(HashMap::new);
                 for (index, item) in items.iter().take(cap).enumerate() {
-                    self.push_row_frame(region_id, r.key, item, index);
+                    self.push_row_frame(region_id, r.key, item, index, &mut counts);
                     self.init_arm_slots(row_arm);
                     let before = children.len();
                     self.collect_children_into(None, Some(row_arm), tuple, use_id, children);

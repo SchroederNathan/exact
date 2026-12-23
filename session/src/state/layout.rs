@@ -6,9 +6,9 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             return Answer::Verdict(Verdict::AppRefused);
         }
         match op {
-            Op::TestViewport(mut size, edges) => {
+            Op::TestViewport(mut size, edges, folded, hinge, orientation) => {
                 size.font = self.engine.read_engine().viewport_sample().font;
-                self.resize(Op::TestViewport(size, edges))
+                self.resize(Op::TestViewport(size, edges, folded, hinge, orientation))
             }
             Op::TestPreference {
                 ref name,
@@ -44,9 +44,8 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             .engine
             .resolved()?
             .ok_or("open the app before reading layout")?;
-        let mut producer = exact_scene::Producer::new(1, 1)?;
-        producer.walked(tables)?;
-        let scene = producer.snapshot();
+        let selected = self.engine.read_engine().selected_tab_orders();
+        let scene = exact_scene::Snapshot::for_reading(tables, selected)?;
         let scrolled = self.engine.scroll_offsets();
         nodes
             .into_iter()

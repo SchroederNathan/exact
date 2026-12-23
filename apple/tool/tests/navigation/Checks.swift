@@ -361,8 +361,10 @@ final class NavigationChecks {
       return
     }
     let pushedList = argument("--pushed-list") != nil || argument("--pushed-scroll") != nil
+    let opening = pushedList && stage == 1
     if h.snapshot == nil || h.acknowledgement != nil || h.barsMoving()
-      || (pushedList && stage == 1 && url() != "/detail")
+      || (opening
+        && (url() != "/detail" || h.navigation.values.first?.transitionCoordinator != nil))
     {
       ticks += 1
       if ticks > 140 {
@@ -381,18 +383,12 @@ final class NavigationChecks {
         DispatchQueue.main.async { self.next() }
         return
       }
-      defer { finish() }
       guard let window = h.window, let nav = h.navigation.values.first,
         let page = nav.topViewController?.view,
-        let list = h.views.values.compactMap({ $0 as? UIScrollView }).first(where: {
-          $0.isDescendant(of: page)
-        }),
-        let heading = h.views.values.compactMap({ $0 as? UILabel }).first(where: {
-          $0.text == "Peaks" && $0.isDescendant(of: list)
-        })
+        let (list, heading) = h.listAndHeading("Peaks", in: page)
       else {
         check(false, "missing pushed list or first heading")
-        return
+        return finish()
       }
       let bar = nav.navigationBar
       geometry.append([
@@ -402,7 +398,9 @@ final class NavigationChecks {
         "heading": heading.convert(heading.bounds, to: window).minY,
         "bar": bar.convert(bar.bounds, to: window).maxY,
       ])
-      if argument("--pushed-list") != nil { checkCard(h, list, heading, page) }
+      guard argument("--pushed-list") != nil else { return finish() }
+      checkCard(h, list, heading, page)
+      PanelPush(self).start()
       return
     }
     if argument("--automatic-route-insets") != nil {
@@ -463,8 +461,8 @@ final class NavigationChecks {
       headingInset(h)
       return
     }
-    if argument("--nested-sheet") != nil {
-      nestedSheet(h)
+    if let mode = argument("--nested-sheet") {
+      mode == "picker" ? sheetPicker(h) : nestedSheet(h)
       return
     }
     if let sample = argument("--scroll-inset-limit") {
@@ -789,13 +787,12 @@ final class NavigationChecks {
         && scroll.automaticallyAdjustsScrollIndicatorInsets,
       "scroll identity or policy")
     check(edge > 0 && abs(y - edge) <= 0.5, "heading at \(y), bar ends at \(edge)")
-    if stage == 6 {
-      finish()
-      return
+    checkHeadingMotion(nav, header, marker, scroll, window, edge) {
+      if self.stage == 9 { return self.finish() }
+      marker.sendActions(for: .touchUpInside)
+      self.stage += 1
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.next() }
     }
-    marker.sendActions(for: .touchUpInside)
-    stage += 1
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.next() }
   }
   private func nestedSheet(_ host: SessionView) {
     let steps: [(parent: CGFloat, child: CGFloat, root: CGFloat)] = [
@@ -878,6 +875,7 @@ final class NavigationChecks {
       let safe = page.view.safeAreaLayoutGuide.layoutFrame
       let edge = close.convert(close.bounds, to: page.view).maxY
       let height: CGFloat = (3...6).contains(stage) ? 288 : 240
+      let guide = safe.maxY + (stage == 11 ? 17 : 0)
       let large = stage == 5
       check(host.viewportCover == (stage >= 9), "window fit")
       check(nav.isNavigationBarHidden == (stage == 4), "sheet bar")
@@ -887,7 +885,7 @@ final class NavigationChecks {
         abs(edge - start - height) < 0.5 && start >= safe.minY - 0.5,
         "body from \(start) to \(edge) in \(safe)")
       check(
-        large ? safe.height > height : abs(edge - safe.maxY) < 0.5,
+        large ? safe.height > height : abs(edge - guide) < 0.5,
         "guide \(safe) edge \(edge) page \(page.view.bounds) nav \(nav.view.safeAreaInsets)")
       switch stage {
       case 1: page.additionalSafeAreaInsets = .init(top: 9, left: 13, bottom: 17, right: 0)
@@ -900,9 +898,10 @@ final class NavigationChecks {
       case 7: page.additionalSafeAreaInsets.bottom = 0
       case 8: press("Cover window")
       case 9: page.additionalSafeAreaInsets.bottom = 17
-      case 10: nav.additionalSafeAreaInsets.bottom = 11
-      case 11: page.additionalSafeAreaInsets = .zero
-      case 12: nav.additionalSafeAreaInsets = .zero
+      case 10, 11: press("Toggle bottom edge")
+      case 12: nav.additionalSafeAreaInsets.bottom = 11
+      case 13: page.additionalSafeAreaInsets = .zero
+      case 14: nav.additionalSafeAreaInsets = .zero
       default:
         finish()
         return
@@ -1398,15 +1397,18 @@ final class NavigationChecks {
       return
     }
     if stage == 2 || stage == 3 {
-      // Start one pixel inside the top edge so restoration runs even on
-      // panes where UIKit leaves an exact zero unchanged.
-      for case let route as UIScrollView in host.views.values
-      where route.accessibilityLabel == "Route scroll" {
+      // The returning bar must distinguish the top from one pixel below it.
+      let routes = host.views.values.compactMap { $0 as? UIScrollView }
+        .filter { $0.accessibilityLabel == "Route scroll" }
+        .sorted { $0.tag < $1.tag }
+      for (index, route) in routes.enumerated() {
+        let pixel = 1 / route.traitCollection.displayScale
+        let y = (index == 0 ? 0 : pixel) - route.adjustedContentInset.top
         if stage == 2 {
-          route.contentOffset.y =
-            1 / route.traitCollection.displayScale - route.adjustedContentInset.top
+          route.contentOffset.y = y
         } else {
-          check(route.contentOffset.y == -route.adjustedContentInset.top, "route lost its top edge")
+          let actual = route.contentOffset.y
+          check(abs(actual - y) < pixel / 2, "route offset \(actual) expected \(y)")
         }
       }
     }

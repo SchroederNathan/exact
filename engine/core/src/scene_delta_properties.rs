@@ -1,11 +1,13 @@
 //! Authored fields retained with one node. A text-only node has no field allocation.
 use super::{columns, CoreFault, Handle, Pool, Text};
-use alloc::{rc::Rc, vec::Vec};
+use crate::{scene_names::Names, style_ir::StylePropId, SlotId, SplitSites, Turn};
+use alloc::{boxed::Box, rc::Rc, vec::Vec};
 #[path = "scene_delta_styles.rs"]
 mod styles;
+pub(super) use styles::{mix_bytes, mix_u64, FNV_OFFSET};
 pub(crate) use styles::{Part, Retained};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 #[repr(u8)]
 pub enum StringProperty {
     TestId,
@@ -23,43 +25,118 @@ pub enum StringProperty {
     Placeholder,
 }
 
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+enum Strings {
+    #[default]
+    Empty,
+    One((StringProperty, Text)),
+    Many(Box<[(StringProperty, Text)]>),
+}
+
+/// Copy the two unchanged runs into their final positions. A removal
+/// reserves the smaller size so boxing the result needs no reallocation.
+pub(super) fn edited<T: Clone>(
+    rows: &[T],
+    at: Result<usize, usize>,
+    value: Option<T>,
+) -> Result<Box<[T]>, CoreFault> {
+    let (start, end) = match at {
+        Ok(i) => (i, i + 1),
+        Err(i) => (i, i),
+    };
+    let mut next = Vec::new();
+    next.try_reserve_exact(rows.len() - (end - start) + usize::from(value.is_some()))?;
+    next.extend_from_slice(&rows[..start]);
+    next.extend(value);
+    next.extend_from_slice(&rows[end..]);
+    Ok(next.into_boxed_slice())
+}
+
+impl Strings {
+    #[inline]
+    fn as_slice(&self) -> &[(StringProperty, Text)] {
+        match self {
+            Self::Empty => &[],
+            Self::One(entry) => core::slice::from_ref(entry),
+            Self::Many(rows) => rows,
+        }
+    }
+    fn set(&mut self, key: StringProperty, text: Option<Text>) -> Result<(), CoreFault> {
+        let slice = self.as_slice();
+        let at = slice.binary_search_by_key(&key, |&(k, _)| k);
+        match (at, text) {
+            (Ok(i), Some(t)) if slice[i].1 == t => {}
+            (Ok(i), Some(t)) => match self {
+                Self::One(e) => e.1 = t,
+                Self::Many(rows) => rows[i].1 = t,
+                Self::Empty => unreachable!("found a string in an empty record"),
+            },
+            (Err(_), None) => {}
+            (Ok(_), None) if slice.len() == 1 => *self = Self::Empty,
+            (Err(_), Some(t)) if slice.is_empty() => *self = Self::One((key, t)),
+            (Ok(i), None) if slice.len() == 2 => *self = Self::One(slice[1 - i].clone()),
+            (pos, val) => *self = Self::Many(edited(slice, pos, val.map(|t| (key, t)))?),
+        }
+        Ok(())
+    }
+}
+
 /// A node's own fields: the record a node holds when its plan sets a property with a
 /// field of its own. It has no member for carried columns.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub(crate) struct Fields {
     role: Option<u32>,
     level: Option<u32>,
-    strings: [Option<Text>; 13],
+    strings: Strings,
 }
 
 impl Fields {
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        self.role.is_none() && self.level.is_none() && matches!(self.strings, Strings::Empty)
+    }
+    #[inline]
+    fn string(&self, field: StringProperty) -> Option<&Text> {
+        self.strings
+            .as_slice()
+            .iter()
+            .find_map(|(k, t)| (*k == field).then_some(t))
+    }
+    pub(super) fn digest(&self) -> u64 {
+        if self.is_empty() {
+            return FNV_OFFSET;
+        }
+        let h = mix_u64(
+            mix_u64(FNV_OFFSET, self.role.map_or(u64::MAX, u64::from)),
+            self.level.map_or(u64::MAX, u64::from),
+        );
+        self.strings.as_slice().iter().fold(h, |h, (k, text)| {
+            text.with_str(|s| mix_bytes(mix_u64(h, *k as u64), s.as_bytes()))
+        })
+    }
     #[inline]
     fn bytes(&self) -> usize {
         2 + 4 * (usize::from(self.role.is_some()) + usize::from(self.level.is_some()))
             + self
                 .strings
+                .as_slice()
                 .iter()
-                .flatten()
-                .map(|s| 4 + s.len())
+                .map(|(_, s)| 4 + s.len())
                 .sum::<usize>()
     }
     /// The mask, the role and level, then each string; `more` is the mask's other bits.
     #[inline]
     fn encode(&self, more: u16, bytes: &mut Vec<u8>) {
-        let mask = more | u16::from(self.role.is_some()) | u16::from(self.level.is_some()) << 1;
-        bytes.extend(
-            self.strings
-                .iter()
-                .enumerate()
-                .fold(mask, |bits, (i, s)| {
-                    bits | u16::from(s.is_some()) << (i + 2)
-                })
-                .to_le_bytes(),
+        let strings = self.strings.as_slice();
+        let mask = strings.iter().fold(
+            more | u16::from(self.role.is_some()) | u16::from(self.level.is_some()) << 1,
+            |bits, &(k, _)| bits | 1u16 << (k as u8 + 2),
         );
+        bytes.extend(mask.to_le_bytes());
         for value in [self.role, self.level].into_iter().flatten() {
             bytes.extend(value.to_le_bytes());
         }
-        for text in self.strings.iter().flatten() {
+        for (_, text) in strings {
             bytes.extend((text.len() as u32).to_le_bytes());
             text.0.read(|s| bytes.extend_from_slice(s.as_bytes()));
         }
@@ -84,10 +161,10 @@ impl Properties {
         self.0.is_some()
     }
     pub fn role(&self) -> Option<u32> {
-        self.0.as_ref()?.read(|f| f.role)
+        self.0.as_ref()?.read(|f| f.own()?.role)
     }
     pub fn heading_level(&self) -> Option<u32> {
-        self.0.as_ref()?.read(|f| f.level)
+        self.0.as_ref()?.read(|f| f.own()?.level)
     }
     pub fn navigation_mode(text: &str) -> Result<u32, CoreFault> {
         match text {
@@ -101,7 +178,7 @@ impl Properties {
         self.with_string(field, super::owned_text).transpose()
     }
     pub fn string(&self, field: StringProperty) -> Option<Text> {
-        self.0.as_ref()?.read(|f| f.strings[field as usize].clone())
+        self.0.as_ref()?.read(|f| f.own()?.string(field).cloned())
     }
     pub(crate) fn with_string<R>(
         &self,
@@ -110,12 +187,12 @@ impl Properties {
     ) -> Option<R> {
         self.0
             .as_ref()?
-            .read(|f| f.strings[field as usize].as_ref().map(|t| t.with_str(read)))
+            .read(|f| f.own()?.string(field).map(|t| t.with_str(read)))
     }
     pub(crate) fn has_string(&self, field: StringProperty) -> bool {
         self.0
             .as_ref()
-            .is_some_and(|h| h.read(|f| f.strings[field as usize].is_some()))
+            .is_some_and(|h| h.read(|f| f.own().and_then(|o| o.string(field)).is_some()))
     }
     pub fn has_role_token(&self, token: &str) -> bool {
         self.with_string(StringProperty::RoleTokens, |roles| {
@@ -128,10 +205,10 @@ impl Properties {
     /// Optional wire sections are reached through the pooled field record. An
     /// ordinary property reader always takes the same path to its field.
     pub fn style_choice(&self, field: u16) -> Option<u32> {
-        self.0.as_ref()?.read(|f| f.choice(field))
+        self.0.as_ref()?.read(|f| f.entry::<u32, 1>(field))
     }
     pub fn style_choice_pair(&self, field: u16) -> Option<[u32; 2]> {
-        self.0.as_ref()?.read(|f| f.choice_pair(field))
+        self.0.as_ref()?.read(|f| f.entry::<[u32; 2], 3>(field))
     }
     pub fn carried(&self) -> Option<Rc<dyn columns::Set>> {
         self.0.as_ref()?.read(columns::held)
@@ -146,7 +223,7 @@ impl Properties {
         self.0.as_ref().map_or(0, |h| {
             h.read(|f| {
                 let parts = f.parts();
-                f.bytes()
+                f.own().map_or(2, Fields::bytes)
                     + usize::from(!parts.is_empty())
                     + parts.iter().map(|p| p.bytes()).sum::<usize>()
             })
@@ -156,7 +233,11 @@ impl Properties {
         if let Some(record) = &self.0 {
             record.read(|f| {
                 let parts = f.parts();
-                f.encode(u16::from(!parts.is_empty()) << 15, bytes);
+                let more = u16::from(!parts.is_empty()) << 15;
+                match f.own() {
+                    Some(own) => own.encode(more, bytes),
+                    None => bytes.extend(more.to_le_bytes()),
+                }
                 if !parts.is_empty() {
                     bytes.push(parts.iter().fold(0, |bits, part| bits | part.bit()));
                     for part in parts {
@@ -200,36 +281,68 @@ pub(crate) enum PropertyWrite {
 pub(crate) trait Change {
     fn apply(&self, record: &mut Retained) -> Result<(), CoreFault>;
     fn refused(&self) -> Option<alloc::string::String>;
-    fn column(&self) -> Option<(u16, Option<&columns::Value>)> {
+    fn column(&self) -> Option<(u16, Option<&columns::Value>)>;
+}
+
+struct Recent<T, const N: usize>([[Option<(u64, T)>; 2]; N]);
+impl<T, const N: usize> Default for Recent<T, N> {
+    fn default() -> Self {
+        Self([const { [None, None] }; N])
+    }
+}
+impl<T: Clone, const N: usize> Recent<T, N> {
+    fn bucket(&mut self, hash: u64) -> &mut [Option<(u64, T)>; 2] {
+        &mut self.0[((hash ^ (hash >> 32)) as usize) & (N - 1)]
+    }
+    fn get(&mut self, hash: u64, same: impl Fn(&T) -> bool) -> Option<T> {
+        let bucket = self.bucket(hash);
+        for i in 0..2 {
+            if let Some((h, cached)) = &bucket[i] {
+                if *h == hash && same(cached) {
+                    let hit = cached.clone();
+                    if i == 1 {
+                        bucket.swap(0, 1);
+                    }
+                    return Some(hit);
+                }
+            }
+        }
         None
+    }
+    fn put(&mut self, hash: u64, value: T) {
+        let bucket = self.bucket(hash);
+        bucket[1] = bucket[0].take();
+        bucket[0] = Some((hash, value));
     }
 }
 
 #[derive(Default)]
 pub(crate) struct RecentProperties {
-    slots: [Option<Properties>; 8],
-    next: usize,
+    slots: Recent<Properties, 32>,
+    parts: Recent<Rc<dyn Part>, 32>,
 }
 impl RecentProperties {
-    fn find(&self, fields: &Retained) -> Option<Properties> {
-        self.slots
-            .iter()
-            .flatten()
-            .find(|cached| cached.matches_retained(fields))
-            .cloned()
-    }
-    fn remember(&mut self, props: &Properties) {
-        self.slots[self.next] = Some(props.clone());
-        self.next = (self.next + 1) & 7;
-    }
-    fn dedup(&mut self, props: &mut Properties) {
-        for cached in self.slots.iter().flatten() {
-            if *cached == *props {
-                *props = cached.clone();
-                return;
+    fn dedup_parts(&mut self, fields: &mut Retained) {
+        for part in fields.parts_mut() {
+            let hash = mix_u64(part.digest(), u64::from(part.bit()));
+            if let Some(hit) = self
+                .parts
+                .get(hash, |c| Rc::ptr_eq(c, part) || c.same(&**part))
+            {
+                *part = hit;
+            } else {
+                self.parts.put(hash, part.clone());
             }
         }
-        self.remember(props);
+    }
+    fn dedup(&mut self, props: &mut Properties) {
+        let Some(handle) = &props.0 else { return };
+        let hash = handle.read(Retained::digest);
+        if let Some(hit) = self.slots.get(hash, |cached| *cached == *props) {
+            *props = hit;
+        } else {
+            self.slots.put(hash, props.clone());
+        }
     }
 }
 
@@ -250,7 +363,7 @@ impl PropertyStorage {
             PropertyWrite::Heading(level) => current.heading_level() == *level,
             PropertyWrite::String(kind, text) => match &current.0 {
                 None => text.is_none(),
-                Some(h) => h.read(|f| f.strings[*kind as usize] == *text),
+                Some(h) => h.read(|f| f.own().and_then(|o| o.string(*kind)) == text.as_ref()),
             },
             PropertyWrite::Section(_) => false,
         }
@@ -260,24 +373,24 @@ impl PropertyStorage {
         use PropertyWrite::*;
         match write {
             String(kind, text) => {
-                if fields.strings[*kind as usize] != *text {
-                    fields.strings[*kind as usize] = text.clone();
+                if text.is_some() || fields.own().and_then(|o| o.string(*kind)).is_some() {
+                    fields.own_mut().strings.set(*kind, text.clone())?;
                 }
             }
             Role(role) => {
-                if fields.role != *role {
-                    fields.role = *role;
+                if fields.own().and_then(|o| o.role) != *role {
+                    fields.own_mut().role = *role;
                 }
             }
             Heading(level) => {
-                if fields.level != *level {
-                    fields.level = *level;
+                if fields.own().and_then(|o| o.level) != *level {
+                    fields.own_mut().level = *level;
                 }
             }
-            Choice(field, choice) => styles::Choice(*field, *choice).apply(fields)?,
-            ClearChoice(field) => styles::ClearChoice(*field).apply(fields)?,
-            ChoicePair(field, pair) => styles::ChoicePair(*field, *pair).apply(fields)?,
-            ClearChoicePair(field) => styles::ClearChoicePair(*field).apply(fields)?,
+            Choice(field, choice) => fields.set_entry::<u32, 1>(*field, Some(*choice))?,
+            ClearChoice(field) => fields.set_entry::<u32, 1>(*field, None)?,
+            ChoicePair(field, pair) => fields.set_entry::<[u32; 2], 3>(*field, Some(*pair))?,
+            ClearChoicePair(field) => fields.set_entry::<[u32; 2], 3>(*field, None)?,
             Section(change) => change.apply(fields)?,
         }
         Ok(())
@@ -310,7 +423,10 @@ impl PropertyStorage {
                     Self::apply_one(fields, write)?;
                 }
                 fields.compact();
-                Ok::<bool, CoreFault>(*fields == Retained::default())
+                if let Some(cache) = recent.as_deref_mut() {
+                    cache.dedup_parts(fields);
+                }
+                Ok::<bool, CoreFault>(fields.is_empty())
             })?;
             if empty {
                 *current = Properties::default();
@@ -327,23 +443,25 @@ impl PropertyStorage {
             Self::apply_one(&mut fields, write)?;
         }
         fields.compact();
-        if fields == Retained::default() {
+        if fields.is_empty() {
             *current = Properties::default();
             return Ok(());
         }
         if current.matches_retained(&fields) {
             return Ok(());
         }
-        if let Some(cache) = recent.as_deref_mut() {
-            if let Some(cached) = cache.find(&fields) {
+        let hash = recent.as_ref().map(|_| fields.digest());
+        if let (Some(cache), Some(hash)) = (recent.as_deref_mut(), hash) {
+            if let Some(cached) = cache.slots.get(hash, |c| c.matches_retained(&fields)) {
                 *current = cached;
                 return Ok(());
             }
+            cache.dedup_parts(&mut fields);
         }
         let pool = self.pool.get_or_insert_with(Pool::default);
         let next = Properties(Some(pool.put(fields)?));
-        if let Some(cache) = recent {
-            cache.remember(&next);
+        if let (Some(cache), Some(hash)) = (recent, hash) {
+            cache.slots.put(hash, next.clone());
         }
         *current = next;
         Ok(())
@@ -362,7 +480,7 @@ pub enum Field {
     Text,
     Role,
     Heading,
-    Style(crate::style_ir::StylePropId, bool),
+    Style(StylePropId, bool),
     String(StringProperty),
     /// A carried column: its property ordinal in the kernel schema and its kind.
     Column(u16, columns::Kind),
@@ -374,19 +492,14 @@ impl Field {
     /// A controlled editor projects its value and placeholder into layout only
     /// after its literal sizing mode is known, in both static and keyed mounts.
     pub fn push_binding<T>(self, fields: &mut Vec<T>, binding: T) {
-        if cfg!(exact_native)
-            && matches!(
-                self,
-                Self::Style(crate::style_ir::StylePropId::FIELD_SIZING, _)
-            )
-        {
+        if cfg!(exact_native) && matches!(self, Self::Style(StylePropId::FIELD_SIZING, _)) {
             fields.insert(0, binding);
         } else {
             fields.push(binding);
         }
     }
 
-    pub fn border(ordinal: u16, p: crate::style_ir::StylePropId, written: bool) -> Option<Self> {
+    pub fn border(ordinal: u16, p: StylePropId, written: bool) -> Option<Self> {
         if p.border_width_side().is_none() && p.border_style_side().is_none() {
             return None;
         }
@@ -404,8 +517,8 @@ impl Field {
 
     pub fn set_string(
         self,
-        turn: &mut crate::Turn<'_>,
-        id: crate::SlotId,
+        turn: &mut Turn<'_>,
+        id: SlotId,
         text: &str,
         roles: &[(&str, u32)],
     ) -> Result<(), CoreFault> {
@@ -449,9 +562,9 @@ pub enum Operand<'a> {
 impl Field {
     pub fn publish(
         self,
-        turn: &mut crate::Turn<'_>,
-        names: &mut crate::scene_names::Names,
-        id: crate::SlotId,
+        turn: &mut Turn<'_>,
+        names: &mut Names,
+        id: SlotId,
         value: Option<Operand<'_>>,
         roles: &[(&str, u32)],
     ) -> Result<(), CoreFault> {
@@ -459,19 +572,16 @@ impl Field {
     }
     pub fn publish_selected<const STYLES: bool>(
         self,
-        turn: &mut crate::Turn<'_>,
-        names: &mut crate::scene_names::Names,
-        id: crate::SlotId,
+        turn: &mut Turn<'_>,
+        names: &mut Names,
+        id: SlotId,
         value: Option<Operand<'_>>,
         roles: &[(&str, u32)],
     ) -> Result<(), CoreFault> {
         // The name index changes only after the property write has accepted the node.
         let (field, edge) = match self {
             Self::Border { ordinal, property } if STYLES => (
-                Self::Style(
-                    crate::style_ir::StylePropId(u16::from(property & 127)),
-                    property & 128 != 0,
-                ),
+                Self::Style(StylePropId(u16::from(property & 127)), property & 128 != 0),
                 Some(ordinal),
             ),
             field => (field, None),
@@ -687,12 +797,6 @@ impl super::TextNode {
             face: layout.text.face,
         })
     }
-    pub fn paint_position(&self) -> Option<(bool, bool)> {
-        self.paint_position_with_tint(false)
-    }
-    pub fn paint_position_with_tint(&self, tinted_image: bool) -> Option<(bool, bool)> {
-        self.paint_position_for(tinted_image, true)
-    }
     #[inline]
     pub fn paint_position_for(
         &self,
@@ -734,12 +838,12 @@ pub struct Typography {
     pub face: crate::style_ir::TextFace,
 }
 
-impl crate::Turn<'_> {
+impl Turn<'_> {
     /// Collect mounted and in-turn staged split-pane sites (`NavigationKey` panes,
     /// `navigationSplit="placeholder"` boxes, and `NavigationBack` outlets) before
     /// `flush_layout()` so per-column width constraints apply in one layout turn
     /// (`LLP 1212.003` D1, `P1`).
-    pub fn split_sites(&self, split_prop: u16, presentation: u16) -> crate::SplitSites {
+    pub fn split_sites(&self, split_prop: u16, presentation: u16) -> SplitSites {
         use crate::{journal::Write, SlotId};
         use alloc::collections::{BTreeMap, BTreeSet};
         use columns::Value as ColValue;
@@ -818,7 +922,7 @@ impl crate::Turn<'_> {
                 _ => {}
             }
         }
-        crate::SplitSites {
+        SplitSites {
             keyed: keyed.into_iter().collect(),
             presentations,
             placeholders: placeholders.into_iter().collect(),
@@ -910,112 +1014,5 @@ impl crate::Turn<'_> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn adjacent_properties_keep_one_record_per_node() {
-        let mut session = crate::CoreSession::new(1);
-        let (a, b) = session
-            .turn(|t| {
-                let a = t.create_text("a")?;
-                let b = t.create_text("b")?;
-                t.set_role(a, Some(2))?;
-                t.set_style_choice(a, 5, 7)?;
-                t.set_role(a, Some(3))?;
-                t.set_heading_level(b, 4)?;
-                t.clear_heading_level(b)?;
-                Ok((a, b))
-            })
-            .unwrap();
-        let before = session.reader();
-        let fields = before.get(a).unwrap().properties;
-        assert_eq!(fields.role(), Some(3));
-        assert_eq!(fields.style_choice(5), Some(7));
-        assert!(!before.get(b).unwrap().properties.present());
-        assert_eq!(
-            session.properties.pool.as_ref().unwrap().allocated_slots(),
-            1
-        );
-
-        let mut stale = a;
-        stale.generation += 1;
-        assert!(session
-            .turn(|t| {
-                t.set_role(a, None)?;
-                t.clear_style_choice(a, 5)?;
-                t.set_role(stale, Some(9))
-            })
-            .is_err());
-        assert_eq!(session.reader().get(a).unwrap().properties, fields);
-        session
-            .turn(|t| {
-                t.set_role(a, None)?;
-                t.clear_style_choice(a, 5)?;
-                t.set_heading_level(b, 2)
-            })
-            .unwrap();
-        assert!(!session.reader().get(a).unwrap().properties.present());
-        assert_eq!(
-            session.reader().get(b).unwrap().properties.heading_level(),
-            Some(2)
-        );
-        assert_eq!(before.get(a).unwrap().properties, fields);
-    }
-
-    #[test]
-    fn seeded_optional_sections_do_not_duplicate_empty_fields() {
-        use PropertyWrite::*;
-        let mut storage = PropertyStorage::default();
-        let initial = Properties::default();
-        let mut styled = storage.update(&initial, &Choice(7, 4)).unwrap();
-        styled = storage.update(&styled, &ChoicePair(3, [2, 5])).unwrap();
-        let both = storage.update(&styled, &Role(Some(9))).unwrap();
-        assert_eq!(both.role(), Some(9));
-        assert_eq!(both.style_choice(7), Some(4));
-        let ordinary = storage.update(&both, &ClearChoice(7)).unwrap();
-        let ordinary = storage.update(&ordinary, &ClearChoicePair(3)).unwrap();
-        assert_eq!(ordinary, storage.update(&initial, &Role(Some(9))).unwrap());
-        let reversed = storage.update(&ordinary, &ChoicePair(3, [2, 5])).unwrap();
-        let reversed = storage.update(&reversed, &Choice(7, 4)).unwrap();
-        assert_eq!(reversed, both);
-        let mut bytes = Vec::new();
-        both.encode(&mut bytes);
-        assert_eq!(&bytes[..6], &[1, 128, 9, 0, 0, 0]);
-        let cleared = storage.update(&both, &Role(None)).unwrap();
-        assert_eq!(cleared, styled);
-        for record in [&styled, &cleared] {
-            let mut bytes = Vec::new();
-            record.encode(&mut bytes);
-            assert_eq!(bytes.len(), record.bytes());
-            assert_eq!(&bytes[..2], &[0, 128]);
-            assert_eq!(record.style_choice_pair(3), Some([2, 5]));
-            assert!(record.0.as_ref().unwrap().read(|r| r.own().is_none()));
-        }
-        let cleared = storage.update(&cleared, &ClearChoicePair(3)).unwrap();
-        assert_eq!(storage.update(&cleared, &ClearChoice(7)).unwrap(), initial);
-    }
-
-    /// A node that sets only a property with a field of its own holds no word for carried
-    /// columns: its record is its role, its level and its strings, and what the node
-    /// holds of a record is one pooled handle, as before a node could carry a column.
-    #[test]
-    fn a_field_record_holds_no_word_for_columns() {
-        use core::mem::size_of;
-        let own = size_of::<(Option<u32>, Option<u32>, [Option<Text>; 13])>();
-        assert_eq!(size_of::<Fields>(), own);
-        assert_eq!(size_of::<Retained>(), own);
-        assert_eq!(
-            size_of::<Properties>(),
-            size_of::<Option<Handle<Retained>>>()
-        );
-        // A session's storage is its pool alone, as before a node could carry a column,
-        // and a staged write is no larger for the column it may be.
-        assert_eq!(
-            size_of::<PropertyStorage>(),
-            size_of::<Option<Pool<Retained>>>()
-        );
-        let string = size_of::<(StringProperty, Option<Text>)>();
-        assert!(size_of::<PropertyWrite>() <= string + size_of::<u64>());
-    }
-}
+#[path = "scene_delta_properties_tests.rs"]
+mod tests;

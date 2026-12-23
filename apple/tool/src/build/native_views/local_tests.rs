@@ -1,12 +1,18 @@
+#[path = "local_cache_tests.rs"]
+mod cache;
+#[path = "device_provider_tests.rs"]
+mod device;
+#[path = "name_tests.rs"]
+mod names;
 use super::*;
-use std::fs;
+use names::meter_bindings;
 
-const READING_TYPES: &str = "type Reading = { value: number? }
+const READING_TYPES: &str = "type default = { self: number? }
 type Report = {
   id: string,
   label: string?,
   flag: bool?,
-  reading: Reading?,
+  reading: default?,
   samples: number[]?,
   values: option<number>[],
 }
@@ -72,23 +78,49 @@ component App:
 }
 
 #[test]
+fn the_shared_module_header_omits_ios_presentation_retirement() {
+    assert!(!super::super::calls::HEADER.contains("exact_app_modules_retire"));
+}
+
+#[test]
+fn swift_dispatch_preserves_underscores_in_argument_types() {
+    for (op, args) in [
+        ("load_items", "LocalMeter_Load_itemsArgs"),
+        ("loadItems", "LocalMeter_LoadItemsArgs"),
+    ] {
+        let bindings = meter_bindings(&format!("module:\n  async {op}(label: string) -> string\n"));
+        for pattern in [
+            format!("struct {args}:"),
+            format!("func {op}(context: CallContext, args: {args})"),
+            format!("extension {args}: Decodable"),
+            format!("decode({args}.self,"),
+            format!("(CallContext, {args}) async throws -> String = provider.{op}("),
+        ] {
+            let count = bindings.matches(&pattern).count();
+            assert_eq!(count, 1, "expected one {pattern} in {bindings}");
+        }
+    }
+}
+
+#[test]
+fn swift_checks_cancellation_before_encoding_a_task_record_with_bytes() {
+    let bindings =
+        meter_bindings("type Task = { payload: bytes }\nmodule:\n  async read() -> Task\n");
+    let (call, reply) = bindings
+        .split_once("try Swift.Task.checkCancellation()")
+        .unwrap_or_else(|| panic!("{bindings}"));
+    assert!(call.contains("try await call(context, args)"), "{bindings}");
+    assert!(reply.contains("ExactByteLayout.record"), "{bindings}");
+    assert!(reply.contains("JSONEncoder().encode(result)"), "{bindings}");
+}
+
+#[test]
 fn ios_encodes_every_field_of_records_with_options() {
-    let app = tempfile::tempdir().unwrap();
-    let root = app.path();
-    let dir = root.join("modules/meter");
-    fs::create_dir_all(dir.join("ios")).unwrap();
-    fs::write(dir.join("ios/Provider.swift"), "").unwrap();
-    fs::write(root.join("app.json"), r#"{"packages":["local/meter"]}"#).unwrap();
-    fs::write(
-        dir.join("module.contract"),
-        format!("{READING_TYPES}module:\n  async report() -> Report\n"),
-    )
-    .unwrap();
-    let schema = local::load(root, "local/meter", Target::Ios).unwrap();
-    let mut bindings = String::new();
-    super::super::calls::adapter(&schema, "LocalMeter", "Meter", &mut bindings);
+    let bindings = meter_bindings(&format!(
+        "{READING_TYPES}module:\n  async report() -> Report\n"
+    ));
     for key in [
-        "value", "id", "label", "flag", "reading", "samples", "values",
+        "`self`", "id", "label", "flag", "reading", "samples", "values",
     ] {
         assert!(
             bindings.contains(&format!("encode(self.{key}, forKey: .{key})")),
@@ -128,6 +160,10 @@ component App:
     let plan = contract::compile_path(&entry).unwrap();
     let local = ios(&plan, root).unwrap();
     assert!(local.providers[0].bindings.contains("AsyncStream<String>"));
+    assert_eq!(
+        local.provider_archives(root),
+        [root.join("libLocalFirst.a")]
+    );
     assert!(local.calls);
     assert!(!local.background_calls);
 }
@@ -385,62 +421,31 @@ let package = Package(name:"TwoReader", products:[.library(name:"TwoReader",targ
         fs::write(
             dir.join("module.contract"),
             format!(
-                "{READING_TYPES}module:
+                "{READING_TYPES}type Task = {{ title: string }}
+type Row = {{ id: int, exactCheckedIntegers: boolean }}
+type exactCheckedIntegers = {{ encoder: int, fields: int, checked: int }}
+module:
   requires media.camera
   requires auth.redirect
-  async read(label: string) -> string
+  async read(default: string) -> string
   async echo(value: bytes) -> bytes
-  async reading(value: number?) -> Reading
+  async reading(self: number?) -> default
   async report(input: Report) -> Report
-  stream progress: string latest-value
+  async latest() -> Row
+  async exactCheckedIntegers(exactCheckedIntegers: exactCheckedIntegers) -> int
+  value self: string
+  stream init: Task latest-value
   view tap-view:
-    prop label: string
-    event changed(value: string)
-    command focus() once
+    prop class: string
+    event import(value: string)
+    command default(inout: string) once
 "
             ),
         )
         .unwrap();
         fs::write(
             dir.join("macos/Provider.swift"),
-            r#"import AppKit
-import ExactAppModules
-import NAMEReader
-import struct ExactModules.CallContext
-final class NAMEImpl: LocalNAME_TapView {
-    let box = NSView()
-    override var view: NSView { box }
-    override func destroy() { events.message("retired") }
-    override func update(_ props: Props) { precondition(props.label == "initial") }
-    override func perform(_ command: Command) throws {
-      switch command { case .focus: try emitChanged("focus") }
-    }
-}
-final class NAMEModule: ExactModule {
-    override class var views: [String: ExactNativeFactory] {
-        [NAMEImpl.tag: NAMEImpl.factory { _,events in NAMEImpl(events: events) }]
-    }
-    func progress(context: CallContext) -> AsyncStream<String> {
-      AsyncStream { continuation in
-        continuation.yield("first")
-        continuation.yield("last")
-        continuation.finish()
-      }
-    }
-    func reading(context: CallContext, args: LocalNAME_ReadingArgs) async throws -> Reading {
-      Reading(value: args.value)
-    }
-    func report(context: CallContext, args: LocalNAME_ReportArgs) async throws -> Report {
-      args.input
-    }
-    func echo(context: CallContext, args: LocalNAME_EchoArgs) async throws -> [UInt8] { args.value }
-    func read(context: CallContext, args: LocalNAME_ReadArgs) async throws -> String {
-      precondition(args.label != "retired", "retired operation invoked")
-      return readLabel() + args.label
-    }
-}
-"#
-            .replace("NAME", title),
+            include_str!("../../../tests/native_views/Provider.swift").replace("NAME", title),
         )
         .unwrap();
     }
@@ -477,13 +482,13 @@ typealias SceneNativeEvent = ExactNativeAction
 func exact_app_modules_take(
     _ session: UnsafeMutableRawPointer, _ owner: UnsafeMutableRawPointer,
     _ activated: Bool,
-    _ issue: (UnsafeMutableRawPointer?, UInt64, UInt64, UInt64, UInt64, Bool,
+    _ issue: (UnsafeMutableRawPointer?, UInt64, UInt64, UInt64, UInt64, Bool, UInt32, UInt32,
               UnsafePointer<UInt8>?, Int, UnsafePointer<UInt8>?, Int) -> Void,
     _ cancel: (UnsafeMutableRawPointer?, UInt64) -> Void
 ) {
     let name: StaticString = "local/one.read"
-    let args: StaticString = #"{"label":"retired"}"#
-    issue(owner, 42, 1, 1, 1, false, name.utf8Start, name.utf8CodeUnitCount,
+    let args: StaticString = #"{"default":"retired"}"#
+    issue(owner, 42, 1, 1, 1, false, 0, 0, name.utf8Start, name.utf8CodeUnitCount,
           args.utf8Start, args.utf8CodeUnitCount)
 }
 func exact_app_modules_live(_ session: UnsafeMutableRawPointer, _ id: UInt64) -> Bool { false }
@@ -497,21 +502,40 @@ func exact_app_modules_reply(_ session: UnsafeMutableRawPointer, _ id: UInt64, _
     let manager = AppModuleHost.owned(by: host)
     let context = CallContext(sessionId: 1, generation: 1, owner: 1, requestId: 1, origin: .app, userActivation: false, foreground: true)
     let module = manager.module(LocalOneProvider())!
-    let bytes = try await LocalOneInvoke(module, "read", context, Data(#"{"label":"!"}"#.utf8))
-    precondition(String(decoding: bytes, as: UTF8.self) == #""One!""#)
+    let bytes = try await LocalOneInvoke(module, "read", context, Data(#"{"default":"fallback"}"#.utf8))
+    precondition(String(decoding: bytes, as: UTF8.self) == #""Onefallback""#)
     func checkRecord(_ reply: Data, _ expected: Data) throws {
       let actual = try JSONSerialization.jsonObject(with: reply) as! NSDictionary
       let record = try JSONSerialization.jsonObject(with: expected) as! NSDictionary
       precondition(actual == record)
     }
-    for reading in [#"{"value":42}"#, #"{"value":null}"#] {
+    let row = try await LocalOneInvoke(module, "latest", context, Data("{}".utf8))
+    try checkRecord(row, Data(#"{"id":1,"exactCheckedIntegers":true}"#.utf8))
+    let args = Data(#"{"exactCheckedIntegers":{"encoder":1,"fields":2,"checked":3}}"#.utf8)
+    let count = try await LocalOneInvoke(module, "exactCheckedIntegers", context, args)
+    precondition(count == Data("6".utf8))
+    let reads = (module as! OneModule).pending
+    var heldReads = reads.stream.makeAsyncIterator()
+    let stale = Swift.Task { @MainActor in
+      defer { reads.continuation.finish() }
+      return try await LocalOneInvoke(module, "reading", context, Data(#"{"self":-1}"#.utf8))
+    }
+    let held = await heldReads.next()!
+    stale.cancel()
+    for reading in [#"{"self":42}"#, #"{"self":null}"#] {
       let input = Data(reading.utf8)
       let reply = try await LocalOneInvoke(module, "reading", context, input)
       try checkRecord(reply, input)
     }
+    // JSONEncoder rejects NaN if the adapter starts encoding the cancelled read.
+    held.resume(returning: .nan)
+    do {
+      _ = try await stale.value
+      fatalError("cancelled read returned a reply")
+    } catch is CancellationError {}
     for report in [
       #"{"id":"a","label":null,"flag":null,"reading":null,"samples":null,"values":[1,null]}"#,
-      #"{"id":"b","label":"","flag":false,"reading":{"value":null},"samples":[0],"values":[]}"#
+      #"{"id":"b","label":"","flag":false,"reading":{"self":null},"samples":[0],"values":[]}"#
     ] {
       let input = Data(#"{"input":\#(report)}"#.utf8)
       let reply = try await LocalOneInvoke(module, "report", context, input)
@@ -542,7 +566,7 @@ func exact_app_modules_reply(_ session: UnsafeMutableRawPointer, _ id: UInt64, _
     let started=AsyncStream<Void>.makeStream()
     var pending: ExactSDKReply<String>?
     var revoked = 0
-    let task = Task { @MainActor in
+    let task = Swift.Task { @MainActor in
       try await owner.withSDKResult(request, facility: "reader") { (reply: ExactSDKReply<String>) in
         pending = reply
         started.continuation.yield(())
@@ -599,15 +623,19 @@ func exact_app_modules_reply(_ session: UnsafeMutableRawPointer, _ id: UInt64, _
     stopped.finish(flushing:false)
     stopped.flush()
     precondition(samples == ["second","third"])
-    let terminal=try await LocalOneInvoke(module, "progress", context,Data()) { sample in
-      samples.append(String(decoding:sample,as:UTF8.self))
+    let status = try await LocalOneInvoke(module, "self", context, Data())
+    precondition(status == Data(#""status""#.utf8))
+    var published: Data?
+    let terminal = try await LocalOneInvoke(module, "init", context, Data()) { sample in
+      published = sample
       return true
     }
-    precondition(samples.last == #""last""# && terminal == Data(#""last""#.utf8))
+    let expected = Data(#"{"title":"last"}"#.utf8)
+    precondition(published == expected && terminal == expected)
     let mount = NativeMount()
     var received = [String]()
     func show(_ name: String, _ generation: UInt32) {
-      try! mount.configure(owner: host, parent: host, node: 1, generation: generation, payload: "local-s3-\(name)-tap-view\0{\"@exact:id\":\"panel\",\"label\":\"initial\"}") {
+      try! mount.configure(owner: host, parent: host, node: 1, generation: generation, payload: "local-s3-\(name)-tap-view\0{\"@exact:id\":\"panel\",\"class\":\"initial\"}") {
         _, value in received.append(value)
       }
     }
@@ -619,7 +647,7 @@ func exact_app_modules_reply(_ session: UnsafeMutableRawPointer, _ id: UInt64, _
     show("one", 1)
     manager.applied(true)
     let old = mount.instance!
-    let focus = manager.capture(tag: "local-s3-one-tap-view", id: "panel", command: "focus", args: [:])
+    let focus = manager.capture(tag: "local-s3-one-tap-view", id: "panel", command: "default", args: ["inout": "focus"])
     precondition(focus())
     show("one", 1)
     precondition(old === mount.instance)
@@ -635,7 +663,7 @@ func exact_app_modules_reply(_ session: UnsafeMutableRawPointer, _ id: UInt64, _
     next.events.message("late")
     AppModuleHost.detach(from: host)
     let event = try JSONSerialization.jsonObject(with: Data(received[0].utf8)) as! [String: Any]
-    precondition(event["exact:event"] as? String == "changed" && event["args"] as? [String] == ["focus"])
+    precondition(event["exact:event"] as? String == "import" && event["args"] as? [String] == ["focus"])
     precondition(received.dropFirst() == ["fresh"] && host.subviews.isEmpty)
     precondition(manager.module(LocalTwoProvider()) == nil)
     let retired = SessionView()
@@ -651,13 +679,13 @@ func exact_app_modules_reply(_ session: UnsafeMutableRawPointer, _ id: UInt64, _
     var deliveries: [Int] = []
     func bind(_ mount: NativeMount, _ owner: NSView, _ id: String, _ node: UInt32) {
       try! mount.configure(owner: owner, parent: owner, node: node, generation: 1,
-          payload: tag + "\0{\"@exact:id\":\"\(id)\",\"label\":\"initial\"}") {
+          payload: tag + "\0{\"@exact:id\":\"\(id)\",\"class\":\"initial\"}") {
         _,_ in deliveries.append(Int(node))
       }
       AppModuleHost.owned(by: owner).applied(true)
     }
     func target(_ owner: NSView, _ id: String) -> () -> Bool {
-      AppModuleHost.owned(by: owner).capture(tag: tag, id: id, command: "focus", args: [:])
+      AppModuleHost.owned(by: owner).capture(tag: tag, id: id, command: "default", args: ["inout": "focus"])
     }
     bind(a, first, "box", 1)
     bind(b, second, "box", 2)
@@ -818,9 +846,7 @@ fn ios_hatches_discover_legacy_module_without_selecting_arranged_panes_or_other_
         triple: "arm64-apple-macos14.0",
         has_exact_modules: false,
     };
-    let _ = mac_views
-        .attach_swift(&mac_ctx, &mut mac_sources, false)
-        .unwrap();
+    let _ = mac_views.attach(&mac_ctx, &mut mac_sources).unwrap();
     assert!(
         !mac_sources
             .iter()
@@ -953,7 +979,7 @@ fn mixed_local_view_and_legacy_hatch_emits_and_typechecks_sdk_imports() {
         triple: "arm64-apple-ios16.0-simulator",
         has_exact_modules: false,
     };
-    let _ = resolved.attach_swift(&ctx, &mut sources, false).unwrap();
+    let _ = resolved.attach(&ctx, &mut sources).unwrap();
     assert!(sources
         .iter()
         .any(|s| s.ends_with("ExactHatchProvider.swift")));
@@ -1139,4 +1165,327 @@ fn mixed_local_view_and_legacy_hatch_emits_and_typechecks_sdk_imports() {
         "generated exactAppHatch lookup failed: {:?}",
         exec.status
     );
+}
+
+#[test]
+fn recording_alone_selects_only_foreground_calls() {
+    use local::media::{PACKAGE_ID, START};
+    let app = tempfile::tempdir().unwrap();
+    let entry = app.path().join("app.contract");
+    fs::write(
+        &entry,
+        format!(
+            r#"use {START} from "{PACKAGE_ID}"
+component App:
+  action record:
+    {START}()
+  view:
+    button "Record" press=record
+"#
+        ),
+    )
+    .unwrap();
+    let manifest = app.path().join("app.json");
+    let mut app_json = serde_json::json!({
+        "app":{"name":"Voice","id":"dev.exact.voice"},"packages":[PACKAGE_ID],
+        "grants":["media.microphone"],
+        "apple":{"permissions":{"NSMicrophoneUsageDescription":"Record a voice note."}}
+    });
+    fs::write(&manifest, app_json.to_string()).unwrap();
+    let contract::PortCompiled::Ordinary(plan, _) =
+        contract::compile_path_ported_for_target(&entry, "ios").unwrap()
+    else {
+        panic!("expected an ordinary app")
+    };
+    let pkg = ios(&plan, app.path()).unwrap();
+    assert!(pkg.calls && pkg.temporary_files);
+    assert!(!pkg.background_calls);
+
+    app_json["apple"]["permissions"] = serde_json::json!({});
+    fs::write(manifest, app_json.to_string()).unwrap();
+    let issues = crate::admit_ios_plan(&plan, app.path(), false).unwrap_err();
+    assert_eq!(issues.len(), 1);
+    assert_eq!(
+        issues[0].key.as_deref(),
+        Some("apple.permissions.NSMicrophoneUsageDescription")
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "encodes a voice note and retries it in an installed iOS simulator app"]
+fn local_provider_retries_a_recording() -> crate::Result<()> {
+    use crate::{
+        build,
+        simulator::{simctl, Simulator},
+    };
+    let fixture = root().join("modules/packages/media/tests/ios");
+    let product = build::build_simulator_app("recording", &fixture.join("app.contract"))?;
+    let mut device = Simulator::fresh_named("w-recording-ios")?;
+    let result = (|| -> crate::Result<_> {
+        device.install(&product)?;
+        simctl(&[
+            "privacy",
+            &device.id,
+            "grant",
+            "microphone",
+            &product.identifier,
+        ])?;
+        let pid = device.start(&product, &[])?;
+        device.tree(&product, "recording.json", pid)
+    })();
+    device.delete()?;
+    let report = result?;
+    assert_eq!(report["status"], "Recognized", "{report}");
+    eprintln!(
+        "Both reads matched all {} bytes of the finalized recording.",
+        report["bytes"]
+    );
+    Ok(())
+}
+
+#[test]
+fn seeded_ios_location_follows_the_selected_recorder() {
+    use exact_apple_stamp::plist::{render_info_plist, PlistOptions};
+    let probe = root().join("apple/tool/tests/fixtures/track-probe");
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path();
+    let entry = app.join("app.contract");
+    for path in [
+        "app.contract",
+        "modules/recorder/module.contract",
+        "modules/recorder/ios/Recorder.swift",
+    ] {
+        let dest = app.join(path);
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::copy(probe.join(path), dest).unwrap();
+    }
+    let mut manifest = contract::Manifest::read(&probe).unwrap();
+    let key = "NSLocationWhenInUseUsageDescription";
+    let grant = "geolocation.background-updates";
+    let compile = |doc: &serde_json::Value| {
+        fs::write(app.join("app.json"), doc.to_string()).unwrap();
+        contract::compile_path(&entry).unwrap()
+    };
+    let plist = |packages: &Packages, manifest: &contract::Manifest| {
+        let mut opts = PlistOptions::minimal(&manifest.id, &manifest.name)
+            .with_background_tasks(manifest)
+            .unwrap();
+        packages.apply_plist(&mut opts);
+        render_info_plist(&opts)
+    };
+    let recorder = ios(&compile(&manifest.json), app).unwrap();
+    let xml = plist(&recorder, &manifest);
+    assert!(xml.contains("<key>UIBackgroundModes</key><array><string>location</string></array>"));
+    assert!(!xml.contains("BGTaskSchedulerPermittedIdentifiers"));
+    assert!(!recorder.needs_capture_permission());
+    assert!(recorder.providers[0]
+        .bindings
+        .contains("case \"start\":\n    guard context.userActivation && context.foreground"));
+
+    let map = app.join("modules/map");
+    fs::create_dir_all(map.join("ios")).unwrap();
+    fs::write(map.join("ios/Map.swift"), "").unwrap();
+    fs::write(
+        map.join("module.contract"),
+        "module:\n  requires geolocation\n  async locate() -> bool\n",
+    )
+    .unwrap();
+    manifest.json["packages"] = serde_json::json!(["local/map", "local/recorder"]);
+    manifest.json["link"] = serde_json::json!(["local/map"]);
+    manifest.json["apple"]["permissions"][key] = "  Record the route while locked.  ".into();
+    manifest.json["background_tasks"] = serde_json::json!([
+        {"id":"sync","kind":"refresh","handler":"sync"},
+        {"id":"upload","kind":"processing","handler":"upload"}
+    ]);
+    let both = ios(&compile(&manifest.json), app).unwrap();
+    let xml = plist(&both, &manifest);
+    assert!(xml.contains(&format!(
+        "<key>{key}</key><string>Record the route while locked.</string>"
+    )));
+    assert!(xml.contains(
+        "<key>UIBackgroundModes</key><array><string>fetch</string>\
+         <string>location</string><string>processing</string></array>"
+    ));
+    assert!(xml.contains(
+        "<key>BGTaskSchedulerPermittedIdentifiers</key><array>\
+         <string>org.example.trackprobe.processing.network</string>\
+         <string>org.example.trackprobe.refresh</string></array>"
+    ));
+
+    manifest
+        .json
+        .as_object_mut()
+        .unwrap()
+        .remove("background_tasks");
+    fs::write(&entry, "component App:\n  view:\n    text \"Map\"\n").unwrap();
+    for link in [serde_json::json!([]), serde_json::json!(["local/map"])] {
+        manifest.json["link"] = link;
+        let unused = compile(&manifest.json);
+        let errors = crate::admit_ios_plan(&unused, app, false).unwrap_err();
+        assert!(
+            errors.iter().any(|e| e.message.contains(grant)),
+            "{errors:?}"
+        );
+    }
+    manifest.json["grants"] = serde_json::json!(["geolocation"]);
+    let remaining = ios(&compile(&manifest.json), app).unwrap();
+    let mut expected = PlistOptions::minimal(&manifest.id, &manifest.name);
+    expected
+        .usage_descriptions
+        .insert(key.into(), "Record the route while locked.".into());
+    assert_eq!(plist(&remaining, &manifest), render_info_plist(&expected));
+    assert_eq!(remaining.providers.len(), 1);
+    assert_eq!(remaining.providers[0].module, "LocalMap");
+    let release = |p: &Packages| {
+        serde_json::from_slice::<local::Release>(p.receipt.as_ref().unwrap()).unwrap()
+    };
+    let (full, subset) = (release(&both), release(&remaining));
+    full.check(&subset).unwrap();
+    assert!(subset
+        .delivery_capabilities()
+        .is_subset(&full.delivery_capabilities()));
+}
+
+#[test]
+fn standalone_reminders_link_only_the_local_notification_slice() {
+    check_reminder_providers(|_, _| {});
+}
+
+fn check_reminder_providers(check: impl Fn(&str, &Packages)) {
+    use exact_pkg_notifications::PACKAGE_ID;
+    let app = tempfile::tempdir().unwrap();
+    let entry = app.path().join("app.contract");
+    fs::write(
+        &entry,
+        format!(
+            r#"use scheduleLocal from "{PACKAGE_ID}"
+component App:
+  action remind:
+    scheduleLocal(id="review", title="Read", body="Chapter 3", requestPermission=true)
+  view:
+    button "Notify" press=remind
+"#
+        ),
+    )
+    .unwrap();
+    let manifest = app.path().join("app.json");
+    let granted = serde_json::json!({
+        "app":{"name":"Read","id":"dev.exact.read"},
+        "packages":[PACKAGE_ID],
+        "grants":["notifications.deliver"]
+    })
+    .to_string();
+    for host in ["ios", "macos"] {
+        fs::write(&manifest, &granted).unwrap();
+        let contract::PortCompiled::Ordinary(plan, _) =
+            contract::compile_path_ported_for_target(&entry, host).unwrap()
+        else {
+            panic!("expected an ordinary app")
+        };
+        let load = || {
+            if host == "ios" {
+                ios(&plan, app.path())
+            } else {
+                macos(&plan, app.path())
+            }
+        };
+        let pkg = load().unwrap();
+        assert!(pkg.calls && !pkg.temporary_files);
+        assert_eq!(pkg.operations.len(), 1);
+        assert_eq!(pkg.operations[0].name, "scheduleLocal");
+        assert!(!pkg.push_notifications());
+        check(host, &pkg);
+        fs::write(&manifest, granted.replace("\"notifications.deliver\"", "")).unwrap();
+        assert!(load().err().unwrap().contains("notifications.deliver"));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "hourly: compiles both Swift providers with Xcode"]
+fn standalone_reminders_compile_for_both_apple_hosts() {
+    check_reminder_providers(|host, pkg| {
+        let (sdk_name, triple) = if host == "ios" {
+            ("iphonesimulator", "arm64-apple-ios17.0-simulator")
+        } else {
+            ("macosx", "arm64-apple-macos14.0")
+        };
+        let sdk = std::process::Command::new("xcrun")
+            .args(["--sdk", sdk_name, "--show-sdk-path"])
+            .output()
+            .unwrap();
+        let sdk = String::from_utf8(sdk.stdout).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let ctx = Build {
+            out: out.path(),
+            cache: out.path(),
+            resources: out.path(),
+            sdk: sdk.trim(),
+            sdk_name,
+            triple,
+            has_exact_modules: false,
+        };
+        pkg.attach(&ctx, &mut Vec::new()).unwrap();
+    });
+}
+
+#[test]
+fn apns_registration_needs_its_own_grant_and_can_share_local_reminders() {
+    use exact_pkg_notifications::PACKAGE_ID;
+    let app = tempfile::tempdir().unwrap();
+    let entry = app.path().join("app.contract");
+    let manifest = app.path().join("app.json");
+    for local in [false, true] {
+        let (additional, schedule) = if local {
+            (
+                ", scheduleLocal",
+                "    scheduleLocal(id=\"test\", title=\"Ready\")\n",
+            )
+        } else {
+            ("", "")
+        };
+        let source = format!(
+            r#"use PushSubscription, subscribePush, unsubscribePush{additional} from "{PACKAGE_ID}"
+component App:
+  mutation registered as shape PushSubscription
+  action enable:
+{schedule}    send registered = subscribePush()
+  action disable:
+    unsubscribePush()
+  view:
+    column:
+      button "Enable" press=enable
+      button "Disable" press=disable
+"#
+        );
+        fs::write(&entry, source).unwrap();
+        let mut grants = vec!["notifications.push"];
+        if local {
+            grants.push("notifications.deliver");
+        }
+        let mut json = serde_json::json!({
+            "app":{"name":"Reader","id":"dev.exact.reader"},
+            "packages":[PACKAGE_ID], "grants":grants
+        });
+        fs::write(&manifest, json.to_string()).unwrap();
+        let contract::PortCompiled::Ordinary(plan, _) =
+            contract::compile_path_ported_for_target(&entry, "ios").unwrap()
+        else {
+            panic!()
+        };
+        let package = ios(&plan, app.path()).unwrap();
+        assert!(package.push_notifications());
+        assert_eq!(package.operations.len(), if local { 3 } else { 2 });
+        assert!(package
+            .operations
+            .iter()
+            .any(|op| op.name == "subscribePush"));
+        json["grants"] = serde_json::json!(["notifications.deliver"]);
+        fs::write(&manifest, json.to_string()).unwrap();
+        assert!(ios(&plan, app.path())
+            .err()
+            .unwrap()
+            .contains("notifications.push"));
+    }
 }

@@ -145,15 +145,14 @@ fn decode_images_from_delta(buf: &[u8]) -> Vec<DecodedImage> {
             image_url = read_str(&mut off);
             let _placeholder = read_str(&mut off);
             let has_hints = read_u8(&mut off);
-            if matches!(has_hints, 1..=3) {
-                let _packed = read_u32(&mut off);
-                let _color = read_u32(&mut off);
-                if has_hints == 3 {
-                    off += 16;
-                }
-            } else {
-                assert_eq!(has_hints, 0, "unexpected field_hints tag {has_hints}");
-            }
+            off += match has_hints {
+                0 => 0,
+                1 | 2 => 8,
+                3 | 7 => 24,
+                4 | 5 => 16,
+                6 => 32,
+                _ => panic!("unexpected field_hints tag {has_hints}"),
+            };
         }
         if kind == Kind::Image as u8 {
             images.push(DecodedImage {
@@ -350,4 +349,17 @@ fn history_draws_from_a_literal_and_a_bound_source() {
             }
         }
     }
+}
+
+#[test]
+fn a_small_view_box_still_draws_a_triangle() {
+    let file =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fine-symbol/app.contract");
+    let plan = contract::compile_path(&file).unwrap();
+    let icon = exact_core_plan::icons::icon_of(&plan, &plan.icons[0]).unwrap();
+    let payload = exact_android::symbols::encode_symbol(&icon.form()).unwrap();
+    assert_eq!(
+        payload,
+        "exact-vec:0,0,0.0004,0.0004,1:M0.0002,0;L0.0004,0.0004;L0,0.0004;Z;"
+    );
 }

@@ -10,7 +10,7 @@ import UIKit
 #endif
 
 #if BACK_GUARDS
-  class GuardedNavigationController: UINavigationController {
+  class GuardedNavigationController: RouteStack {
     let outlet: UInt32
 
     init(outlet: UInt32) {
@@ -54,6 +54,11 @@ import UIKit
           interactiveContentPopGestureRecognizer, guarded: guarded || content.stack != nil)
       }
     }
+  }
+
+  // Changing Back does not lay out the navigation view, so the guard needs its own update.
+  @MainActor func refreshPopGuard(_ controller: UIViewController) {
+    (controller.navigationController as? GuardedNavigationController)?.updatePopGuard()
   }
 
   private final class PopGuard: NSObject, UIGestureRecognizerDelegate {
@@ -102,17 +107,16 @@ import UIKit
   }
 #endif
 
-/// Configure a newly presented UIKit sheet's detents in ascending order while keeping the
-/// route's first declared detent selected when no runtime override is active.
+/// A runtime override takes precedence over the route's initial height.
 @MainActor func configureSheetDetents(
   _ sheet: UISheetPresentationController,
   overrideDetents: [UISheetPresentationController.Detent]?,
   declared: () -> [UISheetPresentationController.Detent]?,
   declaredInitial: () -> UISheetPresentationController.Detent.Identifier?
 ) {
-  var detents = overrideDetents ?? declared() ?? [.medium(), .large()]
+  guard var detents = overrideDetents ?? declared() else { return }
   var initial = overrideDetents == nil ? declaredInitial() : nil
-  // UIKit requires ascending heights; keep the route's first system detent selected.
+  // UIKit requires ascending heights. Preserve the requested initial height.
   if detents.map(\.identifier) == [.large, .medium] {
     detents.reverse()
     initial = initial ?? .large
@@ -122,21 +126,15 @@ import UIKit
   sheet.prefersGrabberVisible = detents.count > 1
 }
 
-/// Whether `host` can present a modal now: its view is in a window, it is in no presentation
-/// or dismissal, and it presents nothing. Otherwise UIKit declines the presentation and runs no
-/// completion.
+/// UIKit can decline a presentation without running its completion.
 @MainActor func canPresentModal(from host: UIViewController) -> Bool {
   host.viewIfLoaded?.window != nil && !host.isBeingPresented && !host.isBeingDismissed
     && host.presentedViewController == nil
 }
 
-/// Presents `modal` from `host` when `host` can present and `modal` is presented nowhere,
-/// answering whether UIKit took it. Otherwise nothing is presented and `retry` runs once what
-/// blocks it ends: after the transition its coordinator runs, or after `modalRetryDelay` when
-/// one of them is mid-transition without a coordinator that takes the completion. A host
-/// outside a window, or one presenting a controller that is in no transition, schedules
-/// nothing: its caller retries when the host enters a window or the presented controller is
-/// dismissed.
+/// Return true once UIKit accepts the modal. Retry after the transition or, if the
+/// coordinator declines the callback, after a short delay. Outside a transition the
+/// caller retries when the host enters a window or its current modal closes.
 @MainActor func presentModal(
   _ modal: UIViewController, from host: UIViewController,
   animated: Bool = false,
@@ -149,33 +147,26 @@ import UIKit
     }
     if modal.presentingViewController != nil { return true }
   }
-  let presented = host.presentedViewController
-  let coordinator =
-    host.transitionCoordinator ?? presented?.transitionCoordinator ?? modal.transitionCoordinator
-  if let coordinator,
-    coordinator.animate(
-      alongsideTransition: nil, completion: { _ in DispatchQueue.main.async { retry() } })
-  {
-    return false
-  }
-  let moving = [host, presented, modal].contains {
-    $0?.isBeingPresented == true || $0?.isBeingDismissed == true
-  }
-  if coordinator != nil || moving {
-    DispatchQueue.main.asyncAfter(deadline: .now() + modalRetryDelay) { retry() }
-  }
+  retryPresentation(modal, from: host, retry: retry)
   return false
 }
 
-/// The modal groups a session presents, in order, each with its navigation controller and
-/// outlet. A group is recorded only once UIKit presents it, above the group before it.
+/// Record each group only when UIKit presents it above the previous one.
 @MainActor final class ModalChain {
   var navigation: [UInt32: UINavigationController] = [:]
   var outlets: [UInt32: UInt32] = [:]
   var order: [UInt32] = []
+  var inspectorEdit: (body: UIView, root: UIView, finish: () -> Void)?
+
+  func holdsEditor(_ body: UIView, under root: UIView) -> Bool {
+    inspectorEdit?.body === body && inspectorEdit?.root === root
+  }
+
   var inspectorFills: (owner: ObjectIdentifier?, route: UInt32, scroll: UInt32) = (nil, 0, 0)
   var reportedBounds: [UInt32: CGSize] = [:]
   var boundsUpdatePending = false
+  var resizingSheet = false
+  weak var heldSheetLayout: UIView?
   var dismissalOwners: [UInt32: (visit: UInt64, node: UInt32, generation: UInt32)] = [:]
 
   /// A fullscreen presentation detaches the presenter's view from its window.
@@ -191,7 +182,6 @@ import UIKit
   private var displaced: [(epoch: UInt64, nav: UINavigationController)] = []
   private var dismissEpoch: UInt64 = 0
 
-  /// The group whose navigation controller is `controller`.
   func group(of controller: UIViewController?) -> UInt32? {
     navigation.first { $0.value === controller }?.key
   }
@@ -215,16 +205,14 @@ import UIKit
     }
   }
 
-  /// Whether `controller` is still owned by a retiring modal waiting for dismissal to settle.
   func holdsRetiringController(_ controller: UIViewController) -> Bool {
     retiring.contains { nav in
       nav.presentingViewController != nil && nav.viewControllers.contains { $0 === controller }
     }
   }
 
-  /// Dismisses `nav` through its presenter once neither `presenter`, `nav`, nor any presented
-  /// controller above `nav` is mid-transition, and recovers if an interactive dismissal is
-  /// cancelled while `shouldProceed()` still holds.
+  /// Wait for the whole presentation chain to settle. Retry a cancelled interactive
+  /// dismissal while shouldProceed() still holds.
   private func dismissWhenReady(
     _ nav: UINavigationController, animated: Bool,
     attemptsLeft: Int = modalRetryLimit,
@@ -239,61 +227,41 @@ import UIKit
       finished = true
       afterDismiss()
     }
-    guard let presenter = nav.presentingViewController else {
-      finishOnce()
-      return
-    }
+    guard let presenter = nav.presentingViewController else { return finishOnce() }
     let chain = Array(sequence(first: nav as UIViewController, next: \.presentedViewController))
     let step: @MainActor (Int) -> Void = { [weak self, weak nav] left in
-      guard let self, let nav, shouldProceed() else { return }
+      guard let self, let nav, !finished, shouldProceed() else { return }
+      guard nav.presentingViewController != nil else { return finishOnce() }
       self.dismissWhenReady(
         nav, animated: animated, attemptsLeft: left, shouldProceed: shouldProceed,
         beforeSyncDismiss: beforeSyncDismiss, afterDismiss: afterDismiss)
     }
-    func waitAndRetry(
-      _ coordinator: UIViewControllerTransitionCoordinator?, checkCancel: Bool
-    ) {
+    func waitAndRetry(_ coordinator: UIViewControllerTransitionCoordinator?) {
       waitForTransitionRetry(
-        coordinator: coordinator,
-        attemptsLeft: attemptsLeft,
-        exhaustedMessage:
-          "modal dismissal transition did not settle after \(modalRetryLimit) retries; inspect stuck presentation",
+        coordinator: coordinator, attemptsLeft: attemptsLeft,
+        operation: "modal dismissal transition",
         onExhausted: {
-          if let presenter = nav.presentingViewController {
-            if !nav.isBeingDismissed { beforeSyncDismiss?() }
-            presenter.dismiss(animated: false) { finishOnce() }
-            if nav.presentingViewController != nil { finishOnce() }
-          } else {
-            finishOnce()
-          }
+          guard let presenter = nav.presentingViewController else { return finishOnce() }
+          if !nav.isBeingDismissed { beforeSyncDismiss?() }
+          presenter.dismiss(animated: false, completion: finishOnce)
+          if nav.presentingViewController != nil { finishOnce() }
         },
-        retry: { [weak nav] cancelled in
-          guard let nav, shouldProceed() else { return }
-          if !checkCancel || cancelled || nav.presentingViewController != nil {
-            step(attemptsLeft - 1)
-          } else {
-            finishOnce()
-          }
-        })
+        retry: { step(attemptsLeft - 1) })
     }
     if presenter.isBeingPresented || chain.contains(where: \.isBeingPresented) {
-      let coordinator =
-        chain.compactMap(\.transitionCoordinator).first ?? presenter.transitionCoordinator
-      waitAndRetry(coordinator, checkCancel: false)
-      return
+      return waitAndRetry(
+        chain.compactMap(\.transitionCoordinator).first ?? presenter.transitionCoordinator)
     }
     if nav.isBeingDismissed {
-      waitAndRetry(nav.transitionCoordinator ?? presenter.transitionCoordinator, checkCancel: true)
+      waitAndRetry(nav.transitionCoordinator ?? presenter.transitionCoordinator)
       return
     }
     if chain.dropFirst().contains(where: { child in
       child.isBeingDismissed
         || (child.modalPresentationStyle == .fullScreen && retiring.contains { $0 === child })
     }) {
-      waitAndRetry(
-        chain.dropFirst().compactMap(\.transitionCoordinator).first ?? nav.transitionCoordinator,
-        checkCancel: false)
-      return
+      return waitAndRetry(
+        chain.dropFirst().compactMap(\.transitionCoordinator).first ?? nav.transitionCoordinator)
     }
     let visibleView =
       chain.last(where: { $0.viewIfLoaded?.window != nil })?.viewIfLoaded ?? nav.viewIfLoaded
@@ -309,61 +277,19 @@ import UIKit
       }
       withAnimationsEnabled(animate) { childPresenter.dismiss(animated: animate) { retrySelf() } }
       if !animate && fullScreen.presentingViewController == nil {
-        retrySelf()
-      } else if fullScreen.presentingViewController != nil && !fullScreen.isBeingDismissed {
-        waitAndRetry(
-          fullScreen.transitionCoordinator ?? childPresenter.transitionCoordinator,
-          checkCancel: false)
+        return retrySelf()
       }
-      return
+      guard fullScreen.presentingViewController != nil, !fullScreen.isBeingDismissed else { return }
+      return waitAndRetry(fullScreen.transitionCoordinator ?? childPresenter.transitionCoordinator)
     }
     if !animate { beforeSyncDismiss?() }
-    // Its presenter dismisses the group with every controller above it. Asked of the group
-    // while it presents another, UIKit would dismiss only that one and leave the group.
+    // Dismissing through the presenter removes the group as well as its children.
     withAnimationsEnabled(animate) {
       presenter.dismiss(animated: animate) { finishOnce() }
     }
     if nav.presentingViewController != nil && !nav.isBeingDismissed {
-      waitAndRetry(nav.transitionCoordinator ?? presenter.transitionCoordinator, checkCancel: false)
+      waitAndRetry(nav.transitionCoordinator ?? presenter.transitionCoordinator)
     }
-  }
-
-  private static func dismissDetached(
-    _ nav: UINavigationController, attemptsLeft: Int = modalRetryLimit
-  ) {
-    guard let presenter = nav.presentingViewController else {
-      nav.setViewControllers([], animated: false)
-      return
-    }
-    let chain = Array(sequence(first: nav as UIViewController, next: \.presentedViewController))
-    if !nav.isBeingDismissed, !presenter.isBeingPresented,
-      !chain.contains(where: \.isBeingPresented),
-      !chain.dropFirst().contains(where: \.isBeingDismissed)
-    {
-      let fs = chain.dropFirst().reversed().filter { $0.modalPresentationStyle == .fullScreen }
-      for child in fs { child.presentingViewController?.dismiss(animated: false) }
-      if !fs.contains(where: { $0.presentingViewController != nil }) {
-        presenter.dismiss(animated: false) { nav.setViewControllers([], animated: false) }
-        if nav.presentingViewController == nil {
-          nav.setViewControllers([], animated: false)
-          return
-        }
-        if nav.isBeingDismissed { return }
-      }
-    }
-    waitForTransitionRetry(
-      coordinator: chain.compactMap(\.transitionCoordinator).first
-        ?? presenter.transitionCoordinator,
-      attemptsLeft: attemptsLeft,
-      exhaustedMessage:
-        "disposed modal dismissal did not settle after \(modalRetryLimit) retries; inspect stuck presentation",
-      onExhausted: {
-        nav.setViewControllers([], animated: false)
-        nav.presentingViewController?.dismiss(animated: false)
-      },
-      retry: { [weak nav] _ in
-        if let nav { Self.dismissDetached(nav, attemptsLeft: attemptsLeft - 1) }
-      })
   }
 
   /// Tears down every active, retiring, and displaced modal controller without capturing `self`.
@@ -373,15 +299,9 @@ import UIKit
     let active = Array(navigation.values) + retiring + displaced.map(\.nav)
     (navigation, outlets, order, reportedBounds) = ([:], [:], [], [:])
     (retiring, displaced) = ([], [])
+    heldSheetLayout = nil
     (boundsUpdatePending, pendingAnimated, needsEntryReconcile) = (false, false, false)
-    let depth: (UIViewController) -> Int = {
-      sequence(first: $0, next: \.presentingViewController).reduce(0) { n, _ in n + 1 }
-    }
-    var seen = Set<ObjectIdentifier>()
-    for nav in active.sorted(by: { depth($0) > depth($1) })
-    where seen.insert(ObjectIdentifier(nav)).inserted {
-      Self.dismissDetached(nav)
-    }
+    dismissDetached(active)
   }
 
   /// Dismisses and forgets every group not in `desired`, the topmost first.
@@ -400,10 +320,11 @@ import UIKit
     retiring.append(contentsOf: retiredNavs.filter { $0.presentingViewController != nil })
     let retiringSet = Set(retiring.map(ObjectIdentifier.init))
     displaced.removeAll { retiringSet.contains(ObjectIdentifier($0.nav)) }
+    func subtree(_ nav: UIViewController) -> Set<ObjectIdentifier> {
+      Set(sequence(first: nav, next: \.presentedViewController).map(ObjectIdentifier.init))
+    }
     let clearRetired: @MainActor (UINavigationController) -> Void = { [weak self] root in
-      let settled = Set(
-        sequence(first: root as UIViewController, next: \.presentedViewController)
-          .map(ObjectIdentifier.init))
+      let settled = subtree(root)
       guard let self else {
         if root.presentingViewController == nil { root.setViewControllers([], animated: false) }
         return
@@ -435,10 +356,8 @@ import UIKit
         },
         beforeSyncDismiss: { [weak self, weak nav] in
           guard let self, let nav else { return }
-          let subtree = Set(
-            sequence(first: nav as UIViewController, next: \.presentedViewController)
-              .map(ObjectIdentifier.init))
-          for retired in self.retiring where subtree.contains(ObjectIdentifier(retired)) {
+          let ids = subtree(nav)
+          for retired in self.retiring where ids.contains(ObjectIdentifier(retired)) {
             retired.setViewControllers([], animated: false)
           }
         },
@@ -449,8 +368,7 @@ import UIKit
     }
   }
 
-  /// The recorded groups UIKit presents above `presenter`, in order, up to the first that is
-  /// being dismissed.
+  /// Stop at the first dismissal, even if UIKit still reports higher groups.
   func shown(above presenter: UIViewController?) -> [UInt32] {
     var shown: [UInt32] = []
     var top = presenter?.presentedViewController
@@ -461,16 +379,12 @@ import UIKit
     return shown
   }
 
-  /// Whether a group of `desired` is not yet presented in its place above `presenter`.
   func waiting(_ desired: [UInt32], above presenter: UIViewController?) -> Bool {
     shown(above: presenter) != desired
   }
 
-  /// Presents `desired` in order above `presenter`, each group from the one before it, with
-  /// the navigation controller `make(index, registered)` returns. The first group presented
-  /// out of that order is dismissed, with every group above it, so the order is presented
-  /// once the dismissal ends. A group UIKit does not take is forgotten and waits, with the
-  /// groups after it; `retry` runs when what blocks it ends.
+  /// Keep the matching prefix and dismiss the rest before presenting new groups.
+  /// If UIKit declines a group, retry from that group once the transition ends.
   func present(
     _ desired: [(group: UInt32, outlet: UInt32)], above presenter: UIViewController?,
     animated: Bool = false,
@@ -530,6 +444,9 @@ import UIKit
       if index >= kept {
         guard let host, presentModal(nav, from: host, animated: animated, retry: retry) else {
           stalled = true
+          func keep(_ group: UInt32) {
+            if !next.contains(group), navigation[group] != nil { next.append(group) }
+          }
           if nav.presentingViewController == nil {
             if registered != nil {
               navigation.removeValue(forKey: item.group)
@@ -539,13 +456,8 @@ import UIKit
             }
             nav.setViewControllers([], animated: false)
           }
-          for group in shown[kept...] where !next.contains(group) && navigation[group] != nil {
-            next.append(group)
-          }
-          for group in desired[index...].map(\.group)
-          where !next.contains(group) && navigation[group] != nil {
-            next.append(group)
-          }
+          shown[kept...].forEach(keep)
+          desired[index...].map(\.group).forEach(keep)
           break
         }
       }
@@ -578,18 +490,13 @@ import UIKit
       DispatchQueue.main.asyncAfter(deadline: .now() + modalRetryDelay) { [weak nav] in
         guard isActive() else { return }
         if let nav, let active = nav.transitionCoordinator, ObjectIdentifier(active) == coordId {
-          pollFallback()
-          return
+          return pollFallback()
         }
-        let cancelled: Bool
-        if let nav, let toVC, nav.topViewController === toVC,
-          fromVC.map({ from in !nav.viewControllers.contains(where: { $0 === from }) }) ?? true
-        {
-          cancelled = false
-        } else {
-          cancelled = true
+        guard let nav, let toVC, nav.topViewController === toVC else {
+          return completion(true, fromVC, toVC)
         }
-        completion(cancelled, fromVC, toVC)
+        let cancelled = fromVC.map { from in nav.viewControllers.contains { $0 === from } }
+        completion(cancelled ?? false, fromVC, toVC)
       }
     }
     pollFallback()

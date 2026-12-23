@@ -8,6 +8,11 @@ pub(crate) struct LocationParams<'a> {
 
 pub(crate) fn location_params(plan: &exact_plan::Plan) -> LocationParams<'_> {
     use exact_location::{Kind, Param};
+    let text = |name, required| Param {
+        name,
+        kind: Kind::Text,
+        required,
+    };
     let mut tabs = Vec::new();
     let rows = plan
         .routes
@@ -17,16 +22,20 @@ pub(crate) fn location_params(plan: &exact_plan::Plan) -> LocationParams<'_> {
             if r.tab && !r.notfound && !pattern.contains(':') {
                 tabs.push(plan.str(r.name));
             }
-            pattern
+            let mut params: Vec<_> = pattern
                 .split('/')
-                .filter_map(|s| s.strip_prefix(':').map(|n| (n, true)))
-                .chain(plan.query_params.iter().map(|q| (plan.str(q.name), false)))
-                .map(|(name, required)| Param {
-                    name,
-                    kind: Kind::Text,
-                    required,
-                })
-                .collect()
+                .filter_map(|s| s.strip_prefix(':'))
+                .map(|name| text(name, true))
+                .collect();
+            let captures = params.len();
+            params.reserve(plan.query_params.len());
+            for query in &plan.query_params {
+                let name = plan.str(query.name);
+                if !params[..captures].iter().any(|p| p.name == name) {
+                    params.push(text(name, false));
+                }
+            }
+            params
         })
         .collect();
     LocationParams { rows, tabs }
@@ -101,9 +110,6 @@ fn check_locations<'a>(
         let count = &_plan.facts.publication_work.location_checks;
         count.set(count.get() + 1);
     }
-    if _plan.facts.route_options.reserve_literals {
-        return exact_location::Routes::with_reserved_literals(rows).map_err(|e| e.to_string());
-    }
     let domains = _plan
         .routes
         .iter()
@@ -115,6 +121,10 @@ fn check_locations<'a>(
                 exact_location::StaticPages::new(_plan.route_static_pages(r)?),
             ))
         });
+    if _plan.facts.route_options.reserve_literals {
+        return exact_location::Routes::with_reserved_literals(rows, domains)
+            .map_err(|e| e.to_string());
+    }
     #[cfg(all(test, debug_assertions))]
     let table = if _plan.facts.publication_work.routing.is_some() {
         exact_location::Routes::observed_with_static_pages(rows, domains)
@@ -142,6 +152,14 @@ impl<'a> CheckedLocations<'a> {
         Self {
             rows,
             checked: Default::default(),
+        }
+    }
+
+    /// Locations another plan of the publication checked.
+    pub(crate) fn checked(checked: Result<exact_location::Routes<'a>, String>) -> Self {
+        Self {
+            rows: &[],
+            checked: checked.into(),
         }
     }
 }

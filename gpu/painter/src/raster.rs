@@ -86,6 +86,75 @@ impl Edge {
         self.a[0] + (y - self.a[1]) / (self.b[1] - self.a[1]) * (self.b[0] - self.a[0])
     }
 }
+pub(crate) fn axis_rect(path: &Path, t: Transform) -> Option<[f32; 4]> {
+    let [a, b, c, d, ..] = t.0;
+    if !((b == 0. && c == 0.) || (a == 0. && d == 0.)) {
+        return None;
+    }
+    let [
+        PathVerb::Move(p0),
+        PathVerb::Line(p1),
+        PathVerb::Line(p2),
+        PathVerb::Line(p3),
+        PathVerb::Close,
+    ] = path.verbs()
+    else {
+        return None;
+    };
+    let corners = [p0, p1, p2, p3].map(|p| t.map_point(*p));
+    if corners.iter().flatten().all(|v| v.abs() <= DEVICE_LIMIT) {
+        clip::axis_bounds(corners)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn raster_axis_rect(
+    [raw_x0, raw_y0, raw_x1, raw_y1]: [f32; 4],
+    w: u32,
+    h: u32,
+) -> SparseStripMask {
+    let mut mask = SparseStripMask::default();
+    let (x0, x1) = (raw_x0.max(0.), raw_x1.min(w as f32));
+    let (y0, y1) = (raw_y0.max(0.), raw_y1.min(h as f32));
+    if x1 <= x0 || y1 <= y0 {
+        return mask;
+    }
+    let rows = y0 as u32..y1.ceil() as u32;
+    let first = x0 as u32;
+    let last = x1.ceil() as u32 - 1;
+    let quant = |a: f32| (a.clamp(0., 1.) * 255.).round() as u8;
+    // Keep row's strip origin and ramp's subtraction order. In a single
+    // column both edges contribute to the same pixel before quantization.
+    let left = 1. - (x0 - first as f32);
+    let right = 1. - ((x1 - first as f32) - (last - first) as f32);
+    // A subpixel sliver can round to zero on every row.
+    if x1 - x0 >= 1. / 255. {
+        mask.spans.reserve(rows.len());
+    }
+    for y in rows {
+        let strip = y / STRIP_HEIGHT * STRIP_HEIGHT;
+        let top = (y - strip) as f32;
+        let dy = (raw_y1 - strip as f32).min(top + 1.) - (raw_y0 - strip as f32).max(top);
+        if dy <= 0. {
+            continue;
+        }
+        if first == last {
+            mask.run(first, y, 1, quant(dy * left - dy * right));
+        } else {
+            mask.run(first, y, 1, quant(dy * left));
+            if last > first + 1 {
+                mask.run(first + 1, y, last - first - 1, quant(dy));
+            }
+            mask.run(last, y, 1, quant(dy - dy * right));
+        }
+        if cfg!(debug_assertions) {
+            mask.stats.edge_tiles_visited += if first == last { 2 } else { 4 };
+        }
+    }
+    mask
+}
+
 pub fn rasterize(
     path: &Path,
     rule: FillRule,
@@ -93,10 +162,70 @@ pub fn rasterize(
     width: u32,
     height: u32,
 ) -> SparseStripMask {
+    if let Some(rect) = axis_rect(path, t) {
+        return raster_axis_rect(rect, width, height);
+    }
     raster_contours(&path.flatten(t), rule, width, height)
 }
+
+#[derive(Default)]
+pub(crate) struct RasterArena {
+    contours: Vec<Contour>,
+    scan: Scan,
+}
+
+#[derive(Default)]
+struct Scan {
+    edges: Vec<Edge>,
+    starts: Vec<usize>,
+    active: Vec<usize>,
+    row: RowScratch,
+}
+
+impl RasterArena {
+    pub(crate) fn rasterize_general(
+        &mut self,
+        path: &Path,
+        rule: FillRule,
+        t: Transform,
+        width: u32,
+        height: u32,
+    ) -> SparseStripMask {
+        path.flatten_into(t, &mut Allowance::unlimited(), &mut self.contours)
+            .expect("an unlimited allowance");
+        raster_edges(&self.contours, &mut self.scan, rule, width, height)
+    }
+}
+
+#[derive(Default)]
+struct RowScratch {
+    local: Vec<Edge>,
+    edges: Vec<Edge>,
+    cuts: Vec<f32>,
+    sweep: Vec<(f32, usize)>,
+    events: Vec<(u32, f32, f32)>,
+}
+
 pub(crate) fn raster_contours(cs: &[Contour], rule: FillRule, w: u32, h: u32) -> SparseStripMask {
-    let mut edges = Vec::new();
+    raster_edges(cs, &mut Scan::default(), rule, w, h)
+}
+
+fn raster_edges(
+    cs: &[Contour],
+    scan: &mut Scan,
+    rule: FillRule,
+    w: u32,
+    h: u32,
+) -> SparseStripMask {
+    let Scan {
+        edges,
+        starts,
+        active,
+        row: scratch,
+    } = scan;
+    edges.clear();
+    let cap: usize = cs.iter().map(|c| c.points.len()).sum();
+    edges.reserve(cap);
     for c in cs {
         for (&a, &b) in c.points.iter().zip(c.points.iter().cycle().skip(1)) {
             if a[1] < b[1] {
@@ -112,9 +241,10 @@ pub(crate) fn raster_contours(cs: &[Contour], rule: FillRule, w: u32, h: u32) ->
     }
     let mut mask = SparseStripMask::default();
     // Stable indices preserve contour order for coincident crossings.
-    let mut starts: Vec<_> = (0..edges.len()).collect();
+    starts.clear();
+    starts.extend(0..edges.len());
     starts.sort_by(|&a, &b| edges[a].a[1].total_cmp(&edges[b].a[1]));
-    let mut active = Vec::<usize>::new();
+    active.clear();
     let mut next = 0;
     let mut y = 0;
     while y < h {
@@ -134,25 +264,27 @@ pub(crate) fn raster_contours(cs: &[Contour], rule: FillRule, w: u32, h: u32) ->
             }
             next += 1
         }
+        if active.is_empty() {
+            y = end;
+            continue;
+        }
         let left = active
             .iter()
             .map(|&i| edges[i].a[0].min(edges[i].b[0]) as u32)
             .min()
             .unwrap_or(0)
             .min(w);
-        let local: Vec<_> = active
-            .iter()
-            .map(|&i| {
-                let mut e = edges[i];
-                e.a[0] -= left as f32;
-                e.b[0] -= left as f32;
-                e.a[1] -= y as f32;
-                e.b[1] -= y as f32;
-                e
-            })
-            .collect();
+        scratch.local.clear();
+        scratch.local.extend(active.iter().map(|&i| {
+            let mut e = edges[i];
+            e.a[0] -= left as f32;
+            e.b[0] -= left as f32;
+            e.a[1] -= y as f32;
+            e.b[1] -= y as f32;
+            e
+        }));
         for dy in 0..end - y {
-            row(&mut mask, &local, dy, y + dy, left..w, rule)
+            row(&mut mask, scratch, dy, y + dy, left..w, rule)
         }
         y = end;
     }
@@ -177,7 +309,7 @@ fn ramp(a: f32, b: f32, pixel: u32) -> f32 {
 }
 fn row(
     mask: &mut SparseStripMask,
-    strip: &[Edge],
+    scratch: &mut RowScratch,
     dy: u32,
     y: u32,
     columns: std::ops::Range<u32>,
@@ -186,15 +318,24 @@ fn row(
     let width = columns.end - columns.start;
     let top = dy as f32;
     let bottom = top + 1.;
-    let edges: Vec<_> = strip
-        .iter()
-        .copied()
-        .filter(|e| e.a[1] < bottom && e.b[1] > top)
-        .collect();
-    let mut cuts = vec![top, bottom];
-    for (i, e) in edges.iter().enumerate() {
-        cuts.extend([e.a[1].max(top), e.b[1].min(bottom)]);
-        for f in &edges[..i] {
+    scratch.edges.clear();
+    scratch.edges.extend(
+        scratch
+            .local
+            .iter()
+            .copied()
+            .filter(|e| e.a[1] < bottom && e.b[1] > top),
+    );
+    if scratch.edges.is_empty() {
+        return;
+    }
+    scratch.cuts.clear();
+    scratch.cuts.extend_from_slice(&[top, bottom]);
+    for (i, e) in scratch.edges.iter().enumerate() {
+        scratch
+            .cuts
+            .extend_from_slice(&[e.a[1].max(top), e.b[1].min(bottom)]);
+        for f in &scratch.edges[..i] {
             let a = top.max(e.a[1]).max(f.a[1]);
             let b = bottom.min(e.b[1]).min(f.b[1]);
             if a >= b {
@@ -203,26 +344,31 @@ fn row(
             let u = e.x(a) - f.x(a);
             let v = e.x(b) - f.x(b);
             if (u < 0. && v > 0.) || (u > 0. && v < 0.) {
-                cuts.push(a + (b - a) * (u / (u - v)))
+                scratch.cuts.push(a + (b - a) * (u / (u - v)))
             }
         }
     }
-    cuts.sort_by(f32::total_cmp);
-    cuts.dedup();
+    scratch.cuts.sort_unstable_by(f32::total_cmp);
+    scratch.cuts.dedup();
     // Each boundary contributes its partial pixels and one constant suffix.
     // Stored in a Vec sorted by column x and coalesced before sweeping (avoids BTreeMap in wasm32).
-    let mut events = Vec::<(u32, f32, f32)>::new();
-    for slab in cuts.windows(2) {
+    scratch.events.clear();
+    for slab in scratch.cuts.windows(2) {
         let (a, b) = (slab[0], slab[1]);
         let mid = (a + b) * 0.5;
-        let mut sweep: Vec<_> = edges
-            .iter()
-            .filter(|e| e.a[1] <= a && e.b[1] >= b)
-            .collect();
-        sweep.sort_by(|e, f| e.x(mid).total_cmp(&f.x(mid)));
+        scratch.sweep.clear();
+        for (idx, e) in scratch.edges.iter().enumerate() {
+            if e.a[1] <= a && e.b[1] >= b {
+                scratch.sweep.push((e.x(mid), idx));
+            }
+        }
+        scratch
+            .sweep
+            .sort_unstable_by(|x, y| x.0.total_cmp(&y.0).then_with(|| x.1.cmp(&y.1)));
         let mut winding = 0;
         let mut inside = false;
-        for e in sweep {
+        for &(_, idx) in &scratch.sweep {
+            let e = scratch.edges[idx];
             winding += e.dir;
             let fill = match rule {
                 FillRule::NonZero => winding != 0,
@@ -237,7 +383,7 @@ fn row(
             let start = (u.min(v).floor() as u32).min(width);
             let end = (u.max(v).ceil() as u32).min(width);
             for x in start..end {
-                events.push((x, 0.0, sign * (1. - ramp(u, v, x))));
+                scratch.events.push((x, 0.0, sign * (1. - ramp(u, v, x))));
                 if cfg!(debug_assertions) {
                     mask.stats.edge_tiles_visited += 1;
                 }
@@ -245,21 +391,21 @@ fn row(
             if cfg!(debug_assertions) {
                 mask.stats.edge_tiles_visited += 1;
             }
-            events.push((end, sign, 0.0));
+            scratch.events.push((end, sign, 0.0));
         }
     }
-    events.sort_by_key(|&(x, _, _)| x);
+    scratch.events.sort_by_key(|&(x, _, _)| x);
     let quant = |a: f32| (a.clamp(0., 1.) * 255.).round() as u8;
     let mut base = 0.;
     let mut prev = 0;
     let mut i = 0;
-    while i < events.len() {
-        let x = events[i].0;
+    while i < scratch.events.len() {
+        let x = scratch.events[i].0;
         let mut delta = 0.0f32;
         let mut partial = 0.0f32;
-        while i < events.len() && events[i].0 == x {
-            delta += events[i].1;
-            partial += events[i].2;
+        while i < scratch.events.len() && scratch.events[i].0 == x {
+            delta += scratch.events[i].1;
+            partial += scratch.events[i].2;
             i += 1;
         }
         if x > prev {
@@ -272,3 +418,7 @@ fn row(
         prev = x + 1;
     }
 }
+
+#[cfg(test)]
+#[path = "raster_tests.rs"]
+mod tests;

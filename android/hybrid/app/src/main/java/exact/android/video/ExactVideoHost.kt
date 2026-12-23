@@ -1140,7 +1140,7 @@ internal class ExactVideoHost(
                 canvas.clipRect(0f, 0f, wPx, hPx)
                 canvas.translate(
                     -(container.scrollX * density).roundToInt().toFloat(),
-                    -(container.scrollY * density).roundToInt().toFloat(),
+                    -(scene.shownScrollY(container) * density).roundToInt().toFloat(),
                 )
             } else if (container.clipEnabled) {
                 canvas.clipRect(
@@ -1270,7 +1270,10 @@ internal class ExactVideoHost(
             node: SceneNode,
             hiddenReorderRowId: Int = 0,
             transformFor: (Int) -> GestureController.TransformState? = { null },
-        ): VideoProjection? = projectVideoGeometryImpl(scene, node, hiddenReorderRowId, transformFor)
+        ): VideoProjection? {
+            if (node.kind != KIND_VIDEO) return null
+            return projectMediaGeometry(scene, node, hiddenReorderRowId, transformFor)
+        }
 
         fun planPreparedPlayback(
             paused: Boolean,

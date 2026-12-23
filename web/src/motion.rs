@@ -1,7 +1,7 @@
 //! Pay-for-use composable gesture, `motion.wasm`, and drag-to-reorder admission (`LLP 1241` D4, `LLP 1215.001`–`1215.004`).
 //! Emits zero bytes and zero files on plans that declare no gestures, gesture events, or reorder props.
 use crate::plan::Plan;
-use exact_kernel_style::PropId;
+use exact_kernel_style::{PropId, StyleId};
 use exact_plan::{BindingKind, EventKind};
 use std::{
     collections::BTreeMap,
@@ -9,12 +9,62 @@ use std::{
     process::Command,
 };
 
+pub(crate) fn check_ignored(
+    raw: &exact_plan::Plan,
+    map: &contract::SourceMap,
+    census: &mut crate::census::Census,
+) -> Option<exact_diag::Diagnostic> {
+    let (exit, exits) = map.style_declaration_count(StyleId::ExitAnimation)?;
+    let (layout, layouts) = map.style_declaration_count(StyleId::LayoutTransition)?;
+    if exits + layouts == 0 {
+        return None;
+    }
+    // Both readers skip CSS generation. Check their values with the host
+    // parser on a separate plan so probing choices selects no page helpers.
+    let plan = &Plan::new(raw);
+    let frames = exact_plan_kernel_helpers::bridge::keyframes(plan);
+    for node in plan.nodes.iter() {
+        for id in node.bindings.iter() {
+            let b = plan.binding(id);
+            let name = match (b.kind, StyleId::from_bit(b.id.into())) {
+                (BindingKind::Style, Some(StyleId::ExitAnimation)) => exit,
+                (BindingKind::Style, Some(StyleId::LayoutTransition)) => layout,
+                _ => continue,
+            };
+            let mut scope = crate::expr::Scope::at_arm(plan, node.arm);
+            scope.string_choices = true;
+            scope.optional_style = true;
+            scope.validate_only = true;
+            let result = crate::expr::finite(plan, b.expr, &scope, &mut |value| {
+                if matches!(value, exact_plan::Value::Option(None)) {
+                    return Ok(String::new());
+                }
+                let (mut style, _) = crate::mode::read(plan, &b, value, 0)
+                    .map_err(|_| format!("Invalid {name} value {:?}", value.text()))?;
+                if let Some(why) = frames.resolve(&mut style.rare.exit_animation).first() {
+                    return Err(format!("{name} names missing keyframes. {why}"));
+                }
+                Ok(String::new())
+            });
+            if let Err(why) = result {
+                census.refuse(format!("binding:{}", id.0), why);
+            }
+        }
+    }
+    let mut note = exact_diag::Diagnostic::new(crate::diagnostic::MOTION_IGNORED, format!(
+        "These declarations do not play on the web yet. The app’s source has {exits} {exit} and {layouts} {layout} declarations. Nodes disappear at once and layout changes are immediate."
+    ));
+    note.doc = "web/ELEMENTS-AND-STYLES.md".into();
+    Some(note)
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Motion {
     pub(crate) enabled: bool,
     wasm: bool,
     reorder: bool,
     photo_geometry: bool,
+    photo_release: bool,
 }
 
 impl Motion {
@@ -32,6 +82,7 @@ impl Motion {
             wasm,
             reorder: handles(EventKind::Reorderdrop),
             photo_geometry: handles(EventKind::Transformgeometry),
+            photo_release: handles(EventKind::Transformrelease),
         }
     }
 
@@ -57,6 +108,7 @@ impl Motion {
             motion.photo_geometry,
         );
         let module = crate::routes::select_template(&module, "order", motion.reorder);
+        let module = crate::routes::select_template(&module, "release", motion.photo_release);
         assets.insert("exact-motion.mjs".into(), module.into_bytes());
         assets.insert("motion.wasm".into(), wasm);
         Ok(())
@@ -244,7 +296,6 @@ pub(crate) fn dynamic_style(
     census: &mut crate::census::Census,
     site: &str,
 ) -> Result<Option<String>, String> {
-    use exact_kernel_style::StyleId;
     let (prop, unit) = match StyleId::from_bit(b.id.into()) {
         Some(StyleId::Translate) => ("translate", ""),
         Some(StyleId::TranslatePercent | StyleId::TranslateZ) => {
@@ -256,6 +307,7 @@ pub(crate) fn dynamic_style(
         Some(StyleId::Height) => ("height", "px"),
         _ => return Ok(None),
     };
+    plan.facts.live_rows.borrow_mut().motion = true;
     let value = census.expression(plan, b.expr, scope, site);
     let expr = if unit.is_empty() {
         format!("$mcss('{prop}',{value})")

@@ -9,32 +9,39 @@ struct MacKeyChord: Hashable {
 
   // AppKit matches the resulting printable character. Only the authored
   // spelling needs translation. An event already carries the layout's glyph.
-  private static let shifted = Dictionary(
-    uniqueKeysWithValues: zip(
-      "`1234567890-=[]\\;',./".map(String.init), "~!@#$%^&*()_+{}|:\"<>?".map(String.init)))
+  private static let shiftedTable: [String?] = {
+    var table = [String?](repeating: nil, count: 128)
+    for (a, b) in zip("`1234567890-=[]\\;',./".utf8, "~!@#$%^&*()_+{}|:\"<>?") {
+      table[Int(a)] = String(b)
+    }
+    return table
+  }()
 
   private init(key: String, modifiers: NSEvent.ModifierFlags) {
-    if modifiers.contains(.shift), let character = key.first,
-      (33...126).contains(character.asciiValue ?? 0) || character.isLowercase,
-      key.uppercased().count == 1
+    let shifted = modifiers.contains(.shift)
+    if shifted, key.utf8.count == 1, let b = key.utf8.first, (33...126).contains(b) {
+      self.key = (97...122).contains(b) ? String(UnicodeScalar(b - 32)) : key
+    } else if shifted, key.first?.isLowercase == true,
+      case let upper = key.uppercased(), upper.count == 1
     {
-      self.key = key.uppercased()
-      self.modifiers = modifiers.subtracting(.shift)
+      self.key = upper
     } else {
       self.key = key
       self.modifiers = modifiers
+      return
     }
+    self.modifiers = modifiers.subtracting(.shift)
   }
 
   var belongsToEditor: Bool {
-    if modifiers.intersection([.command, .control]).isEmpty { return true }
-    if modifiers == [.command, .option] && key == "V" { return true }
-    return modifiers == .command && ["a", "c", "v", "x", "z", "Z"].contains(key)
+    modifiers.intersection([.command, .control]).isEmpty
+      || (modifiers == [.command, .option] && key == "V")
+      || macEditorArrow(self)
+      || (modifiers == .command
+        && (key == "a" || key == "c" || key == "v" || key == "x" || key == "z" || key == "Z"))
   }
 
-  var formatsMarkdown: Bool {
-    modifiers == .command && macMarkdownCommand(key) != nil
-  }
+  var formatsMarkdown: Bool { modifiers == .command && macMarkdownCommand(key) != nil }
 
   func hash(into hasher: inout Hasher) {
     hasher.combine(key)
@@ -50,7 +57,13 @@ struct MacKeyChord: Hashable {
       ?? event.characters(byApplyingModifiers: modifiers.contains(.shift) ? [.shift] : []) ?? ""
     // AppKit gives keypad Enter a different character from Return.
     if event.keyCode == 76 && raw == "\u{3}" { return MacKeyChord(key: "\r", modifiers: modifiers) }
+    // And Shift+Tab the back-tab character (`NSBackTabCharacter`) in place of Tab.
+    if raw == "\u{19}" { return MacKeyChord(key: "\t", modifiers: modifiers) }
     guard !raw.isEmpty else { return nil }
+    if raw.utf8.count == 1, let b = raw.utf8.first, b < 128 {
+      let lower = (65...90).contains(b) && !modifiers.contains(.shift)
+      return MacKeyChord(key: lower ? String(UnicodeScalar(b + 32)) : raw, modifiers: modifiers)
+    }
     return MacKeyChord(key: raw.lowercased(), modifiers: modifiers)
   }
 
@@ -72,8 +85,10 @@ struct MacKeyChord: Hashable {
       default: return nil
       }
     }
-    let glyph = modifiers.contains(.shift) ? shifted[key] ?? key : key
-    return MacKeyChord(key: glyph, modifiers: modifiers)
+    let shifted =
+      modifiers.contains(.shift) && key.utf8.count == 1
+      ? key.utf8.first.flatMap { $0 < 128 ? Self.shiftedTable[Int($0)] : nil } : nil
+    return MacKeyChord(key: shifted ?? key, modifiers: modifiers)
   }
 
   private static func logicalKey(_ name: Substring) -> String? {
@@ -235,7 +250,8 @@ private final class MacStandardMenus {
   // and an authored command can have exactly the same name.
   @MainActor func install(on bar: NSMenu) {
     guard closeKey != nil || !removed.isEmpty else { return }
-    for menu in bar.items.compactMap(\.submenu) {
+    for top in bar.items {
+      guard let menu = top.submenu else { continue }
       for (index, item) in menu.items.enumerated() {
         guard let action = item.action else { continue }
         if action == #selector(NSWindow.performClose(_:)), let closeKey, originalKey == nil {
@@ -338,14 +354,22 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
     syncEditorKeys()
   }
 
+  private static let menuPositions = [
+    "File": 1, "Edit": 2, "View": 3, "Go": 4, "Window": 6, "Help": 7,
+  ]
+
   @MainActor private func installProjectionOnMainMenu() {
     guard let mainMenu = NSApp?.mainMenu else { return }
     removeProjectedMenusFromMainMenu()
     guard !projectedItems.isEmpty else { return }
-    let edit = mainMenu.items.first { $0.submenu?.title == "Edit" }?.submenu?.items ?? []
+    // Only a command with a shortcut can take one from a standard item.
+    var standard: [NSMenuItem] = []
+    if projectedItems.contains(where: { $0.chord != nil }) {
+      let edit = mainMenu.items.first { $0.submenu?.title == "Edit" }
+      standard = [mainMenu.items.first, edit].flatMap { $0?.submenu?.items ?? [] }
+    }
     let sections = Dictionary(grouping: projectedItems, by: \.menuTitle)
     var seen = Set<String>()
-    let positions = ["File": 1, "Edit": 2, "View": 3, "Go": 4, "Window": 6, "Help": 7]
     for entry in projectedItems {
       guard let title = entry.menuTitle, seen.insert(title).inserted, let entries = sections[title]
       else { continue }
@@ -399,17 +423,17 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
       let topItem = NSMenuItem(title: title, action: nil, keyEquivalent: "")
       topItem.submenu = submenu
       let slot = mainMenu.items.dropFirst().firstIndex {
-        (positions[$0.submenu?.title ?? ""] ?? 5) > (positions[title] ?? 5)
+        (Self.menuPositions[$0.submenu?.title ?? ""] ?? 5) > (Self.menuPositions[title] ?? 5)
       }
       mainMenu.insertItem(topItem, at: slot ?? mainMenu.numberOfItems)
       inserted.append(topItem)
     }
     for entry in projectedItems {
       guard let chord = entry.chord, let item = mounted[entry.nodeId] else { continue }
-      if keyItems[chord] == nil, chord.belongsToEditor || chord.formatsMarkdown {
-        editorKeys.append(chord)
+      if keyItems[chord] == nil {
+        if chord.belongsToEditor || chord.formatsMarkdown { editorKeys.append(chord) }
         keyItems[chord] = KeyItems(
-          standard: edit.first {
+          standard: standard.first {
             $0.keyEquivalent == chord.key && $0.keyEquivalentModifierMask == chord.modifiers
           })
       }
@@ -443,24 +467,21 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
   // AppKit also tries the menu after the window declines a keystroke.
   // Remove the equivalent while editing, keeping the action clickable.
   @MainActor
-  func syncEditorKeys(restoring: Bool = false, refresh: Bool = false) {
+  func syncEditorKeys(refresh: Bool = false) {
     let editor = host.flatMap(macInputWindow)?.firstResponder as? NSTextView
-    let native = restoring || editor != nil
-    let markdown = restoring || macEditsMarkdown(editor)
+    let native = editor != nil
+    let markdown = macEditsMarkdown(editor)
     guard refresh || native != editorOwnsKeys || markdown != markdownOwnsKeys else { return }
     editorOwnsKeys = native
     markdownOwnsKeys = markdown
-    if refresh {
-      for chord in keyItems.keys { syncKey(chord) }
-    } else {
-      for chord in editorKeys { syncKey(chord) }
-    }
+    if refresh { return keyItems.keys.forEach(syncKey) }
+    editorKeys.forEach(syncKey)
   }
 
   @MainActor
   func removeProjectedMenusFromMainMenu() {
     mountedBeforeChanges = []
-    syncEditorKeys(restoring: true)
+    for (chord, items) in keyItems { items.standard?.keyEquivalent = chord.key }
     editorKeys.removeAll(keepingCapacity: true)
     keyItems.removeAll(keepingCapacity: true)
     mounted.removeAll(keepingCapacity: true)
@@ -470,11 +491,7 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
     documentCommands.removeAll(keepingCapacity: true)
   }
 
-  func menuDidClose(_ menu: NSMenu) {
-    if activeContextMenu === menu {
-      activeContextMenu = nil
-    }
-  }
+  func menuDidClose(_ menu: NSMenu) { if activeContextMenu === menu { activeContextMenu = nil } }
 
   /// Each owner contributes at most once to each chord, even if both side tables
   /// describe it. Publish the empty index too when the final command disappears.
@@ -482,8 +499,9 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
   func publishCommands() {
     let ordered = commands.values
     var next: [MacKeyChord: [UInt32]] = [:]
+    next.reserveCapacity(ordered.count)
     for command in ordered {
-      for chord in Set(command.chords) {
+      for chord in command.chords where next[chord]?.last != command.nodeId {
         next[chord, default: []].append(command.nodeId)
       }
     }
@@ -499,6 +517,7 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
     // When all owners are disabled, leave the first one visible but disabled.
     let activeSettings = next[.settings]?.first
     var items: [MacProjectedMenuItem] = []
+    items.reserveCapacity(ordered.count)
     var settings: MacProjectedMenuItem?
     for command in ordered {
       guard let item = command.item, item.menuTitle != nil else { continue }
@@ -520,21 +539,19 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
   }
 
   func dispatchShortcut(_ chord: MacKeyChord) -> Bool {
-    guard let nodes = shortcutIndex[chord], let host, let snapshot = host.snapshot else {
-      return false
-    }
+    guard let nodes = shortcutIndex[chord], let host, let snapshot = host.snapshot
+    else { return false }
     if let editor = macInputWindow(host)?.firstResponder as? NSTextView,
       chord.belongsToEditor || (chord.formatsMarkdown && macEditsMarkdown(editor))
     {
       return false
     }
-    for id in nodes {
-      guard let node = snapshot.node(id), !snapshot.inert(id),
+    return nodes.contains { id in
+      guard let node = snapshot.node(id), !snapshot.inert(id) || macBarShortcut(snapshot, node),
         (node.flags & SceneFlag.disabled) == 0
-      else { continue }
-      if host.performAccessiblePress(id, shortcut: host.isWindowKey) { return true }
+      else { return false }
+      return host.performAccessiblePress(id, shortcut: host.isWindowKey)
     }
-    return false
   }
 
   func requestMenu(for id: UInt32, at point: NSPoint) -> Bool {
@@ -606,9 +623,7 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
       item.tag = Int(entry.nodeId)
       item.representedObject = (request, node.generation)
       item.isEnabled = entry.enabled
-      if entry.checked {
-        item.state = .on
-      }
+      if entry.checked { item.state = .on }
       menu.addItem(item)
     }
     activeContextMenu = menu
@@ -637,17 +652,21 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
       guard let main = NSApp.mainMenu, item.menu?.supermenu === main,
         host.hasCommandLayout(node, in: snapshot)
       else { return false }
+      if macBarShortcut(snapshot, node) { return true }
     }
     return (node.flags & SceneFlag.disabled) == 0 && !snapshot.inert(id)
+      && snapshotEffectRow(snapshot, id)?.interactive != 0
   }
 
   @objc private func handleContextMenuItem(_ sender: NSMenuItem) {
     guard let (request, generation) = sender.representedObject as? (UInt64, UInt32),
       let snapshot = liveContext(request), let context, let id = UInt32(exactly: sender.tag),
       let node = snapshot.node(id), node.generation == generation, sender.isEnabled,
-      node.flags & SceneFlag.disabled == 0, !snapshot.inert(id),
-      snapshot.subtree([context.menu]).contains(id)
+      node.flags & SceneFlag.disabled == 0, !snapshot.inert(id)
     else { return }
+    var at = Int64(id)
+    while at >= 0 && UInt32(at) != context.menu { at = snapshot.parent(UInt32(at)) }
+    guard at >= 0 else { return }
     self.context = nil
     _ = host?.performAccessiblePress(id)
   }
@@ -658,7 +677,10 @@ final class MacPopoverHost: NSObject, NSPopoverDelegate {
   private var active: [UInt32: (popover: NSPopover, onClose: (UInt32) -> Void)] = [:]
 
   typealias Anchor = (view: NSView, rect: NSRect)
-  func show(_ id: UInt32, content: NSView, anchor: Anchor, onClose: @escaping (UInt32) -> Void)
+  func show(
+    _ id: UInt32, content: NSView, anchor: Anchor, transient: Bool,
+    onClose: @escaping (UInt32) -> Void
+  )
     -> Bool
   {
     close(id)
@@ -666,7 +688,7 @@ final class MacPopoverHost: NSObject, NSPopoverDelegate {
     let vc = NSViewController()
     vc.view = content
     let pop = NSPopover()
-    pop.behavior = .transient
+    pop.behavior = transient ? .transient : .applicationDefined
     pop.delegate = self
     pop.contentViewController = vc
     pop.show(relativeTo: anchor.rect, of: anchor.view, preferredEdge: .maxY)
@@ -687,9 +709,7 @@ final class MacPopoverHost: NSObject, NSPopoverDelegate {
     pop.contentSize = points
   }
 
-  func close(_ id: UInt32) {
-    active.removeValue(forKey: id)?.popover.performClose(nil)
-  }
+  func close(_ id: UInt32) { active.removeValue(forKey: id)?.popover.performClose(nil) }
 
   func popoverDidClose(_ notification: Notification) {
     guard let pop = notification.object as? NSPopover,

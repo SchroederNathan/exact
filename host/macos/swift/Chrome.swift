@@ -33,40 +33,17 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate, NSToolbarItemValidation
   private var showBackButton = false
   var confirmingField: (id: UInt32, generation: UInt32)?
   var back: (id: UInt32, enabled: Bool)? {
-    didSet {
-      if oldValue?.enabled != back?.enabled, let item = toolbar.items.first,
-        item.itemIdentifier == Self.backId
-      {
-        item.isEnabled = validateToolbarItem(item)
-      }
-    }
+    didSet { if oldValue?.enabled != back?.enabled { refreshBack() } }
   }
 
-  // The native header covers the authored button. Only its own cover
-  // is expected. Keep the disabled and inert checks on the route to it.
-  func bindBack(_ chrome: ExactSceneChrome, in snapshot: Snapshot, dialogOpen: Bool) {
-    let id = chrome.back
-    var at = Int64(id)
-    var enabled = !dialogOpen
-    while let key = UInt32(exactly: at), let node = snapshot.node(key) {
-      if node.flags & SceneFlag.authoredInert != 0 { enabled = false }
-      if key == id {
-        let flags = SceneFlag.pressable | SceneFlag.disabled
-        enabled = enabled && node.flags & flags == SceneFlag.pressable
-      }
-      if key == chrome.header {
-        let parent = UInt32(exactly: snapshot.parent(key))
-        back = (id, enabled && parent.map { !snapshot.inert($0) } == true)
-        return
-      }
-      if key == chrome.node { break }
-      at = snapshot.parent(key)
-    }
-    back = nil
+  private func refreshBack() {
+    guard let item = toolbar.items.first, item.itemIdentifier == Self.backId else { return }
+    item.isEnabled = validateToolbarItem(item)
   }
 
   func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
-    item.itemIdentifier == Self.backId ? (back?.enabled ?? true) : item.isEnabled
+    guard item.itemIdentifier == Self.backId else { return item.isEnabled }
+    return host?.routeRoots.backAllowed == true && (back?.enabled ?? true)
   }
 
   init(identifier: String, host: SessionView) {
@@ -78,9 +55,9 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate, NSToolbarItemValidation
     self.toolbar.allowsUserCustomization = false
   }
 
-  /// Sync `<header>` action buttons and navigation Back button. Honors `navigationHistory="none"`
-  /// by omitting Back altogether instead of showing a permanently disabled chevron (`#3903`).
+  /// Keep Back visible but disabled while the root withholds it.
   func sync(items newItems: [ItemSpec], showBack: Bool, search: NSToolbarItem? = nil) {
+    refreshBack()
     guard newItems != items || showBack != showBackButton || search !== searchItem else { return }
     items = newItems
     showBackButton = showBack
@@ -127,9 +104,8 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate, NSToolbarItemValidation
       item.isEnabled = validateToolbarItem(item)
       return item
     }
-    guard let spec = items.first(where: { $0.identifier == itemIdentifier.rawValue }) else {
-      return nil
-    }
+    guard let spec = items.first(where: { $0.identifier == itemIdentifier.rawValue })
+    else { return nil }
     // Always mint a fresh `NSToolbarItem` per toolbar (`Exact2 Trap 29`).
     let item = NSToolbarItem(itemIdentifier: itemIdentifier)
     item.label = spec.title
@@ -138,7 +114,8 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate, NSToolbarItemValidation
     item.isEnabled = spec.enabled
     item.tag = Int(spec.nodeId)
     if let sym = spec.symbolName,
-      let img = NSImage(systemSymbolName: sym, accessibilityDescription: spec.title)
+      let img = macTemplateIcon(sym, 17)
+        ?? NSImage(systemSymbolName: sym, accessibilityDescription: spec.title)
     {
       item.image = img
     } else {
@@ -162,15 +139,8 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate, NSToolbarItemValidation
   }
 
   @objc private func handleItem(_ sender: AnyObject?) {
-    let tag: Int
-    if let item = sender as? NSToolbarItem {
-      tag = item.tag
-    } else if let ctrl = sender as? NSControl {
-      tag = ctrl.tag
-    } else {
-      return
-    }
-    guard let host, !host.routeSheets.transitioning, macInputWindow(host)?.toolbar === toolbar,
+    guard let tag = (sender as? NSToolbarItem)?.tag ?? (sender as? NSControl)?.tag,
+      let host, !host.routeSheets.transitioning, macInputWindow(host)?.toolbar === toolbar,
       toolbar.items.contains(where: { $0.isEnabled && ($0 === sender || $0.view === sender) })
     else { return }
     _ = host.performAccessiblePress(UInt32(clamping: tag))
@@ -220,17 +190,13 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
 
   func checkOpening(_ host: SessionView, epoch: UInt64) -> Bool {
     guard host.firstFrameTime == nil, let request = requests[host.sessionId] else { return true }
-    if request.epoch != epoch {
-      host.window?.close()
-      return false
-    }
-    return true
+    let current = request.epoch == epoch
+    if !current { host.window?.close() }
+    return current
   }
 
   func applyAppSchemeToAllWindows(_ scheme: UInt8) {
-    for win in windows.values {
-      win.sessionView?.applyWindowScheme(UInt32(scheme))
-    }
+    windows.values.forEach { $0.sessionView?.applyWindowScheme(UInt32(scheme)) }
   }
 
   func openAuxiliaryWindow(
@@ -239,24 +205,24 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
   ) -> ExactWindow {
     let named = targetId?.hasPrefix("exact:window:") == true
     let settings = targetId == "exact:window:settings"
-    if reuse, let targetId, !targetId.isEmpty {
-      let existingSid = findAppWindowByTarget(appHandle, targetId)
-      if let existing = findWindow(sessionId: existingSid, targetId: targetId) {
-        if named, let host = existing.sessionView,
-          let session = host.session, !(settings && requests[host.sessionId]?.url == url),
-          stringBytes({ exact_session_url(session, $0) }) != url
-        {
-          let opened = Array(url.utf8).withUnsafeBufferPointer {
-            exact_session_open(session, $0.baseAddress, $0.count)
-          }
-          if opened { host.take() }
+    if reuse, let targetId, !targetId.isEmpty,
+      let existing = findWindow(
+        sessionId: findAppWindowByTarget(appHandle, targetId), targetId: targetId)
+    {
+      if named, let host = existing.sessionView,
+        let session = host.session, !(settings && requests[host.sessionId]?.url == url),
+        stringBytes({ exact_session_url(session, $0) }) != url
+      {
+        let opened = Array(url.utf8).withUnsafeBufferPointer {
+          exact_session_open(session, $0.baseAddress, $0.count)
         }
-        if !ExactWindow.headless {
-          existing.makeKeyAndOrderFront(nil)
-          NSApp.activate(ignoringOtherApps: true)
-        }
-        return existing
+        if opened { host.take() }
       }
+      if !ExactWindow.headless {
+        existing.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+      }
+      return existing
     }
     let sessionId = nextId
     nextId += 1
@@ -289,7 +255,7 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
       sessionId: sessionId,
       isPrimary: false, rooted: true)
     view.autoresizingMask = [.width, .height]
-    if let firstWin = windows.values.first, let ap = firstWin.appearance {
+    if let ap = windows.values.first?.appearance {
       win.appearance = ap
       view.appearance = ap
     }
@@ -314,7 +280,8 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
   func windowWillClose(_ notification: Notification) {
     guard let win = notification.object as? ExactWindow else { return }
     if let sv = win.sessionView {
-      if let request = requests[sv.sessionId], request.target == "exact:window:settings",
+      if macosHasMultiWindow, let request = requests[sv.sessionId],
+        request.target == "exact:window:settings",
         let session = sv.session, sv.snapshot != nil
       {
         let pane = stringBytes { exact_session_url(session, $0) }

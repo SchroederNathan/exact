@@ -16,7 +16,8 @@ class SceneBoxView: SceneLayerNode {
 
   var headerFace = MacHeaderFace()
   var groupedLines = MacGroupedLines()
-  var pointerEventsNone = false, isDisabled = false, isPressable = false, isFocusableNode = false
+  var pointerEventsNone = false, isInert = false, isDisabled = false
+  var isPressable = false, isFocusableNode = false
   private(set) var axRole: NSAccessibility.Role? = .group
   private var assignedSubrole: NSAccessibility.Subrole?
   var axLabel = ""
@@ -25,10 +26,11 @@ class SceneBoxView: SceneLayerNode {
   private var borderLayers: [CALayer] = []
   private(set) var fillLayer: CALayer? {
     willSet {
-      if let fillLayer, fillLayer !== newValue {
-        backgroundTransition.detach()
-        fillLayer.removeFromSuperlayer()
-      }
+      guard newValue !== fillLayer else { return }
+      if fillLayer != nil { backgroundTransition.detach() }
+      fillLayer?.removeFromSuperlayer()
+      // A fill layer is a sibling of the children and needs the same depth as NativeGradient.
+      newValue?.zPosition = -CGFloat(1 << 34)
     }
   }
   private typealias BoxPaint = (
@@ -83,14 +85,9 @@ class SceneBoxView: SceneLayerNode {
 
   // A click on a control in the title bar must reach it without dragging the window.
   override var mouseDownCanMoveWindow: Bool {
-    var cur: NSView? = self
-    while let box = cur as? SceneBoxView {
-      if (box.isPressable || box.isFocusableNode || box.pointerTarget.listens) && !box.isDisabled {
-        return false
-      }
-      cur = box.superview
+    !sequence(first: self, next: { $0.superview as? SceneBoxView }).contains {
+      $0.isPressable || (!$0.isDisabled && ($0.isFocusableNode || $0.pointerTarget.listens))
     }
-    return true
   }
 
   /// Bypass AppKit's sibling-searching `super.scrollWheel` inside scroll documents (`Exact2 Trap 1`).
@@ -109,7 +106,8 @@ class SceneBoxView: SceneLayerNode {
     (nodeId, headerFace) = (newId, MacHeaderFace())
     incarnation &+= 1
     groupedLines.clear()
-    (pointerEventsNone, isDisabled, isPressable, isFocusableNode) = (false, false, false, false)
+    (pointerEventsNone, isInert, isDisabled) = (false, false, false)
+    (isPressable, isFocusableNode) = (false, false)
     (isHoveringNode, listensHover, listensKey, listensContextMenu) = (false, false, false, false)
     (pointerTarget, hitSlop) = (MacPointerTarget(), NSEdgeInsets())
     syncAccessibility(role: .group, label: "", identifier: "", enabled: true)
@@ -195,7 +193,7 @@ class SceneBoxView: SceneLayerNode {
       MacBoxBorder.clear(&borderLayers)
       let clampedR = min(border.maxRadius, min(bounds.width, bounds.height) * 0.5)
       let bColor = t > 0 ? packedCGColor(border.colors[0]) : nil
-      if clampedR > 0 && !clips {
+      if clampedR > 0 && !clips && (bgColor != nil || bColor != nil || hasLayerExtras) {
         MacBoxBorder.paintUniform(layer)
         MacBoxBorder.paintUniform(
           plainFill(in: layer, scale: scale), bg: bgColor, radius: clampedR, width: t,
@@ -215,7 +213,7 @@ class SceneBoxView: SceneLayerNode {
         let shape = attachFill(
           (fillLayer as? CAShapeLayer) ?? MacBoxBorder.suppress(CAShapeLayer()), in: layer,
           scale: scale)
-        shape.path = border.outerPath(bounds.size)
+        shape.path = border.path(in: CGRect(origin: .zero, size: bounds.size))
         shape.fillColor = bgColor
         shape.strokeColor = nil
       } else {
@@ -252,7 +250,7 @@ class SceneBoxView: SceneLayerNode {
     guard let p = paint,
       p.top_left_x > 0 || p.top_right_x > 0 || p.bottom_right_x > 0 || p.bottom_left_x > 0
     else { return CGPath(rect: rect, transform: nil) }
-    return MacBoxBorder(p: p, dark: false).innerPath(rect)
+    return MacBoxBorder(p: p, dark: false).path(in: rect, inner: true)
   }
 
   func applyClip(_ clip: ExactSceneClipRect?) {
@@ -346,31 +344,26 @@ class SceneBoxView: SceneLayerNode {
   }
 
   override func hitTest(_ point: NSPoint) -> NSView? {
-    // CSS `opacity: 0` stays hittable; only `isHidden` stops traversal.
-    guard !isHidden else { return nil }
+    // An inert subtree skips native children too. Zero opacity still permits hits.
+    guard !isHidden, !isInert else { return nil }
     let local = convert(point, from: superview)
-    let maskClipped =
-      clipMaskLayer?.path.map { !$0.contains(layer?.convert(local, to: clipMaskLayer) ?? local) }
-      ?? false
-    // CSS `pointer-events: none` skips this view itself while still allowing descendants
-    // with `pointer-events: auto` to receive hits (`apps/apple-appearance`).
-    if !maskClipped && (!(layer?.masksToBounds ?? false) || bounds.contains(local)) {
-      let kids = (macGlassContent(self) ?? self).subviews
-      if kids.count > 1 && kids.contains(where: { ($0.layer?.zPosition ?? 0) != 0 }) {
-        let ordered = kids.enumerated().sorted {
-          let (za, zb) = ($0.element.layer?.zPosition ?? 0, $1.element.layer?.zPosition ?? 0)
-          return za == zb ? $0.offset > $1.offset : za > zb
-        }
-        for entry in ordered { if let hit = entry.element.hitTest(local) { return hit } }
-      } else {
-        for child in kids.reversed() { if let hit = child.hitTest(local) { return hit } }
-      }
+    if let mask = clipMaskLayer, let path = mask.path {
+      guard path.contains(layer?.convert(local, to: mask) ?? local) else { return nil }
     }
-    guard !maskClipped, !pointerEventsNone, expandedHitBounds.contains(local),
-      isPressable || isFocusableNode || listensHover || pointerTarget.hits || headerFace.pinned
-        || (listensContextMenu && appContextClick(self)) || isLocalDropHit(self), !isDisabled
-    else { return nil }
-    return self
+    // A child can opt back in to pointer events. Reverse stable paint order for hits.
+    if layer?.masksToBounds != true || bounds.contains(local) {
+      var kids = (macGlassContent(self) ?? self).subviews
+      if kids.count > 1, kids.contains(where: { ($0.layer?.zPosition ?? 0) != 0 }) {
+        kids.sort { ($0.layer?.zPosition ?? 0) < ($1.layer?.zPosition ?? 0) }
+      }
+      for child in kids.reversed() { if let hit = child.hitTest(local) { return hit } }
+    }
+    guard !pointerEventsNone, expandedHitBounds.contains(local) else { return nil }
+    // A disabled button absorbs the click. Its press and focus guards still apply.
+    if isPressable { return self }
+    if isDisabled { return nil }
+    if isFocusableNode || listensHover || pointerTarget.hits || headerFace.pinned { return self }
+    return (listensContextMenu && appContextClick(self)) || isLocalDropHit(self) ? self : nil
   }
 }
 
@@ -403,20 +396,33 @@ final class MacButtonBezels {
   }
 }
 
+struct MacButtonFaceSpec: Equatable {
+  var style: UInt32 = 0
+  var controlSize: UInt32 = 0
+  var imagePlacement: UInt32 = 0
+  var textAlign: UInt32 = 0
+  var lineBreak: UInt32 = 0
+}
+
+func macControlSize(_ raw: UInt32) -> NSControl.ControlSize {
+  switch raw {
+  case 1: return .mini
+  case 2: return .small
+  case 4: return .large
+  default: return .regular
+  }
+}
+
 /// AppKit owns caption layout and highlighting. The enclosing control stays
 /// the only hit target, responder and accessibility element.
-final class MacButtonFace: NSView {
+final class MacButtonFace: SceneBitmapView {
   let cell = NSButtonCell(textCell: "")
   var reported: (UInt32, UInt32, String, NSSize)?
   var selectedBezel = false
   var titleInk: ExactSceneTextColour?
-  private var cached: (size: CGSize, scale: CGFloat, appearance: NSAppearance)?
-
-  override var wantsUpdateLayer: Bool { true }
-  func invalidateCell() {
-    cached = nil
-    needsDisplay = true
-  }
+  var faceSpec = MacButtonFaceSpec()
+  var isRtl = false
+  override var isFlipped: Bool { false }
 
   // The push bezel has a fixed height even when the button has ample space.
   // Use the cell's own metrics so a later smaller caption can restore it.
@@ -434,30 +440,13 @@ final class MacButtonFace: NSView {
     }
   }
 
-  override func viewDidChangeEffectiveAppearance() {
-    super.viewDidChangeEffectiveAppearance()
-    needsDisplay = true
-  }
-
-  override func viewDidChangeBackingProperties() {
-    super.viewDidChangeBackingProperties()
-    needsDisplay = true
-  }
-
   override func updateLayer() {
-    guard let layer else { return }
     let appearance = macViewAppearance(self)
-    let scale = macRasterScale(
-      self, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
-    let key = (bounds.size, scale, appearance)
-    if let cached, cached == key, layer.contents != nil { return }
-    layer.contentsScale = scale
-    layer.contents = macDrawBitmap(bounds.size, scale) { _ in
-      appearance.performAsCurrentDrawingAppearance {
-        self.cell.draw(withFrame: self.bounds, in: self)
+    paintBitmap(appearance, space: macDeviceRGB) { scale, space in
+      macDrawBitmap(bounds.size, scale, space) { _ in
+        appearance.performAsCurrentDrawingAppearance { self.draw(self.bounds) }
       }
     }
-    cached = key
   }
 
   override func draw(_ dirtyRect: NSRect) { cell.draw(withFrame: bounds, in: self) }
@@ -496,47 +485,84 @@ class SceneControlView: MacChoiceBox {
   override var focusRingMaskBounds: NSRect { bounds }
 
   override func drawFocusRingMask() {
-    NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5).fill()
+    let border = paint.map { MacBoxBorder(p: $0, dark: macViewIsDark(self)) }
+    let glass = macBackdropRadius(self)
+    // Fill the shape the way updateLayer paints it, so the corners have the same curve.
+    let shape = CAShapeLayer()
+    shape.frame = bounds
+    if glass == nil, let border, !border.uniform {
+      shape.path = border.path(in: CGRect(origin: .zero, size: bounds.size))
+    } else {
+      let styled = glass ?? border?.maxRadius
+      let radius = min(styled ?? 5, min(bounds.width, bounds.height) * 0.5)
+      let curve: CALayerCornerCurve = styled == nil ? .circular : .continuous
+      MacBoxBorder.paintUniform(shape, bg: .black, radius: radius, curve: curve)
+    }
+    if let context = NSGraphicsContext.current?.cgContext { shape.render(in: context) }
   }
 
   func applyNativeButton(
     title: String, font: NSFont, ink: ExactSceneTextColour?, drawBezel: Bool,
-    bezels: MacButtonBezels
+    bezels: MacButtonBezels, spec: MacButtonFaceSpec? = nil, isRtl: Bool = false
   ) -> MacButtonFace {
     let selected = drawBezel && choiceSelected
     let bordered = drawBezel && !selected
+    let resolvedSpec = spec ?? MacButtonFaceSpec()
     if let face, face.selectedBezel == selected, face.cell.isBordered == bordered,
       face.cell.isHighlighted == pressed, face.cell.font == font,
       face.cell.title?.utf8.elementsEqual(title.utf8) == true,
-      face.titleInk?.light == ink?.light, face.titleInk?.dark == ink?.dark
+      face.titleInk?.light == ink?.light, face.titleInk?.dark == ink?.dark,
+      face.faceSpec == resolvedSpec, face.isRtl == isRtl
     {
       return face
     }
     let view = face ?? MacButtonFace(frame: bounds)
     if face == nil {
-      view.wantsLayer = true
-      view.layerContentsRedrawPolicy = .onSetNeedsDisplay
-      view.translatesAutoresizingMaskIntoConstraints = false
       addSubview(view)
       face = view
     }
     let cell = view.cell
     cell.bezelStyle = .push
+    cell.controlSize = macControlSize(resolvedSpec.controlSize)
     view.selectedBezel = selected
     view.titleInk = ink
+    view.faceSpec = resolvedSpec
+    view.isRtl = isRtl
+    view.userInterfaceLayoutDirection = isRtl ? .rightToLeft : .leftToRight
     cell.isBordered = bordered
-    cell.lineBreakMode = .byTruncatingTail
+    switch resolvedSpec.textAlign {
+    case 1: cell.alignment = isRtl ? .right : .left
+    case 2: cell.alignment = isRtl ? .left : .right
+    case 3: cell.alignment = .left
+    case 4: cell.alignment = .right
+    default: cell.alignment = .center
+    }
+    if resolvedSpec.lineBreak == 2 {
+      cell.wraps = true
+      cell.usesSingleLineMode = false
+      cell.lineBreakMode = .byWordWrapping
+    } else {
+      cell.wraps = false
+      cell.usesSingleLineMode = true
+      cell.lineBreakMode = .byTruncatingTail
+    }
     cell.font = font
     if let ink {
+      let paragraph = NSMutableParagraphStyle()
+      paragraph.alignment = cell.alignment
+      paragraph.lineBreakMode = cell.lineBreakMode
       cell.attributedTitle = NSAttributedString(
         string: title,
-        attributes: [.font: font, .foregroundColor: macCaptionColor(ink.light, ink.dark)])
+        attributes: [
+          .font: font, .foregroundColor: macCaptionColor(ink.light, ink.dark),
+          .paragraphStyle: paragraph,
+        ])
     } else {
       cell.title = title
     }
     cell.isHighlighted = pressed
     if bordered, cell.image == nil {
-      if ink != nil || pressed {
+      if ink != nil || pressed || resolvedSpec.lineBreak == 2 || resolvedSpec.controlSize != 0 {
         view.fitBezel()
       } else if font.pointSize > 14 || font.ascender - font.descender > 18
         || !title.utf8.allSatisfy({ (32...126).contains($0) })
@@ -547,7 +573,7 @@ class SceneControlView: MacChoiceBox {
         }
       }
     }
-    view.invalidateCell()
+    view.invalidateDisplay()
     return view
   }
 
@@ -571,7 +597,7 @@ class SceneControlView: MacChoiceBox {
     guard let face else { return }
     if face.cell.isHighlighted != pressed {
       face.cell.isHighlighted = pressed
-      face.invalidateCell()
+      face.invalidateDisplay()
     }
     if face.selectedBezel, !hasAuthoredPaint, let layer {
       invalidateLayer()

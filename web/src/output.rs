@@ -1,4 +1,5 @@
-use crate::diagnostic::{refusal, IO};
+use crate::control_emission::{choose, pick};
+use crate::diagnostic::{invalid, refusal, IO};
 use crate::output_measure::{brotli_bytes, measure_brotli_parallel, Measure};
 use crate::plan::Plan;
 use crate::projection::{escape, Page};
@@ -13,23 +14,6 @@ use std::{
     path::Path,
 };
 
-// Normal declarations in the first layer yield to authored table collapse.
-// Important declarations there keep later layers from delaying the clip.
-macro_rules! cover {
-    ($panel:literal) => {
-        concat!(
-            r#"@layer{:where([data-route-pane=""][inert]){visibility:hidden}"#,
-            "[data-route-pane]{transition-behavior:normal!important}",
-            r#"[data-route-pane=""][inert]{clip-path:polygon(0 0)!important}"#,
-            $panel,
-            "}"
-        )
-    };
-}
-const COVERING_CSS: &str = cover!("");
-const TABPANEL_COVERING_CSS: &str = cover!(
-    r#"[role=tabpanel]:has(>[data-route-pane=""][inert]):not(:has(>[data-route-pane]:not([data-route-pane=""][inert]))){pointer-events:none!important}"#
-);
 pub(crate) const DOCUMENT_END: &str = "</body></html>";
 
 pub(crate) fn plan_has_tabpanel(plan: &Plan) -> bool {
@@ -39,9 +23,15 @@ pub(crate) fn plan_has_tabpanel(plan: &Plan) -> bool {
         .get_or_init(|| (0..plan.nodes.len()).any(|site| is_tabpanel(plan, site)))
 }
 
-pub(crate) fn plan_has_inert(plan: &Plan) -> bool {
-    plan.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Prop && b.id == exact_kernel_style::PropId::Inert as u16
+/// True when a row with an authored `inert` can also be covered. Only a visit and a container
+/// made of visits are covered.
+pub(crate) fn covered_inert(plan: &Plan) -> bool {
+    use exact_kernel_style::PropId::{Inert, NavigationKey};
+    let has = |site, prop| crate::projection::props::has_prop(plan, site, prop);
+    (0..plan.nodes.len()).any(|site| {
+        has(site, Inert)
+            && (has(site, NavigationKey)
+                || crate::resource::navigation_shell(plan, exact_plan::NodesId(site as u32)))
     })
 }
 
@@ -56,21 +46,16 @@ for(const a of node.parentElement.getAnimations?.()||[])\
 if(a.transitionProperty==='pointer-events'||a.transitionProperty==='interactivity')a.cancel();";
 
 pub(crate) fn split_input_js(plan: &Plan) -> String {
-    let tab = plan_has_tabpanel(plan).then_some(PANEL_INPUT).unwrap_or("");
+    let tab = pick(plan_has_tabpanel(plan), PANEL_INPUT);
     format!("function routeSettleInput(node){{{tab}{PANE_INPUT}}}")
 }
 
 pub(crate) fn inert_patch(plan: &Plan, control_end: bool, split: bool) -> (&'static str, String) {
     let has_tabpanel = plan_has_tabpanel(plan);
-    let has_inert = plan_has_inert(plan);
-    let (tab, snap) = if split {
-        ("", "routeSettleInput(node);")
-    } else {
-        (if has_tabpanel { PANEL_INPUT } else { "" }, PANE_INPUT)
-    };
-    let end = control_end
-        .then_some("if(node.inert)controlInside(node,controlEnd);")
-        .unwrap_or("");
+    let has_inert = covered_inert(plan);
+    let tab = pick(has_tabpanel && !split, PANEL_INPUT);
+    let snap = choose(split, "routeSettleInput(node);", PANE_INPUT);
+    let end = pick(control_end, "if(node.inert)controlInside(node,controlEnd);");
     if has_tabpanel && has_inert && !split {
         let guard = "if(name==='inert'&&row.inert!==undefined)continue;if(name==='data-route-pane'&&node._cov===undefined)node._cov=node.getAttribute(name)==='';";
         let patch = format!(
@@ -82,15 +67,18 @@ pub(crate) fn inert_patch(plan: &Plan, control_end: bool, split: bool) -> (&'sta
         );
         return (guard, patch);
     }
-    let (guard, expr) = if has_inert {
-        (
-            "if(name==='inert'&&row.inert!==undefined)continue;",
-            "!!row.inert||row.attrs.inert===''",
-        )
-    } else {
-        ("", "!!row.inert")
-    };
-    let patch = format!("if(row.inert!==undefined){{const inert={expr};if(node.inert!==inert){{node.inert=inert;{tab}{snap}{end}}}}}");
+    let guard = pick(
+        has_inert,
+        "if(name==='inert'&&row.inert!==undefined)continue;",
+    );
+    let authored = pick(has_inert, "||row.attrs.inert===''");
+    // The split commit owns visible lists. Making one inert mid-patch can
+    // flush layout before the detail regains its width and clamp its scroll.
+    let outside_list = pick(
+        split && !plan.route_splits.is_empty(),
+        "&&!routeSplitPanes.includes(node)",
+    );
+    let patch = format!("if(row.inert!==undefined{outside_list}){{const inert=!!row.inert{authored};if(node.inert!==inert){{node.inert=inert;{tab}{snap}{end}}}}}");
     (guard, patch)
 }
 
@@ -99,20 +87,38 @@ pub(crate) fn is_tabpanel(plan: &Plan, site: usize) -> bool {
         .is_some_and(|role| role == "tabpanel")
 }
 
-pub(crate) fn covering_css(tabpanel: bool) -> &'static str {
-    if tabpanel {
-        TABPANEL_COVERING_CSS
-    } else {
-        COVERING_CSS
-    }
+// Normal declarations in the first layer yield to authored table collapse.
+// Important declarations there keep later layers from delaying the clip.
+pub(crate) fn covering_css<'a>(plan: &'a Plan) -> &'a str {
+    plan.facts.covering_css.get_or_init(|| {
+        // A modal leaves its immediate presenter inert but visible. A retained
+        // modal in another tab is itself inert and must reveal nothing.
+        let overlay = plan.bindings.iter().any(|b| {
+            b.kind == exact_plan::BindingKind::Prop
+                && b.id == exact_kernel_style::PropId::NavigationPresentation as u16
+                && crate::routes::split::literal_value(plan, b.expr)
+                    .is_none_or(|v| matches!(v, "modal" | "sheet"))
+        });
+        let covered = if overlay {
+            r#"[data-route-pane=""][inert]:not(:has(+[data-route-modal]:not([inert],[navigationpresentation=fullscreen])))"#
+        } else {
+            r#"[data-route-pane=""][inert]"#
+        };
+        let panel = pick(plan_has_tabpanel(plan), r#"[role=tabpanel]:has(>[data-route-pane=""][inert]):not(:has(>[data-route-pane]:not([data-route-pane=""][inert]))){pointer-events:none!important}"#);
+        format!(
+            "@layer{{:where({covered}){{visibility:hidden}}\
+             [data-route-pane]{{transition-behavior:normal!important}}\
+             {covered}{{clip-path:polygon(0 0)!important}}{panel}}}"
+        )
+    })
 }
 
-pub(crate) fn covering_script_if(needed: bool, tabpanel: bool) -> String {
-    match (needed, tabpanel) {
-        (false, _) => String::new(),
-        (true, true) => format!("document.head.insertAdjacentHTML('afterbegin','<style>{TABPANEL_COVERING_CSS}</style>');"),
-        (true, false) => format!("document.head.insertAdjacentHTML('afterbegin','<style>{COVERING_CSS}</style>');"),
+pub(crate) fn covering_script_if(plan: &Plan, needed: bool) -> String {
+    if !needed {
+        return String::new();
     }
+    let css = crate::sanitize::escape_inline_style(covering_css(plan));
+    format!("document.head.insertAdjacentHTML('afterbegin','<style>{css}</style>');")
 }
 
 pub(crate) fn append_scheme(css: &mut String, scheme: &str) {
@@ -126,22 +132,30 @@ pub(crate) fn document_sheet(css: &str) -> String {
     format!("{css}{DOCUMENT_BASE_CSS}")
 }
 
-/// The shell runs the same classic script at the same position for every visit.
-pub(crate) fn cache_session(page: &mut Page, files: &mut BTreeMap<String, Vec<u8>>) {
-    let Some(script) = page
-        .activation
-        .strip_prefix("<script>")
-        .and_then(|s| s.strip_suffix("</script>"))
-        .filter(|s| !s.contains("</script>"))
-    else {
-        return;
-    };
-    let digest = format!("{:x}", Sha256::digest(script.as_bytes()));
-    let file = format!("assets/session.{}.js", &digest[..12]);
-    files.insert(file.clone(), script.as_bytes().to_vec());
-    page.html.truncate(page.html.len() - page.activation.len());
-    page.activation = format!(r#"<script src="/{file}"></script>"#);
-    page.html.push_str(&page.activation);
+/// Hash the final script after CSS expansion. Keep its position and execution order.
+pub(crate) fn cache_session(
+    files: &mut BTreeMap<String, Vec<u8>>,
+    activations: &BTreeMap<String, std::ops::Range<usize>>,
+) {
+    for (document, range) in activations {
+        let html = files
+            .get_mut(document)
+            .expect("a published document exists");
+        let activation = std::str::from_utf8(&html[range.clone()]).expect("generated script");
+        let Some(script) = activation
+            .strip_prefix("<script>")
+            .and_then(|s| s.strip_suffix("</script>"))
+            .filter(|s| !s.contains("</script>"))
+        else {
+            continue;
+        };
+        let digest = format!("{:x}", Sha256::digest(script.as_bytes()));
+        let file = format!("assets/session.{}.js", &digest[..12]);
+        let bytes = script.as_bytes().to_vec();
+        let tag = format!(r#"<script src="/{file}"></script>"#);
+        html.splice(range.clone(), tag.bytes());
+        files.insert(file, bytes);
+    }
 }
 
 pub(crate) fn open_document(
@@ -153,26 +167,17 @@ pub(crate) fn open_document(
     editable_sheet: bool,
 ) -> String {
     let (order, css, sizes) = styles;
-    let editable = if editable_sheet {
-        " data-exact-edit-sheet"
-    } else {
-        ""
-    };
+    let editable = pick(editable_sheet, " data-exact-edit-sheet");
     let mode = crate::window_mode::attribute(&page.root_mode);
     let title = page.head.title.as_deref().unwrap_or(title);
-    let description = if let Some(text) = &page.head.description {
-        let text = escape(text);
-        format!(r#"<meta name="description" content="{text}">"#)
-    } else {
-        String::new()
-    };
+    let metadata = crate::head::tags(&page.head);
     let launch = &page.request_head.html;
     let (markup, scripts) = if launch.is_empty() {
         (page.html.as_str(), "")
     } else {
-        // Projection appends these two fields after the rendered markup.
+        // The launch starts before the data and scripts that follow the markup.
         page.html
-            .split_at(page.html.len() - page.shape_data.len() - page.activation.len())
+            .split_at(page.html.len() - page.tail - page.activation.len())
     };
     let css = crate::sanitize::escape_inline_style(css);
     let preconnect = &page.request_head.preconnect;
@@ -197,17 +202,22 @@ pub(crate) fn open_document(
         )
     };
     let app_head = &page.app_head;
-    let root = if !app_head.is_empty() && !markup.contains(r#" id="exact-root""#) {
-        r#" id="exact-root""#
-    } else {
-        ""
-    };
+    let root = pick(
+        !app_head.is_empty() && !markup.contains(r#" id="exact-root""#),
+        r#" id="exact-root""#,
+    );
     let icon = if app_head.contains(r#"<link rel="icon""#) {
         ""
     } else {
         r#"<link rel="icon" href="data:,">"#
     };
-    format!("<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><title>{}</title><meta name=\"viewport\" content=\"width=device-width,initial-scale=1{viewport}\">{icon}{preconnect}{preloads}{order}<style{editable}>{css}{DOCUMENT_BASE_CSS}</style>{sizes}{description}{}{app_head}</head><body{mode}{root}>{markup}{launch}{scripts}", escape(lang), escape(title), page.host_head)
+    let mut html = format!("<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><title>{}</title><meta name=\"viewport\" content=\"width=device-width,initial-scale=1{viewport}\">{icon}{preconnect}{preloads}{order}<style{editable}>{css}{DOCUMENT_BASE_CSS}</style>{sizes}{metadata}{}{app_head}</head><body{mode}{root}>", escape(lang), escape(title), page.host_head);
+    // Leave room for the closing tags before retaining the document for assembly.
+    html.reserve_exact(page.html.len() + launch.len() + DOCUMENT_END.len());
+    html.push_str(markup);
+    html.push_str(launch);
+    html.push_str(scripts);
+    html
 }
 
 #[cfg(test)]
@@ -239,12 +249,102 @@ pub(crate) fn folded(name: &str) -> String {
         .into_owned()
 }
 
+/// The refusal for an external entry that collides with a published file: a
+/// prefix that covers one, or an exact path that names one or the directory of
+/// an `index.html` in any letter case.
+pub(crate) fn external_collision<'a>(
+    paths: &contract_syntax::ExternalPaths,
+    names: impl Iterator<Item = &'a String> + Clone,
+) -> Option<Box<Diagnostic>> {
+    for prefix in &paths.prefixes {
+        let covered = |f: &&String| contract_types::routes::under_prefix(f, &prefix[1..]);
+        if let Some(file) = names.clone().find(covered) {
+            return Some(invalid(
+                format!("web_routes.external_paths covers /{file}"),
+                "Remove the overlapping prefix from app.json",
+            ));
+        }
+    }
+    if paths.exact.is_empty() {
+        return None;
+    }
+    let published: BTreeMap<_, _> = names.map(|f| (folded(f), f)).collect();
+    paths.exact.iter().find_map(|path| {
+        let file = folded(&path[1..]);
+        let index = if file.is_empty() {
+            "index.html".into()
+        } else {
+            format!("{file}/index.html")
+        };
+        let name = published.get(&file).or_else(|| published.get(&index))?;
+        Some(invalid(
+            format!("web_routes.external_exact entry {path} overlaps /{name}"),
+            "Remove the overlapping path from app.json",
+        ))
+    })
+}
+
 fn overlap(previous: &str, name: &str) -> Box<Diagnostic> {
-    Box::new(refusal(
-        crate::diagnostic::INPUT,
+    invalid(
         format!("Publication paths overlap: {previous} and {name}"),
         "Choose output paths that differ on a case-insensitive filesystem",
+    )
+}
+
+// Exact route rows take precedence over files. Decode one segment as the
+// host does, so an escaped slash never turns into a path separator.
+fn check_path(kind: &str, url: &str) -> Result<(), Box<Diagnostic>> {
+    let Some(path) = url.strip_prefix('/') else {
+        return Ok(());
+    };
+    let root = path.split(['/', '?', '#']).next().unwrap();
+    let decoded = root
+        .contains('%')
+        .then(|| exact_location::decode_url(root, false));
+    let root = decoded.as_deref().unwrap_or(root);
+    let suffix = if contract::WEB_OUTPUT_DIRECTORIES.contains(&root) {
+        "/"
+    } else if matches!(
+        root,
+        "404.html"
+            | "delivery.js"
+            | "delivery.json"
+            | "exact-modules.mjs"
+            | "exact-motion.mjs"
+            | "exact-preview.mjs"
+            | "index.html"
+            | "index.js"
+            | "motion.wasm"
+            | "provenance.json"
+            | "routes.json"
+            | "sdui-csp.json"
+    ) {
+        ""
+    } else {
+        return Ok(());
+    };
+    Err(invalid(
+        format!("{kind} {url} uses reserved prefix /{root}{suffix}"),
+        "Choose a path outside the web publisher's reserved paths",
     ))
+}
+
+pub(crate) fn check_declared_paths(
+    plan: &Plan,
+    manifest: &serde_json::Value,
+) -> Result<(), Box<Diagnostic>> {
+    for row in &plan.routes {
+        check_path("Route", plan.str(row.pattern))?;
+    }
+    for row in &plan.redirects {
+        check_path("Redirect", plan.str(row.from_pattern))?;
+    }
+    if let Some(entries) = manifest["web_entries"].as_array() {
+        for entry in entries.iter().filter_map(serde_json::Value::as_str) {
+            check_path("web_entries URL", entry)?;
+        }
+    }
+    Ok(())
 }
 
 /// Check before generated documents enter the file map or reach staging.
@@ -257,15 +357,15 @@ pub(crate) fn check_document_assets(
         keys.insert(folded(authored), authored.as_str());
         keys.insert(folded(&fp.published_path), fp.published_path.as_str());
     }
-    for (_, doc) in documents {
+    for (url, doc) in documents {
+        // A capture can materialize a reserved name through pages, links or snapshots.
+        check_path("Document", url)?;
         let fdoc = folded(doc);
         if let Some(file) = keys.get(&fdoc) {
-            return Err(refusal(
-                crate::diagnostic::INPUT,
+            return Err(invalid(
                 format!("Generated document overlaps referenced asset {file}"),
                 "Move the asset or choose a route with a different output path",
-            )
-            .into());
+            ));
         }
         // Also refuse routes whose directory prefix collides with any authored asset file name.
         for (end, _) in fdoc.match_indices('/') {
@@ -275,6 +375,10 @@ pub(crate) fn check_document_assets(
         }
     }
     Ok(())
+}
+
+fn io_error(action: &'static str, fix: &'static str) -> impl FnOnce(std::io::Error) -> Diagnostic {
+    move |error| refusal(IO, format!("Cannot {action}: {error}"), fix)
 }
 
 pub(crate) fn publish_recorded(
@@ -315,23 +419,17 @@ pub(crate) fn publish_recorded(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    std::fs::create_dir_all(parent).map_err(|e| {
-        refusal(
-            IO,
-            format!("Cannot create output parent: {e}"),
-            "Choose a writable output parent directory",
-        )
-    })?;
+    std::fs::create_dir_all(parent).map_err(io_error(
+        "create output parent",
+        "Choose a writable output parent directory",
+    ))?;
     let mut stage = tempfile::Builder::new()
         .prefix(".exact-site-")
         .tempdir_in(parent)
-        .map_err(|e| {
-            refusal(
-                IO,
-                format!("Cannot create staging directory: {e}"),
-                "Choose a writable output parent",
-            )
-        })?;
+        .map_err(io_error(
+            "create staging directory",
+            "Choose a writable output parent",
+        ))?;
     // Pre-hash all in-memory artifacts and deduplicate distinct blobs so
     // ExactBrotli runs in parallel across distinct digests while RawOnly
     // skips Brotli compression altogether (`LLP 1243.001` D1).
@@ -340,7 +438,7 @@ pub(crate) fn publish_recorded(
     for (name, bytes) in &files {
         let revision = assets.get(name).map_or_else(
             || format!("{:x}", Sha256::digest(bytes)),
-            |asset| asset.digest.clone(),
+            |asset| asset.published_digest().to_owned(),
         );
         if measure == Measure::ExactBrotli {
             distinct_blobs.entry(revision.clone()).or_insert(bytes);
@@ -357,13 +455,10 @@ pub(crate) fn publish_recorded(
     let mut measured = Vec::new();
     for name in &names {
         let path = stage.path().join(name);
-        std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| {
-            refusal(
-                IO,
-                format!("Cannot create artifact directory: {e}"),
-                "Restore write access to the output parent and retry",
-            )
-        })?;
+        std::fs::create_dir_all(path.parent().unwrap()).map_err(io_error(
+            "create artifact directory",
+            "Restore write access to the output parent and retry",
+        ))?;
         let write_refusal = |e| {
             refusal(
                 IO,
@@ -395,7 +490,7 @@ pub(crate) fn publish_recorded(
                 (_, Some(size)) => Some(size),
                 (_, None) => Some(brotli_bytes(&std::fs::read(&path).map_err(write_refusal)?)?),
             };
-            (raw, brotli, asset.digest.clone())
+            (raw, brotli, asset.published_digest().to_owned())
         };
         if let Some(asset) = asset {
             asset
@@ -414,13 +509,10 @@ pub(crate) fn publish_recorded(
         measured.push(entry);
     }
     let mut receipt = receipt.map(|r| r.stage(out, stage.path())).transpose()?;
-    std::fs::rename(stage.path(), out).map_err(|e| {
-        refusal(
-            IO,
-            format!("Cannot publish staging directory: {e}"),
-            "Choose a new output destination in a writable parent and retry",
-        )
-    })?;
+    std::fs::rename(stage.path(), out).map_err(io_error(
+        "publish staging directory",
+        "Choose a new output destination in a writable parent and retry",
+    ))?;
     stage.disable_cleanup(true);
     if let Some(receipt) = &mut receipt {
         receipt.disable_cleanup(true);
@@ -440,138 +532,8 @@ pub(crate) fn publish_recorded(
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn identical_artifacts_share_brotli_measurement() {
-        use super::{brotli_bytes, publish};
-        let output = tempfile::tempdir().unwrap();
-        let out = output.path().join("site");
-        let one = b"home and the other route render the same HTML".to_vec();
-        let two = b"different route bytes".to_vec();
-        let files = [
-            ("a.html".into(), one.clone()),
-            ("b.html".into(), one.clone()),
-            ("c.html".into(), two.clone()),
-        ];
-        let result = publish(&out, files.clone().into()).unwrap();
-        assert_eq!(result.result["compression_work"]["artifacts"], 2);
-        assert_eq!(
-            result.result["compression_work"]["bytes"],
-            one.len() + two.len()
-        );
-        for ((file, bytes), measured) in
-            files.iter().zip(result.result["files"].as_array().unwrap())
-        {
-            assert_eq!(std::fs::read(out.join(file)).unwrap(), *bytes);
-            assert_eq!(measured["brotli"], brotli_bytes(bytes).unwrap());
-        }
-        assert_eq!(result.artifacts[0].revision, result.artifacts[1].revision);
-        assert_ne!(result.artifacts[0].revision, result.artifacts[2].revision);
-    }
-
-    #[test]
-    fn unmeasured_publication_compresses_nothing() {
-        use super::{publish_with_measure, Measure};
-        let output = tempfile::tempdir().unwrap();
-        let out = output.path().join("site");
-        let a = b"<html><body>dev page A</body></html>".to_vec();
-        let b = b"<html><body>dev page B</body></html>".to_vec();
-        let files = [("a.html".into(), a.clone()), ("b.html".into(), b.clone())];
-        let result = publish_with_measure(&out, files.into(), Measure::RawOnly).unwrap();
-        assert_eq!(result.result["compression_work"]["artifacts"], 0);
-        assert_eq!(result.result["compression_work"]["bytes"], 0);
-        for row in result.result["files"].as_array().unwrap() {
-            assert!(
-                row.get("brotli").is_none(),
-                "RawOnly must omit `brotli` instead of fabricating 0: {row}"
-            );
-            assert!(row["raw"].as_u64().unwrap() > 0);
-        }
-        assert_eq!(std::fs::read(out.join("a.html")).unwrap(), a);
-        assert_eq!(std::fs::read(out.join("b.html")).unwrap(), b);
-    }
-
-    #[test]
-    fn parallel_measure_matches_sequential() {
-        use super::{brotli_bytes, measure_brotli_parallel};
-        let payloads: Vec<(String, Vec<u8>)> = (0..12)
-            .map(|i| {
-                let text = format!(
-                    "route-{i}: {}",
-                    "exact3 static web payload ".repeat(100 + i * 73)
-                );
-                (format!("rev-{i:02}"), text.into_bytes())
-            })
-            .collect();
-        let seq: std::collections::BTreeMap<String, usize> = payloads
-            .iter()
-            .map(|(rev, bytes)| (rev.clone(), brotli_bytes(bytes).unwrap()))
-            .collect();
-        let (par, total) = measure_brotli_parallel(
-            payloads
-                .iter()
-                .map(|(rev, bytes)| (rev.clone(), bytes.as_slice()))
-                .collect(),
-        )
-        .unwrap();
-        assert_eq!(
-            par, seq,
-            "parallel Brotli-11 must match sequential byte-for-byte"
-        );
-        assert_eq!(total, payloads.iter().map(|(_, b)| b.len()).sum::<usize>());
-    }
-
-    #[test]
-    fn hello_and_notes_build_without_a_runtime_on_path() {
-        const CHILD: &str = "EXACT_BROTLI_NO_RUNTIME_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            let empty = tempfile::tempdir().unwrap();
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "output::tests::hello_and_notes_build_without_a_runtime_on_path",
-                    "--nocapture",
-                ])
-                .env("PATH", empty.path())
-                .env(CHILD, "1")
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            return;
-        }
-        assert_eq!(
-            std::process::Command::new("bun")
-                .status()
-                .unwrap_err()
-                .kind(),
-            std::io::ErrorKind::NotFound
-        );
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap();
-        for app in ["hello", "notes"] {
-            let temp = tempfile::tempdir().unwrap();
-            let result = crate::build(&crate::Build {
-                app: root.join("apps").join(app),
-                out: temp.path().join("site"),
-                development: false,
-                fragment: None,
-            });
-            assert_eq!(result.exit_code, 0, "{app}: {:?}", result.findings);
-            let files = result.result["files"].as_array().unwrap();
-            // Notes publishes three documents, its route table and four shared modules.
-            assert_eq!(files.len(), if app == "hello" { 2 } else { 8 });
-            for file in files {
-                assert!(file["brotli"].as_u64().unwrap() > 0, "{app}: {file}");
-            }
-        }
-    }
-}
+#[path = "publication_tests.rs"]
+mod tests;
 
 #[cfg(test)]
 #[path = "output_tests.rs"]

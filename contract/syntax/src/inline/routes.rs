@@ -342,23 +342,9 @@ fn build_split_empty_nodes(
             span,
         );
         let cond = if tabbed {
-            let tab_matches = Expr::Binary(
-                BinOp::Eq,
-                Box::new(Expr::Member(
-                    Box::new(Expr::Ident(ROUTE_TAB_VAR.into(), span)),
-                    "name".into(),
-                    span,
-                )),
-                Box::new(Expr::Member(
-                    Box::new(Expr::Ident(routes.slot.clone(), span)),
-                    "tab".into(),
-                    span,
-                )),
-                span,
-            );
             Expr::Binary(
                 BinOp::And,
-                Box::new(tab_matches),
+                Box::new(compare_tab(BinOp::Eq, routes, span)),
                 Box::new(top_is_row),
                 span,
             )
@@ -512,6 +498,19 @@ fn build_pending_outlet_node(routes: &RoutesDecl, span: Span) -> Node {
     }
 }
 
+/// Compare a panel's tab with the selected one.
+fn compare_tab(op: BinOp, routes: &RoutesDecl, span: Span) -> Expr {
+    let member = |of: &str, name: &str| {
+        Box::new(Expr::Member(
+            Box::new(Expr::Ident(of.into(), span)),
+            name.into(),
+            span,
+        ))
+    };
+    let tab = member(ROUTE_TAB_VAR, "name");
+    Expr::Binary(op, tab, member(&routes.slot, "tab"), span)
+}
+
 fn build_outlet_inner(file: &File, routes: &RoutesDecl, span: Span) -> Vec<Node> {
     let tabbed = routes.rows.iter().any(|r| r.tab);
     let settled_guards = has_settled_route_guards(file);
@@ -543,38 +542,49 @@ fn build_outlet_inner(file: &File, routes: &RoutesDecl, span: Span) -> Vec<Node>
             body: arms,
             span,
         };
+        let mut attrs = vec![
+            Attr {
+                name: "role".into(),
+                value: Expr::Str("tabpanel".into(), span),
+                span,
+                written: false,
+            },
+            Attr {
+                name: "id".into(),
+                value: panel_id,
+                span,
+                written: false,
+            },
+            Attr {
+                name: "position".into(),
+                value: Expr::Str("absolute".into(), span),
+                span,
+                written: false,
+            },
+            Attr {
+                name: "inset".into(),
+                value: Expr::Number(0.0, span),
+                span,
+                written: false,
+            },
+        ];
+        if !empty_nodes.is_empty() {
+            // An empty detail is no visit, so the panel cannot take its
+            // inertness from its visits.
+            attrs.push(Attr {
+                name: "inert".into(),
+                value: compare_tab(BinOp::Ne, routes, span),
+                span,
+                written: false,
+            });
+        }
         let mut panel_children = Vec::with_capacity(1 + empty_nodes.len());
         panel_children.push(stack_each);
         panel_children.extend(empty_nodes);
         let panel = Node::Element {
             tag: "column".into(),
             positional: Vec::new(),
-            attrs: vec![
-                Attr {
-                    name: "role".into(),
-                    value: Expr::Str("tabpanel".into(), span),
-                    span,
-                    written: false,
-                },
-                Attr {
-                    name: "id".into(),
-                    value: panel_id,
-                    span,
-                    written: false,
-                },
-                Attr {
-                    name: "position".into(),
-                    value: Expr::Str("absolute".into(), span),
-                    span,
-                    written: false,
-                },
-                Attr {
-                    name: "inset".into(),
-                    value: Expr::Number(0.0, span),
-                    span,
-                    written: false,
-                },
-            ],
+            attrs,
             children: panel_children,
             span,
             instance: 0,
@@ -833,16 +843,58 @@ pub(crate) fn normalize_stack_splits(file: &mut File) {
     else {
         return;
     };
-    if tag != "main"
-        || !attrs.iter().any(|a| a.name == "navigationBack")
-        || !attrs.iter().any(|a| a.name == "navigationKey")
-    {
+    if !attrs.iter().any(|a| a.name == "navigationKey") {
         return;
     }
-    for node in children {
+    let allow_split = tag == "main" && attrs.iter().any(|a| a.name == "navigationBack");
+    normalize_stacks(routes, children, None, allow_split);
+    if routes.rows.iter().any(|r| r.tab) {
+        normalize_tab_panels(routes, children, None);
+    }
+}
+
+// Only a tab from this router can supply a panel's stack. Stop at a
+// keyed screen so its local tabs cannot declare a route presentation.
+fn normalize_tab_panels(routes: &mut RoutesDecl, nodes: &mut [Node], tab: Option<&str>) {
+    for node in nodes {
+        match node {
+            Node::Each {
+                var, list, body, ..
+            } if member_of(list, &routes.slot, "tabs") => {
+                normalize_tab_panels(routes, body, Some(var));
+            }
+            Node::Element { attrs, .. } if attrs.iter().any(|a| a.name == "navigationKey") => {}
+            Node::Element {
+                attrs, children, ..
+            } if tab.is_some()
+                && attrs.iter().any(|a| {
+                    a.name == "role" && matches!(&a.value, Expr::Str(s, _) if s == "tabpanel")
+                }) =>
+            {
+                normalize_stacks(routes, children, tab, false)
+            }
+            Node::Use { .. } => {}
+            _ => {
+                for (children, binds) in node.scoped_child_lists_mut() {
+                    if !binds.contains(&routes.slot) && !tab.is_some_and(|t| binds.contains(t)) {
+                        normalize_tab_panels(routes, children, tab);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn normalize_stacks(
+    routes: &mut RoutesDecl,
+    nodes: &mut [Node],
+    tab: Option<&str>,
+    allow_split: bool,
+) {
+    for node in nodes {
         let Node::Each {
             var,
-            list: Expr::Call(op, args, _),
+            list,
             key,
             body,
             ..
@@ -850,26 +902,44 @@ pub(crate) fn normalize_stack_splits(file: &mut File) {
         else {
             continue;
         };
-        if op != "stack"
-            || !matches!(args.as_slice(), [Expr::Ident(name, _)] if name == &routes.slot)
-            || !visit_id(key, var)
-        {
-            continue;
+        let stack = match tab {
+            Some(tab) => member_of(list, tab, "stack"),
+            None => matches!(list, Expr::Call(..)) && is_stack_list(list, &routes.slot),
+        };
+        if stack && member_of(key, var, "id") {
+            normalize_arms(routes, var, body, allow_split);
         }
-        for arm in body {
-            let Node::When { cond, then, .. } = arm else {
-                continue;
+    }
+}
+
+fn normalize_arms(routes: &mut RoutesDecl, var: &str, body: &mut [Node], allow_split: bool) {
+    for arm in body {
+        let mut branch = Some(arm);
+        while let Some(Node::When {
+            cond,
+            then,
+            otherwise,
+            ..
+        }) = branch
+        {
+            // Each `elif` is the sole node of the preceding else arm.
+            branch = match otherwise.as_mut_slice() {
+                [next] => Some(next),
+                _ => None,
             };
             let Some((name, entry)) = entry_route(cond) else {
                 continue;
             };
-            if entry != *var {
+            if entry != var {
                 continue;
             }
             let Some(route) = routes.rows.iter_mut().find(|r| r.name == name) else {
                 continue;
             };
             if route.parent.is_none() {
+                if !allow_split {
+                    continue;
+                }
                 if let [Node::Element { attrs, .. }] = then.as_mut_slice() {
                     if let Some(index) = keyed_split(attrs, var) {
                         route.split = true;
@@ -886,7 +956,7 @@ pub(crate) fn normalize_stack_splits(file: &mut File) {
                     index,
                     body,
                     ..
-                }] if local != var && index.as_ref() != Some(var) => body.as_mut_slice(),
+                }] if local != var && index.as_deref() != Some(var) => body.as_mut_slice(),
                 nodes => nodes,
             };
             let [Node::Element { attrs, .. }] = pane else {
@@ -913,9 +983,9 @@ pub(crate) fn normalize_stack_splits(file: &mut File) {
     }
 }
 
-fn visit_id(expr: &Expr, entry: &str) -> bool {
-    matches!(expr, Expr::Member(base, field, _) if field == "id"
-        && matches!(base.as_ref(), Expr::Ident(name, _) if name == entry))
+fn member_of(expr: &Expr, object: &str, name: &str) -> bool {
+    matches!(expr, Expr::Member(base, field, _) if field == name
+        && matches!(base.as_ref(), Expr::Ident(var, _) if var == object))
 }
 
 fn keyed_split(attrs: &[Attr], entry: &str) -> Option<usize> {
@@ -936,7 +1006,7 @@ fn keyed_pane(attrs: &[Attr], entry: &str) -> bool {
         .find(|a| a.name == "navigationKey")
         .is_some_and(|a| {
             matches!(&a.value, Expr::Template(parts, _)
-            if matches!(parts.as_slice(), [TemplatePart::Expr(e)] if visit_id(e, entry)))
+            if matches!(parts.as_slice(), [TemplatePart::Expr(e)] if member_of(e, entry, "id")))
         })
 }
 

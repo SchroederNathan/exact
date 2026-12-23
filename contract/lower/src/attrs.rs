@@ -220,7 +220,7 @@ impl Lowerer<'_> {
         &mut self,
         tag: &str,
         control: Option<&str>,
-        a: &Attr,
+        (a, siblings): (&Attr, &[Attr]),
         scope: &Scope,
         locals: u16,
         bindings: &mut Vec<BindingsRow>,
@@ -527,16 +527,7 @@ impl Lowerer<'_> {
                     if self.family_token(a, scope, locals, bindings)? {
                         return Ok(());
                     }
-                    let stacks = self.family_stacks(&a.value)?;
-                    let (code, ty) = self.typed_code(&stacks, scope, locals)?;
-                    // Validated literal choices contain stack ids or string clears.
-                    let literal = Self::literal_family_arms(&a.value);
-                    if ty != Ty::String
-                        && !(literal && matches!(ty, Ty::Number | Ty::Unknown))
-                        && !matches!(ty, Ty::Option(ref inner) if **inner == Ty::String)
-                    {
-                        return err("lower-attr-type", "`font-family` needs a string", a.span);
-                    }
+                    let code = self.family_code(a, scope, locals)?;
                     bindings.push(style_row(StyleId::FontFamily, code, a.written));
                     return Ok(());
                 }
@@ -572,7 +563,26 @@ impl Lowerer<'_> {
                     _ => None,
                 };
                 let a = written.as_ref().map_or(a, |m| &m[0]);
-                let code = if a.name == "-exact-safe-area-ignore" {
+                let code = if a.name == "-exact-additional-safe-area" {
+                    let waiver = siblings
+                        .iter()
+                        .find(|b| b.name == "-exact-safe-area-ignore")
+                        .map(|b| values::safe_area_ignore(&b.value))
+                        .transpose()?;
+                    let controller = siblings.iter().any(|b| b.name == "navigationKey");
+                    let wire =
+                        values::additional(&a.value, waiver.as_ref().map(|w| &w.0), controller)?;
+                    self.typed_code(&wire, scope, locals)?.0
+                } else if a.name == "-exact-safe-area-padding" {
+                    self.typed_code(&values::safe_area_padding(&a.value)?, scope, locals)?
+                        .0
+                } else if a.name == "-exact-safe-area-ignore" {
+                    if siblings
+                        .iter()
+                        .any(|b| b.name == "-exact-additional-safe-area")
+                    {
+                        return Ok(());
+                    }
                     let (wire, _) = values::safe_area_ignore(&a.value)?;
                     self.typed_code(&wire, scope, locals)?.0
                 } else if syntax == StyleSyntax::IntrinsicHeight {
@@ -589,7 +599,7 @@ impl Lowerer<'_> {
                         Some(fallback) if self.shared_expression(&a.value, scope)?.is_none() => {
                             fallback
                         }
-                        _ => &a.value,
+                        _ => values::style_binding(&a.value),
                     };
                     let (code, ty) =
                         self.typed_value(value, scope, locals, syntax == StyleSyntax::Motion)?;
@@ -669,7 +679,7 @@ impl Lowerer<'_> {
                 }
                 // @ref LLP 1125 D8 — `midiinputs=[…]` as the prop carries it, joined by newlines.
                 if prop == exact_kernel_style::PropId::MidiInputs
-                    && matches!(&ty, Ty::List(t) | Ty::BoundedList(t, _) if matches!(**t, Ty::String | Ty::Unknown))
+                    && matches!(&ty, Ty::List(t) | Ty::BoundedList(t, _) if t.is_string() || **t == Ty::Unknown)
                 {
                     asm.str(self.b.str("\n"));
                     asm.call(exact_plan::Stdlib::Join);
@@ -719,6 +729,40 @@ impl Lowerer<'_> {
 }
 
 pub(super) fn check_owner_clearance(expanded: &[Attr]) -> Result<(), LowerError> {
+    if let Some(a) = expanded
+        .iter()
+        .find(|a| a.name == "-exact-additional-safe-area")
+    {
+        if expanded.iter().any(|b| {
+            matches!(
+                b.name.as_str(),
+                "navigationBack" | "-exact-safe-area" | "-exact-safe-area-padding"
+            ) || (b.name == "role" && matches!(&b.value, Expr::Str(role, _) if role=="tabpanel"))
+        }) {
+            return err(
+                "lower-attr-value",
+                "Use additional safe area on a route or descendant without safe-area padding",
+                a.span,
+            );
+        }
+    }
+    if let Some(a) = expanded
+        .iter()
+        .find(|a| a.name == "-exact-safe-area-padding")
+    {
+        if expanded.iter().any(|b| {
+            matches!(
+                b.name.as_str(),
+                "navigationKey" | "navigationBack" | "-exact-safe-area" | "-exact-safe-area-ignore"
+            ) || (b.name == "role" && matches!(&b.value, Expr::Str(role, _) if role=="tabpanel"))
+        }) {
+            return err(
+                "lower-attr-value",
+                "Reserve space on a descendant box and put the edge opt-out on its child",
+                a.span,
+            );
+        }
+    }
     if let Some(a) = expanded
         .iter()
         .find(|a| a.name == "-exact-directional-layout-margins")

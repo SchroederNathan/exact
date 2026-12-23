@@ -1,7 +1,11 @@
 package exact.android
 
+import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RenderNode
+import android.os.Build
 import android.widget.EdgeEffect
 import android.widget.OverScroller
 import kotlin.math.abs
@@ -202,47 +206,80 @@ internal fun pointInsideRoundedNativeNode(
         !pointOutsideClosedRoundedCorners(localX, localY, node.shownWidth, effH, rTL, rTR, rBR, rBL)
 }
 
-internal fun drawOverscrollEdges(
-    canvas: Canvas,
-    wPx: Float,
-    hPx: Float,
-    topEdge: EdgeEffect,
-    bottomEdge: EdgeEffect,
-    leftEdge: EdgeEffect,
-    rightEdge: EdgeEffect,
-): Boolean {
-    var needsInvalidate = false
-    if (!topEdge.isFinished) {
-        val es = canvas.save()
-        topEdge.setSize(wPx.roundToInt(), hPx.roundToInt())
-        if (topEdge.draw(canvas)) needsInvalidate = true
-        canvas.restoreToCount(es)
+internal class ScrollEdges(context: Context) {
+    val top = EdgeEffect(context)
+    val bottom = EdgeEffect(context)
+    val left = EdgeEffect(context)
+    val right = EdgeEffect(context)
+    val active get() = !top.isFinished || !bottom.isFinished || !left.isFinished || !right.isFinished
+
+    fun release() {
+        top.onRelease()
+        bottom.onRelease()
+        left.onRelease()
+        right.onRelease()
     }
-    if (!bottomEdge.isFinished) {
-        val es = canvas.save()
-        canvas.translate(wPx, hPx)
-        canvas.rotate(180f)
-        bottomEdge.setSize(wPx.roundToInt(), hPx.roundToInt())
-        if (bottomEdge.draw(canvas)) needsInvalidate = true
-        canvas.restoreToCount(es)
+
+    inline fun draw(
+        canvas: Canvas, owner: Boolean, wPx: Float, hPx: Float, content: (Canvas) -> Unit,
+    ): Boolean {
+        if (!owner || !active) {
+            content(canvas)
+            return false
+        }
+        if (Build.VERSION.SDK_INT < 31 || !canvas.isHardwareAccelerated || wPx < 1f || hPx < 1f) {
+            content(canvas)
+            return drawEdges(canvas, wPx, hPx)
+        }
+        // Stretch affects the entire recording and accumulates on a reused
+        // RenderNode. Only View can clear it. Isolate this frame's viewport.
+        val layer = RenderNode("scroll")
+        layer.setPosition(0, 0, wPx.roundToInt(), hPx.roundToInt())
+        val target = layer.beginRecording()
+        val more = try {
+            content(target)
+            drawEdges(target, wPx, hPx)
+        } finally {
+            layer.endRecording()
+        }
+        canvas.drawRenderNode(layer)
+        return more
     }
-    if (!leftEdge.isFinished) {
-        val es = canvas.save()
-        canvas.rotate(270f)
-        canvas.translate(-hPx, 0f)
-        leftEdge.setSize(hPx.roundToInt(), wPx.roundToInt())
-        if (leftEdge.draw(canvas)) needsInvalidate = true
-        canvas.restoreToCount(es)
+
+    fun drawEdges(canvas: Canvas, wPx: Float, hPx: Float): Boolean {
+        var needsInvalidate = false
+        if (!top.isFinished) {
+            val es = canvas.save()
+            top.setSize(wPx.roundToInt(), hPx.roundToInt())
+            if (top.draw(canvas)) needsInvalidate = true
+            canvas.restoreToCount(es)
+        }
+        if (!bottom.isFinished) {
+            val es = canvas.save()
+            canvas.translate(wPx, hPx)
+            canvas.rotate(180f)
+            bottom.setSize(wPx.roundToInt(), hPx.roundToInt())
+            if (bottom.draw(canvas)) needsInvalidate = true
+            canvas.restoreToCount(es)
+        }
+        if (!left.isFinished) {
+            val es = canvas.save()
+            canvas.rotate(270f)
+            canvas.translate(-hPx, 0f)
+            left.setSize(hPx.roundToInt(), wPx.roundToInt())
+            if (left.draw(canvas)) needsInvalidate = true
+            canvas.restoreToCount(es)
+        }
+        if (!right.isFinished) {
+            val es = canvas.save()
+            canvas.rotate(90f)
+            canvas.translate(0f, -wPx)
+            right.setSize(hPx.roundToInt(), wPx.roundToInt())
+            if (right.draw(canvas)) needsInvalidate = true
+            canvas.restoreToCount(es)
+        }
+        return needsInvalidate
     }
-    if (!rightEdge.isFinished) {
-        val es = canvas.save()
-        canvas.rotate(90f)
-        canvas.translate(0f, -wPx)
-        rightEdge.setSize(hPx.roundToInt(), wPx.roundToInt())
-        if (rightEdge.draw(canvas)) needsInvalidate = true
-        canvas.restoreToCount(es)
-    }
-    return needsInvalidate
 }
 
 internal inline fun isNodeOccludedByOpaqueChild(
@@ -256,13 +293,15 @@ internal inline fun isNodeOccludedByOpaqueChild(
     if (parentHasRadius || node.isScrollable || node.children.isEmpty()) return false
     for (cid in node.children) {
         if (pbOutId != 0 && cid == pbOutId) continue
-        val child = scene.nodes[cid] ?: continue
+        val child = scene.nodeById(cid) ?: continue
         if (child.isCovered || child.isDialogRoot || child.opacity < 0.999f || scene.transforms.hasTransform(child.id)) continue
         if (nativeViewsEnabled && child.kind == KIND_NATIVE_VIEW) continue
         if (EXACT_NATIVE_VIEWS_ENABLED) {
             val cgt = transformFor(child.id)
             if (cgt != null && (cgt.opacity < 0.999f || cgt.hasNonIdentity() || !cgt.heightOverride.isNaN())) continue
         }
+        // Glass can switch back to sampling the parent on this frame.
+        if (MATERIAL_BACKDROPS && child.backdrop != null) continue
         if (!scene.hasOpaqueBackground(child, 255)) continue
         if (child.radiusTL > 0f || child.radiusTR > 0f || child.radiusBR > 0f || child.radiusBL > 0f) continue
         if (child.shownX <= 0.5f &&
@@ -276,6 +315,46 @@ internal inline fun isNodeOccludedByOpaqueChild(
     return false
 }
 
+/**
+ * Fit the outer corners to the box, then subtract the adjacent border on each axis in place.
+ * [radii] holds x and y in pixels for each corner, clockwise from the top left.
+ */
+internal fun insetRadii(radii: FloatArray, wPx: Float, hPx: Float, bt: Float, br: Float, bb: Float, bl: Float) {
+    // Doubles, because two large radii can add up to more than a float holds.
+    fun sum(a: Int, b: Int) = radii[a].toDouble() + radii[b]
+    val scale = minOf(1.0, wPx / maxOf(sum(0, 2), sum(6, 4)), hPx / maxOf(sum(1, 7), sum(3, 5)))
+    for (i in radii.indices) {
+        val border = when (i) {
+            0, 6 -> bl
+            1, 3 -> bt
+            2, 4 -> br
+            else -> bb
+        }
+        radii[i] = (radii[i] * scale - border).toFloat().coerceAtLeast(0f)
+    }
+}
+
+// Android shrinks corners that exceed the padding box. The resulting curve can cross the outer edge.
+internal fun radiiFit(radii: FloatArray, width: Float, height: Float): Boolean {
+    for (i in radii.indices step 2) {
+        val fits = radii[i] <= width && radii[i + 1] <= height
+        if (!fits) return false
+    }
+    return true
+}
+
+internal class BoxPath : Path() {
+    private var inner: Path? = null
+
+    fun subtractRoundRect(left: Float, top: Float, right: Float, bottom: Float, radii: FloatArray) {
+        val edge = inner ?: Path().also { inner = it }
+        edge.reset()
+        edge.addRoundRect(left, top, right, bottom, radii, Direction.CW)
+        op(edge, Op.DIFFERENCE)
+    }
+}
+
+/** [path] and the outer [radii] are scratch space. Pass null for square corners. */
 internal fun drawBoxBorders(
     canvas: Canvas,
     wPx: Float,
@@ -288,23 +367,46 @@ internal fun drawBoxBorders(
     cRight: Int,
     cBottom: Int,
     cLeft: Int,
-    uniformRadiusPx: Float,
+    radii: FloatArray?,
+    path: BoxPath,
     strokePaint: Paint,
     fillPaint: Paint,
 ) {
     if (bt <= 0f && br <= 0f && bb <= 0f && bl <= 0f) return
     val uniformWidth = bt == br && br == bb && bb == bl && bt > 0f
     val uniformColor = cTop == cRight && cRight == cBottom && cBottom == cLeft
-    if (uniformWidth && uniformColor && cTop != 0) {
+    val uniformRadius = radii == null || radii.all { it == radii[0] }
+    if (uniformWidth && uniformColor && uniformRadius && cTop != 0) {
         strokePaint.strokeWidth = bt
         strokePaint.color = cTop
         val half = bt * 0.5f
-        if (uniformRadiusPx > 0f) {
-            val r = (uniformRadiusPx - half).coerceAtLeast(0f)
+        if (radii != null) {
+            val r = (radii[0] - half).coerceAtLeast(0f)
             canvas.drawRoundRect(half, half, wPx - half, hPx - half, r, r, strokePaint)
         } else {
             canvas.drawRect(half, half, wPx - half, hPx - half, strokePaint)
         }
+        return
+    }
+    val ink = if (bt > 0f) cTop else if (br > 0f) cRight else if (bb > 0f) cBottom else cLeft
+    fun inked(width: Float, color: Int) = width <= 0f || color == ink
+    val oneInk = inked(bt, cTop) && inked(br, cRight) && inked(bb, cBottom) && inked(bl, cLeft)
+    if (radii != null && oneInk && (ink ushr 24) != 0) {
+        // One path, because drawing the edges apart leaves a line along sides without a border.
+        path.reset()
+        path.addRoundRect(0f, 0f, wPx, hPx, radii, Path.Direction.CW)
+        val innerW = wPx - bl - br
+        val innerH = hPx - bt - bb
+        if (innerW > 0f && innerH > 0f) {
+            insetRadii(radii, wPx, hPx, bt, br, bb, bl)
+            if (radiiFit(radii, innerW, innerH)) {
+                path.addRoundRect(bl, bt, wPx - br, hPx - bb, radii, Path.Direction.CCW)
+            } else {
+                path.subtractRoundRect(bl, bt, wPx - br, hPx - bb, radii)
+            }
+        }
+        fillPaint.color = ink
+        canvas.drawPath(path, fillPaint)
         return
     }
     if (bt > 0f && cTop != 0) {
@@ -365,7 +467,7 @@ internal fun shouldFirePressOnUp(
 internal fun OverScroller.releaseScroll(
     scene: SceneState, node: SceneNode, across: Boolean, velocity: Float, minVelocity: Int, density: Float,
 ): Boolean {
-    val maximum = if (across) node.maxScrollX else node.maxScrollY
+    val maximum = if (across) node.maxScrollX else if (LIST_PLACEMENT) scene.placements.gestureMaxY(node) else node.maxScrollY
     val coast = abs(velocity) >= minVelocity
     if (maximum <= 0f || (!coast && !SCROLL_SNAP)) return false
     val x = (node.scrollX * density).roundToInt()

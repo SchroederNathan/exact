@@ -28,6 +28,7 @@ fn name(helper: Helper) -> Option<&'static str> {
         Helper::Parsed => "$parsed",
         Helper::Fixed => "$fixed",
         Helper::Decimal => "$decimal",
+        Helper::Styled => "$styled",
         Helper::Range => "$range",
         Helper::Date => "$date",
         Helper::Day => "$day",
@@ -42,6 +43,7 @@ fn name(helper: Helper) -> Option<&'static str> {
         | Helper::CheckedJoin
         | Helper::CheckedList
         | Helper::RangeLimit
+        | Helper::InvalidLength
         | Helper::Finite => return None,
     })
 }
@@ -59,6 +61,7 @@ fn generated_dataset_expressions_carry_their_helpers() {
                 Helper::Parsed => "parseNumber(Row(text=slug).text)",
                 Helper::Fixed => "count.toFixed(2)",
                 Helper::Decimal => r#"formatNumber(count, "decimal")"#,
+                Helper::Styled => r#"formatNumber(count, "percent")"#,
                 Helper::Range => "range(count).length",
                 Helper::Date => r#"formatDate(count, 0, "iso")"#,
                 Helper::Day => r#"formatDay(count, 0, 0, "section")"#,
@@ -73,6 +76,7 @@ fn generated_dataset_expressions_carry_their_helpers() {
                 | Helper::CheckedJoin
                 | Helper::CheckedList
                 | Helper::RangeLimit
+                | Helper::InvalidLength
                 | Helper::Finite => return None,
             })
         })

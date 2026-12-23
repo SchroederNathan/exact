@@ -8,55 +8,11 @@ import QuartzCore
 #endif
 
 #if canImport(UIKit)
-  // UIKit looks through an explicit automation list in order. A full-size
-  // native subtree listed first can hide the button the window actually hits.
+  func isNativeViewContainer(_ view: UIView) -> Bool { view is SceneNativeViewContainer }
+
   @MainActor
-  func nativeViewAutomation(_ publisher: UIView, _ elements: [Any], candidates: [Any]) -> [Any] {
-    guard let window = publisher.window else { return elements }
-    let native = candidates.compactMap { $0 as? SceneNativeViewContainer }
-    guard !native.isEmpty else { return elements }
-    // UIKit may traverse either the surface or the button through an identified
-    // group. Keep one path to each and preserve the order of all surface groups.
-    let exposed = Set(elements.compactMap { ($0 as? UIView).map(ObjectIdentifier.init) })
-    func entry(for view: UIView) -> UIView? {
-      var current: UIView? = view
-      while let node = current, !exposed.contains(ObjectIdentifier(node)) {
-        current = node.superview
-      }
-      return current
-    }
-    var surfaces: [UIView] = []
-    var owners = Set<ObjectIdentifier>()
-    for surface in native {
-      guard surface.window === window, !surface.isHidden, !surface.accessibilityElementsHidden,
-        let owner = entry(for: surface)
-      else { continue }
-      surfaces.append(surface)
-      owners.insert(ObjectIdentifier(owner))
-    }
-    guard !surfaces.isEmpty else { return elements }
-    var overlays = Set<ObjectIdentifier>()
-    for case let control as UIControl in candidates where control.window === window {
-      guard let branch = entry(for: control), !owners.contains(ObjectIdentifier(branch)),
-        !overlays.contains(ObjectIdentifier(branch))
-      else { continue }
-      let center = CGPoint(x: control.bounds.midX, y: control.bounds.midY)
-      let point = control.convert(center, to: window)
-      guard
-        surfaces.contains(where: {
-          !$0.isDescendant(of: branch) && !branch.isDescendant(of: $0)
-            && $0.bounds.contains($0.convert(point, from: window))
-        }), let hit = window.hitTest(point, with: nil), hit.isDescendant(of: control)
-      else { continue }
-      overlays.insert(ObjectIdentifier(branch))
-    }
-    guard !overlays.isEmpty else { return elements }
-    // The route’s full-window identifier can also obscure the control.
-    func overlay(_ entry: Any) -> Bool {
-      guard let view = entry as? UIView else { return false }
-      return overlays.contains(ObjectIdentifier(view))
-    }
-    return elements.filter(overlay) + elements.filter { !overlay($0) }
+  func nativeAutomationSurfaces(_ entries: [Any]) -> [UIView] {
+    entries.compactMap { $0 as? SceneNativeViewContainer }
   }
 #endif
 
@@ -89,6 +45,12 @@ final class SceneNativeViewContainer: ExactNativeView {
   }
 
   #if canImport(UIKit)
+    // Only the mounted view can claim a touch. Leave the rest to siblings below.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+      let hit = super.hitTest(point, with: event)
+      return hit === self ? nil : hit
+    }
+
     override func layoutSubviews() {
       super.layoutSubviews()
       fitChild()
@@ -292,10 +254,10 @@ extension SessionView {
 }
 
 #if canImport(UIKit)
-  // Adding, reparenting, or removing either a native view container or an ordinary
-  // scroll view can change whether a route has a lone native root scroll candidate.
+  // A text view scrolls its own text. It can sit beside a page list when
+  // a layout-only field wrapper has no UIKit view of its own.
   @MainActor func affectsNativeRootScroll(_ session: SessionView, _ view: UIView) -> Bool {
-    view is SceneNativeViewContainer || view is UIScrollView
+    view is SceneNativeViewContainer || (view is UIScrollView && !(view is UITextView))
   }
 
   // A lone native list directly under a route with no competing scroll view is
@@ -306,7 +268,7 @@ extension SessionView {
     }
     if root is UIScrollView { return nil }
     var candidate: UIScrollView?
-    for view in root?.subviews ?? [] {
+    for view in root?.subviews ?? [] where affectsNativeRootScroll(session, view) {
       if view is UIScrollView { return nil }
       guard let container = view as? SceneNativeViewContainer,
         let scroll = container.instance?.view as? UIScrollView

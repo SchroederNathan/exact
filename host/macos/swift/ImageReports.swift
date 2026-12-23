@@ -10,7 +10,7 @@ func configureMacButtonSymbol(
   let cell = view.cell
   // A symbol can change or disappear independently of the title and bezel.
   let hadImage = cell.image != nil
-  if id != nil || hadImage { view.invalidateCell() }
+  if id != nil || hadImage { view.invalidateDisplay() }
   guard let id, let node = snapshot.node(id) else {
     cell.image = nil
     cell.imagePosition = .noImage
@@ -20,9 +20,10 @@ func configureMacButtonSymbol(
   }
   let row: ExactSceneImageSource? = snapshot.row(id, .imagesource)
   let source = row?.kind == 2 ? snapshot.sideText(id, .imagesource) : ""
+  let points = CGFloat(
+    snapshot.font(id) ?? Float(NSFont.systemFontSize(for: cell.controlSize)))
   var config = NSImage.SymbolConfiguration(
-    pointSize: CGFloat(snapshot.font(id) ?? Float(NSFont.systemFontSize)),
-    weight: macSymbolWeight(snapshot, id))
+    pointSize: points, weight: macSymbolWeight(snapshot, id))
   let style: ExactSceneImageStyle? = snapshot.row(id, .imagestyle)
   let tint = style.flatMap { $0.tint == 1 ? macCaptionColor($0.light, $0.dark) : nil }
   if let paint = symbolPaint(style, tint) {
@@ -33,13 +34,21 @@ func configureMacButtonSymbol(
   cell.image =
     source.isEmpty
     ? nil
-    : NSImage(systemSymbolName: source, accessibilityDescription: nil)?
+    : macTemplateIcon(source, points, tint: tint)
+      ?? NSImage(systemSymbolName: source, accessibilityDescription: nil)?
       .withSymbolConfiguration(config)
   if cell.image == nil {
     cell.imagePosition = .noImage
+  } else if cell.title.isEmpty {
+    cell.imagePosition = .imageOnly
   } else {
-    cell.imagePosition =
-      cell.title.isEmpty ? .imageOnly : (leading ? .imageLeading : .imageTrailing)
+    switch view.faceSpec.imagePlacement {
+    case 1: cell.imagePosition = .imageLeading
+    case 2: cell.imagePosition = .imageTrailing
+    case 3: cell.imagePosition = .imageAbove
+    case 4: cell.imagePosition = .imageBelow
+    default: cell.imagePosition = leading ? .imageLeading : .imageTrailing
+    }
   }
 
   view.fitBezel()
@@ -82,12 +91,19 @@ func macWindowImages(_ host: SessionView) -> MacWindowImages {
   return images
 }
 
+@MainActor func trimMacImageCaches(_ host: SessionView) {
+  (host.imageLoaderStorage as? MacWindowImages)?.trimForIdle()
+}
+
 final class MacWindowImages {
   let loader = MacImageLoader()
   private var pendingSizes: [UInt32: (ExactSceneNaturalImageSize, String)] = [:]
 
-  var hasPendingLoads: Bool {
-    loader.hasPendingLoads || !pendingSizes.isEmpty
+  var hasPendingLoads: Bool { loader.hasPendingLoads || !pendingSizes.isEmpty }
+
+  @MainActor func trimForIdle() {
+    compactMacDict(&pendingSizes, floor: 32)
+    loader.trimForIdle()
   }
 
   private var captionPending = false

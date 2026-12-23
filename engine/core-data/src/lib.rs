@@ -4,27 +4,13 @@
 
 extern crate alloc;
 #[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-pub(crate) mod no_std_prelude {
-    pub use alloc::{
-        borrow::ToOwned,
-        boxed::Box,
-        format,
-        string::{String, ToString},
-        vec,
-        vec::Vec,
-    };
-}
-#[cfg(exact_core_no_std)]
 pub(crate) use alloc::collections::BTreeMap as FastMap;
 use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use exact_core::door::CapabilityRecord;
 use exact_core::{CoreFault, Turn};
 use exact_core_eval::{QuestionSite, ResourcePart, Scope, Step, Trap};
 use exact_plan::{FetchesRow, Items, Plan, TypeKind, TypesId, Value};
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use no_std_prelude::*;
 #[cfg(not(exact_core_no_std))]
 pub(crate) use std::collections::HashMap as FastMap;
 
@@ -103,7 +89,7 @@ pub mod terminal_reload;
 pub mod terminal_surface;
 pub mod viewport;
 pub use book::{Book, MutationEffects, ResourceRows};
-pub use exact_core_eval::Demand;
+pub use exact_core_eval::{same, Demand};
 use mutations::MutationChanges;
 pub use mutations::{Due, Send};
 pub use pages::projection;
@@ -116,9 +102,15 @@ pub struct Failure(Cause);
 enum Cause {
     Report(Value),
     PageLimit,
+    Retired,
 }
 
 impl Failure {
+    /// A withdrawn mutation releases its pending slot without running either handler.
+    pub fn retired() -> Self {
+        Self(Cause::Retired)
+    }
+
     pub fn page_limit() -> Self {
         Self(Cause::PageLimit)
     }
@@ -130,17 +122,17 @@ impl Failure {
         } else {
             detail.clone()
         };
-        Self(Cause::Report(Value::record(vec![
+        Self(Cause::Report(Value::Record(Items::from([
             exposed,
             Value::str(message),
             detail,
-        ])))
+        ]))))
     }
 
-    fn report(&self) -> &Value {
+    fn report(&self) -> Option<&Value> {
         match &self.0 {
-            Cause::Report(value) => value,
-            Cause::PageLimit => unreachable!("a page limit traps before staging its failure"),
+            Cause::Report(value) => Some(value),
+            Cause::Retired | Cause::PageLimit => None,
         }
     }
 
@@ -149,7 +141,10 @@ impl Failure {
     }
 
     pub fn option(cause: Option<&Self>) -> Value {
-        cause.map_or(Value::NONE, |why| Value::some(why.report().clone()))
+        cause
+            .and_then(Self::report)
+            .cloned()
+            .map_or(Value::NONE, Value::some)
     }
 
     pub fn message(&self) -> Option<&str> {
@@ -225,7 +220,7 @@ pub type FetchReply = fn(&Plan, &FetchesRow, TypesId, &[u8], Option<&Value>) -> 
 /// Linked only when the plan reads failure records.
 pub struct FetchFailures {
     pub decode: fn(&Plan, &FetchesRow, TypesId, &[u8]) -> Failure,
-    pub http_reason: fn(&[u8]) -> String,
+    pub http_reason: fn(&Plan, &FetchesRow, &[u8]) -> String,
 }
 
 #[derive(Clone, Copy)]
@@ -322,11 +317,11 @@ struct Resource {
     pub context: usize,
     pub placeholder: Value,
     baked: Option<Baked>,
-    args: Vec<Vec<Step>>,
-    gate: Option<Vec<Step>>,
+    args: Box<[Box<[Step]>]>,
+    gate: Option<Box<[Step]>>,
     /// A component-owned resource's second gate entry: whether its instance
     /// is mounted (LLP 1191 S4b). Read only while the gate is closed.
-    mount: Option<Vec<Step>>,
+    mount: Option<Box<[Step]>>,
     held: Asked,
     // A keyed family or a sequential page chain, never both.
     family: Option<Box<dyn core::any::Any>>,
@@ -335,7 +330,7 @@ struct Resource {
     fetch: Option<(FetchesRow, FetchLink)>,
 }
 struct Baked {
-    args: Vec<Value>,
+    args: Items,
     bytes: exact_plan::Bytes,
     ready: core::cell::Cell<bool>,
 }
@@ -437,8 +432,12 @@ impl Resource {
         if !force && held.asked.as_deref() == Some(slice) {
             return Ok(None);
         }
-        let baked_hit =
-            !force && held.asked.is_none() && self.baked.as_ref().is_some_and(|b| b.args == slice);
+        let baked_hit = !force
+            && held.asked.is_none()
+            && self
+                .baked
+                .as_ref()
+                .is_some_and(|b| b.args.as_slice() == slice);
         let args = take_items(self.args.len(), &mut stack, heap);
         if baked_hit {
             if let Some(value) = Value::from_bytes(plan.bytes(self.baked.as_ref().unwrap().bytes))
@@ -657,6 +656,26 @@ pub struct Events {
     pub cancelled: Vec<u64>,
 }
 
+struct Samples<T, P> {
+    rows: Vec<usize>,
+    sample: T,
+    project: P,
+}
+
+impl<T, P> Samples<T, P> {
+    fn register(slot: &mut Option<Box<Self>>, index: usize, sample: T, project: P) {
+        slot.get_or_insert_with(|| {
+            Box::new(Self {
+                rows: Vec::new(),
+                sample,
+                project,
+            })
+        })
+        .rows
+        .push(index);
+    }
+}
+
 #[derive(Default)]
 struct Data<
     const SENDS: bool = true,
@@ -666,13 +685,13 @@ struct Data<
     const F: usize = 0,
 > {
     pub resources: Vec<Resource>,
-    viewport: Option<Box<viewport::Samples>>,
-    terminal_surface: Option<Box<terminal_surface::Samples>>,
-    host_facts: Option<Box<host_facts::Samples>>,
+    viewport: Option<Box<Samples<viewport::Sample, viewport::Project>>>,
+    terminal_surface: Option<Box<Samples<terminal_surface::Sample, terminal_surface::Project>>>,
+    host_facts: Option<Box<Samples<host_facts::HostFacts, host_facts::Project>>>,
     polls: Option<Box<polls::Samples>>,
     local_slots: usize,
     failure_readers: Vec<usize>,
-    mutation_by_slot: BTreeMap<exact_plan::SlotsId, usize>,
+    mutation_by_slot: FastMap<exact_plan::SlotsId, usize>,
     next: u64,
     member_rows: usize,
     derive_cells: core::cell::OnceCell<BTreeMap<usize, (usize, usize)>>,
@@ -692,7 +711,7 @@ struct Data<
     refresh_writers: Vec<usize>,
     #[cfg(all(test, debug_assertions))]
     refresh_reads: core::cell::Cell<usize>,
-    fetch_by_source: BTreeMap<u32, usize>,
+    fetch_by_source: FastMap<u32, usize>,
     fetch_link: Option<FetchLink>,
     #[cfg(not(exact_core_no_std))]
     account: Option<Box<AccountState>>,
@@ -856,12 +875,14 @@ impl<
                 });
             }
             let mut early = Vec::new();
-            if let Question::Ask { work, .. } = &question {
-                for _ in 1..repeats.get(&index).copied().unwrap_or(0) {
-                    early.try_reserve(1)?;
-                    let cap = prepared.issue(turn)?;
-                    prepared.retire(turn, cap)?;
-                    early.push((cap, work.clone()));
+            if !repeats.is_empty() {
+                if let Question::Ask { work, .. } = &question {
+                    for _ in 1..repeats.get(&index).copied().unwrap_or(0) {
+                        early.try_reserve(1)?;
+                        let cap = prepared.issue(turn)?;
+                        prepared.retire(turn, cap)?;
+                        early.push((cap, work.clone()));
+                    }
                 }
             }
             let cap = matches!(&question, Question::Ask { .. })
@@ -1011,6 +1032,13 @@ impl<
             }
             self.push_work(capability, work);
         }
+        #[cfg(not(exact_core_no_std))]
+        if self.live.capacity() > 32 && self.live.len().saturating_mul(4) < self.live.capacity() {
+            self.live.shrink_to(self.live.len() * 2);
+        }
+        if self.pending_failures.is_empty() && self.pending_failures.capacity() > 16 {
+            self.pending_failures = Vec::new();
+        }
     }
 }
 
@@ -1035,7 +1063,7 @@ fn lower<
         return Err("link paginated resources".into());
     }
     let mut page_count = 0;
-    let fetch_by_source: BTreeMap<u32, usize> = plan
+    let fetch_by_source: FastMap<u32, usize> = plan
         .fetches
         .iter()
         .enumerate()
@@ -1103,16 +1131,7 @@ fn lower<
             if row.args.len != 0 || each.is_some() || project(plan, ty, &sample).is_none() {
                 return Err(format!("declare the viewport fields observed by {name}"));
             }
-            samples
-                .get_or_insert_with(|| {
-                    Box::new(viewport::Samples {
-                        rows: Vec::new(),
-                        sample,
-                        project,
-                    })
-                })
-                .rows
-                .push(index);
+            Samples::register(&mut samples, index, sample, project);
             SampleKind::Viewport
         } else if sampled_surface {
             let project = terminal_surface.ok_or("link terminal surface sampling")?;
@@ -1122,16 +1141,7 @@ fn lower<
                     "declare the terminal surface fields observed by {name}"
                 ));
             }
-            term_samples
-                .get_or_insert_with(|| {
-                    Box::new(terminal_surface::Samples {
-                        rows: Vec::new(),
-                        sample,
-                        project,
-                    })
-                })
-                .rows
-                .push(index);
+            Samples::register(&mut term_samples, index, sample, project);
             SampleKind::TerminalSurface
         } else if sampled_host {
             let project = host_facts.ok_or("link host facts sampling")?;
@@ -1139,16 +1149,7 @@ fn lower<
             if each.is_some() || project(plan, row, &facts).is_none() {
                 return Err(format!("declare the host fact fields observed by {name}"));
             }
-            host_samples
-                .get_or_insert_with(|| {
-                    Box::new(host_facts::Samples {
-                        rows: Vec::new(),
-                        facts,
-                        project,
-                    })
-                })
-                .rows
-                .push(index);
+            Samples::register(&mut host_samples, index, facts, project);
             SampleKind::HostFact
         } else if let Some(module) = sampled_poll {
             if each.is_some() {
@@ -1188,14 +1189,14 @@ fn lower<
         let baked = (!sampled && row.initial.len != 0 && row.initial_args.len != 0)
             .then(|| match Value::from_bytes(plan.bytes(row.initial_args)) {
                 Ok(Value::List(items)) if items.len() == row.args.len as usize => Some(Baked {
-                    args: items.to_vec(),
+                    args: items,
                     bytes: row.initial,
                     ready: Default::default(),
                 }),
                 _ => None,
             })
             .flatten();
-        let body = |i| lower(&plan.code_at(plan.arg(i).expr));
+        let body = |i| lower(&plan.code_at(plan.arg(i).expr)).map(Vec::into_boxed_slice);
         resources.push(Resource {
             name: name.into(),
             source: source.into(),
@@ -1203,7 +1204,12 @@ fn lower<
             context: row.context as usize,
             placeholder,
             baked,
-            args: row.args.iter().map(body).collect::<Result<_, _>>()?,
+            args: row
+                .args
+                .iter()
+                .map(body)
+                .collect::<Result<Vec<_>, _>>()?
+                .into_boxed_slice(),
             gate: row.gate.iter().next().map(body).transpose()?,
             mount: row.gate.iter().nth(1).map(body).transpose()?,
             held: Asked::default(),
@@ -1240,6 +1246,7 @@ fn lower<
                 .transpose()?,
         });
     }
+    let sends = if SENDS { &plan.mutations[..] } else { &[] };
     Ok(Box::new(Data::<SENDS, CALLS, MEMBERS, PAGINATED, F> {
         viewport: samples,
         terminal_surface: term_samples,
@@ -1248,28 +1255,16 @@ fn lower<
         resources,
         local_slots: plan.slots.len(),
         failure_readers,
-        mutation_by_slot: SENDS
-            .then(|| {
-                plan.mutations
-                    .iter()
-                    .enumerate()
-                    .map(|(i, m)| (m.slot, i))
-                    .collect()
-            })
-            .unwrap_or_default(),
+        mutation_by_slot: sends.iter().enumerate().map(|(i, m)| (m.slot, i)).collect(),
         next: 1,
-        mutations: vec![
-            mutations::Mutation::default();
-            if SENDS { plan.mutations.len() } else { 0 }
-        ],
+        mutations: vec![mutations::Mutation::default(); sends.len()],
         due: if SENDS
             && (F != 0 && !plan.mutation_failures.is_empty()
-                || plan
-                    .mutations
+                || sends
                     .iter()
                     .any(|r| r.mode == exact_plan::MutationMode::Queue || r.then.is_some()))
         {
-            mutations::Deadlines::new(plan.mutations.len())
+            mutations::Deadlines::new(sends.len())
         } else {
             Default::default()
         },
@@ -1378,11 +1373,8 @@ fn zero(plan: &Plan, ty: TypesId) -> Option<Value> {
         TypeKind::Unit => Value::Unit,
         TypeKind::Option => Value::NONE,
         TypeKind::List => Value::list(Vec::new()),
-        TypeKind::Record => Value::record(
-            row.fields
-                .iter()
-                .map(|f| zero(plan, plan.field(f).ty))
-                .collect::<Option<_>>()?,
-        ),
+        TypeKind::Record => {
+            viewport::collect_record::<16>(row.fields, |f| zero(plan, plan.field(f).ty))?
+        }
     })
 }

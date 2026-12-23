@@ -148,6 +148,10 @@ fn compiled_codec_matches_location_for_fragments_typed_params_scoped_queries_and
         ("/legacy/99?mode=Read#jump", false),
         ("/legacy/notanumber", false),
         ("/admin/users?role=Staff#row-1", false),
+        // A capture excludes NUL on a route and in a redirect source; `%2500` is the text `%00`.
+        ("/admin/a%00b", false),
+        ("/admin/%2500", false),
+        ("/legacy/4%002", false),
     ];
 
     let js_results = eval_js_codec(&js, &cases);
@@ -226,7 +230,7 @@ component App:
         let js = emit_for_plan(&plan);
         assert_eq!(js.contains("const urlEncode="), !query.is_empty());
         assert_eq!(prelude_encodes(&plan), !query.is_empty());
-        let guards = emit_guards(&plan, &crate::active::reached(&plan)).unwrap();
+        let guards = emit_guards(&plan, crate::resource::slots(&plan)).unwrap();
         assert_eq!(guards.contains("urlEncode("), !query.is_empty());
         let script = format!(
             r#"{js}
@@ -311,8 +315,8 @@ component NotFound:
     assert_eq!(spec.identity_queries, vec!["rev".to_string()]);
 
     let codec_js = emit_for_plan(&plan);
-    let reached = crate::active::reached(&plan);
-    let guards_js = emit_guards(&plan, &reached).expect("emit_guards");
+    let reached = crate::resource::slots(&plan);
+    let guards_js = emit_guards(&plan, reached).expect("emit_guards");
     let signed_in_idx = plan
         .slots
         .iter()
@@ -462,7 +466,7 @@ const depthAfterPath = st.stack.length;
 const nextBeforeReset = st.next;
 st = routeMove('reset', st, '/login');
 const vReset = st.stack.at(-1)[0];
-console.log(JSON.stringify({{ v1, frag1, v1Same, frag2, v1NewRev, v2, depthBefore, depthAfterRev, depthAfterPath, nextBeforeReset, vReset, resetLen: st.stack.length }}));
+console.log(JSON.stringify({{ v1, frag1, v1Same, frag2, v1NewRev, v2, depthBefore, depthAfterRev, depthAfterPath, nextBeforeReset, vReset, resetUrls: st.stack.map(e => e[2]) }}));
 }})
 "#
     );
@@ -496,7 +500,10 @@ console.log(JSON.stringify({{ v1, frag1, v1Same, frag2, v1NewRev, v2, depthBefor
         sres["vReset"].as_u64().unwrap() >= sres["nextBeforeReset"].as_u64().unwrap(),
         "reset must mint VisitId >= prior next: {sres}"
     );
-    assert_eq!(sres["resetLen"], 1);
+    let (reset, refusal) = exact_route::reset(plan.route_table(), Default::default(), "/login");
+    assert!(refusal.is_none());
+    let urls: Vec<_> = exact_route::stack(&reset).iter().map(|e| &e.url).collect();
+    assert_eq!(sres["resetUrls"], serde_json::json!(urls));
 }
 
 #[test]
@@ -622,7 +629,8 @@ console.log(JSON.stringify(out));
         }
     }
     // Verify routes.json includes static redirect rows.
-    let (_, routes_json_bytes, _) = crate::routes::documents(&plan, false).expect("documents");
+    let (_, routes_json_bytes, _) =
+        crate::routes::documents(&plan, false, false).expect("documents");
     let routes_json: Vec<serde_json::Value> = serde_json::from_slice(&routes_json_bytes).unwrap();
     assert!(
         routes_json
@@ -723,12 +731,12 @@ fn check_guarded_tabs(source: &str, cases: &[(&str, bool)], check: &str) {
     for development in [true, false] {
         let mut plan = Plan::new(&compiled);
         plan.facts.development = development;
-        let reached = crate::active::reached(&plan);
+        let reached = crate::resource::slots(&plan);
         assert_eq!(reached.len(), 1);
         assert_eq!(plan.str(plan.slots[reached[0] as usize].name), "allowed");
         let codec = emit_for_plan(&plan);
         let session = crate::routes::session(&plan, Default::default()).unwrap();
-        let guards = emit_guards(&plan, &reached).unwrap();
+        let guards = emit_guards(&plan, reached).unwrap();
         script.push_str(&format!(
             r#"for (const [pathname, grant] of {cases}) (() => {{
 const location = {{pathname, search: '', hash: '', origin: 'http://localhost'}};
@@ -952,7 +960,7 @@ component App:
     assert!(CodecSpec::from_plan(&plan).reserve_literals);
     let params = super::super::location_params(&plan);
     let rows = super::super::location_rows(&plan, &params);
-    let table = exact_location::Routes::with_reserved_literals(&rows).unwrap();
+    let table = exact_location::Routes::with_reserved_literals(&rows, []).unwrap();
 
     assert_eq!(
         table.open("/items/new").unwrap().destination().route(),
@@ -1096,4 +1104,294 @@ if(refused?.reason!=='UnknownRoute'||refused.detail!=='category')throw Error('sh
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn all_workspace_tables_agree_on_canonical_paths() {
+    check_workspace_tables(true);
+}
+
+pub(in crate::routes) fn check_workspace_tables(exhaustive: bool) {
+    use super::super::{documents, href, location_params, location_rows};
+    use exact_location::{
+        check_path_patterns, check_reserved_path_patterns, Parameter, PathPattern, Routes,
+    };
+    let mut compiled = contract::compile(
+        r#"routes nav:
+  root "/"
+    special "/Az-._~9/:id"
+    exact "/studio/search"
+    studio "/studio/:id"
+    routine "/routines/:id"
+    search "/:ws/search"
+    other "/:ws/:id"
+    reports "/:ws/studio/reports"
+    page "/:ws/studio/:id"
+component App:
+  view:
+    text top(nav).name
+"#,
+    )
+    .unwrap();
+    let rows = compiled.routes.clone();
+    // Each position can equal a literal there or a fresh capture value.
+    // An escaped percent sign is data even when followed by hex digits.
+    let mut urls = vec!["/".to_owned(), "/unknown".to_owned()];
+    for first in [
+        "studio",
+        "Az-._~9",
+        "routines",
+        "acme",
+        "%2573tudio",
+        "%2B",
+        "%C3%A9",
+        "a%20b",
+        "%3A",
+        "%F0%9F%98%80",
+    ] {
+        for second in ["search", "%2573earch", "other", "%252F"] {
+            urls.push(format!("/{first}/{second}"));
+        }
+        for middle in ["studio", "other"] {
+            for last in ["reports", "%2572eports", "other"] {
+                urls.push(format!("/{first}/{middle}/{last}"));
+            }
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut js = format!("const out={};", json!(dir.path().join("site")));
+    js.push_str(
+        r#"
+import {staticPublication} from './serve/static-publication.mjs';
+import {matchPattern} from './serve/route-pattern.js';
+import {mkdirSync,writeFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import assert from 'node:assert/strict';
+mkdirSync(out);
+async function check(patterns,rows,open,construct,cases){
+  const routes=patterns.map((pattern,i)=>({pattern,document:rows[i].name+'.html'}));
+  const files={'routes.json':JSON.stringify(routes),'404.html':''};
+  for(const r of routes) files[r.document]=r.document;
+  const artifacts=Object.entries(files).map(([file,body])=>{
+    const path=out+'/'+file;
+    writeFileSync(path,body);
+    return {path,revision:createHash('sha256').update(body).digest('hex')};
+  });
+  writeFileSync(out+'.json',JSON.stringify({verb:'build',exit_code:0,artifacts,
+    receipt:{tool:'exact-static-web',input:{out}},result:{files:Object.keys(files).map(file=>({file}))}}));
+  const serve=staticPublication(out);
+  for(const [url,name] of cases){
+    let browser=null;
+    try{browser=open(url).row.name;}catch(e){if(!['UnknownRoute','Type'].includes(e.reason))throw e;}
+    assert.equal(browser,name,url);
+    const escaped=url.replace(/studio|search|reports/g, s=>'%'+s.charCodeAt(0).toString(16)+s.slice(1));
+    if(name && escaped!==url){
+      assert.equal(open(escaped).row.name,name,escaped);
+      assert.equal((await serve(escaped)).found.route,'/'+name+'.html',escaped);
+    }
+    if(name)assert.equal(rows[matchPattern(routes,url)]?.name,name,url);
+    if(construct&&name){
+      const parts=url.slice(1).split('/').map(decodeURIComponent);
+      for(const r of rows){
+        if(r.parts.length!==parts.length||!r.parts.every((p,i)=>p.startsWith(':')||p===parts[i]))continue;
+        const params=Object.fromEntries(r.parts.flatMap((p,i)=>p.startsWith(':')?[[p.slice(1),parts[i]]]:[]));
+        if(r.name===name)assert.equal(open(construct(r,params)).row,r);
+        else assert.throws(()=>construct(r,params),e=>e.reason==='UnknownRoute'&&e.detail===r.name);
+      }
+    }
+    const reply=await serve(url);
+    assert.equal(reply.status===404?null:reply.found.route,name?'/'+name+'.html':null,url);
+  }
+}
+"#,
+    );
+    let (mut accepted, mut refused) = (0, 0);
+    let mut tables = Vec::new();
+    let index = |name: &str| {
+        rows.iter()
+            .position(|r| compiled.str(r.name) == name)
+            .unwrap()
+    };
+    if exhaustive {
+        // The hourly library suite checks every ordered pair and triple.
+        let workspace = index("exact")..rows.len();
+        for a in workspace.clone() {
+            for b in workspace.clone().filter(|&b| b != a) {
+                tables.push(vec![a, b]);
+                for c in workspace.clone().filter(|&c| c != a && c != b) {
+                    tables.push(vec![a, b, c]);
+                }
+            }
+        }
+    } else {
+        // Keep both orders of each overlap and a three-way tie in the gate.
+        for (a, b) in [("studio", "search"), ("reports", "page")] {
+            tables.push(vec![index(a), index(b)]);
+            tables.push(vec![index(b), index(a)]);
+        }
+        tables.push(vec![index("exact"), index("studio"), index("search")]);
+    }
+    tables.push(vec![index("special"), index("search")]);
+    tables.push(vec![index("search"), index("special")]);
+    for table_rows in tables {
+        compiled.routes = std::iter::once(0)
+            .chain(table_rows)
+            .map(|i| rows[i].clone())
+            .collect();
+        let mut plan = Plan::new(&compiled);
+        read_options(&mut plan, &json!({"web_routes":{"reserved_literals":true}})).unwrap();
+        let params = location_params(&plan);
+        let routes = location_rows(&plan, &params);
+        // All matches of a URL must be strictly ordered by their
+        // capture bits. Reversals and equal shapes seed bad tables.
+        let table = Routes::with_reserved_literals(&routes, []);
+        let mut valid = true;
+        let mut disjoint = true;
+        let mut cases = Vec::new();
+        for url in &urls {
+            let parts: Vec<_> = split_parts(url, false)
+                .into_iter()
+                .map(|s| exact_location::url::decode_url(s, false))
+                .collect();
+            let mut matches = Vec::new();
+            for row in &routes {
+                let pattern = split_parts(row.pattern, false);
+                if pattern.len() != parts.len() {
+                    continue;
+                }
+                let pairs = pattern.iter().zip(&parts);
+                if pairs.clone().any(|(p, s)| !p.starts_with(':') && *p != s) {
+                    continue;
+                }
+                if let Ok(table) = &table {
+                    let params = pairs
+                        .filter_map(|(p, s)| {
+                            let key = p.strip_prefix(':')?.to_owned();
+                            Some((key, Parameter::Text(s.clone())))
+                        })
+                        .collect();
+                    let owns = table.destination(row.name, params).is_ok();
+                    assert_eq!(owns, matches.is_empty(), "{url} {}", row.name);
+                }
+                let bits: Vec<_> = pattern.iter().map(|p| p.starts_with(':')).collect();
+                matches.push((bits, row.name));
+            }
+            valid &= matches.windows(2).all(|pair| pair[0].0 < pair[1].0);
+            disjoint &= matches.len() <= 1;
+            let expected = matches.first().map(|m| m.1);
+            let published = plan.route_pattern(url).map(|i| routes[i].name);
+            let scanned = plan.route_table().matches(url);
+            assert_eq!(published, expected, "publication index {url}");
+            assert_eq!(
+                scanned.as_ref().map(|m| m.name.as_str()),
+                expected,
+                "scan {url}"
+            );
+            if let Ok(table) = &table {
+                let location = table.open(url).ok();
+                let name = location.as_ref().map(|l| l.destination().route());
+                assert_eq!(name, expected, "{url}");
+            }
+            cases.push((url, expected));
+        }
+        let patterns: Vec<_> = routes
+            .iter()
+            .map(|r| PathPattern {
+                name: r.name,
+                pattern: r.pattern,
+                params: r.params,
+            })
+            .collect();
+        assert_eq!(check_reserved_path_patterns(&patterns).is_ok(), valid);
+        assert_eq!(check_path_patterns(&patterns).is_ok(), disjoint);
+        assert_eq!(table.is_ok(), valid, "{routes:?}");
+        assert_eq!(Routes::new(&routes).is_ok(), disjoint);
+        if let Ok(table) = table {
+            accepted += 1;
+            // The publication index receives build samples and resolved links.
+            // Visitor addresses go to the static server and browser directly.
+            for (sample, _) in documents(&plan, false, false).unwrap().0 {
+                assert!(!sample.contains('%'));
+                assert!(plan.route_pattern(&sample).is_some());
+            }
+            for raw in ["/%73tudio/search", "/acme/studio/%72eports"] {
+                if let Ok(open) = table.open(raw) {
+                    let link = href(&plan, raw).unwrap();
+                    let owner = plan.route_pattern(&link).unwrap();
+                    assert_eq!(routes[owner].name, open.destination().route());
+                }
+            }
+        } else {
+            refused += 1;
+            // Exercise both first-match readers on reversed capture
+            // pairs too. A fully shadowed literal would be served
+            // directly by the server's exact-path index.
+            if routes[1..].iter().any(|r| !r.pattern.contains(':')) {
+                continue;
+            }
+        }
+        js.push_str(&format!(
+            "{{{}await check({},routeRows,routeURL,{valid}&&routePathname,{});}}",
+            emit_for_plan(&plan),
+            json!(routes.iter().map(|row| row.pattern).collect::<Vec<_>>()),
+            json!(cases)
+        ));
+    }
+    let output = crate::tests::bun::run(&js);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    println!(
+        "{accepted} accepted and {refused} refused tables, {} paths each",
+        urls.len()
+    );
+}
+
+#[test]
+fn a_reserved_literal_beside_static_pages_opens_directly_and_pages_stay_closed() {
+    let compiled = contract::compile(
+        r#"routes nav:
+  home "/" render=build
+  bookmarks "/shop/bookmarks" render=build
+  category "/shop/:category"
+  guide "/guide/:slug" render=build pages=["intro", "faq"]
+  empty "/empty/:slug" render=build pages=[]
+component App:
+  view:
+    text top(nav).name
+"#,
+    )
+    .unwrap();
+    let mut plan = Plan::new(&compiled);
+    read_options(&mut plan, &json!({"web_routes":{"reserved_literals":true}})).unwrap();
+    let mut js = emit_for_plan(&plan);
+    js.push_str(
+        r#"
+const category=routeRows.find(row=>row.name==='category');
+let refused;
+try{routePathname(category,{category:'bookmarks'});}catch(error){refused=error;}
+if(refused?.reason!=='UnknownRoute'||refused.detail!=='category')throw Error('shadowed destination');
+"#,
+    );
+    let cases = [
+        ("/shop/bookmarks", Some("bookmarks")),
+        ("/shop/figures", Some("category")),
+        ("/guide/intro", Some("guide")),
+        ("/guide/faq", Some("guide")),
+        ("/guide/other", None),
+        ("/empty/other", None),
+    ];
+    let results = eval_js_codec(&js, &cases.map(|(url, _)| (url, false)));
+    for ((url, route), result) in cases.into_iter().zip(results) {
+        let href = crate::routes::href(&plan, url);
+        if let Some(name) = route {
+            assert_eq!(href.unwrap(), url);
+            assert_eq!(result["route"], name, "{url}");
+        } else {
+            assert!(href.is_err(), "{url}");
+            assert_eq!(result["reason"], "UnknownRoute", "{url}");
+        }
+    }
 }

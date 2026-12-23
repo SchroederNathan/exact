@@ -2,6 +2,10 @@
 //! holds one rule of `Snapshot::apply` or `Snapshot::resolve`; each seed breaks it.
 use exact_scene::*;
 
+#[allow(dead_code)]
+#[path = "../images/generator/build.rs"]
+mod generator;
+
 /// Nodes as (id, generation, children, text), in preorder, under root 1. A leaf is pressable.
 fn tables(nodes: &[(u32, u32, &[u32], &str)]) -> Tables {
     let mut t = Tables { roots: vec![1], ..Tables::default() };
@@ -201,84 +205,40 @@ fn refresh_is_append_only_preserving_base_table_ids_across_all_catalogues() {
     let schema: serde_json::Value =
         serde_json::from_str(include_str!("../tables/scene.json")).expect("parse scene.json");
     let tables = schema["tables"].as_array().expect("tables array");
-    let pos = |name: &str| {
-        tables
-            .iter()
-            .position(|row| row["name"].as_str() == Some(name))
-            .unwrap_or_else(|| panic!("missing table {name}"))
-    };
-    assert_eq!(pos("DocumentTitle"), 42);
-    assert_eq!(pos("ColourScope"), 43);
-    assert_eq!(pos("VectorPaint"), 44);
-    assert_eq!(pos("ScrollExtent"), 45);
-    assert_eq!(pos("GlyphLines"), 46);
-    assert_eq!(pos("PointerTarget"), 50);
-    assert_eq!(pos("DragOffer"), 51);
-    assert_eq!(pos("DropTarget"), 52);
-    assert_eq!(pos("PressCue"), 53);
-    assert_eq!(pos("ForegroundBlur"), 54);
-    assert_eq!(pos("ScrollEdge"), 55);
-    let refresh = pos("Refresh");
-    assert_eq!(refresh, 56);
-    assert_eq!(pos("PressFeedback"), 57);
-    assert_eq!(pos("KeyframeAnim"), 58);
-    assert_eq!(pos("LinearGradient"), 59);
-    assert_eq!(pos("TextSelection"), 60);
-    assert_eq!(pos("KeyboardHints"), 61);
-    assert_eq!(pos("ScrollPlacement"), 62);
-    assert_eq!(pos("BorderPattern"), 63);
-    assert_eq!(pos("SystemBars"), 64);
-    assert_eq!(pos("ScrollPolicy"), 65);
-    assert_eq!(pos("ViewMargins"), 66);
-    assert_eq!(pos("ControllerMargins"), 67);
-    assert_eq!(pos("ScrollPosition"), 68);
-    assert_eq!(pos("MarkdownRuns"), 69);
-    assert_eq!(pos("AudioPlayback"), 70);
-    assert_eq!(pos("Hatch"), 71);
-    assert_eq!(pos("ColourRoles"), 72);
-
+    // The schema test pins the raw IDs. A catalogue numbers only the tables it retains.
+    let refresh = tables.iter().position(|row| row["name"] == "Refresh").expect("Refresh table");
     let first_sparse = tables
         .iter()
         .position(|row| row["sparse_extension"] == true)
         .expect("sparse extension table");
     assert!(refresh < first_sparse, "Refresh must precede sparse_extension tables");
 
-    // Every generated catalogue subset keeps exact base discriminants for tables prior to Refresh.
-    for images in [false, true] {
-        for native in [false, true] {
-            for admission in [false, true] {
-                for vectors in [false, true] {
-                    for tier2_text in [false, true] {
-                        let keep = |row: &serde_json::Value| match row["feature"].as_str() {
-                            Some("images") => images,
-                            Some("native") => native,
-                            Some("admission") => admission && native,
-                            Some("vectors") => vectors && images,
-                            Some("tier2_text") => tier2_text,
-                            Some("sdui") => false,
-                            _ => row["sparse_extension"] != true,
-                        };
-                        let with_refresh: Vec<&str> = tables
-                            .iter()
-                            .filter(|row| keep(row))
-                            .map(|row| row["name"].as_str().unwrap())
-                            .collect();
-                        let without_refresh: Vec<&str> = tables
-                            .iter()
-                            .filter(|row| keep(row) && row["name"] != "Refresh")
-                            .map(|row| row["name"].as_str().unwrap())
-                            .collect();
-                        for row in &tables[..refresh] {
-                            let name = row["name"].as_str().unwrap();
-                            assert_eq!(
-                                with_refresh.iter().position(|&n| n == name),
-                                without_refresh.iter().position(|&n| n == name),
-                                "{name} shifted in catalogue (images={images}, native={native}, admission={admission}, vectors={vectors}, tier2_text={tier2_text})"
-                            );
-                        }
-                    }
-                }
-            }
+    for mask in 0..32 {
+        let [images, native, admission, vectors, tier2_text] =
+            [1, 2, 4, 8, 16].map(|bit| mask & bit != 0);
+        let runtime =
+            generator::Runtime { images, native, admission, vectors, tier2_text, typography: true };
+        let catalogue = generator::selected_android(schema.clone(), &runtime);
+        let selected = catalogue["tables"].as_array().unwrap();
+        let mut expected_id = 0;
+        for row in &tables[..first_sparse] {
+            let included = match row["feature"].as_str() {
+                None => true,
+                Some("images") => images,
+                Some("native") => native,
+                Some("admission") => admission,
+                Some("vectors") => vectors,
+                Some("tier2_text") => tier2_text,
+                Some("audio" | "hatches") => false,
+                Some(feature) => panic!("unknown table feature {feature}"),
+            };
+            let name = row["name"].as_str().unwrap();
+            assert_eq!(
+                selected.iter().position(|r| r["name"] == name),
+                included.then_some(expected_id),
+                "{name} in catalogue (images={images}, native={native}, admission={admission}, vectors={vectors}, tier2_text={tier2_text})"
+            );
+            expected_id += usize::from(included);
         }
     }
     #[cfg(exact_native)]
@@ -384,4 +344,71 @@ fn seeded_inline_speech_replaces_a_subtree_once_and_skips_hidden_runs() {
     t.sides.roles.clear();
     t.sides.labels.clear();
     assert_eq!(result_name(&t).0, "Park decoration🌲!");
+}
+
+#[cfg(exact_native)]
+#[test]
+fn seeded_position_block_refuses_partial_or_mixed_updates() {
+    let mut producer = Producer::new(1, 1).unwrap();
+    let mut base = tables(&[(1, 1, &[2, 3], ""), (2, 1, &[], ""), (3, 1, &[], "")]);
+    let mut consumer = Snapshot::default();
+    let whole = producer.walk_projection(None, std::borrow::Cow::Borrowed(&base)).unwrap().unwrap();
+    consumer.apply(&whole).unwrap();
+    producer.acknowledge(&Acknowledgement::new(1, 1, 1)).unwrap();
+    let old = [[0., 0.]; 2];
+    let next = [[-3., 0.5], [0., 2.]];
+    assert!(producer.publish_positions(&mut base, 2, &old, &next[..1]).unwrap().is_none());
+    let delta = producer.publish_positions(&mut base, 2, &old, &next).unwrap().unwrap();
+    assert_eq!(delta.raising(), [2, 3]);
+    for seed in 0..5 {
+        let mut bad = delta.clone();
+        match seed {
+            0 => bad.positions[1].node = 77,
+            1 => bad.positions[1].node = 2,
+            2 => bad.positions[1].tx = f32::NAN,
+            3 => bad.transforms.push(Transform::default()),
+            _ => bad.header.whole = 1,
+        }
+        assert!(consumer.apply(&bad).is_err());
+        assert_eq!(consumer.header, whole.header);
+        assert!(consumer.rows::<Transform>().is_empty());
+    }
+    consumer.apply(&delta).unwrap();
+    assert_eq!(consumer.tables(), base);
+    assert_eq!(producer.snapshot().tables(), base);
+    assert!(consumer.apply(&delta).is_err());
+    assert_eq!(consumer.row::<Transform>(2).unwrap().0.tx, -3.);
+    producer.acknowledge(&Acknowledgement::new(1, 2, 1)).unwrap();
+    let reset =
+        producer.publish_positions(&mut base, 2, &next, &[old[0], next[1]]).unwrap().unwrap();
+    assert_eq!(reset.raising(), [2]);
+    consumer.apply(&reset).unwrap();
+    assert_eq!(consumer.tables(), base);
+    assert!(consumer.row::<Transform>(2).is_none());
+    assert_eq!(consumer.row::<Transform>(3).unwrap().0.ty, 2.);
+}
+
+#[cfg(exact_native)]
+#[test]
+fn withdrawn_offers_cannot_acknowledge_positions_or_effects() {
+    for effect in [false, true] {
+        let mut producer = Producer::new(1, 1).unwrap();
+        producer.walked(row_a()).unwrap().unwrap();
+        producer.acknowledge(&Acknowledgement::new(1, 1, 1)).unwrap();
+        producer.offer(row_x()).unwrap();
+        producer.offer(tables(&[(1, 1, &[], "")])).unwrap();
+        producer.offer(row_a()).unwrap();
+        assert!(producer.take().is_none());
+        let revision = if effect {
+            producer.effect_revision().unwrap()
+        } else {
+            let mut base = producer.take_acknowledged_tables().unwrap();
+            producer.publish_positions(&mut base, 4, &[[0., 0.]], &[[3., 0.]]).unwrap().unwrap()
+        };
+        assert_eq!((revision.header.base, revision.header.revision), (1, 4));
+        for n in [2, 3] {
+            assert!(producer.acknowledge(&Acknowledgement::new(1, n, 1)).is_err());
+        }
+        producer.acknowledge(&Acknowledgement::new(1, 4, 1)).unwrap();
+    }
 }

@@ -1,7 +1,7 @@
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
-use core::ops::Range;
+use core::ops::{Deref, DerefMut, Range};
 use exact_layout::*;
 
 pub(crate) const ONE_FR: i128 = 1 << 43;
@@ -60,7 +60,7 @@ pub(crate) enum Breadth {
     MinContent,
     MaxContent,
     Fit(LayoutUnit),
-    Flex(i128),
+    Flex(u64),
 }
 
 fn breadth(
@@ -86,7 +86,7 @@ fn breadth(
             } else {
                 0.
             };
-            Flex((f64::from(factor) * ONE_FR as f64) as i128)
+            Flex((f64::from(factor) * ONE_FR as f64) as u64)
         }
         G::FitContent(v) => {
             resolve_length(*v, basis, calc)?.map_or(Auto, |v| Fit(v.max(LayoutUnit::ZERO)))
@@ -133,6 +133,7 @@ pub(crate) fn counting_breadth(
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Track {
     pub min: Breadth,
     pub max: Breadth,
@@ -141,10 +142,24 @@ pub(crate) struct Track {
     pub start: i64,
     pub collapsed: bool,
     pub fr_frozen: bool,
-    growing_limit_group: usize,
+    growing_limit_group: u32,
 }
 
 impl Track {
+    #[inline]
+    pub const fn simple(min: Breadth, max: Breadth) -> Self {
+        Self {
+            min,
+            max,
+            base: LayoutUnit::ZERO,
+            limit: None,
+            start: 0,
+            collapsed: false,
+            fr_frozen: false,
+            growing_limit_group: 0,
+        }
+    }
+
     pub fn new(
         index: i64,
         explicit: (usize, Option<&GridTrackSize>),
@@ -218,9 +233,15 @@ impl Track {
         }
     }
 
+    /// Fix the used size of a table's column or row.
+    pub fn set_size(&mut self, size: LayoutUnit) {
+        self.base = size;
+        self.limit = Some(size);
+    }
+
     pub fn weight(&self) -> i128 {
         if let Breadth::Flex(w) = self.max {
-            w
+            i128::from(w)
         } else {
             0
         }
@@ -242,7 +263,6 @@ pub(crate) struct Contribution {
     pub explicit_minimum: LayoutUnit,
     pub min_content: LayoutUnit,
     pub max_content: LayoutUnit,
-    pub fixed_max: Option<LayoutUnit>,
 }
 
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -250,7 +270,6 @@ pub(crate) enum IntrinsicStage {
     #[default]
     Minimum,
     MinContent,
-    MaxAuto,
     MaxContent,
     MinLimit,
     MaxLimit,
@@ -276,27 +295,15 @@ impl IntrinsicStage {
     /// Direct single-track update for `grows_base()` stages, avoiding `Spread` allocation.
     #[inline]
     pub fn apply_single_track_base(self, track: &mut Track, target: LayoutUnit, flexible: bool) {
-        if !self.affected(track, flexible, false) || target <= track.base {
-            return;
-        }
-        let beyond = if matches!(self, Self::Minimum | Self::MinContent | Self::MaxContent) {
-            LayoutUnit::MAX
-        } else if let Breadth::Fit(cap) = track.max {
-            cap
-        } else {
-            LayoutUnit::MAX
-        };
-        let proposed = target.min(beyond);
-        if proposed > track.base {
-            track.base = proposed;
+        if self.affected(track, flexible, false) {
+            track.base = track.base.max(target);
         }
     }
 
     pub fn next(self) -> Option<Self> {
         match self {
             Self::Minimum => Some(Self::MinContent),
-            Self::MinContent => Some(Self::MaxAuto),
-            Self::MaxAuto => Some(Self::MaxContent),
+            Self::MinContent => Some(Self::MaxContent),
             Self::MaxContent => Some(Self::MinLimit),
             Self::MinLimit => Some(Self::MaxLimit),
             Self::MaxLimit => None,
@@ -317,7 +324,6 @@ impl IntrinsicStage {
                 t.min == Auto || (spanning && matches!(t.min, MinContent | MaxContent))
             }
             Self::MinContent => matches!(t.min, MinContent | MaxContent),
-            Self::MaxAuto => matches!(t.min, Auto | MaxContent),
             Self::MaxContent => t.min == MaxContent,
             Self::MinLimit => {
                 !flexible
@@ -328,27 +334,11 @@ impl IntrinsicStage {
         }
     }
 
-    pub fn value(
-        self,
-        c: Contribution,
-        constrained: bool,
-        max_content: bool,
-        spanning: bool,
-        flexible: bool,
-    ) -> LayoutUnit {
+    pub fn value(self, c: Contribution, spanning: bool, flexible: bool) -> LayoutUnit {
         match self {
             Self::Minimum if spanning && flexible => c.explicit_minimum,
-            Self::Minimum if constrained && spanning => c
-                .min_content
-                .min(c.fixed_max.unwrap_or(LayoutUnit::MAX))
-                .max(c.minimum),
             Self::Minimum => c.minimum,
             Self::MinContent | Self::MinLimit => c.min_content,
-            Self::MaxAuto if !(max_content && spanning && !flexible) => LayoutUnit::ZERO,
-            Self::MaxAuto => c
-                .max_content
-                .min(c.fixed_max.unwrap_or(LayoutUnit::MAX))
-                .max(c.minimum),
             Self::MaxContent | Self::MaxLimit => c.max_content,
         }
     }
@@ -358,7 +348,7 @@ impl IntrinsicStage {
             track.base = unit(proposed);
         } else {
             if self == Self::MinLimit && track.limit.is_none() {
-                track.growing_limit_group = group;
+                track.growing_limit_group = group as u32;
             }
             track.limit = Some(unit(proposed));
         }
@@ -374,7 +364,7 @@ impl IntrinsicStage {
 
     fn preferred(self, max: Breadth) -> bool {
         match self {
-            Self::MaxAuto | Self::MaxContent => {
+            Self::MaxContent => {
                 matches!(max, Breadth::Auto | Breadth::MaxContent | Breadth::Fit(_))
             }
             _ => !matches!(max, Breadth::Fixed(_)),
@@ -385,7 +375,6 @@ impl IntrinsicStage {
 #[derive(Clone, Copy)]
 enum Targets {
     Affected,
-    Other,
     Preferred,
     Beyond,
 }
@@ -393,8 +382,7 @@ enum Targets {
 impl Targets {
     fn next(self) -> Option<Self> {
         match self {
-            Self::Affected => Some(Self::Other),
-            Self::Other => Some(Self::Preferred),
+            Self::Affected => Some(Self::Preferred),
             Self::Preferred => Some(Self::Beyond),
             Self::Beyond => None,
         }
@@ -412,15 +400,128 @@ struct SpreadEntry {
     preferred: bool,
 }
 
+pub(crate) enum SmallBuf<T, const N: usize> {
+    One(T),
+    Inline { data: [T; N], len: usize },
+    Heap(Vec<T>),
+}
+
+impl<T: Copy + Default, const N: usize> Default for SmallBuf<T, N> {
+    fn default() -> Self {
+        Self::from_elem(T::default(), 0)
+    }
+}
+
+impl<T: Copy, const N: usize> SmallBuf<T, N> {
+    pub fn with_capacity(cap: usize) -> Self
+    where
+        T: Default,
+    {
+        if cap <= N {
+            Self::Inline {
+                data: [T::default(); N],
+                len: 0,
+            }
+        } else {
+            Self::Heap(Vec::with_capacity(cap))
+        }
+    }
+
+    pub fn from_elem(elem: T, len: usize) -> Self {
+        if len == 1 {
+            Self::One(elem)
+        } else if len <= N {
+            Self::Inline {
+                data: [elem; N],
+                len,
+            }
+        } else {
+            Self::Heap(vec![elem; len])
+        }
+    }
+
+    #[inline]
+    pub fn push(&mut self, value: T) {
+        match self {
+            Self::One(first) => {
+                if N >= 2 {
+                    let mut data = [*first; N];
+                    data[1] = value;
+                    *self = Self::Inline { data, len: 2 };
+                } else {
+                    let mut vec = Vec::with_capacity(4);
+                    vec.push(*first);
+                    vec.push(value);
+                    *self = Self::Heap(vec);
+                }
+            }
+            Self::Inline { data, len } if *len < N => {
+                data[*len] = value;
+                *len += 1;
+            }
+            Self::Inline { data, len } => {
+                let mut vec = Vec::with_capacity(N * 2);
+                vec.extend_from_slice(&data[..*len]);
+                vec.push(value);
+                *self = Self::Heap(vec);
+            }
+            Self::Heap(vec) => vec.push(value),
+        }
+    }
+
+    #[inline]
+    pub fn clear(&mut self) {
+        match self {
+            Self::One(v) => {
+                *self = Self::Inline {
+                    data: [*v; N],
+                    len: 0,
+                };
+            }
+            Self::Inline { len, .. } => *len = 0,
+            Self::Heap(vec) => vec.clear(),
+        }
+    }
+}
+
+impl<T, const N: usize> Deref for SmallBuf<T, N> {
+    type Target = [T];
+
+    #[inline]
+    fn deref(&self) -> &[T] {
+        match self {
+            Self::One(v) => core::slice::from_ref(v),
+            Self::Inline { data, len } => &data[..*len],
+            Self::Heap(data) => data,
+        }
+    }
+}
+
+impl<T, const N: usize> DerefMut for SmallBuf<T, N> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut [T] {
+        match self {
+            Self::One(v) => core::slice::from_mut(v),
+            Self::Inline { data, len } => &mut data[..*len],
+            Self::Heap(data) => data,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct PlannedTracks {
     vals: Vec<i64>,
     stamp: Vec<u32>,
     dirty: Vec<usize>,
+    entries: Vec<SpreadEntry>,
     gen: u32,
 }
 
 impl PlannedTracks {
+    #[inline]
+    pub fn clear_entries(&mut self) {
+        self.entries.clear();
+    }
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.dirty.is_empty()
@@ -476,7 +577,6 @@ pub(crate) struct Spread {
     first: usize,
     end: usize,
     cursor: usize,
-    entries: Vec<SpreadEntry>,
     stage: IntrinsicStage,
     flexible: bool,
     group: usize,
@@ -513,7 +613,6 @@ impl Spread {
             first: range.start,
             end: range.end,
             cursor: 0,
-            entries: Vec::new(),
             stage,
             flexible,
             group,
@@ -549,7 +648,7 @@ impl Spread {
             SpreadPhase::Scan => {
                 let index = self.first + self.cursor;
                 let track = &tracks[index];
-                self.scan(track);
+                self.scan(track, &mut planned.entries);
                 if !self.stage.grows_base() {
                     // Every track the growth-limit scan visits is counted,
                     // affected or not.
@@ -557,38 +656,39 @@ impl Spread {
                     {
                         budget.layout_work.grid_limit_tracks += 1;
                     }
-                    if self.entries[self.cursor].affected && track.limit.is_none() {
+                    if planned.entries[self.cursor].affected && track.limit.is_none() {
                         planned.or_insert(index, i64::from(track.base.raw()));
                     }
                 }
             }
-            SpreadPhase::Prepare => self.prepare(),
+            SpreadPhase::Prepare => self.prepare(&mut planned.entries),
             SpreadPhase::Distribute => self.distribute(planned),
         }
         self.cursor += 1;
         false
     }
 
-    fn scan(&mut self, track: &Track) {
+    fn scan(&mut self, track: &Track, entries: &mut Vec<SpreadEntry>) {
         let size = self.stage.size(track);
         self.space -= i64::from(size.raw());
         let spanning = self.end - self.first > 1;
-        let affected = self.stage.affected(track, self.flexible, spanning);
+        let affected = self
+            .stage
+            .affected(track, self.flexible, spanning || self.flexible);
         let fit = if let Breadth::Fit(cap) = track.max {
             cap
         } else {
             LayoutUnit::MAX
         };
-        let cap =
-            if self.stage.grows_base() || (spanning && track.growing_limit_group != self.group) {
-                track.limit.unwrap_or(LayoutUnit::MAX).min(fit)
-            } else {
-                fit
-            };
-        let beyond = if matches!(
-            self.stage,
-            IntrinsicStage::Minimum | IntrinsicStage::MinContent | IntrinsicStage::MaxContent
-        ) {
+        let limit = track.limit.unwrap_or(LayoutUnit::MAX);
+        let cap = if self.stage.grows_base() {
+            limit
+        } else if spanning && track.growing_limit_group as usize != self.group {
+            limit.min(fit)
+        } else {
+            fit
+        };
+        let beyond = if self.stage.grows_base() {
             LayoutUnit::MAX
         } else {
             fit
@@ -598,7 +698,7 @@ impl Spread {
             self.affected += 1;
             self.factor_sum += weight;
         }
-        self.entries.push(SpreadEntry {
+        entries.push(SpreadEntry {
             size,
             cap,
             beyond,
@@ -610,23 +710,21 @@ impl Spread {
         });
     }
 
-    fn prepare(&mut self) {
-        let entry = &mut self.entries[self.cursor];
+    fn prepare(&mut self, entries: &mut [SpreadEntry]) {
+        let entry = &mut entries[self.cursor];
         let cap = match self.targets {
             Targets::Affected if entry.affected => entry.cap,
-            Targets::Other if !entry.affected && !self.flexible => entry.cap,
             Targets::Preferred if entry.affected && entry.preferred => entry.beyond,
             Targets::Beyond if entry.affected => entry.beyond,
             _ => LayoutUnit::ZERO,
         };
         entry.room = (i64::from(cap.raw()) - i64::from(entry.size.raw()) - entry.increase).max(0);
         if entry.room > 0 {
-            self.next_weight += self.weight_for(self.cursor);
+            self.next_weight += self.weight_for(entry.weight);
         }
     }
 
-    fn weight_for(&self, index: usize) -> i128 {
-        let weight = self.entries[index].weight;
+    fn weight_for(&self, weight: i128) -> i128 {
         if self.flexible && self.factor_sum < ONE_FR {
             weight * self.affected as i128 + ONE_FR - self.factor_sum
         } else {
@@ -635,8 +733,8 @@ impl Spread {
     }
 
     fn distribute(&mut self, planned: &mut PlannedTracks) {
-        let weight = self.weight_for(self.cursor);
-        let entry = &mut self.entries[self.cursor];
+        let entry = &mut planned.entries[self.cursor];
+        let weight = self.weight_for(entry.weight);
         if entry.room == 0 || weight == 0 {
             return;
         }

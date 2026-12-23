@@ -50,7 +50,25 @@ extension MacWheelState {
   fileprivate var latchedToSelf: Bool { dragging && !momentumChained }
 }
 
+@MainActor final class RecordingScrollGeometry {
+  var pending: Set<UInt32> = []
+  var fields: UInt8 = 1
+  func schedule(_ host: SessionView, node: UInt32, fields: UInt8 = .max) {
+    if self.fields & fields != 0 { pending.insert(node) }
+  }
+}
+
 class RecordingScrollView: NSScrollView {
+  var safeReads = 0
+  var readsBeforeTiling = 0
+  override var safeAreaInsets: NSEdgeInsets {
+    safeReads += 1
+    return super.safeAreaInsets
+  }
+  override func layout() {
+    readsBeforeTiling = safeReads
+    super.layout()
+  }
   var insetWrites = 0
   override var contentInsets: NSEdgeInsets { didSet { insetWrites += 1 } }
   override var scrollerInsets: NSEdgeInsets { didSet { insetWrites += 1 } }
@@ -344,6 +362,63 @@ MainActor.assumeIsolated {
   }
 }
 
+// Matching content and track changes can leave the scroller offsets untouched.
+MainActor.assumeIsolated {
+  let rect = NSMakeRect(0, 0, 412, 301)
+  let window = NSWindow(
+    contentRect: rect, styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+  let root = window.contentView!
+  let list = SceneScrollView(nodeId: 21, frame: root.bounds)
+  root.addSubview(list)
+  list.updateExtent(CGSize(width: 1200, height: 1200))
+  let clip = list.contentView
+  let padding = NSEdgeInsets(top: 12, left: 8, bottom: 14, right: 8)
+  let host = SessionView()
+  host.views[21] = list
+  list.host = host
+  list.setNavigationInsets(primary: true, creditLimit: NSEdgeInsets(), readsInset: true)
+  root.layoutSubtreeIfNeeded()
+  let initial = clip.contentInsets.top
+  host.scrollGeometry.pending.removeAll()
+  let policy = MacScrollPolicy(
+    manual: true, automaticIndicators: true, content: padding, track: padding)
+  list.setScrollPolicy(policy, placing: true)
+  list.setNavigationInsets(primary: true, creditLimit: NSEdgeInsets(), readsInset: true)
+  root.layoutSubtreeIfNeeded()
+  precondition(clip.contentInsets.top == initial + padding.top)
+  precondition(host.scrollGeometry.pending == [21], "missed the new clip inset")
+  host.scrollGeometry.pending.removeAll()
+  list.setScrollPolicy(policy)
+  precondition(host.scrollGeometry.pending.isEmpty, "unchanged clearance queued another read")
+  clip.contentInsets.top += 0.5
+  precondition(host.scrollGeometry.pending == [21], "missed a native half-point change")
+  host.scrollGeometry.pending.removeAll()
+  let same = clip.contentInsets
+  clip.contentInsets = same
+  precondition(host.scrollGeometry.pending.isEmpty, "repeated an unchanged clip adjustment")
+  clip.contentInsets = list.contentInsets
+  root.layoutSubtreeIfNeeded()
+  host.scrollGeometry.pending.removeAll()
+  host.scrollGeometry.fields = 4
+  let document = list.flippedDoc
+  document.frame.size.height += 0.5
+  precondition(host.scrollGeometry.pending == [21], "missed document growth")
+  host.scrollGeometry.pending.removeAll()
+  document.setFrameSize(document.frame.size)
+  clip.scroll(to: CGPoint(x: 0, y: 62))
+  precondition(host.scrollGeometry.pending.isEmpty, "scrolling scheduled a document read")
+  document.frame.origin.y -= 4
+  precondition(host.scrollGeometry.pending == [21], "missed the document origin")
+  host.scrollGeometry.pending.removeAll()
+  list.documentView = NSView(frame: NSMakeRect(0, 0, 400, 900))
+  precondition(host.scrollGeometry.pending == [21], "missed document replacement")
+  host.scrollGeometry.pending.removeAll()
+  document.frame.size.height += 10
+  precondition(host.scrollGeometry.pending.isEmpty, "followed the old document")
+  list.documentView = nil
+  precondition(host.scrollGeometry.pending == [21], "missed document removal")
+}
+
 // A mounted page can move between the window and a sheet without a new plan.
 MainActor.assumeIsolated {
   let rect = NSMakeRect(0, 0, 412, 301)
@@ -562,6 +637,15 @@ MainActor.assumeIsolated {
   strip.isLiveScrolling = true
   size(580, 10)
   strip.isLiveScrolling = false
+  // A swipe can leave the clamp and return before the next resize.
+  move(58)
+  size(648, 10)
+  strip.isLiveScrolling = true
+  move(10 - clip.scrollPixel)
+  precondition(abs(clip.scrollPosition.x - 10 + clip.scrollPixel) < clip.scrollPixel / 2)
+  move(10)
+  strip.isLiveScrolling = false
+  size(580, 78)
   move(78)
   size(580, 78, extent: 868)
   size(420, 78, extent: 868)
@@ -962,7 +1046,9 @@ MainActor.assumeIsolated {
     move(30, 40, id: 8)
     commands.apply(host, 7, 54)
     commands.apply(host, Float(40).bitPattern, 56)
+    scroll.rowImages = MacRowImages()
     scroll.isHidden = true
+    precondition(scroll.rowImages == nil, "hidden list kept row images")
     move(40, 40)
     scroll.isHidden = false
     precondition(clip.bounds.origin == rest, "an invalid command moved the document")

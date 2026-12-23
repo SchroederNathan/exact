@@ -4,13 +4,19 @@ use super::{
     LineHeight, Resolved, Writing, DEFAULT_SERIF, VIEWPORT,
 };
 use crate::{css::Subject, document::DomNode, reading::LineStyle};
-use exact_layout::{LayoutUnit, LeafMetrics, LengthValue};
-use std::collections::BTreeMap;
+use exact_layout::{CalcTable, LayoutUnit, LeafMetrics, LengthValue};
+use std::collections::{BTreeMap, BTreeSet};
+
+mod flex_items;
+mod grid_items;
+pub(super) use grid_items::NestedGridBox;
 
 #[derive(Default)]
 pub(super) struct Formatted {
     pub rules: BTreeMap<usize, LineStyle>,
     pub lines: BTreeMap<usize, LeafMetrics>,
+    pub labels: BTreeSet<usize>,
+    pub grid_fields: BTreeSet<usize>,
 }
 
 const CONTEXT: &str = "first line context";
@@ -52,6 +58,22 @@ fn line_rules(doc: &Document<'_>, body: usize) -> Result<BTreeMap<usize, LineSty
     Ok(rules)
 }
 
+fn regular_serif(style: &Resolved) -> bool {
+    style.font.family == Family::Serif && style.font.weight == 400 && style.font.size == 16.
+}
+
+fn is_log(node: &DomNode) -> bool {
+    node.attrs.get("id").is_some_and(|id| id == "log")
+}
+
+fn empty_log(node: &DomNode, style: &Resolved, body: usize) -> bool {
+    node.parent == Some(body)
+        && node.name == "div"
+        && node.attrs.len() == 1
+        && node.children.is_empty()
+        && style.unstyled
+}
+
 fn metrics(style: &Resolved, pseudo: LineStyle) -> Result<LeafMetrics, String> {
     let height = match style.font.line_height {
         LineHeight::Normal => {
@@ -75,6 +97,17 @@ fn metrics(style: &Resolved, pseudo: LineStyle) -> Result<LeafMetrics, String> {
     Ok(LeafMetrics::fixed([LayoutUnit::ZERO, height]))
 }
 
+// In the pinned regular serif face one em bounds each accepted character.
+// Use it only to rule out wrapping, never as an advance.
+fn run_length(text: &str) -> Option<usize> {
+    let text = text.trim_matches([' ', '\n', '\r', '\t']);
+    (text.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && text
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b' ' | b'.')))
+    .then_some(text.len())
+}
+
 // Every ancestor is an automatic-width block until the innermost
 // flex or grid container. Its items must be text-only blocks.
 fn label_length(
@@ -85,17 +118,10 @@ fn label_length(
     pseudo: LineStyle,
 ) -> Result<Option<usize>, String> {
     if let [Child::Text(text)] = node.children.as_slice() {
-        let text = text.trim_matches([' ', '\n', '\r', '\t']);
-        if node.name == "body"
-            || (item && atomic(display))
-            || !text.starts_with(|c: char| c.is_ascii_alphanumeric())
-            || !text
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b' ' | b'.'))
-        {
+        if node.name == "body" || (item && atomic(display)) {
             return Err(CONTEXT.into());
         }
-        return Ok(Some(text.len()));
+        return Ok(Some(run_length(text).ok_or(CONTEXT)?));
     }
     let mut children = node
         .children
@@ -122,10 +148,9 @@ pub(super) fn prepare(
     styles: &[Resolved],
     computed: &[parity::Computed],
     generated: bool,
+    calc: &CalcTable,
 ) -> Result<Formatted, String> {
-    if !doc.rules.iter().any(|r| r.styles_first_line()) {
-        return Ok(Formatted::default());
-    }
+    let pseudo = doc.rules.iter().any(|r| r.styles_first_line());
     if generated
         || !styles[0].unstyled
         || !doc.actions.is_empty()
@@ -134,13 +159,33 @@ pub(super) fn prepare(
             .iter()
             .any(|r| r.reads_later_siblings() || r.reads_attributes())
     {
-        return Err(CONTEXT.into());
+        return if pseudo {
+            Err(CONTEXT.into())
+        } else {
+            Ok(Formatted::default())
+        };
     }
     let body = doc
         .elements
         .iter()
         .position(|n| n.name == "body")
         .ok_or(CONTEXT)?;
+    if !pseudo {
+        // The harness replaces the log's contents before measuring the boxes.
+        if !styles[body].unstyled
+            || doc
+                .elements
+                .iter()
+                .zip(styles)
+                .any(|(node, style)| is_log(node) && !empty_log(node, style, body))
+        {
+            return Ok(Formatted::default());
+        }
+        return Ok(flex_items::prepare(doc, styles, computed, body)
+            .or_else(|| grid_items::nested(doc, styles, computed, body))
+            .or_else(|| grid_items::prepare(doc, styles, computed, body, calc))
+            .unwrap_or_default());
+    }
     let rules = line_rules(doc, body)?;
     if rules.is_empty() {
         return Ok(Formatted::default());
@@ -150,20 +195,12 @@ pub(super) fn prepare(
     let [_, LengthValue::Px(right), _, LengthValue::Px(left)] = computed[body].style.margin else {
         return Err(CONTEXT.into());
     };
-    // In the pinned regular serif face one em bounds each accepted
-    // character. Use it only to rule out wrapping, never as an advance.
     let capacity = ((VIEWPORT[0] - left - right) / styles[body].font.size) as usize;
     for (i, cascade) in doc.cascades().enumerate() {
         let node = &doc.elements[i];
         let style = &styles[i];
-        if node.attrs.get("id").is_some_and(|id| id == "log") {
-            if node.parent != Some(body)
-                || node.name != "div"
-                || node.attrs.len() != 1
-                || !node.children.is_empty()
-                || !style.unstyled
-                || rules.contains_key(&i)
-            {
+        if is_log(node) {
+            if !empty_log(node, style, body) || rules.contains_key(&i) {
                 return Err(CONTEXT.into());
             }
             continue;
@@ -173,9 +210,7 @@ pub(super) fn prepare(
         }
         if (i != body && node.name != "div")
             || style.writing != Writing::default()
-            || style.font.family != Family::Serif
-            || style.font.weight != 400
-            || style.font.size != 16.
+            || !regular_serif(style)
             || !(style.display == Display::Block || atomic(style.display))
             || !cascade?.physical(style.writing).keys().all(|k| {
                 matches!(
@@ -210,5 +245,9 @@ pub(super) fn prepare(
     ) {
         return Err("first line geometry".into());
     }
-    Ok(Formatted { rules, lines })
+    Ok(Formatted {
+        rules,
+        lines,
+        ..Formatted::default()
+    })
 }

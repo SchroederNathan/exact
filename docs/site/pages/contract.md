@@ -2,7 +2,7 @@
 
 Contract is the language you write an Exact app's screens in. A `.contract` file declares the data an app shows, the state it keeps, the actions that change that state, and the view each host draws. The compiler checks the whole file before anything runs, and each host, such as the web, iOS or Android, draws the view with its own controls.
 
-This guide teaches the current syntax, Contract Slate v1, one topic at a time. Each chapter's examples compile with the compiler on `main`. [Your first component](#your-first-component) shows how to compile a file, and how to find which hosts run it.
+This guide teaches the current syntax, Contract Slate v1, one topic at a time. Each chapter's examples compile with the compiler on `main`. [Your first component](#your-first-component) shows how to compile a file, and how to find which hosts run it. To look up the exact grammar of a form, or every tag, event and host command, see the [Contract language reference](contract-grammar.md).
 
 - [Your first component](#your-first-component): a counter, and how to run it.
 - [Files, indentation and literals](#files-indentation-and-literals): blocks, comments, imports and literal values.
@@ -60,7 +60,7 @@ cargo build --locked -p contract
 target/debug/contract build apps/web-fixture/counter/counter.contract --json
 ```
 
-An empty array (`[]`) means that the file compiles with no errors and no warnings. Each diagnostic has an `id` and a message naming the rule and fix; [the diagnostics reference](../../@main/diag/REFERENCE.md) and `exact explain <id>` cover CLI diagnostics and selected compiler diagnostics (such as `analyze-read-after-assign` and `lower-termination-bound`). `contract vocab <name>` prints the compiler's own notes on a tag, an attribute, a function or a concept, such as `contract vocab modal` (some cards still show the colon-less form).
+An empty array (`[]`) means that the file compiles with no errors and no warnings. Each diagnostic has an `id` and a message naming the rule and fix. Look up a compiler ID in the [compiler diagnostic reference](../../@main/contract/reference/DIAGNOSTICS.md). [The diagnostics reference](../../@main/diag/REFERENCE.md) and `exact explain <id>` cover CLI diagnostics and selected compiler diagnostics (such as `analyze-read-after-assign` and `lower-termination-bound`). `contract vocab <name>` prints the compiler's own notes on a tag, an attribute, a function or a concept, such as `contract vocab modal` (some cards still show the colon-less form).
 
 ### Check which hosts run a file
 
@@ -72,13 +72,13 @@ target/debug/exact check web apps/web-fixture/counter/app.contract
 
 The web check also reads the folder's `app.json` manifest (see [Files, indentation and literals](#files-indentation-and-literals)). A file can compile and still use something a host refuses. Check each host you ship to.
 
-- The web build refuses some expressions that read state, including the [record update](#records) and the call to `floor` in the [price function](#functions) (`web.static-required`).
+- The web build accepts the [record example](#records) because nothing changes `ticket`. Adding a button that changes `ticket` triggers `web.static-required`.
 - iOS refuses a plain checkbox (`input(type="checkbox", ...)`), while accepting a switch (`input(type="checkbox", switch, ...)`) or `button(role="checkbox", aria-checked=...)`.
-- No host runs translated text yet (see [Translated text](#translated-text)).
+- `exact check` accepts [translated text](#translated-text) with `t` on all five hosts. All five hosts reject `setLocale`.
 
 ## Files, indentation and literals
 
-An app is a folder with an `app.json` manifest and an `app.contract` entry file. The first `component` in `app.contract` is the root of the app. Other files hold more declarations, and the entry file imports them with `use`. A minimal `app.json` for checking or building an app looks like this:
+An app is a folder with an `app.json` manifest and an `app.contract` entry file. The first `component` in `app.contract` is the root of the app. Other files hold more declarations, and the entry file imports them with `use`. The [app manifest reference](../../@main/contract/reference/APP-JSON.md) lists every top-level key of `app.json`. A minimal one for checking or building an app looks like this:
 
 ```json app.json
 {
@@ -203,7 +203,7 @@ component App:
       text(changed ? "Closing changes it" : "Already closed")
 ```
 
-Two records are equal when every field is equal. A trailing comma after the last field is optional. For this example, `exact check web` refuses the field read and record update (`web.static-required`).
+Two records are equal when every field is equal. A trailing comma after the last field is optional. The page shows `Fix login` and `Closing changes it` because `closed` and `ticket` differ in `done`.
 
 ### Enums
 
@@ -255,7 +255,7 @@ component App:
       input(input=nick, aria-label="Nickname")
 ```
 
-`x?.f` reads the field `f` of an optional record and gives an option, so `items.find(i => i.done)?.title ?? "None"` reads a title when a done item exists. The field that `?.` reads must not be an option itself: read an optional field of an optional record with `match`.
+`x?.f` reads the field `f` of an optional record and gives an option, so `items.find(i => i.done)?.title ?? "None"` reads a title when a done item exists. If `f` is already optional, `x?.f` keeps its type. You can continue with `x?.f?.g`. The result is `none` if any step is missing.
 
 ### Lists
 
@@ -278,7 +278,7 @@ component App:
 
 ### match
 
-`match` chooses by the case of an enum or an option, or by the state of a resource. As a statement or a view node, each case is a block. As an expression, cases can be written in braces (`match s { case Small => "S", ... }`) or as an indented block (`match s:`).
+`match` chooses by an enum case, an option, a string or the state of a resource or mutation. As a statement or a view node, each case is a block. As an expression, write its cases in braces (`match s { case Small => "S", ... }`). When a `fn` or one of its `if` branches ends in a `match`, you can also indent the cases under `match s:`.
 
 ```contract
 enum Size = Small | Medium | Large
@@ -295,7 +295,7 @@ component App:
     text(label(size))
 ```
 
-On the web, `exact check web` currently refuses this example because `size` holds a non-scalar state value (`web.static-required`).
+Since `size` never changes, the web compiler writes `M` directly into the HTML.
 
 ### Functions
 
@@ -317,7 +317,7 @@ component App:
       text(price(twice(cents)))
 ```
 
-For this example, `exact check web` refuses the call to `floor` inside `price` (`web.static-required`).
+The two labels show `$12.50` and `$25.00`. On the web, `floor`, `ceil`, `round`, `max` and `min` also work when the number changes.
 
 ### Lists and strings
 
@@ -349,7 +349,7 @@ component App:
       text(cheap ? "Something is under $5" : "Nothing is under $5")
 ```
 
-Contract has no `sort`, `reduce`, `pow` or `parseInt`. `sortBy(xs, x => key)` sorts by a key, and `contract vocab <name>` tells you what to use for a name that Contract does not have. `contract vocab --all` lists every function.
+Contract has no `sort`, `reduce`, `pow` or `parseInt`. `sortBy(xs, x => key)` sorts by a key, and `contract vocab <name>` tells you what to use for a name that Contract does not have. `contract vocab --all` lists every function, and [Contract function rules](../../@main/contract/reference/docs/contract-grammar.md) gives each one's result and an example.
 
 ## State, derives and actions
 
@@ -490,7 +490,7 @@ component App:
 - A style with parameters, such as `tone(urgent: bool)`, computes its values.
 - `-exact-label`, `-exact-secondary-background` and `-exact-system-red` are color roles: each host draws its own color for the role, in light and dark mode. A fixed hex color stays the same in dark mode, so the compiler warns about it (`lower-colour-one-scheme`).
 
-[Elements and styles](../../@main/web/ELEMENTS-AND-STYLES.md) lists the tags, attributes and styles that the web compiler accepts.
+[Styles, fonts and icons](styles.md) covers style states, parts, fonts and symbols on each host. [Elements and styles](../../@main/web/ELEMENTS-AND-STYLES.md) lists the tags, attributes and styles that the web compiler accepts.
 
 ### Long lists
 
@@ -641,11 +641,13 @@ A router is a value. An action moves to another screen by assigning a new router
 | --- | --- |
 | `push(nav, location)` | Adds a screen unless its URL is already on top. |
 | `back(nav)` | Removes the top screen if there is a screen below it. |
-| `replace(nav, location)` | Changes the top screen and keeps its ID. At the root, the location must match the root route. |
+| `replace(nav, location)` | Changes the top screen. A different route, path parameter or query value marked `identity` gives it a new visit ID. At the root, the location must match the root route. |
 | `reset(nav, location)` | Replaces the whole stack with the screens that lead to `location`. |
 | `go(nav, location)` | Goes to an open screen, or else pushes one. Use it for links and `navigate`. |
 | `open(nav, location)` | Opens `location` in the tab that declares its route. |
 | `select(nav, tab)` | Shows a tab. |
+
+On the web, use `replace` to change a filter in the current visit. If the visit ID and tab stay the same, the router leaves the window and each scroller alone. The browser stops at the end of shorter results. A virtual list follows its first visible row when that row moves. To show a particular result, call `scrollIntoView` on it in the same action. If the app reads `fragment(top(nav))`, a new fragment can scroll to an element with the matching `id`. A new visit resets positions, even when only an `identity` query changed.
 
 `path("recipe", name)` builds a location from a route's name and its parameters. To read the current screen, use `top(nav)` (its `name`, `url`, `id` and `params`), `stack(nav)`, `depth(nav)`, `searchParam(entry, "q")` for a query value, and `fragment(entry)` for the text after `#`. `tab name "/path"` lines declare tabs, each with its own stack of screens. Run `contract vocab screen` and `contract vocab tabs` for the layouts that the hosts expect.
 
@@ -727,6 +729,7 @@ component App:
 ```
 
 - A source's lines are `url` (with `{param}` for an argument), `method`, `header "Name" "value"`, `body json` (the parameters as one JSON object), `graphql "..."`, and `pointer "/data"` (a JSON Pointer to the part of the answer to read). The answer is read field by field, and the fields that the type does not name are ignored.
+- For an HTTP error like `{"error":"not_available"}`, add `refusal "error"` to the source. The first nonempty top-level string in `reason` or the named field supplies both `code` and `reason`. Exact checks `reason` first. An `api` can set a default for its sources. A source can replace it or clear it with `refusal none`.
 - The origin of an absolute URL is the source's grant. A source declared in Contract needs no `app.ts`.
 - `contract vocab source` lists every line a source takes.
 
@@ -806,7 +809,7 @@ component ArticlePage(slug: string):
 - In an action, change records with `write notes.add(...)`, `write notes.put(...)`, `write notes.set(key, ...)` or `write notes.remove(key)`. Use `write result = notes.add(...)` to inspect `pending(result)`, `failed(result)` and `failure(result)`.
 - Read the rows in one `list virtualized=true` with literal `height` and `estimated-item-height`. Write `for row in notes:` without `key=` because the collection already declares its key (`type-collection-window`).
 
-To [keep each account's notes separate](sign-in.md#keep-records-per-account), add `partition account keep-sealed` to the collection, declare `resource account = exactAccount()` in the root component and configure `auth` in `app.json` as in the [Notes example](../../@main/apps/notes/README.md).
+To [keep each account's notes separate](sign-in.md#keep-records-per-account), add `partition account keep-sealed` to the collection, declare `resource account = exactAccount()` in the root component and configure `auth` in `app.json` as in the [Notes example](notes.md).
 
 Both forms pass `exact check` without a host. The host checks differ.
 
@@ -819,7 +822,11 @@ Both forms pass `exact check` without a host. The host checks differ.
 
 ### Timers
 
-A `task` is the only timer, and only the root component (the first component in `app.contract`) may declare one (`type-child-resource`). `every(ms, action)` calls the action again and again, and `after(ms, action)` calls it once. A task that says `mount` starts when the app launches. `when cond` runs the task only while the condition is true, so you start and stop it with a state.
+Declare a timer with `task`. Each use of a child component gets its own timer. In an `if` or view `match` arm, hiding the child stops the timer and preserves the child's state. The task and state initializers can only use values available at the root.
+
+For a child in a `for` row, an optional `match` arm, a tab panel or a route screen, declare the task in the root and pass values and actions as props.
+
+`every(ms, action)` calls the action again and again, and `after(ms, action)` calls it once. A `mount` task starts at launch or when its arm appears. `when cond` runs the task only while the condition is true, so you start and stop it with a state.
 
 ```contract
 component App:
@@ -876,14 +883,13 @@ The middle line shows “Today” because `formatDay` compares `shown` with itse
 
 ### Translated text
 
-The compiler checks translated text, but no host runs it yet: `exact check` refuses `t` and `setLocale` for every host.
+On iOS, Android, macOS and Linux, Exact uses the host's locale at launch to choose a table of strings for `t`. Web pages update live labels when the browser language changes. All five `exact check` targets reject `setLocale`.
 
-Put a table of strings for each language in `strings/<locale>.json` next to `app.contract`. Each table is a flat object of keys and texts, and `{name}` in a text is a placeholder. `t("key", name=value)` shows the text for the app's locale.
+Put one flat JSON object per locale in `strings/<locale>.json` next to `app.contract`. The first argument to `t` is the key. Named arguments fill placeholders such as `{name}`.
 
 ```json strings/en.json
 {
-  "greeting": "Hello, {name}",
-  "switch": "Deutsch"
+  "greeting": "Hello, {name}"
 }
 ```
 
@@ -895,15 +901,14 @@ Put a table of strings for each language in `strings/<locale>.json` next to `app
 
 ```contract
 component App:
-  state name = "Guest"
-  action german:
-    setLocale("de")
   view:
-    column(gap=8):
-      text(t("greeting", name=name))
-      button(t("switch"), press=german)
+    text(t("greeting", name="Exact"))
 ```
 
-- The base table is `en`, unless `app.json` names another with `"strings": { "base": "de" }`. A key missing from another table shows the base text.
-- The compiler checks every `t` call against the base table, and refuses a key or a placeholder in another table that the base table does not have (`strings-unknown-key`, `strings-placeholder`).
-- `setLocale("de")` switches the language, and `setLocale("")` goes back to the host's language.
+When the host reports `de-AT`, Exact tries `de-AT` and then `de`, so the app shows “Hallo, Exact”. For `en-US` it shows “Hello, Exact”. On macOS, a bundle that lists only English can report an English locale even when the user prefers German.
+
+If no table matches or the chosen table lacks a key, Exact uses the base text. The base is `en` unless `app.json` names another with `"strings": { "base": "de" }`. The compiler checks each `t` call against the base table. It rejects translations that add an unknown key (`strings-unknown-key`) or placeholder (`strings-placeholder`).
+
+A web page carries the base table and shows its text first. If `navigator.language` selects another table, the page fetches `exact-texts/<locale>.json` and updates the labels. Use `t` in the view. A root state initializer cannot read the browser locale at startup.
+
+If `strings/en.json` is the only table and the message has no placeholders, the compiler replaces a call such as `t("title")` with the text at build time.

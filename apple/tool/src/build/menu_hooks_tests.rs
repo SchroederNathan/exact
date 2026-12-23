@@ -40,8 +40,20 @@ fn menu_interaction_predicate_only_scans_when_a_provider_is_selected() {
         let mut no_menus = String::new();
         hooks.select_menus(&mut no_menus, &mut sources, true, false, false, false);
         assert!(sources.is_empty() && !no_menus.contains("settleBarSelection"));
+        assert!(no_menus.contains("func bindButtonMenu"));
         hooks.select_menus(&mut plain, &mut sources, false, true, false, false);
-        assert!(plain.contains("BarPop.settle(host, accepted)"));
+        assert!(!plain.contains("BarPop"));
+        assert_eq!(
+            sources,
+            [crate::root().join("apple/swift/ButtonMenu.swift")]
+        );
+        let mut routed = String::new();
+        sources.clear();
+        hooks.select_menus(&mut routed, &mut sources, true, true, false, false);
+        assert!(routed.contains("BarPop.settle(host, accepted)"));
+        for file in ["BarMenu.swift", "BarSelection.swift", "ButtonMenu.swift"] {
+            assert!(sources.iter().any(|s| s.ends_with(file)), "{file}");
+        }
         hooks.emit(&mut plain);
         assert!(plain.contains("func hasMenuInteraction(_ view: UIView) -> Bool { false }"));
         assert!(
@@ -86,6 +98,27 @@ fn menu_interaction_predicate_only_scans_when_a_provider_is_selected() {
 }
 
 #[test]
+fn link_menus_use_drag_parameters_only_with_an_offer() {
+    for menu_interactions in [false, true] {
+        for drag_links in [false, true] {
+            let mut links = String::new();
+            swift_hooks::SwiftHooks {
+                hrefs: true,
+                menu_interactions,
+                drag_links,
+                ..Default::default()
+            }
+            .emit(&mut links);
+            assert_eq!(
+                links.matches("func linkLiftParameters(").count(),
+                usize::from(menu_interactions || drag_links)
+            );
+            assert_eq!(links.contains("UIDragPreviewParameters"), drag_links);
+        }
+    }
+}
+
+#[test]
 fn filled_button_without_effects_omits_visual_style_and_disabled_styled_selects_it() {
     let plain = contract::compile(
         "component App:\n  view:\n    button buttonStyle=\"filled\":\n      text \"Save\"\n",
@@ -97,4 +130,39 @@ fn filled_button_without_effects_omits_visual_style_and_disabled_styled_selects_
     .unwrap();
     assert!(!crate::selection::visual_effects(&plain));
     assert!(crate::selection::visual_effects(&styled_disabled));
+}
+
+#[test]
+fn invoker_code_is_selected_independently_of_dialogs() {
+    for (button, target, selected) in [
+        ("", "dialog", false),
+        (r#"commandfor="m""#, "dialog", true),
+        (r#"popovertarget="m""#, r#"column popover="auto""#, true),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  view:
+    column:
+      button "Go" {button}
+      {target} id="m":
+        text "Contents"
+"#
+        ))
+        .unwrap();
+        let mut archive = CoreArchivePlan {
+            target: "aarch64-apple-ios".into(),
+            catalogue: "rust-native".into(),
+            piece: "session".into(),
+            ..Default::default()
+        };
+        archive
+            .emit_links(&plan, false, Some(true), false, &mut Vec::new())
+            .unwrap();
+        let args = core_archive_recipe("out", &archive, Some("links.rs")).unwrap();
+        assert_eq!(
+            args.iter().any(|s| s.contains("exact_invokers")),
+            selected,
+            "{button}"
+        );
+    }
 }

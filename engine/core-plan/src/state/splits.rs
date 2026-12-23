@@ -6,10 +6,10 @@
 //! `layout.flush()`—so split columns, modal sheet routes, and active `empty=` placeholders
 //! lay out at exact container bounds with zero second layout turn. Returns immediately in
 //! O(1) with no splits, presentation requests, modal bounds or mounted owners.
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
+use super::State;
+
 use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
 use exact_core::style_ir::{Display, StyleOperand, StylePropId, StyleValue};
 use exact_core::{CoreFault, SlotId, Turn};
 use exact_core_eval::routes::{
@@ -27,19 +27,16 @@ struct PaneBounds {
     height: Option<i32>,
 }
 
-fn projected_bounds(column: &ColumnRect) -> Option<PaneBounds> {
-    let units = |px: u32| i32::try_from(px.saturating_mul(64)).unwrap_or(i32::MAX);
-    // AppKit mounts the entry directly in the outlet. Hosts with a native
-    // column container place that container and lay out its child locally.
-    (column.visible && column.width_px > 0).then(|| PaneBounds {
-        left: if cfg!(exact_host_appkit) {
-            units(column.x_px)
-        } else {
-            0
-        },
-        width: units(column.width_px),
-        height: None,
-    })
+fn route_uses_fit_content_detent(plan: &Plan, route_one_based: u32) -> bool {
+    let Some(idx) = route_one_based.checked_sub(1) else {
+        return false;
+    };
+    let Some(route) = plan.routes.get(idx as usize) else {
+        return false;
+    };
+    plan.str(route.detents)
+        .split(|c: char| c == ',' || c.is_ascii_whitespace())
+        .any(|w| w == "fit-content")
 }
 
 #[derive(Clone, Default)]
@@ -48,7 +45,7 @@ pub(super) struct SavedPane {
     bounds: Option<PaneBounds>,
     compact_width: Option<i32>,
     owner: Option<OwnerBlock>,
-    chain: Option<alloc::rc::Rc<[super::NativeBand]>>,
+    chain: Option<super::NativeSnapshot>,
     clearance: [i32; 4],
     intrinsic_height: bool,
     policy: OwnerPolicy,
@@ -194,6 +191,7 @@ pub(super) struct PaneStyleState {
 }
 
 impl PaneStyleState {
+    // A route write can replace authored styles without changing the viewport.
     pub(super) fn any_saved_pane_overwritten(&self, turn: &Turn<'_>) -> bool {
         self.saved.iter().any(|(&slot, entry)| {
             turn.layout_parent(slot).is_none()
@@ -215,14 +213,9 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
     }
 
     fn ignored_edges(&self, slot: SlotId) -> u8 {
-        match self
-            .core
+        self.core
             .computed_style(slot)
-            .and_then(|style| style.extension(StylePropId::SAFE_AREA))
-        {
-            Some(StyleValue::Keyword(bits)) => bits as u8,
-            _ => 0,
-        }
+            .map_or(0, |s| s.safe_area_policy().0 as u8)
     }
 
     /// A detached result controller may withdraw only an allocation it held.
@@ -239,17 +232,21 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
         &mut self,
         leaving: &[SlotId],
         entering: &[SlotId],
-        bars: impl Iterator<Item = (SlotId, Option<bool>)>,
+        bars: impl Iterator<Item = (SlotId, Option<bool>, Option<SlotId>)>,
     ) -> Result<bool, exact_core::CoreVerdict> {
         let mut updates = Vec::new();
         let mut changed = !leaving.is_empty() || !entering.is_empty();
         if let Some(state) = self.state.as_ref() {
-            for (slot, bar) in bars {
+            for (slot, bar, scroll) in bars {
                 let Some(pane) = state.split_saved_styles.saved.get(&slot) else {
                     continue;
                 };
+                let Some(owner) = pane.owner.as_ref().filter(|o| o.minimum_margins.is_some())
+                else {
+                    continue;
+                };
                 if pane.policy.scroll_bar == bar
-                    || !pane.owner.is_some_and(|o| o.minimum_margins.is_some())
+                    && (owner.first_section_top != 0 || owner.title_scroll == scroll)
                 {
                     continue;
                 }
@@ -258,7 +255,7 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
                     scroll_bar: bar,
                     ..pane.policy
                 };
-                let resize = next.set_owner(pane.owner, policy);
+                let resize = next.set_owner(Some(owner.with_title_scroll(scroll)), policy);
                 changed |= resize;
                 updates.push((slot, next, resize, pane.overrides()));
             }
@@ -295,7 +292,7 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
         owner: Option<OwnerBlock>,
         modal_route: Option<u32>,
         resize_content: bool,
-        scroll_bar: Option<bool>,
+        binding: (Option<bool>, Option<SlotId>),
         dialog: bool,
     ) -> Result<bool, exact_core::CoreVerdict> {
         let Some(state) = self.state.as_ref() else {
@@ -321,9 +318,10 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
         let policy = OwnerPolicy {
             dialog,
             resize_content,
-            scroll_bar,
+            scroll_bar: binding.0,
             ignored: self.ignored_edges(slot),
         };
+        let owner = owner.map(|o| o.with_title_scroll(binding.1));
         let previous = pane.overrides();
         let policy_changed = pane.policy != policy;
         let changed = pane.set_owner(owner, policy) || pane.intrinsic_height != intrinsic_height;
@@ -345,7 +343,7 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
         Ok(changed)
     }
 
-    pub fn set_native_chain(&mut self, slot: SlotId, entries: &[super::NativeBand]) -> bool {
+    pub fn set_native_chain(&mut self, slot: SlotId, entries: super::NativeReport<'_>) -> bool {
         let Some(pane) = self
             .state
             .as_mut()
@@ -353,26 +351,33 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
         else {
             return false;
         };
-        if pane.owner.is_none() || pane.chain.as_deref().unwrap_or_default() == entries {
+        if pane.owner.is_none()
+            || pane
+                .chain
+                .as_ref()
+                .map(super::NativeSnapshot::report)
+                .unwrap_or_default()
+                == entries
+        {
             return false;
         }
-        pane.chain = (!entries.is_empty()).then(|| entries.into());
+        pane.chain = entries.snapshot();
         true
     }
 
-    pub(super) fn native_chain(
-        &self,
+    pub(super) fn native_chain<'a>(
+        &'a self,
         slot: SlotId,
-        document: Option<&alloc::rc::Rc<[super::NativeBand]>>,
-    ) -> Option<alloc::rc::Rc<[super::NativeBand]>> {
+        document: Option<&'a super::NativeSnapshot>,
+    ) -> Option<&'a super::NativeSnapshot> {
         let saved = &self.state.as_ref()?.split_saved_styles.saved;
         let mut id = slot;
         loop {
             if let Some(pane) = saved.get(&id).filter(|p| p.owner.is_some()) {
-                return pane.chain.clone();
+                return pane.chain.as_ref();
             }
-            let Some(parent) = self.core.layout_output(id)?.parent else {
-                return document.cloned();
+            let Some(parent) = self.core.geometry_box(id)?.1 else {
+                return document;
             };
             id = parent;
         }
@@ -380,8 +385,7 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
 
     /// Depth of the nearest reported band's overlap with a box, in layout units.
     pub fn local_safe_area(&self, slot: SlotId) -> Option<[i32; 4]> {
-        self.observe_port(slot, None)
-            .map(|(overlap, _, _, _)| overlap)
+        self.owner_frame(slot, None)?.safe
     }
 
     /// Scroll clearance honors the port's own ignored edges. Keep physical
@@ -391,44 +395,10 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
         slot: SlotId,
         document: Option<OwnerBlock>,
     ) -> Option<([i32; 4], [i32; 4], i64, Option<i32>)> {
-        let mut terms = self.observe_port(slot, document)?;
-        retain_edges(&mut terms.0, !self.ignored_edges(slot));
-        Some(terms)
-    }
-
-    fn observe_port(
-        &self,
-        slot: SlotId,
-        document: Option<OwnerBlock>,
-    ) -> Option<([i32; 4], [i32; 4], i64, Option<i32>)> {
-        let OwnerFrame {
-            owner,
-            rect: [x, y, width, height],
-            consumed,
-        } = self.owner_frame(slot, document)?;
-        let owner = owner?;
-        if consumed {
-            return Some(([0; 4], [0; 4], i64::MAX, None));
-        }
-        let overlap = owner.overlap(x, y, width, height);
-        let gaps = [
-            y,
-            i64::from(owner.size.width) - x - width,
-            i64::from(owner.size.height) - y - height,
-            x,
-        ];
-        let mut reach = [0; 4];
-        for (i, gap) in gaps.into_iter().enumerate() {
-            if !owner.cover && gap == i64::from(owner.band[i]) {
-                reach[i] = owner.band[i];
-            }
-        }
-        Some((
-            overlap,
-            reach,
-            (gaps[2] - i64::from(reach[2])).max(0),
-            owner.keyboard,
-        ))
+        let frame = self.owner_frame(slot, document)?;
+        let owner = frame.owner?;
+        let ignored = self.ignored_edges(slot);
+        Some(owner.port_terms(frame.rect, frame.safe?, ignored, frame.consumed))
     }
 
     pub(super) fn owner_frame(
@@ -438,27 +408,40 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
     ) -> Option<OwnerFrame> {
         let saved = &self.state.as_ref()?.split_saved_styles.saved;
         let mut id = slot;
-        let mut layout = self.core.layout_output(id)?;
-        let (width, height) = (i64::from(layout.rect.width), i64::from(layout.rect.height));
+        let (mut bounds, mut parent) = self.core.geometry_box(id)?;
+        let (width, height) = (i64::from(bounds.width), i64::from(bounds.height));
         let (mut x, mut y) = (0i64, 0i64);
         let mut consumed = false;
+        let mut path = exact_core::layout_seam::driver::PaddingPath::default();
         loop {
-            x += i64::from(layout.rect.x);
-            y += i64::from(layout.rect.y);
+            x += i64::from(bounds.x);
+            y += i64::from(bounds.y);
             let reported = saved.get(&id).and_then(|pane| pane.owner);
-            if reported.is_some() || layout.parent.is_none() {
+            if reported.is_some() || parent.is_none() {
+                let owner = reported.or(document);
+                let rect = [x, y, width, height];
                 return Some(OwnerFrame {
-                    owner: reported.or(document),
-                    rect: [x, y, width, height],
+                    safe: path.observed(owner, consumed, rect),
+                    owner,
+                    rect,
                     consumed,
                 });
             }
-            id = layout.parent?;
-            layout = self.core.layout_output(id)?;
+            id = parent?;
+            (bounds, parent) = self.core.geometry_box(id)?;
             consumed |= self
                 .core
                 .layout_extended(id)
                 .is_some_and(|e| e.scroll().is_some());
+            if !consumed {
+                if let Some(edges) = self
+                    .core
+                    .computed_style(id)
+                    .and_then(|s| s.safe_area_reservation())
+                {
+                    path.push([x, y], bounds.width, bounds.height, edges);
+                }
+            }
         }
     }
 }
@@ -467,16 +450,10 @@ pub(super) struct OwnerFrame {
     pub(super) owner: Option<OwnerBlock>,
     pub(super) rect: [i64; 4],
     pub(super) consumed: bool,
+    pub(super) safe: Option<[i32; 4]>,
 }
 
-fn retain_edges(depths: &mut [i32; 4], mask: u8) {
-    for (edge, depth) in depths.iter_mut().enumerate() {
-        if mask & (1 << edge) == 0 {
-            *depth = 0;
-        }
-    }
-}
-
+// A nested split uses the nearest outlet, which need not be the primary one.
 fn enclosing_outlet(turn: &Turn<'_>, mut id: SlotId, outlets: &[SlotId]) -> Option<SlotId> {
     while let Some(parent) = turn.layout_parent(id) {
         if outlets.contains(&parent) {
@@ -498,16 +475,27 @@ const PANE_PROPS: [StylePropId; 8] = [
     StylePropId::HEIGHT,
 ];
 
-fn route_uses_fit_content_detent(plan: &Plan, route_one_based: u32) -> bool {
-    let Some(idx) = route_one_based.checked_sub(1) else {
-        return false;
-    };
-    let Some(route) = plan.routes.get(idx as usize) else {
-        return false;
-    };
-    plan.str(route.detents)
-        .split(|c: char| c == ',' || c.is_ascii_whitespace())
-        .any(|w| w == "fit-content")
+// A folded desktop column retains its zero width. A compact visit has no
+// projected bounds and must regain its authored layout.
+fn hidden(bounds: Option<PaneBounds>) -> bool {
+    bounds.is_some_and(|b| b.width == 0)
+}
+
+column_layout! {
+
+fn projected_bounds(column: &ColumnRect) -> Option<PaneBounds> {
+    let units = |px: u32| i32::try_from(px.saturating_mul(64)).unwrap_or(i32::MAX);
+    // AppKit and the desktop painter mount the entry directly in the outlet.
+    // UIKit and Android place a column container and lay out its child locally.
+    (column.visible && column.width_px > 0 || DESKTOP).then(|| PaneBounds {
+        left: if cfg!(exact_host_appkit) || DESKTOP {
+            units(column.x_px)
+        } else {
+            0
+        },
+        width: units(column.width_px),
+        height: None,
+    })
 }
 
 fn set_pane_bounds(
@@ -523,6 +511,9 @@ fn set_pane_bounds(
     let pane = saved.entry(slot).or_default();
     let previous = pane.overrides();
     let previous_size = pane.container();
+    if DESKTOP && hidden(pane.bounds) != hidden(bounds) {
+        turn.set_covered(slot, hidden(bounds))?;
+    }
     pane.bounds = bounds;
     pane.compact_width = compact_width;
     if pane.container() != previous_size {
@@ -551,12 +542,12 @@ fn set_placeholder_bounds(
         StylePropId::DISPLAY,
         Some(StyleOperand::Value(StyleValue::Display(display))),
     )?;
-    set_pane_bounds(turn, saved, slot, bounds, None)
+    set_pane_bounds(turn, saved, slot, placeholder_layout(bounds), None)
 }
 
 pub(super) fn stage_columns(
     plan: &Plan,
-    state: &mut super::State,
+    state: &mut State,
     changes: &BTreeMap<usize, Value>,
     has_demands: bool,
     turn: &mut Turn<'_>,
@@ -580,24 +571,9 @@ pub(super) fn stage_columns(
     Ok(())
 }
 
-/// Apply pre-flush column and modal container bounds to mounted/staged
-/// route panes and activate or hide native `empty=` placeholder boxes in the current `turn`.
-pub(super) fn apply_column_styles(
-    plan: &Plan,
-    state: &mut super::State,
-    router_override: Option<&Value>,
-    turn: &mut Turn<'_>,
-    geom: ViewportGeometry,
-) -> Result<(), CoreFault> {
-    let Some(link) = state.router else {
-        return Ok(());
-    };
-    (link.operations.columns)(plan, state, router_override, turn, geom)
-}
-
 pub(super) fn route_columns(
     plan: &Plan,
-    state: &mut super::State,
+    state: &mut State,
     router_override: Option<&Value>,
     turn: &mut Turn<'_>,
     geom: ViewportGeometry,
@@ -626,9 +602,10 @@ pub(super) fn route_columns(
     {
         return Ok(());
     }
-    let Some(routes) = state.routes.as_ref() else {
+    let Some((table, _)) = &state.routes else {
         return Ok(());
     };
+    let routes = table.as_ref().borrow();
     let Some(router_value) = router_override.or_else(|| {
         plan.router
             .and_then(|slot| state.graph.slots.get(slot.0 as usize).map(|s| &s.value))
@@ -649,13 +626,14 @@ pub(super) fn route_columns(
         map.clear();
         for &(slot, visit) in &sites.keyed {
             if let Some(text) = sites.presentations.get(&slot) {
-                let request = match text.try_string()?.as_str() {
-                    "modal" => StackPresentation::Sheet,
-                    "push" => StackPresentation::Push,
-                    "fullscreen" => StackPresentation::FullScreen,
-                    _ => continue,
-                };
-                map.insert(visit, request);
+                if let Some(request) = text.with_str(|s| match s {
+                    "modal" => Some(StackPresentation::Sheet),
+                    "push" => Some(StackPresentation::Push),
+                    "fullscreen" => Some(StackPresentation::FullScreen),
+                    _ => None,
+                }) {
+                    map.insert(visit, request);
+                }
             }
         }
     }
@@ -667,57 +645,53 @@ pub(super) fn route_columns(
         geom,
         |visit| requests.as_ref()?.get(&visit).copied(),
     );
-    // Drop stale modal_bounds entries whose modal_group is no longer projected on the router,
-    // even if the outlet is temporarily unmounted.
-    let active_groups: alloc::collections::BTreeSet<u32> = projected
-        .iter()
-        .filter_map(|item| {
-            item.modal_group
-                .map(|g| u32::try_from(g.saturating_add(1)).unwrap_or(u32::MAX))
-        })
-        .collect();
-    state
-        .split_saved_styles
-        .modal_bounds
-        .retain(|group, _| active_groups.contains(group));
+    // An outlet can unmount while its modal group is still on the stack.
+    let modal_bounds = &mut state.split_saved_styles.modal_bounds;
+    let wire_group = |group: u64| u32::try_from(group.saturating_add(1)).unwrap_or(u32::MAX);
+    let groups = || {
+        projected
+            .iter()
+            .filter_map(|item| item.modal_group.map(wire_group))
+    };
+    if modal_bounds.len() > 1 {
+        let mut active: Vec<_> = groups().collect();
+        active.sort_unstable();
+        modal_bounds.retain(|group, _| active.binary_search(group).is_ok());
+    } else {
+        modal_bounds.retain(|&group, _| groups().any(|g| g == group));
+    }
 
     if sites.outlets.is_empty() || (sites.keyed.is_empty() && sites.placeholders.is_empty()) {
         return Ok(());
     }
     // Only panes strictly nested inside an outlet (`NavigationBack`) participate in column/modal bounds layout.
-    let mut outlet_keyed: Vec<(SlotId, u64, SlotId)> = Vec::new();
-    for &(slot, visit) in &sites.keyed {
-        if let Some(outlet) = enclosing_outlet(turn, slot, &sites.outlets) {
-            outlet_keyed.push((slot, visit, outlet));
-        }
-    }
-    let mut outlet_placeholders: Vec<(SlotId, SlotId)> = Vec::new();
-    for &slot in &sites.placeholders {
-        if let Some(outlet) = enclosing_outlet(turn, slot, &sites.outlets) {
-            outlet_placeholders.push((slot, outlet));
-        }
-    }
+    let outlet_keyed: Vec<_> = sites
+        .keyed
+        .iter()
+        .filter_map(|&(s, v)| Some((s, v, enclosing_outlet(turn, s, &sites.outlets)?)))
+        .collect();
+    let outlet_placeholders: Vec<_> = sites
+        .placeholders
+        .iter()
+        .filter_map(|&s| Some((s, enclosing_outlet(turn, s, &sites.outlets)?)))
+        .collect();
     if outlet_keyed.is_empty() && outlet_placeholders.is_empty() {
         return Ok(());
     }
 
-    let mut visit_bounds = BTreeMap::<u64, Option<PaneBounds>>::new();
+    let mut visit_bounds: Vec<(u64, Option<PaneBounds>)> = Vec::new();
     for item in &projected {
         if let Some(group) = item.modal_group {
-            let wire_group = u32::try_from(group.saturating_add(1)).unwrap_or(u32::MAX);
             let fit_content = item.presentation == StackPresentation::Sheet
                 && route_uses_fit_content_detent(plan, item.route);
-            let modal_size =
-                state
-                    .split_saved_styles
-                    .modal_bounds
-                    .get(&wire_group)
-                    .map(|&(w, h)| PaneBounds {
-                        left: 0,
-                        width: w,
-                        height: (!fit_content).then_some(h),
-                    });
-            visit_bounds.insert(item.visit_id, modal_size);
+            let modal_size = modal_bounds
+                .get(&wire_group(group))
+                .map(|&(w, h)| PaneBounds {
+                    left: 0,
+                    width: w,
+                    height: (!fit_content).then_some(h),
+                });
+            visit_bounds.push((item.visit_id, modal_size));
         }
     }
 
@@ -776,36 +750,112 @@ pub(super) fn route_columns(
             // units need the width of a constrained navigation outlet.
             compact = outlet_units.map(|w| (primary_outlet, w));
         } else if active.columns.len() > 1 {
-            for item in &projected[active.active_start..active.active_end] {
-                if item.modal_group.is_none() {
-                    let bounds = active
-                        .columns
-                        .get(usize::from(item.column))
-                        .and_then(projected_bounds);
-                    visit_bounds.insert(item.visit_id, bounds);
-                }
-            }
-            placeholder_bounds = active.placeholder.and_then(|(_, col)| {
+            let col_bounds = |c: u8| {
                 active
                     .columns
-                    .get(usize::from(col))
+                    .get(usize::from(c))
                     .and_then(projected_bounds)
-            });
+            };
+            for item in &projected[active.active_start..active.active_end] {
+                if item.modal_group.is_none() {
+                    visit_bounds.push((item.visit_id, col_bounds(item.column)));
+                }
+            }
+            placeholder_bounds = active.placeholder.and_then(|(_, col)| col_bounds(col));
         }
     }
 
     let saved = &mut state.split_saved_styles.saved;
+    visit_bounds.sort_unstable_by_key(|&(visit, _)| visit);
     for &(slot, visit, outlet) in &outlet_keyed {
-        let bounds = visit_bounds.get(&visit).copied().flatten();
+        let entry = visit_bounds.binary_search_by_key(&visit, |&(v, _)| v).ok();
         let width = compact
-            .filter(|(id, _)| *id == outlet && !visit_bounds.contains_key(&visit))
+            .filter(|(id, _)| *id == outlet && entry.is_none())
             .map(|(_, w)| w);
-        set_pane_bounds(turn, saved, slot, bounds, width)?;
+        set_pane_bounds(
+            turn,
+            saved,
+            slot,
+            entry.and_then(|i| visit_bounds[i].1),
+            width,
+        )?;
     }
-    if has_splits || !outlet_placeholders.is_empty() {
-        for &(slot, _) in &outlet_placeholders {
-            set_placeholder_bounds(turn, saved, slot, placeholder_bounds)?;
-        }
+    for &(slot, _) in &outlet_placeholders {
+        set_placeholder_bounds(turn, saved, slot, placeholder_bounds)?;
     }
     Ok(())
 }
+}
+
+/// Apply pre-flush column and modal container bounds to mounted/staged
+/// route panes and activate or hide native `empty=` placeholder boxes in the current `turn`.
+pub(super) fn apply_column_styles(
+    plan: &Plan,
+    state: &mut State,
+    router_override: Option<&Value>,
+    turn: &mut Turn<'_>,
+    geom: ViewportGeometry,
+) -> Result<(), CoreFault> {
+    let Some((_, link)) = state.routing() else {
+        return Ok(());
+    };
+    (link.operations.columns)(plan, state, router_override, turn, geom)
+}
+
+// Keep the native callbacks local to the plan crate. Only the Linux and Windows
+// painter links the outlet callbacks, including in hostless tests on macOS.
+macro_rules! column_layout {
+    ($($callback:item)*) => {
+        use core::convert::identity as placeholder_layout;
+        const DESKTOP: bool = false;
+        $($callback)*
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "windows",
+            all(target_os = "macos", not(exact_host_appkit))
+        ))]
+        mod outlet {
+            use super::super::RouteOps;
+            use super::*;
+            const DESKTOP: bool = true;
+            $($callback)*
+
+            // A hidden placeholder uses the same desktop cover as a folded column.
+            fn placeholder_layout(bounds: Option<PaneBounds>) -> Option<PaneBounds> {
+                bounds.or(Some(PaneBounds {
+                    left: 0,
+                    width: 0,
+                    height: None,
+                }))
+            }
+
+            impl<const DATA: bool, const SELECT: u32> crate::Session<DATA, SELECT> {
+                /// Only direct mounts expose the roots hidden by column layout.
+                pub fn inactive_panes(&self) -> impl Iterator<Item = SlotId> + '_ {
+                    self.state
+                        .as_ref()
+                        .into_iter()
+                        .flat_map(|state| &state.split_saved_styles.saved)
+                        .filter_map(|(&slot, pane)| hidden(pane.bounds).then_some(slot))
+                }
+            }
+
+            impl crate::Links {
+                /// The Linux and Windows painter mounts entries directly in the outlet.
+                pub fn in_outlet<const DATA: bool>(mut self) -> Self {
+                    if let Some(routes) = &mut self.routes {
+                        routes.operations = const {
+                            &RouteOps {
+                                columns: route_columns,
+                                stage_columns: stage_columns,
+                                ..*RouteOps::selected::<DATA>()
+                            }
+                        };
+                    }
+                    self
+                }
+            }
+        }
+    };
+}
+use column_layout;

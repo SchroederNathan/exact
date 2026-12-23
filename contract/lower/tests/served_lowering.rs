@@ -52,8 +52,8 @@ fn selected(source: &str) -> (CollectionPlan, Vec<u8>) {
 /// a served collection was declarable: a program with no served collection keeps its
 /// envelope's bytes and digest.
 const ORIGIN_ENVELOPES: &str = "\
-origin-collection 2429 0xa37941eec83b5cef ff7da31671d03dbd
-origin-collection-set 2429 0xa37941eec83b5cef 58cf99a47e5d9578
+origin-collection 2429 0xa37941eec83b5cef bc8984254f50d9db
+origin-collection-set 2429 0xa37941eec83b5cef 0e39dddba3d86be1
 ";
 
 fn origin_envelope_rows() -> String {
@@ -79,7 +79,11 @@ fn origin_envelopes_do_not_move_beside_a_served_authority() {
 
 #[test]
 fn a_served_declaration_lowers_with_its_source() {
-    let (opened, bytes) = selected(PRODUCTS);
+    let source = edited(&[(
+        "collection items:",
+        "  refusal \"error\"\ncollection items:",
+    )]);
+    let (opened, bytes) = selected(&source);
     let (plan, decl) = (opened.plan(), opened.declaration());
     assert_eq!(decl.authority, SERVED);
     assert_eq!(decl.order, [KEY_ASCENDING]);
@@ -97,6 +101,7 @@ fn a_served_declaration_lowers_with_its_source() {
         "products"
     );
     assert_eq!(plan.str(row.url), "https://products.example/items");
+    assert_eq!(plan.refusal_field(row.source), Some("error"));
     assert_eq!(plan.type_(plan.field(decl.key).ty).kind, TypeKind::Number);
     let frame = u64::from_le_bytes(bytes[4..12].try_into().unwrap());
     assert_eq!(frame, SERVED_DIGEST);

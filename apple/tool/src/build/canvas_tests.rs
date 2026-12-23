@@ -2,6 +2,29 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn canvas_button_hints_follow_the_plan_or_reload_capability() {
+    for (attribute, hints) in [("", false), (r#"aria-description="Sends a copy""#, true)] {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    button \"Share\" {attribute}\n"
+        ))
+        .unwrap();
+        let config = Configuration::for_plan(&plan);
+        for (ibex_carrier, app_http) in [(false, false), (true, false), (true, true)] {
+            let fixed = Host::Standalone {
+                ibex_carrier,
+                app_http,
+            };
+            let flags = config.rust_flags(fixed, false);
+            assert_eq!(flags.contains("exact_advisory"), hints);
+            assert_eq!(flags.contains("exact_app_http"), app_http);
+        }
+        let flags = config.rust_flags(Host::Resident(ResidentKind::Canvas), true);
+        assert!(flags.contains("exact_advisory"));
+        assert!(!flags.contains("exact_app_http"));
+    }
+}
+
+#[test]
 fn canvas_shim_selects_the_call_provider_for_each_host() {
     let app = root().join("apple/tool/tests/canvas/resident");
     let out = tempfile::tempdir().unwrap();
@@ -10,10 +33,18 @@ fn canvas_shim_selects_the_call_provider_for_each_host() {
     let remote: &[_] = &["canvas-draw", "app-calls"];
     let resident = Host::Resident(ResidentKind::CanvasCalls);
     for (host, session, development) in [
-        (Host::Standalone { ibex_carrier: true }, bundled, canvas),
+        (
+            Host::Standalone {
+                ibex_carrier: true,
+                app_http: false,
+            },
+            bundled,
+            canvas,
+        ),
         (
             Host::Standalone {
                 ibex_carrier: false,
+                app_http: false,
             },
             canvas,
             canvas,
@@ -50,7 +81,7 @@ fn canvas_clock_follows_the_plan_without_adding_an_archive() {
         let plan = contract::compile(source).unwrap();
         let selected = Configuration::for_plan(&plan);
         assert!(!selected.field_events);
-        assert_eq!(selected.seek_clock, clock);
+        assert_eq!(selected.clock, clock);
     }
     for simulator in [false, true] {
         assert_eq!(super::super::archive_recipes(simulator).len(), 50);
@@ -185,30 +216,11 @@ fn canvas_resident_defines_follow_plan_status_and_inert() {
         let config = Configuration::for_plan(&plan);
         assert_eq!(config.status_announcements, want_status, "{name}");
         assert_eq!(config.authored_inert, want_inert, "{name}");
-        let product = CanvasProduct {
-            archive: PathBuf::new(),
-            rust_flags: String::new(),
-            rust_features: String::new(),
-            drawers: vec!["tile".into()],
-            fixture: false,
-            images: config.images,
-            clock: config.seek_clock,
-            field_events: config.field_events,
-            secure_field: config.secure_field,
-            field_change: config.field_change,
-            field_submit: config.field_submit,
-            field_keys: config.field_keys,
-            hover: config.hover,
-            accessibility_hidden: config.accessibility_hidden,
-            status_announcements: config.status_announcements,
-            authored_inert: config.authored_inert,
-            prompt_fields: config.prompt_fields,
-        };
         for (label, kind) in [
             ("canvas", ResidentKind::Canvas),
             ("canvas-calls", ResidentKind::CanvasCalls),
         ] {
-            let defines = product.resident_swift_defines(kind);
+            let defines = config.resident_swift_defines(kind);
             let has = |flag: &str| defines.windows(2).any(|pair| pair == ["-D", flag]);
             assert_eq!(has("STATUS_ANNOUNCEMENTS"), want_status, "{name} {label}");
             assert_eq!(has("AUTHORED_INERT"), want_inert, "{name} {label}");
@@ -280,7 +292,7 @@ pub extern "C" fn canvas_source() -> *const u8 { file!().as_ptr() }
             host,
             &target,
             &manifest,
-            &configuration.rust_flags(kind, true),
+            &configuration.rust_flags(Host::Resident(kind), true),
         )
         .unwrap();
         if !kind.calls() {

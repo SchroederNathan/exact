@@ -15,6 +15,73 @@ use windows_sys::{
     },
 };
 
+#[cfg(all(feature = "reads", feature = "fields"))]
+mod feed;
+#[cfg(feature = "files")]
+mod files;
+#[cfg(feature = "global-shortcuts")]
+mod hotkey;
+#[cfg(any(
+    feature = "player",
+    feature = "files",
+    feature = "global-shortcuts",
+    all(feature = "reads", feature = "fields")
+))]
+mod isolated;
+#[cfg(feature = "player")]
+mod player;
+#[cfg(any(
+    feature = "player",
+    feature = "files",
+    all(feature = "reads", feature = "fields")
+))]
+mod process;
+
+#[cfg(feature = "shortcut-menu")]
+#[path = "../../src/win32/menu.rs"]
+mod menu;
+
+#[cfg(feature = "file-picker")]
+#[test]
+fn seeded_picker_teardown_keeps_the_startup_apartment_until_window_exit() {
+    use windows::Win32::System::Com::*;
+    std::thread::spawn(|| unsafe {
+        exact_windows::run_desktop("Open", || {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+            let picker = CoGetContextToken().unwrap();
+            CoUninitialize();
+            assert_eq!(CoGetContextToken().unwrap(), picker);
+            Ok(())
+        })
+        .unwrap();
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
+        CoUninitialize();
+    })
+    .join()
+    .unwrap();
+}
+
+#[cfg(feature = "shortcut-menu")]
+#[test]
+fn seeded_native_menu_preserves_literal_names_and_disabled_commands() {
+    let rows = [("A & B".to_owned(), false), ("お茶".to_owned(), true)];
+    let menu = menu::Popup::build(&rows).unwrap();
+    unsafe {
+        let raw = menu.0;
+        assert_eq!(GetMenuItemCount(raw), 2);
+        assert_eq!(GetMenuItemID(raw, 0), 1);
+        assert_ne!(GetMenuState(raw, 0, MF_BYPOSITION) & MF_GRAYED, 0);
+        assert_eq!(GetMenuState(raw, 1, MF_BYPOSITION) & MF_GRAYED, 0);
+        for (index, expected) in ["A && B", "お茶"].iter().enumerate() {
+            let mut buf = [0u16; 32];
+            let len = GetMenuStringW(raw, index as u32, buf.as_mut_ptr(), 32, MF_BYPOSITION);
+            assert_eq!(&String::from_utf16(&buf[..len as usize]).unwrap(), expected);
+        }
+        drop(menu);
+        assert_eq!(IsMenu(raw), 0);
+    }
+}
+
 struct App {
     process: Child,
     plan: PathBuf,
@@ -55,6 +122,62 @@ unsafe fn find_window(pid: u32) -> Option<HWND> {
             return Some(hwnd);
         }
     }
+}
+
+#[cfg(any(feature = "player", feature = "files"))]
+fn check_full_screen(exe: &str, argument: &std::path::Path) -> windows_core::Result<()> {
+    use windows::Win32::{Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject};
+    let desktop = isolated::enter()?;
+    unsafe {
+        let (process, pid) = process::start(
+            desktop.as_ref(),
+            exe,
+            &format!(r#""{}""#, argument.display()),
+        )?;
+        let window = until("visible app window", || find_window(pid));
+        let bounds = |r: RECT| [r.left, r.top, r.right, r.bottom];
+        let frame = || {
+            let mut rect = RECT::default();
+            assert_ne!(GetWindowRect(window, &mut rect), 0);
+            let style = GetWindowLongW(window, GWL_STYLE) as u32;
+            (bounds(rect), style & WS_OVERLAPPEDWINDOW, IsZoomed(window))
+        };
+        let mut monitor = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let screen = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+        assert_ne!(GetMonitorInfoW(screen, &mut monitor), 0);
+        let send = |msg, key, data| {
+            let mut answer = 0;
+            assert_ne!(
+                SendMessageTimeoutW(window, msg, key, data, SMTO_ABORTIFHUNG, 5000, &mut answer),
+                0
+            );
+        };
+        let normal = frame();
+        for exit in [VK_ESCAPE, VK_F11] {
+            let before = frame();
+            assert_eq!(before.1, WS_OVERLAPPEDWINDOW);
+            send(WM_KEYDOWN, VK_F11 as usize, 1);
+            let full = frame();
+            assert_eq!(full.1, 0);
+            assert_eq!(full.0, bounds(monitor.rcMonitor));
+            send(WM_KEYDOWN, VK_F11 as usize, 1 | (1 << 30));
+            assert_eq!(frame(), full);
+            send(WM_KEYDOWN, exit as usize, 1);
+            assert_eq!(frame(), before);
+            if exit == VK_ESCAPE {
+                send(WM_SYSCOMMAND, SC_MAXIMIZE as usize, 0);
+                assert_ne!(IsZoomed(window), 0);
+            }
+        }
+        send(WM_SYSCOMMAND, SC_RESTORE as usize, 0);
+        assert_eq!(frame(), normal);
+        assert_ne!(PostMessageW(window, WM_CLOSE, 0, 0), 0);
+        assert_eq!(WaitForSingleObject(*process.0, 8000), WAIT_OBJECT_0);
+    }
+    Ok(())
 }
 
 // Sample near the centre of the source pixel in the stretched bitmap.
@@ -294,6 +417,16 @@ fn run(source: &str, drive: Drive) {
         );
         find_window(app.process.id())
     });
+    let caption = |expected: &str| {
+        until(expected, || {
+            let mut text = [0; 64];
+            let len = unsafe { GetWindowTextW(hwnd, text.as_mut_ptr(), text.len() as i32) };
+            (String::from_utf16_lossy(&text[..len as usize]) == expected).then_some(())
+        })
+    };
+    if matches!(drive, Drive::Posted) {
+        caption("来場者 0");
+    }
     unsafe {
         assert_ne!(
             SetWindowPos(
@@ -399,6 +532,9 @@ fn run(source: &str, drive: Drive) {
             post(WM_LBUTTONUP, 0, point);
         }
         expect(hwnd, rect, added, &changed, "after activation");
+        if matches!(drive, Drive::Posted) {
+            caption("来場者 1");
+        }
         unsafe {
             let mut info = GUITHREADINFO {
                 cbSize: size_of::<GUITHREADINFO>() as u32,
@@ -428,6 +564,9 @@ fn run(source: &str, drive: Drive) {
             }
         }
         expect(hwnd, rect, &initial, &changed, "return to initial state");
+        if matches!(drive, Drive::Posted) {
+            caption("来場者 0");
+        }
     }
     post(WM_CLOSE, 0, 0);
     let status = until("clean shutdown", || app.process.try_wait().unwrap());
@@ -446,7 +585,7 @@ fn presented_hello_and_tally() {
         include_str!("../../../../apps/hello/app.contract"),
         Drive::Hello,
     );
-    run(include_str!("../tally.contract"), Drive::Posted);
+    run(&super::tally_with(super::TITLE), Drive::Posted);
     run(
         r##"component App:
   state on = false

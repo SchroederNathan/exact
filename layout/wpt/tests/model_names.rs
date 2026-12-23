@@ -79,6 +79,10 @@ pub fn element_defaults(
             ("overflow", "hidden"),
         ],
         "button" => &[("padding", "1px 6px"), ("border", "2px outset")],
+        "input" => &[("padding", "1px 2px"), ("border", "2px inset")],
+        "iframe" => &[("border", "2px inset")],
+        "select" => &[("border", "1px solid")],
+        "textarea" => &[("padding", "2px"), ("border", "1px solid")],
         "legend" => &[("padding-inline", "2px")],
         "fieldset" => &[
             ("margin-inline", "2px"),
@@ -109,6 +113,40 @@ pub fn heading(name: &str) -> Option<(f32, f32)> {
         "h6" => (0.67, 2.33),
         _ => return None,
     })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Family {
+    Ahem,
+    Monospace,
+    Serif,
+    Other,
+}
+
+pub fn font_face(
+    name: &str,
+    family: Option<&str>,
+    weight: Option<&str>,
+    (inherited_family, inherited_weight): (Family, u16),
+) -> (Family, u16) {
+    let family = match family {
+        None if matches!(name, "pre" | "code") => Family::Monospace,
+        None => inherited_family,
+        Some("monospace") => Family::Monospace,
+        Some("serif") => Family::Serif,
+        Some(value) if values::ahem_family(value) => Family::Ahem,
+        _ => Family::Other,
+    };
+    let weight = match weight {
+        Some("bold" | "700") => 700,
+        Some("normal" | "400") => 400,
+        // The user agent gives strong a relative weight of bolder.
+        _ if name == "strong" && inherited_weight >= 700 => 900,
+        _ if name == "strong" => 700,
+        _ if heading(name).is_some() => 700,
+        _ => inherited_weight,
+    };
+    (family, weight)
 }
 
 /// The style adapter's declarations, written as the browser parses them.
@@ -199,24 +237,17 @@ pub fn size_keyword(value: &str) -> Option<SizeKeyword> {
         "max-content" => Some(SizeKeyword::MaxContent),
         "fit-content" => Some(SizeKeyword::FitContent),
         "stretch" => Some(SizeKeyword::Stretch),
+        "content" => Some(SizeKeyword::Content),
         _ => None,
     }
 }
 
-pub fn intrinsic_keyword(value: &str) -> Option<IntrinsicSizeKeyword> {
-    match value {
-        "min-content" => Some(IntrinsicSizeKeyword::MinContent),
-        "max-content" => Some(IntrinsicSizeKeyword::MaxContent),
-        "fit-content" => Some(IntrinsicSizeKeyword::FitContent),
-        _ => None,
-    }
-}
-
-pub fn keyword_css(kw: IntrinsicSizeKeyword) -> &'static str {
-    match kw {
-        IntrinsicSizeKeyword::MinContent => "min-content",
-        IntrinsicSizeKeyword::MaxContent => "max-content",
-        IntrinsicSizeKeyword::FitContent => "fit-content",
+pub fn intrinsic_keyword(keyword: SizeKeyword) -> Option<IntrinsicSizeKeyword> {
+    match keyword {
+        SizeKeyword::MinContent => Some(IntrinsicSizeKeyword::MinContent),
+        SizeKeyword::MaxContent => Some(IntrinsicSizeKeyword::MaxContent),
+        SizeKeyword::FitContent => Some(IntrinsicSizeKeyword::FitContent),
+        SizeKeyword::Stretch | SizeKeyword::Content => None,
     }
 }
 

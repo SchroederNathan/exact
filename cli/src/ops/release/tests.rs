@@ -1,7 +1,37 @@
 use super::*;
 
 #[test]
-fn migration_locates_child_tasks_in_the_authored_app() {
+fn android_host_pack_requires_plain_contract_during_admission() {
+    let views = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../android/hybrid/tests/fixtures/native-views-demo");
+    let app = tempfile::tempdir().unwrap();
+    std::fs::write(
+        app.path().join("app.contract"),
+        "component App:\n  resource greeting = greet() as shape string else empty()\n  view:\n    text greeting\n",
+    )
+    .unwrap();
+    for (root, reason) in [
+        (app.path(), "app sources"),
+        (views.as_path(), "native views"),
+    ] {
+        let mut args = ["build", "android", "--plan"].map(String::from).to_vec();
+        let check = |args: &[String]| {
+            let (_, request) = crate::parse::parse(&crate::grammar(), args, root).unwrap();
+            crate::ops::check::check_source(&request, "app.contract", false, None).findings
+        };
+        let ordinary = check(&args);
+        assert!(ordinary.is_empty(), "{ordinary:?}");
+        args.extend(["--host-pack".into(), "stage".into()]);
+        let packed = check(&args);
+        assert!(
+            packed.iter().any(|d| d.message.contains(reason)),
+            "{reason}: {packed:?}"
+        );
+    }
+}
+
+#[test]
+fn migration_locates_only_child_tasks_that_need_a_root_timer() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let app = r#"use Clock as Face from "./clock.contract"
@@ -13,8 +43,11 @@ component Dashboard
   view
     column
       Face()
-      Face()
-      Badge()
+      for row in [1, 2] key=row
+        Face()
+        Face()
+      if true
+        Badge()
 component Badge
   task expire mount
     after(500, dismiss)
@@ -41,14 +74,13 @@ component Clock
     std::fs::write(root.join("clock.contract"), clock).unwrap();
     std::fs::write(root.join("unrelated.contract"), app).unwrap();
     let mut steps = Vec::new();
-    migration_checklist(root, &mut steps).unwrap();
+    migration::migration_checklist(root, &mut steps).unwrap();
     let warnings: Vec<_> = steps
         .iter()
-        .filter(|s| s.contains("type-child-resource"))
+        .filter(|s| s.contains("syntax-child-request-place"))
         .collect();
-    assert_eq!(warnings.len(), 3, "{steps:?}");
+    assert_eq!(warnings.len(), 2, "{steps:?}");
     for (site, child, task) in [
-        ("app.contract:13:3", "Badge", "expire"),
         ("clock.contract:5:3", "Clock", "pulse"),
         ("clock.contract:7:3", "Clock", "stop"),
     ] {
@@ -85,13 +117,147 @@ fn web_bundle_skips_size_measurement() {
 }
 
 #[test]
-fn macos_sdk_accepts_a_versioned_xcode_bundle_or_its_developer_directory() {
-    let tmp = tempfile::tempdir().unwrap();
-    let bundle = tmp.path().join("Xcode-Beta.app");
-    let developer = bundle.join("Contents/Developer");
-    let sdks = developer.join("Platforms/MacOSX.platform/Developer/SDKs");
-    std::fs::create_dir_all(&sdks).unwrap();
-    assert!(!has_macos_sdk(&bundle));
-    std::fs::create_dir(sdks.join("MacOSX.sdk")).unwrap();
-    assert!(has_macos_sdk(&bundle) && has_macos_sdk(&developer));
+fn xcode_selection_reason_fits_its_source_and_the_installed_xcode() {
+    use Source::*;
+    let [macos, ios] =
+        [ReleasePlatform::Macos, ReleasePlatform::Ios].map(|platform| xcode_sdk(platform).unwrap());
+    let tools = Path::new("/Library/Developer/CommandLineTools");
+    for source in [Environment, XcodeSelect] {
+        for xcode_ready in [true, false] {
+            let text = xcode_selection_reason(ios, tools, source, xcode_ready);
+            assert!(text.contains(&format!("selects {tools:?}.")), "{text}");
+            // DEVELOPER_DIR overrides any xcode-select choice for the process.
+            assert_eq!(text.contains("sudo xcode-select -s"), source == XcodeSelect);
+            assert_eq!(text.contains(XCODE), xcode_ready, "{text}");
+            assert_eq!(text.contains("Install Xcode"), !xcode_ready, "{text}");
+        }
+    }
+    for (sdk, name) in [(macos, "macOS"), (ios, "iOS")] {
+        let text = xcode_selection_reason(sdk, Path::new(XCODE), Default, false);
+        let found = format!("none is selected and \"{XCODE}\" has no {name} SDK");
+        assert!(text.contains(&found), "{text}");
+        assert!(
+            text.contains("Install Xcode if this Mac has none"),
+            "{text}"
+        );
+    }
+    let text = xcode_selection_reason(macos, Path::new("/tmp/a\nb"), Environment, true);
+    assert!(
+        !text.contains('\n') && text.contains(r#""/tmp/a\nb""#),
+        "{text}"
+    );
+}
+
+pub(super) fn development_driver(cwd: &Path) -> impl Fn() -> std::process::Command + 'static {
+    let chain = cwd.join("test.keychain-db");
+    move || {
+        let mut command = std::process::Command::new("/usr/bin/python3");
+        command
+            .args(["-IBS", "tests/build_ios/development.py", "sign"])
+            .arg(&chain);
+        command
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn seeded_development_publication() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+
+    // Python owns the temporary keychain for the lifetime of the CLI requests.
+    let mut fixture = Command::new("/usr/bin/python3")
+        .args(["-IB", "tests/build_ios/development.py", "publish"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = fixture.stdin.as_mut().unwrap();
+    let manifest = HostPackManifest::default_for(SdkTarget::Device);
+    writeln!(input, "{}", json!(manifest)).unwrap();
+    let mut published = false;
+    for request in BufReader::new(fixture.stdout.take().unwrap()).lines() {
+        let (cwd, args): (PathBuf, Vec<String>) = serde_json::from_str(&request.unwrap()).unwrap();
+        let result = crate::run(&args, &cwd);
+        published |= result.result["signed"] == true;
+        writeln!(input, "{}", json!(result)).unwrap();
+    }
+    assert!(fixture.wait().unwrap().success() && published);
+}
+
+#[test]
+fn seeded_windows_publication_keeps_the_last_verified_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path();
+    let exe = out.join("Hello.exe");
+    let publish =
+        |bytes: &[u8], admitted: &[u8]| windows::publish_exe(out, bytes, b"current", admitted);
+    std::fs::write(&exe, b"previous").unwrap();
+    assert!(publish(b"candidate", b"stale").is_err());
+    assert_eq!(std::fs::read(&exe).unwrap(), b"previous");
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let held = std::fs::File::options()
+            .read(true)
+            .share_mode(1)
+            .open(&exe)
+            .unwrap();
+        assert!(publish(b"candidate", b"current").is_err());
+        drop(held);
+        assert_eq!(std::fs::read(&exe).unwrap(), b"previous");
+    }
+    let artifact = publish(b"candidate", b"current").unwrap();
+    assert_eq!(artifact.revision, exact_toolchain::digest(b"candidate"));
+    assert_eq!(std::fs::read(&exe).unwrap(), b"candidate");
+    assert_eq!(out.read_dir().unwrap().count(), 1);
+}
+
+#[test]
+fn seeded_windows_inputs_reject_another_app_and_unsupported_resources() {
+    let root = tempfile::tempdir().unwrap();
+    let app = root.path().join("apps/hello");
+    let host = root.path().join("host/windows");
+    std::fs::create_dir_all(&host).unwrap();
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(host.join("hello.rs"), "").unwrap();
+    let input = |path: &Path| windows::input(root.path(), path);
+    assert!(input(root.path()).is_err());
+    let manifest = include_str!("../../../../apps/hello/app.json");
+    std::fs::write(app.join("app.json"), manifest).unwrap();
+    let source = app.join("app.contract");
+    std::fs::write(&source, "invalid").unwrap();
+    assert!(input(&app).unwrap_err().contains("app.contract:"));
+    let clicks = "component Hello:\n  state n = 0\n  action add(e: MouseEvent):\n    n = e.detail\n  view:\n    button aria-label=\"Add\" press=add:\n      text `${n}`\n";
+    std::fs::write(&source, clicks).unwrap();
+    contract::compile(clicks).unwrap();
+    assert!(input(&app).unwrap_err().contains("mouse-detail-target"));
+    std::fs::write(source, include_str!("../../../../apps/hello/app.contract")).unwrap();
+    assert!(!input(&app).unwrap().is_empty());
+    let mut store: serde_json::Value = serde_json::from_str(manifest).unwrap();
+    store["deploy"]["store"]["windows"] = json!("1");
+    std::fs::write(app.join("app.json"), store.to_string()).unwrap();
+    assert!(input(&app).unwrap_err().contains("app.json"));
+    std::fs::write(app.join("app.json"), manifest).unwrap();
+    std::fs::write(app.join("app.ts"), "").unwrap();
+    assert!(input(&app).is_err());
+}
+
+#[test]
+#[cfg(windows)]
+fn seeded_windows_verifier_keeps_the_admission_remedy() {
+    use std::os::windows::process::ExitStatusExt;
+    use std::process::{ExitStatus, Output};
+
+    let refusal = |stderr: &str| {
+        windows::verified_plan(Output {
+            status: ExitStatus::from_raw(7),
+            stdout: Vec::new(),
+            stderr: stderr.as_bytes().to_vec(),
+        })
+        .unwrap_err()
+    };
+    let remedy = "put one permanent head with only a title under the root view";
+    assert!(refusal(&format!("Error: \"{remedy}\"\r\n")).contains(remedy));
+    assert!(refusal(" \r\n").contains('7'));
 }

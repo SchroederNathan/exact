@@ -9,6 +9,14 @@ export const frameOfDialogs = ({evaluate}) => evaluate(`Array.from(document.quer
 export const openDialogs = async p => (await frameOfDialogs(p)).filter(([, , open]) => open).map(([, id]) => id);
 export const byTestId = name => `[data-testid="${name}"]`;
 
+const dialogIds = 'For alternate layouts, put the conditional inside one dialog. If the dialogs can appear together, give each a distinct id.';
+export const duplicateDialog = id =>
+  `browser Command showModal target "${id}" is declared by more than one dialog in this copy. ${dialogIds}`;
+export const outsideDialog = (id, command = 'showModal') =>
+  `browser Command ${command} target "${id}" is outside the handler's dialog copy. ` +
+  "Put the button in the dialog's component, row and conditional arm. You can pass the action down to the wrapper as a prop. " +
+  'To resolve references app-wide after the turn commits, set "web_mounted_references": true in app.json.';
+
 export function registerDialogRegressions({modes, page, publish, publisher, press, pointerAt, replaceOnce}) {
   test('data selectors read mounted ids and dates use the declared offset', async () => {
     const source = String.raw`component App
@@ -182,7 +190,7 @@ export function registerDialogRegressions({modes, page, publish, publisher, pres
     column:
       button "Open" id="launch" press=reveal
       if shown:
-        dialog id="notice":
+        dialog id="notice" aria-label="Notice":
           button "Close" id="done" press=dismiss
 `;
     const product = await publish('release', source, undefined, {mountedRefs:true});
@@ -197,15 +205,124 @@ export function registerDialogRegressions({modes, page, publish, publisher, pres
     });
   });
 
+  const opener = `  action open
+    showModal("d1")
+  view
+    column
+      button press=open
+        text "Open"
+`;
+  const wrapper = 'component App\n' + opener + `      Shell(name="d1")
+component Shell
+  props
+    name: string
+  action dismiss
+    close(name)
+  view
+    dialog id=name aria-label="Details"
+      button press=dismiss
+        text "Close"
+`;
+  const passed = `component App
+  action open
+    showModal("d1")
+  view
+    Shell(name="d1", open=open)
+component Shell
+  props
+    name: string
+    open: action
+  action dismiss
+    close(name)
+  view
+    column
+      button press=open
+        text "Open"
+      dialog id=name aria-label="Details"
+        button press=dismiss
+          text "Close"
+`;
+  const layout = 'component App\n  state wide = false\n';
+  const arms = `      if wide
+        dialog id="d1" aria-label="Layout"
+          text "Wide"
+      else
+        dialog id="d1" aria-label="Layout"
+          text "Narrow"
+`;
+  const single = `      dialog id="d1" aria-label="Layout"
+        if wide
+          text "Wide"
+        else
+          text "Narrow"
+`;
+  const toggle = `  action toggle
+    wide = !wide
+  view
+    column
+      button "Toggle" press=toggle
+`;
+  const close = 'button "Close" command="close" commandfor=("d" + "1")';
+  for (const mode of modes) {
+    for (const [kind, source, message, fix] of [
+      ['wrapper', wrapper, outsideDialog('d1'), passed],
+      ['close', wrapper.replace('showModal', 'close'), outsideDialog('d1', 'close'), passed.replace('showModal', 'close')],
+      ['layout arms', layout + opener + arms, duplicateDialog('d1'), layout + opener + single],
+      ['native close', layout + toggle + arms.replace('text "Wide"', `${close}\n          text "Wide"`),
+        `id reference "d1" constant id is declared more than once at sites [3, 7]. ${dialogIds}`,
+        layout + toggle + single.replace('        if wide', `        ${close}\n        if wide`)],
+    ]) {
+      test(`${mode} the dialog diagnostic for ${kind} names a rewrite that builds`, async () => {
+        const {status, result, outputExists} = await publish(mode, source, publisher, {inspect:true});
+        expect(status).toBe(1);
+        expect(outputExists).toBe(false);
+        expect(result.findings.map(({id, message}) => ({id, message}))).toEqual([{id:'web.static-required', message}]);
+        await publish(mode, fix);
+      });
+    }
+  }
+
   const finiteDialog = readFileSync('web/tests/fixtures/dialog-finite-id.contract', 'utf8');
   // The finite target binds its observed presses before the first focus action.
   // There are no mutation writes to schedule in this fixture.
   const finiteDialogDigests = {
-    release: '12fd1c7c6135b2f2aa670171146568038dd585803df235024b23de38c362bad4',
-    development: 'ba5632349501f031a80c1fbd5b330a62035f388a6dcb904e150c99e0f4f22674',
+    release: '60ccb12e8909f9a513b440cdbf92a00d9ea55211214d82a35c90fbb52d714d4c',
+    development: 'f8f22be34b588bb033481870ed45d2f341c48d1d3801e88a6aa477efd461bf72',
   };
 
   for (const mode of modes) {
+    test(`${mode} nested modal and popover read viewport edges while open`, async () => {
+      const edges = 'padding-top="var(--exact-safe-area-inset-top)" padding-right="var(--exact-safe-area-inset-right)" padding-bottom="var(--exact-safe-area-inset-bottom)" padding-left="var(--exact-safe-area-inset-left)"';
+      const source = `component App
+  view
+    column
+      dialog id="outer" aria-label="Page" --exact-safe-area-inset-top="0px" --exact-safe-area-inset-right="0px" --exact-safe-area-inset-bottom="0px" --exact-safe-area-inset-left="0px"
+        box id="parentEdges" ${edges}
+        dialog id="inner" aria-label="Details"
+          box id="detailEdges" ${edges} margin-left="var(--exact-safe-area-inset-start)" margin-top="var(--exact-safe-area-corners-inset-top)"
+        column id="choices" popover="auto" --exact-safe-area-inset-bottom="7px"
+          box id="choiceEdges" ${edges}
+`;
+      await page(mode, source, async ({evaluate, send}) => {
+        const read = () => evaluate(`['parentEdges','detailEdges','choiceEdges'].map(id =>
+          getComputedStyle(document.getElementById(id)).padding)`);
+        await send('Emulation.setSafeAreaInsetsOverride', {insets:{top:11, right:13, bottom:17, left:19}});
+        await evaluate("document.getElementById('outer').showModal()");
+        expect(await read()).toEqual(['0px', '0px', '0px 0px 7px']);
+        await evaluate("document.getElementById('inner').show()");
+        expect(await read()).toEqual(['0px', '0px', '0px 0px 7px']);
+        await evaluate("document.getElementById('inner').close(); document.getElementById('inner').showModal()");
+        expect(await read()).toEqual(['0px', '11px 13px 17px 19px', '0px 0px 7px']);
+        await send('Emulation.setSafeAreaInsetsOverride', {insets:{top:17, right:19, bottom:11, left:13}});
+        expect(await read()).toEqual(['0px', '17px 19px 11px 13px', '0px 0px 7px']);
+        expect(await evaluate("getComputedStyle(document.getElementById('detailEdges')).margin")).toBe('17px 0px 0px 13px');
+        await evaluate("document.getElementById('inner').close(); document.getElementById('choices').showPopover()");
+        expect(await read()).toEqual(['0px', '0px', '17px 19px 7px 13px']);
+        await evaluate("document.getElementById('choices').hidePopover()");
+        expect(await read()).toEqual(['0px', '0px', '0px 0px 7px']);
+      });
+    });
+
     test(`${mode} a native dialog close reaches its owning action after dismissal or a successful save`, async () => {
       const source = readFileSync('web/tests/fixtures/dialog-closure.contract','utf8');
       await page(mode, source, async p => {
@@ -278,7 +395,7 @@ export function registerDialogRegressions({modes, page, publish, publisher, pres
       ${source}
         column
           button "Reveal" press=reveal
-          dialog id="confirm"
+          dialog id="confirm" aria-label="Confirmation"
             text "Confirmation"
 `;
   }

@@ -15,8 +15,77 @@ private final class FindField: UITextField {
   override var isFirstResponder: Bool { reportsFocus }
 }
 
+private final class ResultsRoot: UIView {}
+
+@MainActor
+func searchScrollRoute(_ view: UIView) -> UInt32? {
+  view is ResultsRoot ? 73 : nil
+}
+
 extension FoldHostProbeMain {
+  private static func resultTitleChanges() {
+    let host = SessionView(frame: CGRect(x: 0, y: 0, width: 466, height: 620))
+    host.snapshot?.header.revision = 9
+    let list = MovingList(frame: host.bounds)
+    list.contentSize = CGSize(width: 466, height: 1800)
+    let results = ResultsRoot(frame: host.bounds)
+    host.addSubview(results)
+    results.addSubview(list)
+    host.views[11] = list
+    host.locateScrollInset(11, under: results)
+    host.terms.overlap.top = 24
+    host.applyReportedInsets()
+    list.contentOffset.y = 148
+
+    for detached in [false, true] {
+      // UIKit adds the title during the move, then withdraws it before
+      // the result controller reports the full obstruction.
+      list.contentInset.top += 58
+      list.contentOffset.y = 90
+      let moving = ViewportScrollInsets.Position(list)
+      list.contentInset.top -= 58
+      list.contentOffset.y = 148
+      list.frame.size = CGSize(width: 951, height: 635)
+      list.originChanges = 0
+      host.terms.overlap.top = 82
+      host.applyReportedInsets([11: moving])
+      host.applyReportedInsets()
+      check(
+        list.contentOffset.y == 90 && list.adjustedContentInset.top == 82
+          && list.originChanges == 1,
+        "the expanded result title covered the reader")
+
+      let open = ViewportScrollInsets.Position(list)
+      list.frame.size = host.bounds.size
+      list.originChanges = 0
+      if detached {
+        host.terms.overlap.top = 0
+        host.applyReportedInsets([11: open])
+        check(list.contentOffset.y == 172, "the result reader lost the intermediate edge")
+        list.originChanges = 0
+      }
+      host.terms.overlap.top = 24
+      host.applyReportedInsets(detached ? [:] : [11: open])
+      check(
+        list.contentOffset.y == 148 && list.adjustedContentInset.top == 24
+          && list.originChanges == 1,
+        "the collapsed result title moved the reader")
+    }
+
+    let resting = ViewportScrollInsets.Position(list)
+    list.frame.size = CGSize(width: 951, height: 635)
+    list.simulateDrag = true
+    list.contentOffset.y = 163
+    list.originChanges = 0
+    host.terms.overlap.top = 82
+    host.applyReportedInsets([11: resting])
+    check(
+      list.contentOffset.y == 163 && list.originChanges == 0,
+      "the result title took over a drag")
+  }
+
   static func headerSearchOrigin() {
+    resultTitleChanges()
     indicatorChanges()
     let host = SessionView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     let page = UIViewController()
@@ -188,12 +257,18 @@ extension FoldHostProbeMain {
     UIEdgeInsets(top: 0, left: 0, bottom: 34, right: 0)
   }
   var reveals = 0
+  var editing = false
 }
 
-@MainActor func revealEditor(
+@MainActor func prepareEditorReveal(
   _ owner: SessionView, _ scroll: UIScrollView, _ previous: CGFloat?, _ clearance: CGFloat
-) {
-  if previous != clearance, let port = scroll as? KeyboardPort { port.reveals += 1 }
+) -> (() -> Void)? {
+  guard previous != clearance, let port = scroll as? KeyboardPort else { return nil }
+  port.reveals += 1
+  guard port.editing else { return nil }
+  return {
+    port.scrollRectToVisible(CGRect(x: 0, y: 1415, width: 180, height: 40), animated: false)
+  }
 }
 
 extension FoldHostProbeMain {
@@ -224,5 +299,23 @@ extension FoldHostProbeMain {
     check(
       list.reveals == 2 && list.verticalScrollIndicatorInsets.bottom == 336,
       "an unchanged indicator contribution hid a keyboard resize")
+    host.terms.keyboard.bottom = 0
+    host.applyReportedInsets()
+    list.contentOffset.y = 656
+    list.editing = true
+    host.terms.keyboard.bottom = 336
+    host.applyReportedInsets()
+    check(list.contentOffset.y == 947, "the list carried its footer above the keyboard")
+    host.terms.keyboard.bottom = 0
+    host.applyReportedInsets()
+    // The old column can have more travel than the mounted sheet.
+    list.contentSize.height = 1900
+    list.contentOffset.y = 1056
+    let prior = ViewportScrollInsets.Position(list)
+    list.contentSize.height = 1500
+    list.contentOffset.y = 656
+    host.terms.keyboard.bottom = 336
+    host.applyReportedInsets([11: prior])
+    check(list.contentOffset.y == 947, "the old column pushed the field above the keyboard")
   }
 }

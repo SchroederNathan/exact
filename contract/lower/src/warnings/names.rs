@@ -71,7 +71,7 @@ const FROM_CONTENT: &[&str] = &[
 
 /// The kind of control a `tag` element is, and whether its content names it; `None` for
 /// one that is no control. A written widget role makes any element one.
-fn kind(tag: &str, attrs: &[Attr]) -> Option<(&'static str, bool)> {
+pub(crate) fn kind(tag: &str, attrs: &[Attr]) -> Option<(&'static str, bool)> {
     Some(match tag {
         "button" => ("button", true),
         "link" => ("link", true),
@@ -167,12 +167,12 @@ fn content(nodes: &[Node], in_svg: bool) -> Option<Unnamed> {
 
 /// The refusal for a `tag` element that is a control with no name.
 fn unnamed(
-    tag: &str,
+    kind: (&'static str, bool),
     positional: &[Expr],
     attrs: &[Attr],
     children: &[Node],
 ) -> Option<(&'static str, String)> {
-    let (kind, from_content) = kind(tag, attrs)?;
+    let (kind, from_content) = kind;
     if hidden(attrs) || own(attrs) {
         return None;
     }
@@ -211,12 +211,14 @@ pub(crate) fn refusals(view: &[Node]) -> Vec<LowerError> {
                 ..
             } = node
             {
-                let refused = match unnamed(tag, positional, attrs, children) {
-                    Some(refused) => Some(refused),
-                    None if kind(tag, attrs).is_none()
-                        && attrs.iter().any(|a| a.name == "press") => Some(("lower-press-not-control", format!(
-                        "`press` on a `{tag}`, which is no control: a screen reader is not told it can be pressed. Make it a `button` holding this content, with text inside it or an `aria-label` for its name"
-                    ))),
+                let refused = match kind(tag, attrs) {
+                    Some(control_kind) => unnamed(control_kind, positional, attrs, children),
+                    None if attrs.iter().any(|a| a.name == "press") => Some((
+                        "lower-press-not-control",
+                        format!(
+                            "`press` on a `{tag}`, which is no control: a screen reader is not told it can be pressed. Make it a `button` holding this content, with text inside it or an `aria-label` for its name"
+                        ),
+                    )),
                     None => None,
                 };
                 if let Some((id, message)) = refused.filter(|_| seen.insert(*span)) {

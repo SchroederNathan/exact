@@ -19,6 +19,7 @@ mod decorations;
 mod drag;
 mod enums;
 mod expr;
+pub(crate) use expr::MAX_TREE_DEPTH;
 mod json;
 mod keyframes;
 mod layout_step;
@@ -162,6 +163,7 @@ struct Parser<'src> {
     expression_work: usize,
     tokens: Vec<Token>,
     pos: usize,
+    last_content_span: Option<Span>,
     names: NameSpans,
     margin_ranges: Vec<(Span, Span, Span)>,
     /// Expression IDs index this file's ranges, including its interpolations.
@@ -198,7 +200,7 @@ struct Parser<'src> {
     hidden: Vec<Hidden>,
     /// Whether a component was refused before any component parsed.
     first_refused: bool,
-    /// Deterministic sequential counter for `??` / `?.` synthetic binders (`__opt_0`, ...).
+    /// Deterministic sequential counter for synthetic option binders.
     opt_seq: u32,
     /// Optional parser-driven lossless CST event sink (`None` during normal compile).
     cst: Option<blocks::CstSink>,
@@ -241,12 +243,38 @@ impl Parser<'_> {
         &self.tokens[(self.pos + 1).min(self.tokens.len() - 1)].kind
     }
 
-    fn next(&mut self) -> Token {
-        let t = self.peek().clone();
+    fn is_content(token: &Token) -> bool {
+        !matches!(
+            token.kind,
+            TokenKind::Newline | TokenKind::Indent | TokenKind::Dedent | TokenKind::Eof
+        )
+    }
+
+    fn refresh_last_content(&mut self) {
+        self.last_content_span = self.tokens[..self.pos]
+            .iter()
+            .rev()
+            .find(|t| Self::is_content(t))
+            .map(|t| t.span);
+    }
+
+    #[inline]
+    fn bump(&mut self) -> Span {
+        let token = self.peek();
+        let span = token.span;
+        if Self::is_content(token) {
+            self.last_content_span = Some(span);
+        }
         if self.pos < self.tokens.len() - 1 {
             self.pos += 1;
         }
-        t
+        span
+    }
+
+    fn next(&mut self) -> Token {
+        let token = self.peek().clone();
+        self.bump();
+        token
     }
 
     fn at_ident(&self, word: &str) -> bool {
@@ -259,7 +287,7 @@ impl Parser<'_> {
 
     fn eat_punct(&mut self, p: &str) -> bool {
         if self.at_punct(p) {
-            self.next();
+            self.bump();
             true
         } else {
             false
@@ -276,7 +304,7 @@ impl Parser<'_> {
 
     fn expect_punct(&mut self, p: &'static str) -> R<Span> {
         if self.at_punct(p) {
-            Ok(self.next().span)
+            Ok(self.bump())
         } else {
             self.err(
                 "syntax-expected",
@@ -287,7 +315,7 @@ impl Parser<'_> {
 
     fn expect_word(&mut self, w: &'static str) -> R<Span> {
         if self.at_ident(w) {
-            Ok(self.next().span)
+            Ok(self.bump())
         } else {
             self.err(
                 "syntax-expected",
@@ -296,31 +324,10 @@ impl Parser<'_> {
         }
     }
 
-    /// A `match` arm's `some` or `none` after `case`. A value there
-    /// (`case "unread"`, `case _`) is a switch's pattern, which `match` does not
-    /// take: it matches an option only.
-    fn case_word(&mut self, w: &'static str) -> R<Span> {
-        let value = match self.peek_kind() {
-            TokenKind::Ident(x) => x != "some" && x != "none",
-            TokenKind::Str(_) | TokenKind::Number(_) | TokenKind::Template(_) => true,
-            _ => false,
-        };
-        if value {
-            return self.err(
-                "syntax-expected",
-                format!(
-                    "a `match` case is `some(x)` or `none`, found {}: `match` takes an option; to choose by a value, compare it: `if x == \"a\"` in a view or an action, `x == \"a\" ? a : b` in an expression",
-                    describe(self.peek_kind())
-                ),
-            );
-        }
-        self.expect_word(w)
-    }
-
     fn newline(&mut self) -> R<()> {
         match self.peek_kind() {
             TokenKind::Newline => {
-                self.next();
+                self.bump();
                 Ok(())
             }
             TokenKind::Eof => Ok(()),
@@ -351,7 +358,7 @@ impl Parser<'_> {
         if !matches!(self.peek_kind(), TokenKind::Indent) {
             return Ok(Vec::new());
         }
-        self.next();
+        self.bump();
         self.block_rest(item)
     }
 
@@ -367,12 +374,12 @@ impl Parser<'_> {
         loop {
             match self.peek_kind() {
                 TokenKind::Dedent => {
-                    self.next();
+                    self.bump();
                     return false;
                 }
                 TokenKind::Eof => return false,
                 TokenKind::Newline => {
-                    self.next();
+                    self.bump();
                 }
                 _ => return true,
             }
@@ -530,7 +537,7 @@ impl Parser<'_> {
                     self.refused(start, &file);
                     // A declaration refused where it began is stepped past.
                     if self.pos == start {
-                        self.next();
+                        self.bump();
                     }
                     self.skip_to_declaration();
                 }
@@ -596,7 +603,7 @@ impl Parser<'_> {
             {
                 return;
             }
-            self.next();
+            self.bump();
         }
     }
 
@@ -606,11 +613,11 @@ impl Parser<'_> {
             match self.peek_kind() {
                 TokenKind::Eof => return Ok(false),
                 TokenKind::Newline | TokenKind::Punct(";") => {
-                    self.next();
+                    self.bump();
                 }
                 TokenKind::Punct("/-") => {
                     let sm = self.mark();
-                    self.next();
+                    self.bump();
                     let _ = self.discarding(|p| {
                         let mut dummy = File::default();
                         p.declaration(&mut dummy)
@@ -764,7 +771,7 @@ impl Parser<'_> {
                     self.names.names.insert(span, name_span);
                 }
                 let alias = if self.at_ident("as") {
-                    self.next();
+                    self.bump();
                     Some(self.ident()?.0)
                 } else {
                     None
@@ -781,16 +788,18 @@ impl Parser<'_> {
             names
         };
         self.expect_word("from")?;
-        let path = match self.peek_kind().clone() {
+        let path = match self.peek_kind() {
             TokenKind::Str(s) => {
-                self.next();
+                let s = s.clone();
+                self.bump();
                 s
             }
             other => {
+                let found = describe(other);
                 return self.err(
                     "syntax-expected-path",
-                    format!("expected a file path in quotes, found {}", describe(&other)),
-                )
+                    format!("expected a file path in quotes, found {found}"),
+                );
             }
         };
         // A relative path names a `.contract` file; `exact:name` and a
@@ -862,7 +871,7 @@ impl Parser<'_> {
                     "`fn` body after `:` needs an indented block",
                 );
             }
-            self.next();
+            self.bump();
             self.parse_indented_fn_body()?
         } else {
             self.expect_punct("=")?;
@@ -871,8 +880,8 @@ impl Parser<'_> {
             if matches!(self.peek_kind(), TokenKind::Newline)
                 && matches!(self.peek2(), TokenKind::Indent)
             {
-                self.next();
-                self.next();
+                self.bump();
+                self.bump();
                 self.parse_indented_fn_body()?
             } else {
                 self.on_its_line("fn")?;
@@ -898,11 +907,15 @@ impl Parser<'_> {
             self.peek_kind(),
             TokenKind::Newline | TokenKind::Eof | TokenKind::Punct("}" | ";")
         ) {
-            let (aname, aspan) = match (self.peek_kind().clone(), self.peek2().clone()) {
-                (TokenKind::Ident(n), TokenKind::Punct("=")) => (n, self.next().span),
+            let (aname, aspan) = match (self.peek_kind(), self.peek2()) {
+                (TokenKind::Ident(n), TokenKind::Punct("=")) => {
+                    let name = n.clone();
+                    (name, self.bump())
+                }
                 // CSS's `background-color: "…"`: the row it meant,
                 // rewritten (LLP 1088 D7.4).
                 (TokenKind::Ident(n), TokenKind::Punct(":")) => {
+                    let n = n.clone();
                     let value = match &self.tokens[(self.pos + 2).min(self.tokens.len() - 1)].kind {
                         TokenKind::Str(v) => format!("{v:?}"),
                         TokenKind::Number(v) => v.to_string(),
@@ -914,16 +927,14 @@ impl Parser<'_> {
                     );
                 }
                 (other, _) => {
+                    let found = describe(other);
                     return self.err(
                         "syntax-expected-attr",
-                        format!(
-                            "expected `attr=literal` in `{owner}`, found {}",
-                            describe(&other)
-                        ),
-                    )
+                        format!("expected `attr=literal` in `{owner}`, found {found}"),
+                    );
                 }
             };
-            self.next();
+            self.bump();
             let value = self.attr_value()?;
             let value = self.apply_physical_unit(value)?;
             self.unquoted_unit(&aname, &value)?;
@@ -1049,7 +1060,7 @@ impl Parser<'_> {
             let more = self.at_ident("more");
             let retry = self.at_ident("retry");
             if more || retry || self.at_ident("refresh") {
-                let span = self.next().span;
+                let span = self.bump();
                 let target = self.named_ident(span)?;
                 self.item_end()?;
                 return Ok(if more {
@@ -1064,7 +1075,7 @@ impl Parser<'_> {
         // @ref LLP 1035.005.000 D2 — `let` starts a statement only before a
         // name, as `send` does; `let = x` assigns a state named `let`.
         if self.at_ident("let") && matches!(self.peek2(), TokenKind::Ident(_)) {
-            self.next();
+            self.bump();
             let (name, span) = self.ident()?;
             self.expect_punct("=")?;
             let expr = self.expr()?;
@@ -1149,16 +1160,16 @@ impl Parser<'_> {
                 "a state part (`:disabled`) goes under its node, before the node's children",
             );
         }
-        let (word, span) = match self.peek_kind().clone() {
-            TokenKind::Ident(w) => (w, self.peek().span),
-            other => {
-                return self.err(
-                    "syntax-expected-node",
-                    format!("expected a view node, found {}", describe(&other)),
-                );
-            }
+        let span = self.peek().span;
+        let TokenKind::Ident(word_ref) = self.peek_kind() else {
+            let found = describe(self.peek_kind());
+            return self.err(
+                "syntax-expected-node",
+                format!("expected a view node, found {found}"),
+            );
         };
         if self.at_continuation() {
+            let word = word_ref.clone();
             return self.err(
                 "syntax-continuation-indent",
                 format!(
@@ -1166,7 +1177,7 @@ impl Parser<'_> {
                 ),
             );
         }
-        match word.as_str() {
+        match word_ref.as_str() {
             // @ref LLP 1035.005.000 D9 — `provide` is a component section;
             // the nested view form, whose scope was its subtree, is gone.
             "provide" => {
@@ -1201,14 +1212,17 @@ impl Parser<'_> {
                 self.node_for(span, out)
             }
             "match" => self.node_match(span, out),
-            "else" | "case" => self.err(
-                "syntax-stray-keyword",
-                names::stray(&word),
-            ),
-            "map" | "filter" if matches!(self.peek2(), TokenKind::Punct("(")) => self.err(
-                "syntax-map-view",
-                format!("`{word}` makes a value, not view nodes: repeat children with `for x in xs key=x.id` (LLP 1017.003)"),
-            ),
+            "else" | "case" => {
+                let msg = names::stray(word_ref);
+                self.err("syntax-stray-keyword", msg)
+            }
+            "map" | "filter" if matches!(self.peek2(), TokenKind::Punct("(")) => {
+                let word = word_ref.clone();
+                self.err(
+                    "syntax-map-view",
+                    format!("`{word}` makes a value, not view nodes: repeat children with `for x in xs key=x.id` (LLP 1017.003)"),
+                )
+            }
             // `xs.map(x => …)` as a view line: the JSX habit, as a method call.
             _ if matches!(self.peek2(), TokenKind::Punct("."))
                 && matches!(
@@ -1216,13 +1230,21 @@ impl Parser<'_> {
                     Some(TokenKind::Ident(m)) if matches!(m.as_str(), "map" | "filter" | "forEach")
                 ) =>
             {
+                let word = word_ref.clone();
                 self.err(
                     "syntax-map-view",
                     format!("`{word}.map(…)` makes a value, not view nodes: repeat children with `for x in {word} key=x.id` (LLP 1017.003)"),
                 )
             }
-            _ if word.chars().next().is_some_and(char::is_uppercase) => self.node_use(word, span, out),
-            _ => self.node_element(word, span, out),
+            word => {
+                let is_component = word.chars().next().is_some_and(char::is_uppercase);
+                let word = word.to_owned();
+                if is_component {
+                    self.node_use(word, span, out)
+                } else {
+                    self.node_element(word, span, out)
+                }
+            }
         }
     }
 
@@ -1248,17 +1270,21 @@ impl Parser<'_> {
             TokenKind::Newline | TokenKind::Eof | TokenKind::Punct("{" | ":")
         ) {
             let platform = self.platform_attr_ahead();
-            if let (true, _, _) | (_, TokenKind::Ident(_), TokenKind::Punct("=")) =
-                (platform, self.peek_kind().clone(), self.peek2().clone())
+            if platform
+                || matches!(
+                    (self.peek_kind(), self.peek2()),
+                    (TokenKind::Ident(_), TokenKind::Punct("="))
+                )
             {
                 let (raw_name, aspan) = if platform {
                     self.platform_attr_name()
                 } else {
-                    let TokenKind::Ident(name) = self.peek_kind().clone() else {
+                    let TokenKind::Ident(name) = self.peek_kind() else {
                         unreachable!()
                     };
-                    let aspan = self.next().span;
-                    self.next();
+                    let name = name.clone();
+                    let aspan = self.bump();
+                    self.bump();
                     (name, aspan)
                 };
                 let start = self.pos;
@@ -1294,7 +1320,7 @@ impl Parser<'_> {
                     written: true,
                 });
             } else if matches!(self.peek_kind(), TokenKind::Ident(name) if name == "autofocus") {
-                let aspan = self.next().span;
+                let aspan = self.bump();
                 if attrs.iter().any(|a| a.name == "autofocus") {
                     return self.err(
                         "syntax-duplicate-attr",

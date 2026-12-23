@@ -1,11 +1,16 @@
 // The TypeScript recorder against the shared cases (LLP 1056 §4): the same
 // getters and throws Chrome gave, as the Rust recorder is held to them.
 import { test, expect } from 'bun:test';
-import { runCases } from './cases.mjs';
+import { runCases, untypedCases } from './cases.mjs';
 import { Recorder, Path2D as RecorderPath2D, parseColor, serializeColor } from '../recorder.js';
 
 test('the shared cases hold for the TypeScript recorder', () => {
   const failed = runCases(() => new Recorder()).filter((r) => r.fail.length);
+  expect(failed).toEqual([]);
+});
+
+test('calls only JavaScript can make convert and throw as in Chrome', () => {
+  const failed = runCases(() => new Recorder(), untypedCases()).filter((r) => r.fail.length);
   expect(failed).toEqual([]);
 });
 
@@ -40,6 +45,81 @@ function records(bytes) {
   return out;
 }
 
+test('converted arguments record what the numbers record', () => {
+  const recorded = (draw) => {
+    const ctx = new Recorder();
+    ctx._.env.host = { image: () => [2, 2] };
+    draw(ctx, new Path2D());
+    return ctx._.take().map(records);
+  };
+  // Each pair paints the same pixels in Chrome 159.
+  const pairs = [
+    [(c) => c.fillRect(null, true, [30], '40'), (c) => c.fillRect(0, 1, 30, 40)],
+    [(c) => c.strokeRect('1', '2', '30', '40'), (c) => c.strokeRect(1, 2, 30, 40)],
+    [(c) => c.clearRect('1', '2', '30', '40'), (c) => c.clearRect(1, 2, 30, 40)],
+    [(c) => c.moveTo('10', '10'), (c) => c.moveTo(10, 10)],
+    [(c) => c.lineTo('50', [20]), (c) => c.lineTo(50, 20)],
+    [(c) => c.quadraticCurveTo('30', '0', '30', '40'), (c) => c.quadraticCurveTo(30, 0, 30, 40)],
+    [(c) => c.bezierCurveTo('30', '0', '30', '40', '5', '60'), (c) => c.bezierCurveTo(30, 0, 30, 40, 5, 60)],
+    [(c) => c.rect('1', '2', '30', '40'), (c) => c.rect(1, 2, 30, 40)],
+    [(c) => c.arc('30', '30', '20', '0', '3'), (c) => c.arc(30, 30, 20, 0, 3)],
+    [(c) => c.ellipse('30', '30', '20', '10', '1', '0', '3'), (c) => c.ellipse(30, 30, 20, 10, 1, 0, 3)],
+    [(c) => { c.moveTo(0, 0); c.arcTo('30', '0', '30', '40', '10'); }, (c) => { c.moveTo(0, 0); c.arcTo(30, 0, 30, 40, 10); }],
+    [(c) => c.roundRect('10', '10', '40', '30', '8'), (c) => c.roundRect(10, 10, 40, 30, 8)],
+    [(c) => c.roundRect(10, 10, 40, 30, new Set([8, null])), (c) => c.roundRect(10, 10, 40, 30, [8, 0])],
+    [(c) => c.roundRect(10, 10, 40, 30, [8, undefined]), (c) => c.roundRect(10, 10, 40, 30, [8, 0])],
+    [(c, p) => { p.rect('1', '2', '30', '40'); c.fill(p); }, (c, p) => { p.rect(1, 2, 30, 40); c.fill(p); }],
+    [(c) => c.fill({ toString: () => 'evenodd' }), (c) => c.fill('evenodd')],
+    [(c) => c.drawImage('tile', '5', '5'), (c) => c.drawImage('tile', 5, 5)],
+    [(c) => c.fillText('a', '20', '30', '4'), (c) => c.fillText('a', 20, 30, 4)],
+    [(c) => { const d = c.createImageData('2', '2'); c.putImageData(d, 3.9, '1'); }, (c) => { const d = c.createImageData(2, 2); c.putImageData(d, 3, 1); }],
+    // Nothing is added through a matrix that is not finite.
+    [(c, p) => { p.addPath(new Path2D('M0 0 L50 50'), { a: NaN }); c.stroke(p); }, (c, p) => c.stroke(p)],
+    // An argument past the last one is not read.
+    [(c) => c.drawImage('tile', 0, 0, 1, 1, 5, 5, 20, 20, 1n), (c) => c.drawImage('tile', 0, 0, 1, 1, 5, 5, 20, 20)],
+    [(c) => { const d = c.createImageData(2, 2); c.putImageData(d, 3, 1, 0, 0, 1, 1, 1n); }, (c) => { const d = c.createImageData(2, 2); c.putImageData(d, 3, 1, 0, 0, 1, 1); }],
+    [(c) => { c.fillStyle = c.createPattern('tile', []); c.fillRect(0, 0, 9, 9); }, (c) => { c.fillStyle = c.createPattern('tile', 'repeat'); c.fillRect(0, 0, 9, 9); }],
+  ];
+  for (const [converted, numeric] of pairs) {
+    const expected = recorded(numeric);
+    expect(expected).not.toEqual([]);
+    expect(recorded(converted)).toEqual(expected);
+  }
+});
+
+test('a pattern checks its repetition and its matrix', () => {
+  const ctx = new Recorder();
+  ctx._.env.host = { image: () => [2, 2] };
+  expect(() => ctx.createPattern('tile', undefined)).toThrow("('undefined')");
+  const pattern = ctx.createPattern('tile', null);
+  expect(() => pattern.setTransform(5)).toThrow(TypeError);
+  expect(() => pattern.setTransform({ a: 1, m11: 2 })).toThrow(TypeError);
+});
+
+test('fillStyle and strokeStyle return the object they were given', () => {
+  const ctx = new Recorder();
+  ctx._.env.host = { image: () => [2, 2] };
+  for (const g of [ctx.createLinearGradient(0, 0, 1, 1), ctx.createPattern('tile', 'repeat')]) for (const style of ['fillStyle', 'strokeStyle']) {
+    ctx[style] = g;
+    expect(ctx[style]).toBe(g);
+    ctx.save();
+    ctx[style] = 'red';
+    ctx.restore();
+    expect(ctx[style]).toBe(g);
+    ctx.reset();
+    expect(ctx[style]).toBe('#000000');
+  }
+});
+
+test('a rejected arcTo leaves both paths empty', () => {
+  const ctx = new Recorder(), path = new RecorderPath2D();
+  for (const target of [ctx, path]) {
+    expect(() => target.arcTo(1, 1, 10, 10, '-1')).toThrow();
+  }
+  ctx.stroke(path);
+  expect(records(ctx._.take()[0])).toEqual([[86, []]]); // StrokePath alone
+});
+
 test('arcTo near-collinear turns record a line to the corner', () => {
   for (const dy of [1e-7, 1e-4, 1e-2, 0.0244, 0.0245]) {
     for (const sign of [-1, 1]) for (const x2 of [0, 200]) for (const path2d of [false, true]) {
@@ -70,10 +150,17 @@ test('a display-p3 canvas records Display P3 bytes, as the Rust recorder does', 
   ctx._.env.p3 = true;
   ctx.fillStyle = 'red'; ctx.fillRect(0, 0, 1, 1);
   ctx.fillStyle = 'color(display-p3 1 0 0)'; ctx.fillRect(0, 0, 1, 1);
+  for (const red of [0.49999999, 0.50000001]) {
+    ctx.fillStyle = `color(display-p3 ${red} 0 0)`;
+    expect(ctx.fillStyle).toBe('color(display-p3 0.5 0 0)');
+    ctx.fillRect(0, 0, 1, 1);
+  }
   ctx.putImageData(new ImageData(new Uint8ClampedArray([255, 0, 0, 255]), 1), 0, 0);
   expect(ctx.createImageData(1, 1).colorSpace).toBe('display-p3');
   const r = records(ctx._.take()[0]);
-  expect(r.filter(([c]) => c === 10).map(([, k]) => k)).toEqual([[234, 51, 35, 1], [255, 0, 0, 1]]);
+  expect(r.filter(([c]) => c === 10).map(([, k]) => k)).toEqual([
+    [234, 51, 35, 1], [255, 0, 0, 1], [127, 0, 0, 1], [128, 0, 0, 1],
+  ]);
   const pixel = r.find(([c]) => c === 72)[1][4];
   expect([pixel >>> 24, (pixel >>> 16) & 255, (pixel >>> 8) & 255, pixel & 255]).toEqual([234, 51, 35, 255]);
 });
@@ -89,10 +176,28 @@ test('a font-relative spacing follows a later font, as the Rust recorder does', 
   other.font = '20px serif';
   expect(width(ctx) - width(other)).toBe(2 * atTen);
   expect(ctx.letterSpacing).toBe('1em');
-  ctx.wordSpacing = '1ex';
+  ctx.letterSpacing = '1rem';
+  expect(width(ctx) - width(other)).toBe(2 * atTen);
+  ctx.wordSpacing = '10e-1ex';
   ctx.fillText('Hello World', 0, 0);
   const font = records(ctx._.take()[0]).find(([c]) => c === 60)[1];
   expect(font.slice(7, 9)).toEqual([20, 10]);
+  ctx.letterSpacing = '1e308em';
+  expect(Number.isFinite(width(ctx))).toBe(true);
+});
+
+test('measurement and drawing use the capped size and decoded family names', () => {
+  const ctx = new Recorder();
+  let measured;
+  ctx._.env.host = { measure(input) { measured = JSON.parse(input); } };
+  ctx.font = "2000em 'serif', a\\.b";
+  ctx.fillText('A', 0, 0);
+  expect(measured.css).toBe('10000px "serif", "a.b"');
+  expect(measured.font[0]).toBe(10000);
+  expect(measured.families).toBe('serif,a.b');
+  const font = records(ctx._.take()[0]).find(([code]) => code === 60)[1];
+  expect(font[0]).toBe(measured.font[0]);
+  expect(String.fromCodePoint(...font.slice(9))).toBe(measured.families);
 });
 
 test('a number after Z ends the path there, as Chrome does', () => {

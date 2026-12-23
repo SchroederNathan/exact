@@ -19,6 +19,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
+#[path = "stamp_tests/admission.rs"]
+mod admission;
 #[path = "stamp_tests/delivery.rs"]
 mod delivery;
 #[path = "stamp_tests/fields.rs"]
@@ -29,6 +31,8 @@ mod fresh_entry;
 mod popovers;
 #[path = "stamp_tests/rotation.rs"]
 mod rotation;
+#[path = "stamp_tests/signing.rs"]
+mod signing;
 #[path = "stamp_tests/svg_images.rs"]
 mod svg_images;
 
@@ -49,6 +53,60 @@ fn write_hello_app(dir: &Path, app_json: serde_json::Value) {
     .unwrap();
 }
 
+#[test]
+fn seeded_world_and_canvas_block_stamping_independently() {
+    let app = TempDir::new().unwrap();
+    for sdk in [SdkTarget::Device, SdkTarget::Simulator] {
+        let host = HostPackManifest::default_for(sdk);
+        let request = ClassifyRequest {
+            app_dir: app.path(),
+            overrides: Default::default(),
+            sdk,
+            host_target: Target::LinuxX64,
+            host_env: HostEnvironment::default(),
+            development_host: Some(DevelopmentHost {
+                manifest: &host,
+                part_pin: None,
+            }),
+        };
+        for (worlds, declared) in [
+            (serde_json::json!({}), false),
+            (serde_json::json!({"world": "chronobounce"}), true),
+            (serde_json::json!({"world": "exact-game-plant-life"}), true),
+        ] {
+            write_hello_app(
+                app.path(),
+                serde_json::json!({
+                    "app": {"id": "org.example.game", "name": "Game"}, "worlds": worlds
+                }),
+            );
+            let plain = classify(&request).unwrap();
+            assert_eq!(plain.stampable, !declared, "{sdk:?} {worlds}");
+            assert!(!plain.module_link);
+            fs::write(
+                app.path().join("app.contract"),
+                "component Game:\n  view:\n    canvas surface=world() width=100 height=100\n",
+            )
+            .unwrap();
+            let canvas = classify(&request).unwrap();
+            assert!(!canvas.stampable && !canvas.module_link);
+            for (plan, has_canvas) in [(plain, false), (canvas, true)] {
+                let reasons = plan.native_reasons;
+                assert_eq!(
+                    reasons.iter().any(|r| r.kind == "canvas_surface"),
+                    has_canvas
+                );
+                let world = reasons.iter().find(|r| r.key.as_deref() == Some("/worlds"));
+                assert_eq!(
+                    world.map(|r| (r.kind.as_str(), r.path.as_deref())),
+                    declared.then_some(("world_unlinked", Some("app.json"))),
+                    "{sdk:?} {worlds} {reasons:?}"
+                );
+            }
+        }
+    }
+}
+
 fn build_host_pack(dir: &Path, sdk: SdkTarget, commit: &str, engine: &str) -> HostPackManifest {
     let host_id = match sdk {
         SdkTarget::Device => "dev-device",
@@ -57,7 +115,7 @@ fn build_host_pack(dir: &Path, sdk: SdkTarget, commit: &str, engine: &str) -> Ho
     let bundle_rel = format!("apple/{host_id}/Hello.app");
     let bundle_dir = dir.join(&bundle_rel);
     fs::create_dir_all(&bundle_dir).unwrap();
-    let exec_bytes = b"\xcf\xfa\xed\xfeunsigned-dev-host-template-binary";
+    let exec_bytes = &admission::executable(sdk, &["__text"], false);
     let exec_path = bundle_dir.join("Hello");
     fs::write(&exec_path, exec_bytes).unwrap();
     #[cfg(unix)]
@@ -94,6 +152,9 @@ fn build_host_pack(dir: &Path, sdk: SdkTarget, commit: &str, engine: &str) -> Ho
             host_bytes: exec_bytes.len() as u64,
             core_admission_digest: (engine == "core")
                 .then(|| exact_apple_stamp::manifest_impact::CORE_ADMISSION_DIGEST.to_string()),
+            scroll_policy: false,
+            view_margins: false,
+            system_bars: false,
             surface_set: ArtifactSurfaceSet {
                 artifact_kind: ArtifactKind::MainExecutable,
                 artifact_id: host_id.into(),
@@ -302,6 +363,87 @@ fn plan_grants_include_only_reachable_clipboard_writes() {
 }
 
 #[test]
+fn loaded_scroll_policies_require_a_capable_template() {
+    let app = TempDir::new().unwrap();
+    write_hello_app(
+        app.path(),
+        serde_json::json!({"app":{"id":"com.example.ports","name":"Ports"}}),
+    );
+    let scroll = "scroll_policy";
+    let margins = "view_margins";
+    let bars = "system_bars";
+    for sdk in [SdkTarget::Device, SdkTarget::Simulator] {
+        let current = HostPackManifest::default_for(sdk);
+        for missing in [None, Some(scroll), Some(margins), Some(bars)] {
+            let mut data = serde_json::to_value(&current).unwrap();
+            if let Some(key) = missing {
+                data["hosts"][0].as_object_mut().unwrap().remove(key);
+            }
+            let manifest = &serde_json::from_value(data).unwrap();
+            let request = ClassifyRequest {
+                app_dir: app.path(),
+                overrides: Default::default(),
+                sdk,
+                host_target: Target::LinuxX64,
+                host_env: HostEnvironment::default(),
+                development_host: Some(DevelopmentHost {
+                    manifest,
+                    part_pin: None,
+                }),
+            };
+            for (required, declaration) in [
+                ("", ""),
+                ("", r#"status-bar-animation="fade""#),
+                (bars, r#"status-bar-style="auto""#),
+                (bars, "system-bars-hidden=false"),
+                (scroll, r#"-exact-scroll-content-inset="12px 0 -3px""#),
+                (scroll, r#"-exact-scroll-inset-adjustment="never""#),
+                (scroll, r#"-exact-scroll-indicator-adjustment="none""#),
+                (
+                    scroll,
+                    r#"-exact-scroll-vertical-indicator-insets="1px 2px""#,
+                ),
+                (
+                    scroll,
+                    r#"-exact-scroll-horizontal-indicator-insets="3px 4px""#,
+                ),
+                (margins, r#"-exact-layout-margins="12""#),
+                (margins, r#"-exact-directional-layout-margins="0 30 0 5""#),
+                (
+                    margins,
+                    r#"-exact-preserves-superview-layout-margins="true""#,
+                ),
+                (
+                    margins,
+                    r#"-exact-insets-layout-margins-from-safe-area="false""#,
+                ),
+                (
+                    margins,
+                    r#"-exact-respects-system-minimum-layout-margins="false""#,
+                ),
+            ] {
+                let source = format!("component App\n  view\n    scroll height=200 {declaration}\n      text \"Row\"\n");
+                fs::write(app.path().join("app.contract"), source).unwrap();
+                let result = classify(&request).unwrap();
+                let accepted = missing != Some(required);
+                assert_eq!(
+                    result.stampable, accepted,
+                    "{sdk:?} {declaration} {:?}",
+                    result.native_reasons
+                );
+                assert_eq!(
+                    result
+                        .native_reasons
+                        .iter()
+                        .any(|r| r.kind == format!("{required}_unlinked")),
+                    !accepted
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn seeded_end_placement_and_wakelock_require_a_per_app_host() {
     let app = TempDir::new().unwrap();
     write_hello_app(
@@ -329,32 +471,6 @@ fn seeded_end_placement_and_wakelock_require_a_per_app_host() {
                 r#"orientationlock="current""#,
                 Some("orientationlock_unlinked"),
             ),
-            (
-                "start",
-                r#"-exact-respects-system-minimum-layout-margins="false""#,
-                Some("view_margins_unlinked"),
-            ),
-            (
-                "start",
-                r#"-exact-layout-margins="12""#,
-                Some("view_margins_unlinked"),
-            ),
-            (
-                "start",
-                r#"-exact-scroll-content-inset="12px""#,
-                Some("scroll_policy_unlinked"),
-            ),
-            (
-                "start",
-                r#"status-bar-style="auto""#,
-                Some("system_bars_unlinked"),
-            ),
-            (
-                "start",
-                "system-bars-hidden=false",
-                Some("system_bars_unlinked"),
-            ),
-            ("start", r#"status-bar-animation="fade""#, None),
             ("start", r#"wakelock="screen""#, Some("wakelock_unlinked")),
         ] {
             let source = format!(
@@ -833,7 +949,7 @@ fn seeded_minimum_os_respects_the_host_floor_and_manifest() {
 
 #[test]
 fn restamping_publishes_bundle_and_receipts_after_signing_succeeds() {
-    use exact_apple_stamp::stamp::stamp_with_signer;
+    use exact_apple_stamp::stamp::{assemble, Tools};
     let app = TempDir::new().unwrap();
     let pack = TempDir::new().unwrap();
     let out = TempDir::new().unwrap();
@@ -841,12 +957,12 @@ fn restamping_publishes_bundle_and_receipts_after_signing_succeeds() {
         app.path(),
         serde_json::json!({"app":{"id":"com.example.test","name":"Test"}}),
     );
-    build_host_pack(pack.path(), SdkTarget::Device, COMMIT_A, "core");
+    build_host_pack(pack.path(), SdkTarget::Simulator, COMMIT_A, "interim");
     let req = StampRequest {
         app_dir: app.path(),
         out_dir: out.path(),
         host_pack_dir: pack.path(),
-        sdk: SdkTarget::Device,
+        sdk: SdkTarget::Simulator,
         host_target: Target::MacArm64,
         host_env: HostEnvironment::default(),
         expected_commit: Some(COMMIT_A),
@@ -857,34 +973,61 @@ fn restamping_publishes_bundle_and_receipts_after_signing_succeeds() {
         part_pin: None,
     };
     let previous = stamp(&req, |_| {}).unwrap();
+    assert_eq!(previous.product.identifier, "com.example.test");
     let record = fs::read(&previous.build_record_path).unwrap();
     let before = fs::read(&previous.product_path).unwrap();
-    let failed = stamp_with_signer(
+    let failed = assemble(
         &req,
         |_| {},
-        Some(&|bundle, entitlements| {
-            assert!(entitlements.is_file());
-            fs::remove_file(bundle.join("hello.plan")).unwrap();
-            Err(exact_apple_stamp::StampError::new(
-                "stamp.signing",
-                "signer refused",
-            ))
-        }),
+        Tools {
+            prepare_signer: Some(&|_| {
+                Ok(Box::new(|bundle, _| {
+                    let entitlements = bundle.parent().unwrap().join("entitlements.plist");
+                    assert!(entitlements.is_file());
+                    fs::remove_file(bundle.join("hello.plan")).unwrap();
+                    Err(exact_apple_stamp::StampError::new(
+                        "stamp.signing",
+                        "signer refused",
+                    ))
+                }))
+            }),
+            ..Tools::default()
+        },
     );
     assert_eq!(failed.unwrap_err().code, "stamp.signing");
     assert!(previous.bundle_path.join("hello.plan").is_file());
     assert_eq!(fs::read(&previous.product_path).unwrap(), before);
     assert_eq!(fs::read(&previous.build_record_path).unwrap(), record);
-    let signed = stamp_with_signer(
+    write_hello_app(
+        app.path(),
+        serde_json::json!({
+            "app":{"id":"com.example.test","name":"Test"},
+            "host":{"ios":{"bundleId":"org.example.2048-ios"},
+                    "android":{"applicationId":"org.example.play_app"}}
+        }),
+    );
+    let signed = assemble(
         &req,
         |_| {},
-        Some(&|bundle, entitlements| {
-            fs::write(bundle.join("signature"), fs::read(entitlements).unwrap()).unwrap();
-            Ok(())
-        }),
+        Tools {
+            prepare_signer: Some(&|_| {
+                Ok(Box::new(|bundle, _| {
+                    let plist = fs::read_to_string(bundle.join("Info.plist")).unwrap();
+                    assert!(plist.contains(
+                        "<key>CFBundleIdentifier</key><string>org.example.2048-ios</string>"
+                    ));
+                    fs::write(bundle.join("signature"), b"ad hoc").unwrap();
+                    Ok(())
+                }))
+            }),
+            ..Tools::default()
+        },
     )
     .unwrap();
     assert!(signed.product.signed);
+    assert_eq!(signed.product.identifier, "org.example.2048-ios");
+    assert_eq!(signed.cohort.bundle_id, signed.product.identifier);
+    assert_eq!(signed.cohort.plan_digest, previous.cohort.plan_digest);
     assert!(signed.bundle_path.join("signature").is_file());
     assert!(signed.product.bundle_bytes > previous.product.bundle_bytes);
     assert_eq!(
@@ -916,6 +1059,7 @@ fn checkout_free_unsigned_stamp_emits_bundle_receipts_and_live_step_events() {
             },
             "host": {
                 "ios": {
+                    "bundleId": "com.example.alder.ios",
                     "alternativeNames": [
                         { "name": "Alder & Ink", "pronunciationHint": "all-der" },
                         { "name": "Notebook" }
@@ -929,6 +1073,11 @@ fn checkout_free_unsigned_stamp_emits_bundle_receipts_and_live_step_events() {
             "deploy": { "store": { "ios": "0" } }
         }),
     );
+    fs::write(
+        app.path().join("app.forma"),
+        "forma probe\n\ntheme\n  AccentColor = light-dark(#c8102e, #ff453a)\n",
+    )
+    .unwrap();
     fs::create_dir_all(app.path().join("assets")).unwrap();
     fs::write(app.path().join("assets/readme.txt"), b"bundled").unwrap();
 
@@ -978,6 +1127,10 @@ fn checkout_free_unsigned_stamp_emits_bundle_receipts_and_live_step_events() {
     assert!(res.build_record_path.is_file());
 
     let plist = fs::read_to_string(res.bundle_path.join("Info.plist")).unwrap();
+    assert!(plist.contains(&format!(
+        "<key>ExactAccentColor</key><array><integer>{}</integer><integer>{}</integer></array>",
+        0xc8102eff_u32, 0xff453aff_u32
+    )));
     assert!(plist
         .contains("<key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>"));
     assert!(
@@ -1063,6 +1216,7 @@ fn checkout_free_unsigned_stamp_emits_bundle_receipts_and_live_step_events() {
         0u32.to_le_bytes()
     );
     let plist = fs::read_to_string(sim_res.bundle_path.join("Info.plist")).unwrap();
+    assert_eq!(sim_res.product.identifier, "com.example.alder.ios");
     assert!(plist.contains(
         "<key>CFBundleSupportedPlatforms</key><array><string>iPhoneSimulator</string></array>"
     ));
@@ -1204,211 +1358,6 @@ fn collect_bundled_fonts_enforces_component_symlink_confinement() {
         found3.is_empty(),
         "plan.faces through symlinked parent dir must be rejected: {found3:?}"
     );
-}
-
-#[test]
-fn ancestry_and_vector_sites_cross_compiled_once_component_and_arm_boundaries() {
-    let source = r##"component App:
-  state show = true
-  action tap:
-    show = !show
-  view:
-    column:
-      button appearance="none" press=tap:
-        Icon(label="a")
-      button appearance="none" press=tap:
-        Icon(label="b")
-      button appearance="none" press=tap:
-        Icon(label="c")
-      box aria-hidden="true":
-        Icon(label="d")
-      box aria-hidden="true":
-        Icon(label="e")
-      column:
-        FieldSlot():
-          input value="" aria-label="Prompt"
-      column:
-        FieldSlot():
-          input value="" aria-label="Prompt2"
-      if show:
-        svg viewBox="0 0 10 10" width="10" height="10":
-          path d="M0 0 L10 10" stroke="#000" stroke-width=2
-
-component Icon(label: string):
-  derive caption = `${label}!`
-  view:
-    row:
-      text caption
-      image "https://example.com/icon.png" alt="icon"
-
-component FieldSlot:
-  slot
-  view:
-    column:
-      box role="alertdialog":
-        children
-      box:
-        children
-"##;
-    let plan = contract::compile_at_tier(source, contract::ComponentTier::Frames).unwrap();
-    assert!(!plan.component_defs.is_empty() && !plan.component_uses.is_empty());
-    // Also verify a dual-slot framed component emits `component_slots` and traverses slot fills
-    // through `component_use_frames.slot_arm -> component_slots` to enclosing component nodes.
-    let slot_src = r#"component App:
-  view:
-    column:
-      W0():
-        input value="" aria-label="Prompt"
-      W0():
-        text "B"
-      svg width=24 height=24:
-        path d="M0 0 L10 10"
-
-component W0:
-  slot
-  view:
-    column:
-      W1():
-        children
-      W1():
-        children
-
-component W1:
-  slot
-  view:
-    row:
-      children
-      children
-"#;
-    let slot_plan = contract::compile_at_tier(slot_src, contract::ComponentTier::Frames).unwrap();
-    use exact_apple_stamp::classify::{ancestor_nodes, vector_sites};
-    use exact_plan::{BindingKind, NodesId, Plan};
-    use exact_schema::{NodeType, PropId};
-
-    // Both a normal SVG and one in a conditional arm contain exactly one path.
-    for plan in [&plan, &slot_plan] {
-        let sites = vector_sites(plan);
-        assert_eq!(sites.len(), 2);
-        for (i, node) in plan.nodes.iter().enumerate() {
-            let svg =
-                node.node_type == NodeType::Svg as u8 || node.node_type == NodeType::SvgPath as u8;
-            assert_eq!(sites.contains(&(i as u32)), svg);
-        }
-    }
-
-    fn ancestors(plan: &Plan, kind: NodeType) -> impl Iterator<Item = NodesId> + '_ {
-        plan.nodes
-            .iter()
-            .enumerate()
-            .filter(move |(_, node)| node.node_type == kind as u8)
-            .flat_map(move |(i, _)| ancestor_nodes(plan, Some(NodesId(i as u32)), None))
-    }
-
-    assert!(
-        ancestors(&slot_plan, NodeType::TextInput).any(|id| {
-            slot_plan
-                .component_slots
-                .iter()
-                .any(|slot| slot.parent == Some(id))
-        }),
-        "slot input must reach a compiled slot's parent"
-    );
-    assert!(
-        ancestors(&plan, NodeType::Image).any(|id| {
-            let kind = plan.node(id).node_type;
-            kind == NodeType::Control as u8 || kind == NodeType::Pressable as u8
-        }),
-        "icon image must reach a button"
-    );
-    assert!(
-        ancestors(&plan, NodeType::TextInput).any(|id| {
-            plan.node(id)
-                .bindings
-                .iter()
-                .map(|b| plan.binding(b))
-                .any(|b| b.kind == BindingKind::Prop && b.id == PropId::AccessibilityRole as u16)
-        }),
-        "field must reach the alert dialog"
-    );
-    assert!(
-        exact_apple_stamp::classify::uikit_style_refusals(&plan).is_empty(),
-        "SVG stroke styles inside conditional arm must not be refused as UIKit styles"
-    );
-}
-
-#[test]
-fn module_link_checks_the_plan_and_publishes_the_linked_binary_and_ipa_together() {
-    use exact_apple_stamp::stamp::{assemble, Tools};
-    let app = TempDir::new().unwrap();
-    let pack = TempDir::new().unwrap();
-    let out = TempDir::new().unwrap();
-    write_hello_app(
-        app.path(),
-        serde_json::json!({"app":{"id":"com.example.scan","name":"Scan"},"packages":["local/barcode"],
-            "protocol_handlers":[{"protocol":"scan","url":"/open?source=%s"}]}),
-    );
-    let module = app.path().join("modules/barcode");
-    fs::create_dir_all(module.join("ios")).unwrap();
-    fs::write(module.join("ios/Barcode.swift"), "// provider").unwrap();
-    fs::write(
-        module.join("module.contract"),
-        "module:\n  async read() -> string\n",
-    )
-    .unwrap();
-    fs::write(app.path().join("app.contract"),"use read from \"local/barcode\"\ncomponent App:\n  mutation answer as shape string\n  action start:\n    send answer = read()\n  view:\n    button \"Start\" press=start\n").unwrap();
-    build_host_pack(pack.path(), SdkTarget::Device, COMMIT_A, "core");
-    let req = StampRequest {
-        app_dir: app.path(),
-        out_dir: out.path(),
-        host_pack_dir: pack.path(),
-        sdk: SdkTarget::Device,
-        host_target: Target::MacArm64,
-        host_env: HostEnvironment::default(),
-        expected_commit: Some(COMMIT_A),
-        allow_unpinned_host_pack: false,
-        bundle_id_override: None,
-        version_override: None,
-        build_number_override: None,
-        part_pin: None,
-    };
-    assert_eq!(stamp(&req, |_| {}).unwrap_err().code, "stamp.not-stampable");
-    let run = || {
-        assemble(
-            &req,
-            |_| {},
-            Tools {
-                link: Some(&|input| {
-                    assert_eq!(input.plan.modules.len(), 1);
-                    assert!(!input.bundle.join("Hello").exists());
-                    fs::write(input.bundle.join(&input.plist.executable_name), b"linked").unwrap();
-                    fs::write(input.bundle.join("ExactModules.json"), b"receipt").unwrap();
-                    Ok(())
-                }),
-                sign: None,
-                archive: Some(&|bundle, dest| {
-                    assert_eq!(
-                        fs::read(bundle.join("vectors.bin")).unwrap(),
-                        0u32.to_le_bytes()
-                    );
-                    assert!(bundle.join("exact-cohort.json").exists());
-                    fs::write(dest, fs::read(bundle.join("ExactModules.json")).unwrap()).unwrap();
-                    Ok(())
-                }),
-            },
-        )
-    };
-    let result = run().unwrap();
-    assert_eq!(
-        result.cohort.executable_sha256,
-        format!("{:x}", Sha256::digest(b"linked"))
-    );
-    assert!(!result.classification.stampable);
-    let path = result.product.ipa.unwrap();
-    assert_eq!(fs::read(&path).unwrap(), b"receipt");
-    run().unwrap();
-    fs::create_dir(app.path().join("worlds")).unwrap();
-    assert!(run().is_err());
-    assert_eq!(fs::read(&path).unwrap(), b"receipt");
 }
 
 #[test]

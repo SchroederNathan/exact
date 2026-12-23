@@ -11,6 +11,7 @@ pub(crate) use slate_legacy::record_copy_replacement;
 use crate::CompileError;
 use contract_syntax::Span;
 use sha2::{Digest, Sha256};
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -158,11 +159,13 @@ impl CheckReport {
 
 /// Compute `"sha256:<64-hex>"` matching `exact_diag::revision`.
 pub fn sha256_revision(text: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let digest = Sha256::digest(text.as_bytes());
     let mut out = String::with_capacity(7 + 64);
     out.push_str("sha256:");
     for byte in digest {
-        out.push_str(&format!("{byte:02x}"));
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0xf) as usize] as char);
     }
     out
 }
@@ -182,6 +185,31 @@ pub fn span_byte_range(text: &str, span: Span) -> Option<(usize, usize)> {
 pub fn span_ranges(text: &str) -> impl FnMut(Span) -> Option<(usize, usize)> + '_ {
     let mut breaks = Vec::new();
     move |span| indexed_range(text, &mut breaks, span)
+}
+
+/// Resolve a file's byte spans to diagnostic ranges with character columns.
+pub fn diagnostic_ranges(
+    file: String,
+    text: &str,
+) -> impl FnMut(Span) -> Option<exact_diag::Range> + '_ {
+    let mut lookup = span_ranges(text);
+    move |span| {
+        let Some((start, end)) = lookup(span) else {
+            // The lexer places EOF on the next line even without a final newline.
+            return (span.col == 1
+                && span.end_col == 1
+                && span.line as usize == text.lines().count() + 1)
+                .then(|| exact_diag::Range::in_text(&file, text, text.len(), text.len()));
+        };
+        let prefix = text[..start].rsplit('\n').next().unwrap();
+        Some(exact_diag::Range {
+            file: file.clone(),
+            start,
+            end,
+            line: span.line as usize,
+            column: prefix.chars().count() + 1,
+        })
+    }
 }
 
 fn indexed_range(text: &str, breaks: &mut Vec<usize>, span: Span) -> Option<(usize, usize)> {
@@ -216,9 +244,8 @@ fn single_edit_fix(
     title: impl Into<String>,
     applicability: FixApplicability,
     file: &str,
-    text: &str,
-    start: usize,
-    end: usize,
+    revision: String,
+    span: (usize, usize),
     replacement: impl Into<String>,
 ) -> DiagnosticFix {
     DiagnosticFix {
@@ -226,20 +253,44 @@ fn single_edit_fix(
         applicability,
         files: vec![FileReplacement {
             file: file.to_string(),
-            revision: sha256_revision(text),
+            revision,
             replacements: vec![TextReplacement {
-                start,
-                end,
+                start: span.0,
+                end: span.1,
                 text: replacement.into(),
             }],
         }],
     }
 }
 
+#[derive(Default)]
+struct FileFixCache {
+    breaks: Vec<usize>,
+    revision: OnceCell<String>,
+    retired: OnceCell<Vec<(usize, usize, String)>>,
+}
+
+impl FileFixCache {
+    fn revision(&self, text: &str) -> String {
+        self.revision.get_or_init(|| sha256_revision(text)).clone()
+    }
+    fn retired(&self, text: &str) -> &[(usize, usize, String)] {
+        self.retired
+            .get_or_init(|| contract_syntax::migrate::retired_edits(text))
+    }
+}
+
 /// Harvest structured edits for a single `CompileError` given its exact file text.
 pub fn fixes_for_error(error: &CompileError, file_display: &str, text: &str) -> Vec<DiagnosticFix> {
     let range = span_byte_range(text, error.span);
-    fixes_for_error_with_hole(error, None, file_display, text, range)
+    fixes_for_error_with_hole(
+        error,
+        None,
+        file_display,
+        text,
+        range,
+        &FileFixCache::default(),
+    )
 }
 
 /// Harvest structured edits for a single `CompileError`, preferring typed [`HoleInfo`]
@@ -250,34 +301,41 @@ fn fixes_for_error_with_hole(
     file_display: &str,
     text: &str,
     range: Option<(usize, usize)>,
+    cache: &FileFixCache,
 ) -> Vec<DiagnosticFix> {
     let mut fixes = Vec::new();
+    let mut push = |title: String, app, span, rep: String| {
+        fixes.push(single_edit_fix(
+            title,
+            app,
+            file_display,
+            cache.revision(text),
+            span,
+            rep,
+        ));
+    };
 
-    // 1. `syntax-method-form`: `length(xs)` -> `xs.length`, `method(recv, args)` -> `recv.method(args)`.
+    // Only a complete method rewrite is safe. A nearby edit can remove the name alone.
+    // `syntax-method-form`: `length(xs)` -> `xs.length`, `method(recv, args)` -> `recv.method(args)`.
     if error.id == "syntax-method-form" {
         if let Some((start, _)) = range {
             if let Some((call_end, replacement)) = rewrite_method_form_call(text, start) {
-                fixes.push(single_edit_fix(
+                push(
                     format!("Rewrite as method call `{replacement}`"),
                     FixApplicability::MachineApplicable,
-                    file_display,
-                    text,
-                    start,
-                    call_end,
+                    (start, call_end),
                     replacement,
-                ));
+                );
                 return fixes;
             }
         }
-    }
-
-    // 2. Other retired syntax spellings (`list<T>` -> `T[]`, `view:` -> `view`, `else:` -> `else`).
-    if contract_syntax::migrate::is_retired(&error.id) {
-        let retired = contract_syntax::migrate::retired_edits(text);
+    } else if contract_syntax::migrate::is_retired(&error.id) {
         if let Some((start, end)) = range {
-            let matching: Vec<TextReplacement> = retired
+            let retired = cache.retired(text);
+            let first = retired.partition_point(|(s, ..)| *s < start.saturating_sub(2));
+            let matching: Vec<TextReplacement> = retired[first..]
                 .iter()
-                .filter(|(s, _e, _)| *s >= start.saturating_sub(2) && *s <= end + 2)
+                .take_while(|(s, ..)| *s <= end + 2)
                 .map(|(s, e, t)| TextReplacement {
                     start: *s,
                     end: *e,
@@ -285,102 +343,87 @@ fn fixes_for_error_with_hole(
                 })
                 .collect();
             if !matching.is_empty() {
-                fixes.push(DiagnosticFix {
+                return vec![DiagnosticFix {
                     title: format!("Rewrite retired spelling ({})", error.id),
                     applicability: FixApplicability::MachineApplicable,
                     files: vec![FileReplacement {
                         file: file_display.to_string(),
-                        revision: sha256_revision(text),
+                        revision: cache.revision(text),
                         replacements: matching,
                     }],
-                });
-                return fixes;
+                }];
             }
         }
     }
 
-    // 3. `syntax-brace-call-parens`: `text "hi"` inside `{ ... }` -> `text("hi")`.
+    // `syntax-brace-call-parens`: `text "hi"` inside `{ ... }` -> `text("hi")`.
     if error.id == "syntax-brace-call-parens" {
         if let Some((start, _)) = range {
-            if let Some((rep_start, rep_end, rep_text)) = rewrite_brace_call_parens(text, start) {
-                fixes.push(single_edit_fix(
-                    "Wrap element arguments in parentheses",
+            if let Some((rs, re, rep)) = rewrite_brace_call_parens(text, start) {
+                push(
+                    "Wrap element arguments in parentheses".into(),
                     FixApplicability::MachineApplicable,
-                    file_display,
-                    text,
-                    rep_start,
-                    rep_end,
-                    rep_text,
-                ));
+                    (rs, re),
+                    rep,
+                );
                 return fixes;
             }
         }
     }
 
-    // 4. `syntax-nested-optional`: `T??` -> `option<option<T>>`.
+    // `syntax-nested-optional`: `T??` -> `option<option<T>>`.
     if error.id == "syntax-nested-optional" {
         if let Some((start, end)) = range {
-            if let Some((rep_start, rep_end, base)) = find_nested_optional(text, start, end) {
+            if let Some((rs, re, base)) = find_nested_optional(text, start, end) {
                 let rep = format!("option<option<{base}>>");
-                fixes.push(single_edit_fix(
+                push(
                     format!("Replace `{base}??` with `{rep}`"),
                     FixApplicability::MachineApplicable,
-                    file_display,
-                    text,
-                    rep_start,
-                    rep_end,
+                    (rs, re),
                     rep,
-                ));
+                );
                 return fixes;
             }
         }
     }
 
-    // 5. Renamed element / style / event attributes via canonical `contract_lower::tags::renamed`.
+    // Renamed element / style / event attributes via canonical `contract_lower::tags::renamed`.
     if matches!(
         error.id.as_str(),
         "lower-unknown-attr" | "lower-renamed-attr" | "type-unknown-prop" | "syntax-renamed-attr"
     ) {
         if let Some((start, end)) = range {
-            let (tok_start, tok_end, tok) = ident_at(text, start, end);
-            if let Some(new_name) = contract_lower::tags::renamed(tok) {
-                // Only simple attribute renames (not `:active ...` state-part rewrites).
-                if !new_name.contains(' ') {
-                    fixes.push(single_edit_fix(
-                        format!("Rename `{tok}` to `{new_name}`"),
-                        FixApplicability::MachineApplicable,
-                        file_display,
-                        text,
-                        tok_start,
-                        tok_end,
-                        new_name,
-                    ));
-                    return fixes;
-                }
-            }
-        }
-    }
-
-    // 6. Unambiguous tag renames (`hstack` -> `row`, `vstack` -> `column`, `divider` -> `hr`, `span` -> `text`, `img` -> `image`).
-    if error.id == "lower-unknown-tag" {
-        if let Some((start, end)) = range {
-            let (tok_start, tok_end, tok) = ident_at(text, start, end);
-            if let Some(new_tag) = unambiguous_tag_rename(tok) {
-                fixes.push(single_edit_fix(
-                    format!("Rename tag `{tok}` to `{new_tag}`"),
+            let (ts, te, tok) = ident_at(text, start, end);
+            if let Some(new_name) = contract_lower::tags::renamed(tok).filter(|n| !n.contains(' '))
+            {
+                push(
+                    format!("Rename `{tok}` to `{new_name}`"),
                     FixApplicability::MachineApplicable,
-                    file_display,
-                    text,
-                    tok_start,
-                    tok_end,
-                    new_tag,
-                ));
+                    (ts, te),
+                    new_name.into(),
+                );
                 return fixes;
             }
         }
     }
 
-    // 7. Exact-equivalent method/Math idiom rewrites (`contains` -> `includes`, `replace` -> `replaceAll`,
+    // Unambiguous tag renames (`hstack` -> `row`, `vstack` -> `column`, `divider` -> `hr`, `span` -> `text`, `img` -> `image`).
+    if error.id == "lower-unknown-tag" {
+        if let Some((start, end)) = range {
+            let (ts, te, tok) = ident_at(text, start, end);
+            if let Some(new_tag) = unambiguous_tag_rename(tok) {
+                push(
+                    format!("Rename tag `{tok}` to `{new_tag}`"),
+                    FixApplicability::MachineApplicable,
+                    (ts, te),
+                    new_tag.into(),
+                );
+                return fixes;
+            }
+        }
+    }
+
+    // Exact-equivalent method/Math idiom rewrites (`contains` -> `includes`, `replace` -> `replaceAll`,
     //    `substring` -> `slice`, `Math.floor/ceil/round` -> `floor/ceil/round`).
     if matches!(
         error.id.as_str(),
@@ -393,18 +436,8 @@ fn fixes_for_error_with_hole(
             | "syntax-method-call"
     ) {
         if let Some((start, end)) = range {
-            if let Some((rs, re, rep, title)) =
-                rewrite_exact_idiom(text, start, end, &error.message)
-            {
-                fixes.push(single_edit_fix(
-                    title,
-                    FixApplicability::MachineApplicable,
-                    file_display,
-                    text,
-                    rs,
-                    re,
-                    rep,
-                ));
+            if let Some((rs, re, rep, title)) = rewrite_exact_idiom(text, start, end) {
+                push(title, FixApplicability::MachineApplicable, (rs, re), rep);
                 return fixes;
             }
         }
@@ -417,56 +450,48 @@ fn fixes_for_error_with_hole(
             } else {
                 "role=\"heading\" "
             };
-            return vec![single_edit_fix(
-                "Mark this element as a heading",
+            push(
+                "Mark this element as a heading".into(),
                 FixApplicability::PossiblyWrong,
-                file_display,
-                text,
-                at,
-                at,
-                role,
-            )];
+                (at, at),
+                role.into(),
+            );
+            return fixes;
         }
     }
 
-    // 8. `lower-list-virtualized`: insert `virtualized=true` on `list`.
+    // `lower-list-virtualized`: insert `virtualized=true` on `list`.
     if error.id == "lower-list-virtualized" {
         if let Some((start, end)) = range {
             if let Some((ins, ins_text)) = insert_virtualized_attr(text, start, end) {
-                fixes.push(single_edit_fix(
-                    "Add `virtualized=true` to `list`",
+                push(
+                    "Add `virtualized=true` to `list`".into(),
                     FixApplicability::MachineApplicable,
-                    file_display,
-                    text,
-                    ins,
-                    ins,
+                    (ins, ins),
                     ins_text,
-                ));
+                );
                 return fixes;
             }
         }
     }
 
-    // 8b. Contract Slate v1 / LLP 1249 local retired spellings (`exact fix`).
-    if let Some(fix) = slate_legacy::slate_legacy_fix(error, file_display, text, range) {
+    // Contract Slate v1 / LLP 1249 local retired spellings (`exact fix`).
+    if let Some(fix) = slate_legacy::slate_legacy_fix(error, file_display, text, range, cache) {
         fixes.push(fix);
         return fixes;
     }
 
-    // 9. `PossiblyWrong` suggestions (never auto-applied).
+    // `PossiblyWrong` suggestions (never auto-applied).
     if error.id == "syntax-no-out-member" {
         if let Some((start, end)) = range {
             let (ts, te, tok) = ident_at(text, start, end);
             if tok == "out" {
-                fixes.push(single_edit_fix(
-                    "Replace `out` with `derive`",
+                push(
+                    "Replace `out` with `derive`".into(),
                     FixApplicability::PossiblyWrong,
-                    file_display,
-                    text,
-                    ts,
-                    te,
-                    "derive",
-                ));
+                    (ts, te),
+                    "derive".into(),
+                );
             }
         }
     } else if error.id == "type-hole" {
@@ -479,19 +504,16 @@ fn fixes_for_error_with_hole(
                     owned_fallback.as_ref()
                 }
             };
-            if let Some(info) = info {
-                if info.candidates.len() == 1 {
-                    let cand = &info.candidates[0];
-                    fixes.push(single_edit_fix(
-                        format!("Fill typed hole `?` with `{cand}`"),
-                        FixApplicability::PossiblyWrong,
-                        file_display,
-                        text,
-                        start,
-                        end.max(start + 1).min(text.len()),
-                        cand.clone(),
-                    ));
-                }
+            if let Some(cand) = info
+                .filter(|i| i.candidates.len() == 1)
+                .map(|i| &i.candidates[0])
+            {
+                push(
+                    format!("Fill typed hole `?` with `{cand}`"),
+                    FixApplicability::PossiblyWrong,
+                    (start, end.max(start + 1).min(text.len())),
+                    cand.clone(),
+                );
             }
         }
     } else if error.id == "type-refinement-unproved" {
@@ -500,15 +522,12 @@ fn fixes_for_error_with_hole(
                 let expr_src = text[start..end].trim();
                 if !expr_src.is_empty() {
                     let rep = format!("max({lo}, min({hi}, {expr_src}))");
-                    fixes.push(single_edit_fix(
+                    push(
                         format!("Clamp expression with `{rep}`"),
                         FixApplicability::PossiblyWrong,
-                        file_display,
-                        text,
-                        start,
-                        end,
+                        (start, end),
                         rep,
-                    ));
+                    );
                 }
             }
         }
@@ -516,18 +535,18 @@ fn fixes_for_error_with_hole(
         if let Some(cap) = extract_backticked_after(&error.message, "declare `")
             .or_else(|| extract_backticked_after(&error.message, "add `"))
         {
-            if let Some(close_bracket) = find_app_uses_close_bracket(text) {
-                let before = text[..close_bracket].trim_end();
-                let sep = if before.ends_with('[') { "" } else { ", " };
-                fixes.push(single_edit_fix(
+            if let Some(close) = find_app_uses_close_bracket(text) {
+                let sep = if text[..close].trim_end().ends_with('[') {
+                    ""
+                } else {
+                    ", "
+                };
+                push(
                     format!("Add `{cap}` to `app ... uses [...]`"),
                     FixApplicability::PossiblyWrong,
-                    file_display,
-                    text,
-                    close_bracket,
-                    close_bracket,
+                    (close, close),
                     format!("{sep}{cap}"),
-                ));
+                );
             }
         }
     } else if error.id == "type-match-nonexhaustive" {
@@ -566,15 +585,12 @@ fn fixes_for_error_with_hole(
                     } else {
                         format!("Insert {} missing match arms", missing.len())
                     };
-                    fixes.push(single_edit_fix(
+                    push(
                         title,
                         FixApplicability::PossiblyWrong,
-                        file_display,
-                        text,
-                        insert_at,
-                        insert_at,
+                        (insert_at, insert_at),
                         inserted,
-                    ));
+                    );
                 }
             }
         }
@@ -588,6 +604,7 @@ fn use_fix_to_diagnostic_fix(
     file_display: &str,
     orig_text: &str,
     lines: &[crate::sources::UseLine],
+    cache: &FileFixCache,
 ) -> Option<DiagnosticFix> {
     if lines.is_empty() {
         return None;
@@ -606,9 +623,8 @@ fn use_fix_to_diagnostic_fix(
         title,
         FixApplicability::MachineApplicable,
         file_display,
-        orig_text,
-        start,
-        end,
+        cache.revision(orig_text),
+        (start, end),
         rep,
     ))
 }
@@ -708,6 +724,7 @@ pub(crate) fn check_path_source_in(
     warnings.sort_by_key(crate::warning_rank);
 
     // Harvest multi-file missing-`use` fixes when any `contract-use-missing` fired.
+    let mut fix_caches: BTreeMap<String, FileFixCache> = BTreeMap::new();
     let mut use_fixes_by_file: BTreeMap<String, Vec<DiagnosticFix>> = BTreeMap::new();
     if let Err(ref errs) = compiled {
         if errs.iter().any(|e| e.id == "contract-use-missing") {
@@ -724,7 +741,7 @@ pub(crate) fn check_path_source_in(
                 });
             if let Ok(ufixes) = crate::sources::collect_use_fixes(cx, path, src, &app_root) {
                 for uf in ufixes {
-                    let fdisp = display_for_target(path, &uf.path);
+                    let fdisp = display_for_target(&display, &canonical, &uf.path);
                     let ftext = if uf.path == canonical || uf.path == path {
                         src.to_string()
                     } else {
@@ -735,8 +752,9 @@ pub(crate) fn check_path_source_in(
                         )
                         .unwrap_or_default()
                     };
-                    files.entry(fdisp.clone()).or_insert_with(|| ftext.clone());
-                    if let Some(df) = use_fix_to_diagnostic_fix(&fdisp, &ftext, &uf.lines) {
+                    let ftext = files.entry(fdisp.clone()).or_insert(ftext);
+                    let cache = fix_caches.entry(fdisp.clone()).or_default();
+                    if let Some(df) = use_fix_to_diagnostic_fix(&fdisp, ftext, &uf.lines, cache) {
                         use_fixes_by_file.entry(fdisp).or_default().push(df);
                     }
                 }
@@ -746,13 +764,16 @@ pub(crate) fn check_path_source_in(
 
     let mut diagnostics = Vec::new();
     let ok = compiled.is_ok();
-    let mut breaks = BTreeMap::new();
+    let mut display_cache: BTreeMap<std::path::PathBuf, String> = BTreeMap::new();
     for err in compiled.err().into_iter().flatten().chain(warnings) {
         let p = err.file.as_deref().unwrap_or(path);
-        let fdisp = if p == path {
+        let fdisp = if p == path || p == canonical {
             display.clone()
         } else {
-            display_for_target(path, p)
+            display_cache
+                .entry(p.to_path_buf())
+                .or_insert_with(|| display_for_target(&display, &canonical, p))
+                .clone()
         };
         let ftext = files.entry(fdisp.clone()).or_insert_with(|| {
             if p == canonical {
@@ -794,11 +815,18 @@ pub(crate) fn check_path_source_in(
             Vec::new()
         };
         if fixes.is_empty() && !ftext.is_empty() {
-            let lines = breaks.entry(fdisp.clone()).or_default();
-            let range = indexed_range(ftext, lines, err.span);
-            fixes = fixes_for_error_with_hole(&err, hole.as_ref(), &fdisp, ftext, range);
+            let cache = fix_caches.entry(fdisp.clone()).or_default();
+            let range = indexed_range(ftext, &mut cache.breaks, err.span);
+            fixes = fixes_for_error_with_hole(&err, hole.as_ref(), &fdisp, ftext, range, cache);
             if fixes.is_empty() {
-                fixes.extend(sibling_use_fix(cx.policy.as_mut(), &err, p, &fdisp, ftext));
+                fixes.extend(sibling_use_fix(
+                    cx.policy.as_mut(),
+                    &err,
+                    p,
+                    &fdisp,
+                    ftext,
+                    cache,
+                ));
             }
         }
         diagnostics.push(CheckDiagnostic {
@@ -916,13 +944,12 @@ pub(crate) fn fixes_for_compile_error(error: &CompileError) -> Vec<DiagnosticFix
     fixes_for_error(error, &path.to_string_lossy(), &text)
 }
 
-fn display_for_target(entry: &Path, candidate: &Path) -> String {
-    let entry_canon = entry.canonicalize().unwrap_or_else(|_| entry.to_path_buf());
+fn display_for_target(entry_display: &str, entry_canon: &Path, candidate: &Path) -> String {
     let cand_canon = candidate
         .canonicalize()
         .unwrap_or_else(|_| candidate.to_path_buf());
     if cand_canon == entry_canon {
-        entry.to_string_lossy().to_string()
+        entry_display.to_string()
     } else {
         candidate.to_string_lossy().to_string()
     }
@@ -1019,15 +1046,19 @@ fn split_args_top(s: &str) -> Vec<&str> {
 
 fn rewrite_method_form_call(text: &str, start: usize) -> Option<(usize, String)> {
     let (_, name_end, name) = ident_at(text, start, start);
-    let open = text[name_end..].find('(').map(|r| name_end + r)?;
-    if !text[name_end..open].trim().is_empty() {
-        return None;
+    let mut call = text[name_end..].trim_start();
+    while let Some(comment) = call.strip_prefix("//") {
+        call = comment.split_once('\n')?.1.trim_start();
     }
+    let open = text.len() - call.len();
+    let trivia = &text[name_end..open];
     let close = find_matching_paren(text, open)?;
     let args = split_args_top(&text[open + 1..close]);
     let recv = *args.first()?;
     let needs_parens = recv.contains(' ') && !(recv.starts_with('(') && recv.ends_with(')'));
-    let recv_fmt = if needs_parens {
+    let recv_fmt = if !trivia.trim().is_empty() {
+        format!("({trivia}{recv})")
+    } else if needs_parens {
         format!("({recv})")
     } else {
         recv.to_string()
@@ -1170,50 +1201,35 @@ fn rewrite_exact_idiom(
     text: &str,
     start: usize,
     end: usize,
-    message: &str,
 ) -> Option<(usize, usize, String, String)> {
-    let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
-    let line_end = text[end..].find('\n').map_or(text.len(), |r| end + r);
-    let line = &text[line_start..line_end];
-
-    // Check `Math.floor` / `Math.ceil` / `Math.round`.
-    for m in ["floor", "ceil", "round"] {
-        let needle = format!("Math.{m}");
-        if let Some(pos) = line.find(&needle) {
-            let abs = line_start + pos;
-            if abs + needle.len() >= start && abs <= end + 6 {
-                return Some((
-                    abs,
-                    abs + needle.len(),
-                    m.to_string(),
-                    format!("Replace `Math.{m}` with `{m}`"),
-                ));
-            }
-        }
+    // Only rename the diagnosed call. A name elsewhere on the line may
+    // belong to an argument or a string. An optional call needs a match.
+    let receiver = text[..start].strip_suffix('.')?;
+    if receiver.ends_with('?') || !text[end..].starts_with('(') {
+        return None;
     }
-
-    // Check `.contains(` -> `.includes(`, `.replace(` -> `.replaceAll(`, `.substring(` -> `.slice(`.
-    for (old, new) in [
-        ("contains", "includes"),
-        ("replace", "replaceAll"),
-        ("substring", "slice"),
-    ] {
-        let needle = format!(".{old}(");
-        if let Some(pos) = line.find(&needle) {
-            let abs = line_start + pos + 1;
-            if message.contains(old)
-                || (abs <= end + 2 && abs + old.len() >= start.saturating_sub(2))
-            {
-                return Some((
-                    abs,
-                    abs + old.len(),
-                    new.to_string(),
-                    format!("Replace `.{old}` with `.{new}`"),
-                ));
-            }
+    let name = &text[start..end];
+    if matches!(name, "floor" | "ceil" | "round") {
+        let prefix = receiver.strip_suffix("Math")?;
+        if prefix.ends_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+            || prefix.trim_end().ends_with('.')
+        {
+            return None;
         }
+        return Some((
+            prefix.len(),
+            end,
+            name.into(),
+            format!("Replace `Math.{name}` with `{name}`"),
+        ));
     }
-    None
+    let new = contract_syntax::idioms::method_replacement(name)?;
+    Some((
+        start,
+        end,
+        new.into(),
+        format!("Replace `.{name}` with `.{new}`"),
+    ))
 }
 
 fn needs_argument_comma(prefix: &str) -> bool {
@@ -1345,6 +1361,7 @@ fn sibling_use_fix(
     file_path: &Path,
     file_display: &str,
     text: &str,
+    cache: &FileFixCache,
 ) -> Option<DiagnosticFix> {
     let want_kind = match error.id.as_str() {
         "type-unknown-component" => "component",
@@ -1451,5 +1468,5 @@ fn sibling_use_fix(
             text: format!("use {sym} from \"{spec}\""),
         },
     };
-    use_fix_to_diagnostic_fix(file_display, text, &[use_line])
+    use_fix_to_diagnostic_fix(file_display, text, &[use_line], cache)
 }

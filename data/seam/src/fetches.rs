@@ -38,7 +38,7 @@ pub fn decode_reply_of(
             return Err(DataError::Failed(
                 FailureCode::Error,
                 format!("{source}: HTTP {status} from {}", plan.str(row.origin)),
-                declared::http_reason(&body),
+                declared::http_refusal(plan, row, &body),
             ))
         }
         Outcome::Failed { kind, message } => {

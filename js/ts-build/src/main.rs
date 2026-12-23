@@ -1,5 +1,5 @@
 use exact_js_ts_build::{
-    build_with_default_tools, build_with_hoisted_packages, compile_to_ibc, BuildMode, BuildRequest,
+    native_product, native_product_with_map, BuildMode, BuildRequest, PublicEnv,
 };
 use serde::Deserialize;
 use std::io;
@@ -10,9 +10,15 @@ struct Request {
     app_dir: PathBuf,
     contract_dts: String,
     sources: Vec<String>,
+    #[serde(default)]
+    settings: std::collections::BTreeMap<String, Option<String>>,
+    #[serde(default)]
+    contract_reads: Vec<String>,
     dep_root: Option<PathBuf>,
     dev: bool,
     skip_typecheck: bool,
+    #[serde(default)]
+    source_map: bool,
 }
 
 fn encode_hex(bytes: &[u8]) -> String {
@@ -46,20 +52,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         grants: Default::default(),
         mode,
     };
-    // Without --dep-root, resolve packages the way native builds do: each from the
-    // nearest node_modules among the app's ancestors, so workspace hoisting works.
-    let built = if req.dep_root.is_some() {
-        build_with_default_tools(&req)
+    let env = PublicEnv::for_app(request.settings, request.contract_reads);
+    let result = if request.source_map {
+        native_product_with_map(&req, &env).map(|(product, map)| (product, Some(map)))
     } else {
-        build_with_hoisted_packages(&req)
-    };
-    let result = built.and_then(|built| {
-        let ibc = compile_to_ibc(&built)?;
-        Ok([
-            built.bundle_mjs.to_string(),
-            built.manifest_json,
-            encode_hex(&ibc),
-        ])
+        native_product(&req, &env, false).map(|product| (product, None))
+    }
+    .map(|((bundle, manifest, ibc), map)| {
+        let mut parts = vec![bundle, manifest, encode_hex(&ibc)];
+        parts.extend(map);
+        parts
     });
     serde_json::to_writer(io::stdout().lock(), &result)?;
     Ok(())

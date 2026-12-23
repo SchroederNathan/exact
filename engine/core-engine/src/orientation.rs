@@ -439,6 +439,6 @@ where
     }
 }
 
-#[cfg(all(test, feature = "development", exact_dynamic_host))]
+#[cfg(all(test, exact_engine_development))]
 #[path = "orientation_tests.rs"]
 mod tests;

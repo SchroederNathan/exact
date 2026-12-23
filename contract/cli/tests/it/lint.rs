@@ -490,6 +490,26 @@ fn empty_controls_can_take_their_size_from_flex_basis() {
     empty_controls_sized_by_flex("flex-basis=40", 40.0);
 }
 
+#[test]
+fn empty_controls_can_take_their_size_from_logical_padding() {
+    let source = |control: &str, attrs: &str| {
+        format!("component App\n  action go\n  view\n    column\n      {control} {attrs} aria-label=\"Close\"\n")
+    };
+    for control in ["button press=go", "link href=\"/close\""] {
+        for attrs in ["padding-inline=12", "padding-block=8"] {
+            if let Err(e) = contract::compile(&source(control, attrs)) {
+                panic!("{control} {attrs}: {e}");
+            }
+        }
+        let both = source(control, "padding-inline=12 padding-block=8");
+        contract::bake(contract::compile(&both).unwrap(), NoData).unwrap();
+        // A margin is outside the box that takes the press.
+        let margins = source(control, "margin-inline=12 margin-block=8");
+        let e = contract::compile(&margins).unwrap_err();
+        assert_eq!(e.id, "lower-zero-size", "{control}: {e}");
+    }
+}
+
 /// an absolutely positioned button is sized by its insets
 /// (a modal's backdrop, `inset=0`), so neither the compiler's check nor
 /// the bake's refuses it; a relatively positioned one with `inset` still has
@@ -1335,6 +1355,12 @@ fn a_refused_member_does_not_hide_the_other_passes_refusals() {
         found[0].2.contains("end the line at `case some(r)`"),
         "{}",
         found[0].2
+    );
+    let listed = source.replace("some(r) =>", "\"a\" | \"b\" =>");
+    let message = &compile_all("listed", &listed)[0].2;
+    assert!(
+        message.contains("end the line at `case \"a\" | \"b\"`"),
+        "{message}"
     );
     // A refused member's name is still its own: a call of it is no method's free form.
     let named = "component App\n  state n = \"\"\n  action trim(s: string)\n    n =\n  view\n    button \"go\" press=trim(\"x\")\n";

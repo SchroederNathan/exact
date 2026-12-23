@@ -10,29 +10,52 @@ use crate::answer::{Answer, HttpAnswer, Mail, Mailbox, Typed};
 use crate::font;
 use crate::frame::{Frame, Picture, Rect};
 use crate::keys::{chord_matches, Held, Key, Keys};
-use crate::paint::{field_value, paint_with, Effect, Painted, View};
+use crate::paint::{field_value, paint_with, scroll_limit, Control, Effect, Painted, View};
 use crate::remote::{nearest, Direction};
-pub use exact_core_engine::ExactApp;
 use exact_core_engine::{Capability, CoreEngine, DataPath, HostInputs, TerminalCompanion};
+pub use exact_core_engine::{ExactApp, TerminalNodeMeta};
 use exact_core_plan::{Links, StyleColumn};
 use exact_engine_api::{
     Acknowledgement, CallFailureKind, Deadlines, Engine, Event, FailureKind, Reply, ScrollMotion,
     ScrollPosition, Verdict, Viewport,
 };
 use exact_plan::{Plan, Value};
-use exact_scene::{flag, Kind, Snapshot};
+use exact_scene::{flag, ClipRect, Kind, Snapshot};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod follow;
 pub mod height;
 mod mount;
 #[cfg(all(target_os = "linux", feature = "signed-live"))]
 pub(crate) use mount::Request;
 mod pointer;
+#[cfg(feature = "shortcut-menu")]
+pub mod shortcut;
 mod stage;
+use stage::Aim;
 mod typing;
 
 pub use pointer::TOUCH_SLOP;
+
+/// Committed form state and the increments used by the keyboard.
+#[cfg(feature = "slider")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SliderValue {
+    pub value: f64,
+    pub min: f64,
+    pub max: f64,
+    pub small_change: f64,
+    pub large_change: f64,
+}
+
+#[cfg(feature = "slider")]
+impl SliderValue {
+    /// Core snaps accepted values to the step.
+    pub fn accepts(self, value: f64) -> bool {
+        value.is_finite() && (self.min..=self.max).contains(&value)
+    }
+}
 
 /// The app's own functions, which answer the sources its plan asks as calls.
 pub trait Calls {
@@ -172,7 +195,11 @@ pub enum Aimed {
     Edit(exact_core_engine::EditorCommand),
 }
 
-#[cfg(feature = "commands")]
+#[cfg(any(
+    feature = "commands",
+    feature = "desktop-audio",
+    feature = "range-text"
+))]
 pub(crate) fn editor_node(scene: &TerminalCompanion, id: &str) -> Option<u32> {
     let mut nodes = scene
         .nodes
@@ -220,18 +247,31 @@ pub struct Host<
     #[cfg(all(target_os = "linux", feature = "activities"))]
     pub(crate) activities: Option<Box<crate::desktop::activity::Service>>,
     calls: C,
+    #[cfg(feature = "copy-output")]
+    copy: Option<Box<dyn Fn(&str)>>,
+    #[cfg(feature = "text-export")]
+    export: Option<Box<dyn Fn(&str, &str)>>,
+    #[cfg(feature = "desktop-audio")]
+    seek: Option<Box<dyn Fn(&crate::AudioTrack, f64)>>,
     http: H,
+    #[cfg(feature = "loopback")]
+    loopback: Option<Box<crate::Loopback>>,
     /// What reaches the session from other threads, until a pass delivers it.
     mailbox: Arc<Mailbox>,
+    #[cfg(feature = "paired-arrows")]
+    defer_replies: bool,
     /// The calls asked and not yet answered, by the number each answer carries.
     asked: HashMap<u64, Capability>,
     calls_asked: u64,
     size: (u32, u32),
     snapshot: Snapshot,
     pub(crate) navigation: crate::navigation::Navigation,
+    dark: bool,
     companion: TerminalCompanion,
     sheet: Option<Box<height::Sheet>>,
     pub(crate) menus: exact_core_engine::terminal_menus::Menus,
+    #[cfg(feature = "shortcut-menu")]
+    shortcut: Option<Arc<shortcut::Shortcut>>,
     #[cfg(all(target_os = "linux", feature = "desktop"))]
     pub(crate) media: Option<Box<Media>>,
     /// The revision applied and not yet presented.
@@ -240,16 +280,20 @@ pub struct Host<
     presented: Option<Painted>,
     focus: Option<u32>,
     scroll: HashMap<u32, f32>,
+    #[cfg(feature = "follow-end")]
+    follow: follow::Follow,
     typed: HashMap<u32, String>,
     /// A `keydown` handler called `preventDefault()` in the turn just settled.
     prevented: bool,
     /// Input was posted that no turn has run yet.
     posted: bool,
     /// What actions asked of a node by name, until the revision that may hold it is applied.
-    aimed: Vec<(Aimed, String)>,
+    aimed: Vec<Aim>,
     #[cfg(feature = "providers")]
     pub(crate) view_commands: Vec<crate::providers::ViewCommand>,
     native_aim: Option<Vec<(u32, Aimed)>>,
+    #[cfg(feature = "range-text")]
+    replacement: Option<(u32, Box<crate::TextReplacement>)>,
     editor: Option<Editing>,
     blur: Option<Editor>,
     closed: bool,
@@ -260,6 +304,9 @@ pub struct Host<
     search: Search,
     /// The app's pictures, and the one it last gave for each image source.
     pictures: Option<Pictures>,
+    #[cfg(feature = "web-reads")]
+    stills: bool,
+    pub(crate) sampling: crate::frame::Sampling,
     given: HashMap<String, Picture>,
     /// The system's keyboard, where the system has one.
     keyboard: Option<Keyboard>,
@@ -276,8 +323,34 @@ pub struct Host<
     slop: f32,
     /// The control the pointer's button went down on.
     pressed: Option<u32>,
+    /// A change of target cancels the click but leaves pointer capture intact.
+    click_canceled: bool,
+    #[cfg(feature = "slider")]
+    slider: Option<pointer::Slider>,
     /// The finger on the display.
     contact: Option<pointer::Contact>,
+}
+
+#[cfg(feature = "loopback")]
+impl<C: Calls, H: Http> Host<C, H> {
+    pub fn loopback_with(&mut self, plan: &Arc<Plan>) -> Result<(), String> {
+        self.loopback = Some(Box::new(crate::Loopback::open(plan)?));
+        Ok(())
+    }
+
+    #[cfg(feature = "loopback-stream")]
+    pub fn stream_with(
+        &mut self,
+        stream: crate::PostStream,
+        interrupt: fn(&std::thread::JoinHandle<()>),
+    ) -> Result<(), String> {
+        let local = self
+            .loopback
+            .as_mut()
+            .ok_or("a POST stream needs loopback")?;
+        local.stream = Some(crate::ndjson::Streams::new(stream, interrupt));
+        Ok(())
+    }
 }
 
 impl<C: Calls, H: Http> Host<C, H> {
@@ -339,22 +412,10 @@ where
         links: Links,
         platform: Box<dyn exact_scene::text::StyledPlatform>,
     ) -> Result<Self, String> {
-        let mut host = Self::open_measured(plan, url, calls, http, size, links, platform)?;
+        let mut host =
+            Self::start_measured(plan, (1, url, |_| {}), calls, http, size, links, platform)?;
         host.settle()?;
         Ok(host)
-    }
-
-    /// A world supplies its first public record before taking the initial revision.
-    pub(crate) fn open_measured(
-        plan: Plan,
-        url: &str,
-        calls: C,
-        http: H,
-        size: (u32, u32),
-        links: Links,
-        platform: Box<dyn exact_scene::text::StyledPlatform>,
-    ) -> Result<Self, String> {
-        Self::start_measured(plan, (1, url, |_| {}), calls, http, size, links, platform)
     }
 
     pub fn snapshot(&self) -> &Snapshot {
@@ -387,7 +448,7 @@ where
 
     /// Put the focus on `node`, or on nothing, as a page's `focus()` does.
     pub fn set_focus(&mut self, node: Option<u32>) {
-        self.focus = node;
+        self.focus = node.filter(|&id| !self.inactive_pane(id));
         self.stale = true;
     }
 
@@ -408,11 +469,9 @@ where
 
     /// The node an author named with `id` or `testId`, in the applied revision.
     pub fn find(&self, name: &str) -> Option<u32> {
-        let named = |m: &exact_core_engine::TerminalNodeMeta| {
-            m.id.as_deref() == Some(name) || m.test_id.as_deref() == Some(name)
-        };
-        let found = self.companion.nodes.iter().find(|(_, m)| named(m));
-        found.map(|(&node, _)| node)
+        self.companion.nodes.iter().find_map(|(&id, m)| {
+            (m.id.as_deref() == Some(name) || m.test_id.as_deref() == Some(name)).then_some(id)
+        })
     }
 
     /// The text of the node an author named `name`, as the applied revision holds it.
@@ -461,13 +520,25 @@ where
         self.settle_from(false)
     }
 
+    fn drain_input(&mut self) {
+        while self.engine.run() != Verdict::Idle {}
+    }
+
     fn settle_from(&mut self, press: bool) -> Result<(), String> {
+        #[cfg(feature = "loopback-stream")]
+        let mut _resume = None;
         for turn in 0..64 {
-            while self.engine.run() != Verdict::Idle {}
+            self.drain_input();
             // This display never replays old turns. Each can hold a whole field.
             self.engine.forget_turns(self.engine.next_turn_index());
             let calls: Vec<exact_engine_api::Call<Capability>> = self.engine.released_calls();
+            #[cfg(not(feature = "loopback-stream"))]
             let work = self.engine.take_work();
+            #[cfg(feature = "loopback-stream")]
+            let work = match self.loopback.as_mut().and_then(|l| l.stream.as_mut()) {
+                Some(s) => s.release(&mut self.engine),
+                None => self.engine.take_work(),
+            };
             if C::cancellable() {
                 for retired in self.engine.take_cancelled() {
                     self.asked.retain(|key, capability| {
@@ -479,10 +550,16 @@ where
                     });
                 }
             }
-            #[cfg(feature = "clipboard")]
+            #[cfg(any(feature = "clipboard", feature = "copy-output"))]
             if press && turn == 0 {
-                self.engine
-                    .take_clipboard_writes(|text| self.calls.write_text(text));
+                self.engine.take_clipboard_writes(|text| {
+                    #[cfg(feature = "copy-output")]
+                    if let Some(write) = &self.copy {
+                        return write(text);
+                    }
+                    #[cfg(feature = "clipboard")]
+                    self.calls.write_text(text);
+                });
             }
             let commands = self.engine.drain_terminal_commands();
             for call in &calls {
@@ -490,21 +567,24 @@ where
                 self.ask(call, press && turn == 0);
             }
             // What a function answered at once is here already; the rest arrives later.
-            let mail = self.mailbox.take();
+            let mail = self.take_mail();
             self.deliveries += mail.len() as u64;
             let quiet =
                 calls.is_empty() && work.is_empty() && commands.is_empty() && mail.is_empty();
             for arrived in mail {
                 match arrived {
+                    #[cfg(feature = "loopback-stream")]
+                    Mail::Records(batch) => {
+                        if let Some(s) = self.loopback.as_mut().and_then(|l| l.stream.as_mut()) {
+                            _resume = s.deliver(&mut self.engine, batch);
+                        }
+                    }
                     Mail::Called(call, reply) => {
                         if let Some(capability) = self.asked.remove(&call) {
                             self.engine.deliver(&capability, Reply::Called(reply));
                         }
                     }
-                    Mail::Fetched(capability, reply) => {
-                        self.http.finished(&capability);
-                        self.engine.deliver(&capability, reply);
-                    }
+                    Mail::Fetched(capability, reply) => self.deliver_fetch(capability, reply),
                     Mail::Typed(field, text) => {
                         self.typing = None;
                         if let Some(text) = text {
@@ -515,11 +595,29 @@ where
             }
             #[cfg(all(target_os = "linux", feature = "commands", feature = "sends"))]
             self.http.window_epoch(self.engine.seen_auth_epoch());
+            #[cfg(feature = "loopback")]
+            let single = press && turn == 0 && work.len() == 1;
             for item in work {
                 let answer = HttpAnswer::to(item.capability.clone(), &self.mailbox);
+                #[cfg(feature = "loopback")]
+                if let Some(local) = &mut self.loopback {
+                    let owner = single
+                        .then(|| self.engine.http_owner(&item.capability))
+                        .flatten();
+                    local.submit(&item, answer, owner);
+                    #[cfg(feature = "post-attention")]
+                    local.submitted(&item, |name| {
+                        self.engine.slot_by_name(name) == Some(&Value::Bool(true))
+                    });
+                    continue;
+                }
                 self.http.submit(&item, answer);
             }
             self.http.dispatch(&|cap| self.engine.http_owner(cap));
+            #[cfg(feature = "text-export")]
+            if press && turn == 0 {
+                self.export_text(&commands);
+            }
             for (name, arguments) in commands {
                 self.command(&name, &arguments);
             }
@@ -529,6 +627,7 @@ where
                     let open = self.engine.open_modals();
                     if self.companion.open_modals != open {
                         self.companion.open_modals = open;
+                        self.project_panes();
                         self.stale = true;
                     }
                 }
@@ -564,42 +663,30 @@ where
                 .map(|(rev, meta)| (rev, Some(meta)))
         };
         if let Some((revision, companion)) = taken {
+            self.restore_panes();
+            let held = self
+                .pressed
+                .filter(|&node| !self.click_canceled && self.button(node));
+            let generation = held
+                .and_then(|node| self.snapshot.item(node))
+                .map(|item| item.node.generation);
             self.snapshot.apply(&revision)?;
+            #[cfg(feature = "follow-end")]
+            self.place_followers();
             if let Some(companion) = companion {
                 // A later turn can replace a route before GTK paints this revision.
                 #[cfg(all(target_os = "linux", feature = "desktop"))]
                 if let Some(media) = self.media.as_deref_mut() {
                     *media = self.engine.image_and_vector_rows()?;
                 }
-                let navigation = crate::navigation::Navigation::read(
-                    &self.snapshot,
-                    &companion,
-                    self.engine.selected_tab_orders(),
-                    Default::default(),
-                );
-                if (navigation.visit, &navigation.panels)
-                    != (self.navigation.visit, &self.navigation.panels)
-                {
-                    self.menus.dismiss(0);
-                    self.editor = None;
-                } else {
-                    self.menus.refresh(&self.snapshot, &companion, |n| {
-                        navigation.covered(&self.snapshot, n)
-                    });
+                if let Some(node) = held {
+                    self.click_canceled = self.snapshot.item(node).map(|item| item.node.generation)
+                        != generation
+                        || self.companion.nodes.get(&node).and_then(|m| m.id.as_ref())
+                            != companion.nodes.get(&node).and_then(|m| m.id.as_ref());
                 }
-                self.navigation = navigation;
-                self.navigation.back = self.engine.back_top_visit().is_some();
                 self.companion = companion;
-                if self.editor.as_ref().is_some_and(|e| {
-                    let field = e.field;
-                    self.inert(field.node)
-                        || self
-                            .snapshot
-                            .item(field.node)
-                            .is_none_or(|i| i.node.generation != field.generation)
-                }) {
-                    self.editor = None;
-                }
+                self.refresh_navigation();
             } else {
                 self.companion.revision = revision.header.revision;
             }
@@ -611,30 +698,17 @@ where
                 .retain(|node, _| held.get(node).is_some_and(|m| m.value.is_none()));
             self.scroll
                 .retain(|&node, _| self.snapshot.item(node).is_some());
+            #[cfg(feature = "list-seek")]
+            if self.native_aim.is_none() {
+                for (&node, offset) in &mut self.scroll {
+                    if let Some(top) = self.engine.display_list_offset(node) {
+                        *offset = top as f32;
+                    }
+                }
+            }
             self.stale = true;
         }
-        for (name, target) in std::mem::take(&mut self.aimed) {
-            let node = match name {
-                #[cfg(feature = "commands")]
-                Aimed::Edit(_) => editor_node(&self.companion, &target),
-                _ => self.find(&target),
-            };
-            let Some(node) = node else { continue };
-            if let Some(requests) = &mut self.native_aim {
-                requests.push((node, name));
-                self.stale = true;
-                continue;
-            }
-            match name {
-                Aimed::Focus => {
-                    self.focus = Some(node);
-                    self.stale = true;
-                }
-                Aimed::Reveal => self.reveal(node),
-                #[cfg(feature = "commands")]
-                Aimed::Edit(_) => (),
-            }
-        }
+        self.apply_aims();
         Ok(())
     }
 
@@ -702,46 +776,12 @@ where
         }
     }
 
-    /// A command a committed action gave the host. One that names a node waits until the
-    /// revision that may hold the node is applied ([`Host::take`]).
-    fn command(&mut self, name: &str, arguments: &[Value]) {
-        #[cfg(feature = "commands")]
-        if let Some((id, edit)) = exact_core_engine::EditorCommand::read(name, arguments) {
-            self.aimed.push((Aimed::Edit(edit), id));
-            return;
-        }
-        let word = |at: usize| arguments.get(at).and_then(Value::as_str);
-        match (name, word(0)) {
-            #[cfg(all(target_os = "linux", feature = "signed-live"))]
-            ("deliveryCheck", _) if arguments.is_empty() => self.delivery = Some(Request::Check),
-            #[cfg(all(target_os = "linux", feature = "signed-live"))]
-            ("deliveryActivate", _) if arguments.is_empty() => {
-                self.delivery = Some(Request::Activate)
-            }
-            ("preventDefault", _) => self.prevented = true,
-            ("close", None | Some("")) => self.closed = true,
-            ("close", Some(dialog)) => {
-                self.engine.close_terminal_modal_silently(dialog);
-            }
-            ("blur", _) => {
-                self.blur = self.editor.as_ref().map(|e| e.field);
-                self.stale |= self.blur.is_some();
-            }
-            ("focus", Some(target)) => self.aimed.push((Aimed::Focus, target.to_string())),
-            ("scrollIntoView", Some(target)) => {
-                self.aimed.push((Aimed::Reveal, target.to_string()));
-            }
-            _ => {}
-        }
-    }
-
-    /// A key of a keypad, against the frame presented. A shown button whose
-    /// `aria-keyshortcuts` names the key takes it first, and is pressed unless it is
-    /// disabled. Otherwise the page's `keydown` handlers hear it, at the focus and up
-    /// from it, and one that calls `preventDefault()` keeps it. Otherwise the key does
-    /// what a keypad's keys do: an arrow moves the focus, Ok presses it or puts the
-    /// system's keyboard up for a field, Back goes one step back, and Escape dismisses an
-    /// open dialog.
+    /// A keypad key acts on the presented frame. An open menu takes Back and Escape
+    /// first. Otherwise a shown button whose `aria-keyshortcuts` names the key takes
+    /// it and is pressed unless disabled. Next, `keydown` handlers from the focus up
+    /// can call `preventDefault()` to suppress the keypad default.
+    /// By default, an arrow moves focus, Ok presses the focused control or opens the
+    /// system keyboard for a field, Back goes back one step and Escape dismisses a dialog.
     pub fn key(&mut self, key: Key) -> Result<After, String> {
         self.strike(key, false)
     }
@@ -754,20 +794,11 @@ where
     }
 
     fn strike(&mut self, key: Key, repeat: bool) -> Result<After, String> {
-        if !self.menus.stack.is_empty() && matches!(key, Key::Back | Key::Named("Escape")) {
-            if !repeat {
-                self.dismiss_menu(self.menus.stack.len() - 1);
-            }
+        if matches!(key, Key::Back | Key::Named("Escape")) && self.menu_back(repeat) {
             return Ok(self.after());
         }
         if let Some(name) = key.name() {
-            if let Some(button) = self.answers(name, Held::default()) {
-                if !repeat && self.enabled(button) {
-                    self.press(button)?;
-                }
-                return Ok(self.after());
-            }
-            if self.heard(name)? {
+            if self.heard(name, Held::default(), repeat, false)? {
                 return Ok(self.after());
             }
         }
@@ -796,18 +827,21 @@ where
         Ok(self.after())
     }
 
-    /// Let the page's `keydown` handlers hear a key, at the focus and up from it, or at
-    /// the open dialog. Says whether one kept the key with `preventDefault()`, or the app
-    /// closed.
-    fn heard(&mut self, name: &str) -> Result<bool, String> {
+    /// A shortcut takes priority over keydown unless the focused field is typing.
+    fn heard(&mut self, name: &str, held: Held, repeat: bool, typed: bool) -> Result<bool, String> {
+        if let Some(button) = self.answers(name, held, typed) {
+            if !repeat && self.enabled(button) {
+                self.press(button)?;
+            }
+            return Ok(true);
+        }
         self.prevented = false;
-        let dialog = self
-            .companion
-            .open_modals
-            .last()
-            .and_then(|id| self.find(id));
+        let top = self.companion.open_modals.last();
+        let dialog = top.and_then(|id| self.find(id));
         let focus = self.live_focus();
-        self.engine.dispatch_terminal_key(focus, dialog, name)?;
+        let modifiers = [held.shift, held.control, held.alt, held.meta];
+        self.engine
+            .dispatch_display_key(focus, dialog, name, Some((modifiers, repeat)))?;
         self.settle()?;
         Ok(self.prevented || self.closed)
     }
@@ -936,61 +970,9 @@ where
         Ok(())
     }
 
-    /// Press `node` as the frame shows it.
-    pub fn press(&mut self, node: u32) -> Result<(), String> {
-        let meta = self.companion.nodes.get(&node);
-        if !self.enabled(node) || self.inert(node) {
-            return Ok(());
-        }
-        if meta.is_some_and(|m| m.popover.is_some()) {
-            let Some(binding) = self.menu_binding(node) else {
-                return Ok(());
-            };
-            if meta.is_some_and(|m| m.has_press) {
-                self.prevented = false;
-                self.engine.post(Event::Press { node });
-                self.settle_from(true)?;
-                if self.prevented || self.menu_binding(node).as_ref() != Some(&binding) {
-                    return Ok(());
-                }
-            }
-            self.menus.activate(binding);
-            self.stale = true;
-            return Ok(());
-        }
-        if let Some(path) = meta
-            .filter(|m| !m.has_press)
-            .and_then(|m| m.href.as_deref())
-            .filter(|path| path.starts_with('/') && !path.starts_with("//"))
-        {
-            let fragment = path.split_once('#').map(|(_, part)| part.to_owned());
-            if self.engine.open(path).is_ok() {
-                self.finish_link(fragment)?;
-            }
-            return Ok(());
-        }
-        let command = meta.and_then(|m| m.dialog_command.clone());
-        self.prevented = false;
-        if command.is_none() || meta.is_some_and(|m| m.has_press) {
-            self.engine.post(Event::Press { node });
-            self.settle_from(true)?;
-        }
-        if let Some((action, id)) = command.filter(|_| !self.prevented && self.enabled(node)) {
-            match action.as_str() {
-                "show-modal" if self.find(&id).is_some() => {
-                    self.engine.show_terminal_modal(&id);
-                    self.settle()?;
-                }
-                "close" | "request-close" => self.close_dialog(&id, action == "request-close")?,
-                _ => {}
-            }
-        }
-        Ok(())
-    }
-
     pub(crate) fn finish_link(&mut self, fragment: Option<String>) -> Result<(), String> {
         if let Some(target) = fragment {
-            self.aimed.push((Aimed::Reveal, target));
+            self.aimed.push(Aim::Element(Aimed::Reveal, target));
         }
         self.settle()
     }
@@ -1001,8 +983,17 @@ where
         })
     }
 
+    fn menu_back(&mut self, repeat: bool) -> bool {
+        let depth = self.menus.stack.len();
+        if depth > 0 && !repeat {
+            self.dismiss_menu(depth - 1);
+        }
+        depth > 0
+    }
+
     pub(crate) fn dismiss_menu(&mut self, depth: usize) {
         self.menus.dismiss(depth);
+        self.project_panes();
         self.stale = true;
     }
 
@@ -1040,14 +1031,10 @@ where
     }
 
     fn type_text(&mut self, field: u32, text: String) {
+        let read_only = |m: &TerminalNodeMeta| m.preferences.as_ref().is_some_and(|p| p.read_only);
         if !self.enabled(field)
             || self.inert(field)
-            || self
-                .companion
-                .nodes
-                .get(&field)
-                .and_then(|m| m.preferences.as_deref())
-                .is_some_and(|p| p.read_only)
+            || self.companion.node(field).is_some_and(read_only)
         {
             return;
         }
@@ -1084,6 +1071,7 @@ where
     /// given for its source. An app that draws (a graph, a camera's frame) wakes the loop
     /// when it has a new picture, and the session asks for it as it settles.
     pub fn pictures_with(&mut self, pictures: Pictures) {
+        self.sampling = crate::frame::Sampling::Nearest;
         self.pictures = Some(pictures);
         self.refresh();
     }
@@ -1102,6 +1090,8 @@ where
         self.given
             .retain(|source, _| held.binary_search(&source.as_str()).is_ok());
         self.stale |= self.given.len() != before;
+        #[cfg(feature = "web-reads")]
+        held.retain(|&source| !self.stills || !self.given.contains_key(source));
         for source in held {
             if let Some(picture) = pictures(source) {
                 self.given.insert(source.to_string(), picture);
@@ -1133,13 +1123,17 @@ where
         keyboard(&title, text, Typed::into(field, self.mailbox.clone()));
     }
 
+    fn focused_control(&self) -> Option<&Control> {
+        let focus = self.focus?;
+        let shown = self.presented.as_ref()?;
+        shown.controls.iter().find(|c| c.node == focus)
+    }
+
     /// The focus, if the presented frame shows it and it is enabled: the control a key
     /// acts on. A focus behind an open dialog, or one not yet shown, takes no key.
     fn live_focus(&self) -> Option<u32> {
-        let controls = self.presented.iter().flat_map(|shown| &shown.controls);
-        let shown = |focus: u32| controls.clone().any(|control| control.node == focus);
-        self.focus
-            .filter(|&focus| self.enabled(focus) && shown(focus))
+        let node = self.focused_control()?.node;
+        self.enabled(node).then_some(node)
     }
 
     fn editable(&self, node: u32) -> bool {
@@ -1155,32 +1149,26 @@ where
     /// The first button presented whose `aria-keyshortcuts` names `key` with the
     /// modifiers `held`, enabled or not: a disabled one still takes its key. Enter and
     /// Space on a focused button are that button's.
-    fn answers(&self, key: &str, held: Held) -> Option<u32> {
+    fn answers(&self, key: &str, held: Held, typed: bool) -> Option<u32> {
         let shown = self.presented.as_ref()?;
         let presses = matches!(key, "Enter" | " ") && held.types();
-        if presses && self.focus.is_some_and(|focus| self.button(focus)) {
+        if typed || (presses && self.focus.is_some_and(|focus| self.button(focus))) {
             return None;
         }
-        let declares = |node: &u32| {
-            let meta = self.companion.nodes.get(node);
-            let chords = meta
-                .and_then(|m| m.aria_keyshortcuts.as_deref())
-                .unwrap_or("");
-            chords
-                .split_ascii_whitespace()
-                .any(|chord| chord_matches(chord, key, held))
-        };
-        let mut controls = shown.controls.iter().map(|control| control.node);
-        controls.find(|node| self.button(*node) && declares(node))
+        shown.controls.iter().find_map(|c| {
+            let meta = self.companion.nodes.get(&c.node)?;
+            let mut keys = meta.aria_keyshortcuts.as_ref()?.split_ascii_whitespace();
+            (self.button(c.node) && keys.any(|k| chord_matches(k, key, held))).then_some(c.node)
+        })
+    }
+
+    fn kind(&self, node: u32) -> Option<Kind> {
+        Kind::of(self.snapshot.item(node)?.node.kind)
     }
 
     /// A button, or a box an author made pressable.
     fn button(&self, node: u32) -> bool {
-        let kind = self
-            .snapshot
-            .item(node)
-            .and_then(|item| Kind::of(item.node.kind));
-        matches!(kind, Some(Kind::Button | Kind::Pressable))
+        matches!(self.kind(node), Some(Kind::Button | Kind::Pressable))
     }
 
     fn pressable(&self, node: u32) -> bool {
@@ -1192,21 +1180,13 @@ where
     /// A node that is focusable for its handlers alone: not a control, a field or a
     /// pressable. One that holds a stop is no stop itself.
     fn container(&self, node: u32) -> bool {
-        let item = self.snapshot.item(node);
-        let kind = item.and_then(|item| Kind::of(item.node.kind));
-        let plain = kind.is_some_and(|kind| !kind.drawn_by_role() && kind != Kind::Pressable);
-        plain && !self.pressable(node)
+        let plain = |kind: Kind| !kind.drawn_by_role() && kind != Kind::Pressable;
+        self.kind(node).is_some_and(plain) && !self.pressable(node)
     }
 
     fn inside(&self, node: u32, ancestor: u32) -> bool {
-        let mut at = self.snapshot.parent(node);
-        while let Some(parent) = at {
-            if parent == ancestor {
-                return true;
-            }
-            at = self.snapshot.parent(parent);
-        }
-        false
+        std::iter::successors(self.snapshot.parent(node), |&id| self.snapshot.parent(id))
+            .any(|id| id == ancestor)
     }
 
     /// A control a keypad reaches by a key of its own: its `aria-keyshortcuts` names a
@@ -1255,30 +1235,18 @@ where
     /// view. From no focus it takes the first stop; from a container, the first stop in
     /// it. With no stop that way the focus stays, and up or down scrolls the page a line.
     fn step(&mut self, direction: Direction) {
-        let stops = self.stops(false);
-        let shown = self.presented.as_ref();
-        let boxed = |node: u32| {
-            let controls = shown
-                .map(|painted| painted.controls.as_slice())
-                .unwrap_or(&[]);
-            controls
-                .iter()
-                .find(|control| control.node == node)
-                .map(|control| control.rect)
-        };
-        let next = match self.focus.and_then(|focus| Some((focus, boxed(focus)?))) {
-            Some((focus, from)) => {
-                let inner = stops.iter().find(|&&(stop, _)| self.inside(stop, focus));
-                match inner.filter(|_| self.container(focus)) {
-                    Some(&(inner, _)) => Some(inner),
-                    None => {
-                        let others: Vec<_> =
-                            stops.iter().copied().filter(|s| s.0 != focus).collect();
-                        (self.search)(direction, from, &others)
-                    }
+        let mut stops = self.stops(false);
+        let next = if let Some(control) = self.focused_control() {
+            let focus = control.node;
+            if self.container(focus) {
+                if let Some(&(child, _)) = stops.iter().find(|&&(id, _)| self.inside(id, focus)) {
+                    return self.focus_by_key(child);
                 }
             }
-            None => stops.first().map(|&(stop, _)| stop),
+            stops.retain(|stop| stop.0 != focus);
+            (self.search)(direction, control.rect, &stops)
+        } else {
+            stops.first().map(|stop| stop.0)
         };
         match (next, direction) {
             (Some(next), _) => self.focus_by_key(next),
@@ -1304,18 +1272,21 @@ where
         let mut at = self.snapshot.parent(node);
         while let Some(scroller) = at {
             at = self.snapshot.parent(scroller);
-            let Some((port_top, port, content)) = self.port(scroller) else {
+            let Some((clip, most)) = self.port(scroller) else {
                 continue;
             };
-            let (within, offset) = (top - port_top, self.offset(scroller));
+            let Some((_, y, _, _)) = self.snapshot.window_frame(scroller) else {
+                continue;
+            };
+            let (within, offset) = (top - (y + clip.y), self.offset(scroller));
             let wanted = if within < offset {
                 within
-            } else if within + height > offset + port {
-                within + height - port
+            } else if within + height > offset + clip.height {
+                within + height - clip.height
             } else {
                 offset
             };
-            self.scroll_to(scroller, wanted, port, content);
+            self.scroll_to(scroller, wanted, most);
             top -= self.offset(scroller);
         }
     }
@@ -1331,68 +1302,83 @@ where
     }
 
     pub fn report_scroll(&mut self, node: u32, position: ScrollPosition) -> Result<(), String> {
-        if !self
-            .presented
-            .iter()
-            .flat_map(|p| &p.scrollers)
-            .any(|p| p.node == node)
-        {
-            return Ok(());
+        if self.has_scroller(node) && self.post_scroll(node, position) {
+            self.settle()?;
         }
+        Ok(())
+    }
+
+    fn has_scroller(&self, node: u32) -> bool {
+        self.presented
+            .as_ref()
+            .is_some_and(|frame| frame.scrollers.iter().any(|s| s.node == node))
+    }
+
+    fn post_scroll(&mut self, node: u32, position: ScrollPosition) -> bool {
         // A queued offset can already be covered by the latest refill.
         // A second, shorter step could otherwise retire visible rows.
         if self
             .scroll_quiet_interval(node)
             .is_some_and(|(lo, hi)| (lo..hi).contains(&position.offset))
         {
-            return Ok(());
+            return false;
         }
         self.engine.post(Event::Scroll {
             node,
             motion: ScrollMotion::Offset(position.offset),
             position: Some(position),
         });
-        self.settle()
+        true
     }
 
     /// Move the single root scroller to an absolute display position.
     pub fn scroll_root(&mut self, offset: u32) -> Result<(), String> {
         if let &[root] = self.snapshot.roots() {
-            if let Some((_, port, content)) = self.port(root) {
-                self.scroll_to(root, offset as f32, port, content);
+            if let Some((_, most)) = self.port(root) {
+                self.scroll_to(root, offset as f32, most);
                 return self.settle();
             }
         }
         Ok(())
     }
 
-    /// A scroller's top in the window, its port's height and its content's.
-    fn port(&self, node: u32) -> Option<(f32, f32, f32)> {
+    /// The scroller's inner clip and maximum offset.
+    fn port(&self, node: u32) -> Option<(&ClipRect, f32)> {
         let item = self.snapshot.item(node)?;
         if item.node.flags & flag::SCROLLS == 0 {
             return None;
         }
-        let (_, top, _, port) = self.snapshot.window_frame(node)?;
-        let content = self
-            .companion
-            .nodes
-            .get(&node)
-            .and_then(|m| m.content_bottom);
-        Some((top, port, content.unwrap_or(port)))
+        let (clip, _) = self.snapshot.row::<ClipRect>(node)?;
+        Some((clip, scroll_limit(&self.snapshot, &item.node)))
     }
 
     fn offset(&self, scroller: u32) -> f32 {
         self.scroll.get(&scroller).copied().unwrap_or(0.0)
     }
 
-    fn scroll_to(&mut self, scroller: u32, wanted: f32, port: f32, content: f32) {
-        let most = (content - port).max(0.0);
+    /// Returns whether a scroll report will run on the next turn.
+    fn scroll_to(&mut self, scroller: u32, wanted: f32, most: f32) -> bool {
+        #[cfg(feature = "list-seek")]
+        self.aimed
+            .retain(|aim| !matches!(aim, Aim::Row(_, Some(check)) if check.list.0 == scroller));
         let next = wanted.clamp(0.0, most);
-        if next == self.offset(scroller) {
-            return;
+        let before = self.offset(scroller);
+        if next == before {
+            return false;
         }
         self.scroll.insert(scroller, next);
-        self.stale = true;
+        // Static rows and their input targets share one rounded translation.
+        let same = !self.stale && !self.awaiting_display && before.round() == next.round();
+        match &mut self.presented {
+            Some(p) if same && p.has_only_readonly_rows() => p.scrollers[0].offset = next,
+            _ => self.stale = true,
+        }
+        if !self.posted
+            && self.unshown.is_none()
+            && self.engine.move_quiet_window(scroller, f64::from(next))
+        {
+            return false;
+        }
         self.posted = true;
         self.engine.post(Event::Scroll {
             node: scroller,
@@ -1401,36 +1387,42 @@ where
                 offset: f64::from(next),
                 maximum: f64::from(most),
             }),
-        });
+        }) == Verdict::Queued
     }
 
-    /// Whether `scroller` can move `by` pixels: it is not at that end of its content.
+    fn scroll_step(&self, node: u32, by: impl FnOnce(f32) -> f32) -> Option<(f32, f32)> {
+        let (clip, most) = self.port(node)?;
+        let before = self.offset(node);
+        let next = (before + by(clip.height)).clamp(0.0, most);
+        (before != next).then_some((next, most))
+    }
+
     fn room(&self, scroller: u32, by: f32) -> bool {
-        let Some((_, port, content)) = self.port(scroller) else {
-            return false;
-        };
-        let before = self.offset(scroller);
-        (before + by).clamp(0.0, (content - port).max(0.0)) != before
+        self.scroll_step(scroller, |_| by).is_some()
     }
 
     /// Move `scroller` by `by` pixels, as far as its content goes.
     fn scroll_node(&mut self, scroller: u32, by: f32) {
-        if let Some((_, port, content)) = self.port(scroller) {
-            self.scroll_to(scroller, self.offset(scroller) + by, port, content);
+        if let Some((_, most)) = self.port(scroller) {
+            self.user_scroll(scroller, self.offset(scroller) + by, most);
         }
     }
 
-    /// Scroll the presented frame's first scroller that can move, by the pixels `by`
-    /// gives for its port's height.
+    /// Bubble a key from the focused pane toward the page. Without focus, use the first visible port.
     fn scroll_by(&mut self, by: impl Fn(f32) -> f32) {
-        let shown = self.presented.as_ref();
-        let scrollers: Vec<u32> = shown
-            .map(|painted| painted.scrollers.iter().map(|s| s.node).collect())
-            .unwrap_or_default();
-        for scroller in scrollers {
-            let by = self.port(scroller).map_or(0.0, |(_, port, _)| by(port));
-            if self.room(scroller, by) {
-                return self.scroll_node(scroller, by);
+        let focus = self.live_focus();
+        let mut ports = self.presented.iter().flat_map(|p| &p.scrollers);
+        while let Some(s) = match focus {
+            Some(_) => ports.next_back(),
+            None => ports.next(),
+        } {
+            let id = s.node;
+            let owns = focus.is_none_or(|f| f == id || self.inside(f, id));
+            if !owns || s.port.is_empty() || self.snapshot.inert(id) {
+                continue;
+            }
+            if let Some((next, most)) = self.scroll_step(id, &by) {
+                return self.user_scroll(id, next, most);
             }
         }
     }

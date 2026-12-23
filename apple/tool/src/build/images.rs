@@ -1,5 +1,7 @@
 use super::*;
 use contract_types::url::RASTER_DATA_IMAGE_PREFIXES;
+use exact_core_plan::BindingKey;
+use exact_schema::{PropId, StyleId};
 
 /// A release plan has to supply the raster header. The payload may arrive at runtime.
 pub fn uses_image_data(plan: &exact_plan::Plan) -> bool {
@@ -11,14 +13,14 @@ pub fn uses_image_data(plan: &exact_plan::Plan) -> bool {
         })
     };
     let mut open = false;
-    for b in plan.bindings.iter().filter(|b| {
-        b.kind == exact_plan::BindingKind::Prop && b.id == exact_schema::PropId::ImageSource as u16
-    }) {
+    for b in plan
+        .bindings
+        .iter()
+        .filter(|b| b.is_prop(PropId::ImageSource))
+    {
         let mut found = false;
         open |= !exact_core_plan::closed_string_words(plan, &b, |s| found |= raster(s));
-        if found {
-            return true;
-        }
+        return_if!(found => true);
     }
     // A helper or template may supply the header separately from a live payload.
     open && plan.strings.iter().any(|s| raster(s))
@@ -39,38 +41,23 @@ pub fn image_data_swift(enabled: bool) -> String {
 pub(super) const IMAGE_EDGES: &str = include_str!("../../../image-pipeline/ImageEdges.swift");
 
 pub(super) fn uses_symbol_paint(plan: &exact_plan::Plan) -> bool {
-    plan.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Style
-            && matches!(
-                exact_schema::StyleId::from_bit(b.id.into()),
-                Some(
-                    exact_schema::StyleId::SymbolRendering
-                        | exact_schema::StyleId::TextColor
-                        | exact_schema::StyleId::TintColor
-                )
-            )
-    })
+    use StyleId::*;
+    plan.bindings
+        .iter()
+        .any(|b| matches!(b.style_id(), Some(SymbolRendering | TextColor | TintColor)))
 }
 
 pub(super) fn uses_edges(plan: &exact_plan::Plan) -> bool {
-    plan.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Prop
-            && b.id == exact_schema::PropId::SafeAreaExtend as u16
-    })
+    selection::native_property(plan, &[PropId::SafeAreaExtend])
 }
 
 pub(super) fn attach_sources(sources: &mut Vec<PathBuf>, image_load: bool) {
-    sources.extend(
-        ["ImageLoader", "ImageView", "ImageHost"]
-            .map(|n| root().join(format!("apple/swift/{n}.swift"))),
+    sources.group("swift", &["ImageLoader", "ImageView", "ImageHost"]);
+    sources.group(
+        "image-pipeline",
+        &["ImageDecodeScheduler", "ImageDiskCache", "ImagePixels"],
     );
-    sources.extend(
-        ["ImageDecodeScheduler", "ImageDiskCache", "ImagePixels"]
-            .map(|n| root().join(format!("apple/image-pipeline/{n}.swift"))),
-    );
-    if image_load {
-        sources.push(root().join("apple/swift/ImageLoad.swift"));
-    }
+    sources.swift(image_load, "swift/ImageLoad");
 }
 
 /// Select the callbacks separately. An app that handles only failures
@@ -83,27 +70,22 @@ pub struct ImageEvents {
 
 impl ImageEvents {
     pub fn select(plan: &exact_plan::Plan, images: bool, all: bool) -> Self {
-        let mut hooks = Self::default();
-        if !images {
-            return hooks;
-        }
-        if all {
+        if !images || all {
             return Self {
-                load: true,
-                error: true,
+                load: images,
+                error: images,
             };
         }
+        let mut hooks = Self::default();
         for node in plan
             .nodes
             .iter()
-            .filter(|node| node.node_type == exact_schema::NodeType::Image as u8)
+            .filter(|n| n.node_type == exact_schema::NodeType::Image as u8)
         {
-            for handler in node.handlers.iter() {
-                match plan.handler(handler).event {
-                    exact_plan::EventKind::Load => hooks.load = true,
-                    exact_plan::EventKind::Error => hooks.error = true,
-                    _ => {}
-                }
+            for id in node.handlers.iter() {
+                let event = plan.handler(id).event;
+                hooks.load |= event == EventKind::Load;
+                hooks.error |= event == EventKind::Error;
             }
         }
         hooks
@@ -114,15 +96,10 @@ impl ImageEvents {
     }
 
     pub(super) fn emit(self, out: &mut String) {
-        if !self.any() {
-            return;
-        }
-        out.push_str(IMAGE_LOAD_HOOKS);
-        if self.load {
-            out.push_str(IMAGE_LOADED);
-        }
-        if self.error {
-            out.push_str(IMAGE_FAILED);
+        crate::swift_sources! {out;
+            self.any() => [IMAGE_LOAD_HOOKS];
+            self.load => [IMAGE_LOADED];
+            self.error => [IMAGE_FAILED];
         }
     }
 }
@@ -154,7 +131,7 @@ pub(super) fn refresh_assets(
     let assets = bundle.join("assets");
     for dir in [&assets, &bundle.join("ExactImages")] {
         if dir.is_dir() {
-            fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
+            fs::remove_dir_all(dir)?;
         }
     }
     if copy && app_dir.join("assets").is_dir() {
@@ -165,9 +142,11 @@ pub(super) fn refresh_assets(
     Ok(())
 }
 
+const SESSION_HEADER: &str = include_str!("../../../include/Session.h");
+
 /// The image consumer has the same C surface, selected by its generated host registry.
 pub(super) fn image_api(admission: bool) -> Result<(String, String)> {
-    image_api_from(include_str!("../../../include/Session.h"), admission)
+    image_api_from(SESSION_HEADER, admission)
 }
 fn image_api_from(source: &str, admission: bool) -> Result<(String, String)> {
     for implementation in [
@@ -179,9 +158,8 @@ fn image_api_from(source: &str, admission: bool) -> Result<(String, String)> {
             if let Some(declaration) = line.strip_prefix("pub unsafe extern \"C\" fn ") {
                 let name = declaration.split('(').next().unwrap();
                 let count = source.matches(&format!("{name}(")).count();
-                if count != 1 {
-                    return Err(format!("image export {name} has {count} declarations; restore exactly one in Session.h").into());
-                }
+                reject_if!(count != 1 =>
+                    "image export {name} has {count} declarations; restore exactly one in Session.h");
             }
         }
     }
@@ -208,12 +186,8 @@ fn image_api_from(source: &str, admission: bool) -> Result<(String, String)> {
         if !name.starts_with("exact_snapshot_") && !name.starts_with("exact_revision_") {
             continue;
         }
-        if source.matches(&format!("{name}(")).count() != 1 {
-            return Err(format!(
-                "image export {name} must have one declaration; restore Session.h"
-            )
-            .into());
-        }
+        reject_if!(source.matches(&format!("{name}(")).count() != 1 =>
+            "image export {name} must have one declaration; restore Session.h");
         let image = name.replacen("exact_", "exact_images_", 1);
         let declaration = line.replace(name, &image);
         header += &if name.ends_with("_header") {
@@ -222,7 +196,13 @@ fn image_api_from(source: &str, admission: bool) -> Result<(String, String)> {
             declaration
         };
         header.push('\n');
-        swift += &format!("let {name} = {image}\n");
+        if name.starts_with("exact_snapshot_visit_") {
+            // Swift infers a closure for an untyped alias, but visitors cross back into C.
+            header += &format!("typedef __typeof__(&{image}) {name}_fn;\n");
+            swift += &format!("let {name}: {name}_fn = {image}\n");
+        } else {
+            swift += &format!("let {name} = {image}\n");
+        }
     }
     Ok((header, swift))
 }
@@ -236,7 +216,7 @@ mod tests {
     use super::*;
     #[test]
     fn seeded_image_api_hooks_refuse_missing_and_duplicate_declarations() {
-        let source = include_str!("../../../include/Session.h");
+        let source = SESSION_HEADER;
         image_api_from(source, true).unwrap();
         let anchor = "void *exact_snapshot_create(void);";
         assert_eq!(source.matches(anchor).count(), 1);
@@ -260,8 +240,43 @@ mod tests {
                 assert_eq!(header.contains(&name), admission);
                 assert_eq!(swift.contains(&name), admission);
             }
-            assert!(header.contains("exact_images_snapshot_visit_reorders"));
+            assert!(header.contains(
+                "void exact_images_snapshot_visit_reorders(const void *, void *, ExactReorderRowEmit);"
+            ));
+            assert!(swift.contains("exact_images_snapshot_visit_reorders"));
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn image_snapshot_visitors_are_c_callbacks() {
+        let dir = tempfile::tempdir().unwrap();
+        let (scene, _) = scene_headers::scene_headers(true, false, true, true, true, false);
+        let (header, swift) = image_api(true).unwrap();
+        fs::write(dir.path().join("Scene.h"), scene).unwrap();
+        fs::write(
+            dir.path().join("Bridge.h"),
+            format!("{SESSION_HEADER}\n{header}{GESTURE_BRIDGE_C_HEADER}"),
+        )
+        .unwrap();
+        let callbacks = "
+let reorder: ExactReorderVisit = exact_snapshot_visit_reorders
+let titles: @convention(c) (
+  UnsafeRawPointer?, UnsafeMutableRawPointer?, ExactVisitTitleEmit?
+) -> Void = exact_snapshot_visit_titles
+";
+        fs::write(dir.path().join("Links.swift"), swift + callbacks).unwrap();
+        let args = strings(&[
+            "swiftc",
+            "-typecheck",
+            "-parse-as-library",
+            "-Xcc",
+            "-DSCENE_ADMISSION",
+            "-import-objc-header",
+            "Bridge.h",
+            "Links.swift",
+        ]);
+        crate::run_in(dir.path(), "xcrun", &args).unwrap();
     }
 
     #[test]

@@ -14,12 +14,31 @@ use std::{
 };
 
 #[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 const LINUX: &str = "x86_64-unknown-linux-gnu";
 const MAC: &str = "aarch64-apple-darwin";
 const BOOTSTRAP: &str = env!("CARGO_BIN_EXE_exact-bootstrap");
 const CORE: &[u8] = b"#!/bin/sh\nprintf 'target fixture ran\\n'\n";
+
+#[cfg(unix)]
+#[test]
+fn seeded_store_signing_checks_the_linked_keychain_group() {
+    assert!(Command::new("python3")
+        .args([
+            "-IB",
+            "tests/mobile_products.py",
+            "Products.test_store_keychain_groups",
+            "Products.test_pinned_apple_profile_has_exact_grants_and_one_identity",
+            "Products.test_worker_checks_copied_files_against_the_device_receipt",
+            "Products.test_import_checks_embedded_profile_and_signed_grants_separately",
+            "Products.test_store_sign_in_requires_a_linked_provider_app_grant_and_profile",
+            "Products.test_unsigned_archive_has_its_own_inspection_and_cannot_sign_a_rehearsal",
+        ])
+        .status()
+        .unwrap()
+        .success());
+}
 
 fn stage(root: &Path) {
     for dir in ["origin", "app"] {
@@ -177,16 +196,19 @@ fn seeded_foreign_target_is_named_before_core_runs() {
     let foreign = if TARGET == MAC { LINUX } else { MAC };
     let hash = archived(root, Some(foreign));
     let remedy = "run the bootstrap built for the pack's target or pin a pack built for this host";
-    let run = launch(root, &hash, &[], core_name());
-    assert!(
-        !run.status.success() && run.stdout.is_empty(),
-        "foreign core ran"
-    );
-    let refusal = String::from_utf8_lossy(&run.stderr);
-    assert!(
-        refusal.contains(foreign) && refusal.contains(TARGET) && refusal.contains(remedy),
-        "{refusal}"
-    );
+    let assert_refused = |flags: &[&str]| {
+        let run = launch(root, &hash, flags, core_name());
+        let refusal = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            run.status.code() == Some(3)
+                && run.stdout.is_empty()
+                && refusal.contains(foreign)
+                && refusal.contains(TARGET)
+                && refusal.contains(remedy),
+            "{run:?}"
+        );
+    };
+    assert_refused(&[]);
     assert!(!root.join("cache").join(&hash).exists());
     assert!(!root.join("app/.exact").exists());
     // A copied, complete entry has the same admission rule as a fetching launch.
@@ -204,18 +226,8 @@ fn seeded_foreign_target_is_named_before_core_runs() {
         true,
     )
     .unwrap();
-    for flags in [&[][..], &["--verify"][..]] {
-        let warm = launch(root, &hash, flags, core_name());
-        let refusal = String::from_utf8_lossy(&warm.stderr);
-        assert!(
-            !warm.status.success() && warm.stdout.is_empty(),
-            "foreign cached core ran"
-        );
-        assert!(
-            refusal.contains(foreign) && refusal.contains(TARGET) && refusal.contains(remedy),
-            "{refusal}"
-        );
-    }
+    assert_refused(&[]);
+    assert_refused(&["--verify"]);
     assert!(!root.join("app/.exact").exists());
 }
 
@@ -320,9 +332,10 @@ fn real_host_bootstrap_binary_passes_payload_verification() {
     let root = tmp.path();
     fs::create_dir_all(root.join("good/bin")).unwrap();
     let real_bin = root.join("good").join(core_entry());
-    if fs::hard_link(BOOTSTRAP, &real_bin).is_err() {
-        fs::copy(BOOTSTRAP, &real_bin).unwrap();
-    }
+    // Changing the link count during another test's launch can abort exec on macOS.
+    fs::copy(BOOTSTRAP, &real_bin).unwrap();
+    #[cfg(unix)]
+    assert_eq!(fs::metadata(&real_bin).unwrap().nlink(), 1);
 
     let verify_ok = Command::new(BOOTSTRAP)
         .args(["verify-payload", "core", exact_toolchain::TARGET])
@@ -338,7 +351,7 @@ fn real_host_bootstrap_binary_passes_payload_verification() {
     let managed = root.join("managed");
     let compiler = managed.join(component_entry(Component::ManagedRust, TARGET));
     fs::create_dir_all(compiler.parent().unwrap()).unwrap();
-    fs::write(&compiler, &bytes).unwrap();
+    fs::rename(real_bin, &compiler).unwrap();
     let verify_compiler = || {
         exact_toolchain::payload::verify_directory(
             Component::ManagedRust,

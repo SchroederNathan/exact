@@ -988,6 +988,7 @@ fn apple_delivery_c_abi_lifecycle_crash_marker_rollback_and_seeded_refusals() {
         time_floor: 0,
         ..bootstrap.clone()
     };
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     assert!(DeliveryBootstrap::parse_and_validate(&serde_json::to_vec(&expired).unwrap()).is_err());
     let expired_store = tmp.path().join("expired-store").display().to_string();
     unsafe {
@@ -1443,6 +1444,11 @@ public func exactSwiftVerifyDelivery(
       pair.plan == Data("linked".utf8), pair.asset == Data("good".utf8)
     else { return -60 }
     if index == 1 {
+      guard let path = DeliveryHost.originPlanPath(attachedTo: owner, name: "app.plan", withScript: true),
+        (try? Data(contentsOf: URL(fileURLWithPath: path))) == pair.plan,
+        (try? Data(contentsOf: URL(fileURLWithPath: path).deletingLastPathComponent()
+          .appendingPathComponent("app.ibc"))) == pair.asset
+      else { return -64 }
       guard (try? candidate.markFirstPixel(nowMs: 1)) != nil,
         (try? candidate.markHealthy(nowMs: 30001)) != nil else { return -61 }
     } else {

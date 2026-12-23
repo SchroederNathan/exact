@@ -12,9 +12,13 @@ Run with Python 3.9 or newer. In each shell, set `out` to the absolute
 path of a directory outside the app. Use a fresh path under it for each
 export so you keep earlier inputs and receipts. Build from a known revision.
 
+In `app.json`, set `host.ios.bundleId` to match the provisioning profile
+and `host.android.applicationId` to match the Play listing. Both are optional.
+The default is `app.id`, with hyphens replaced by underscores on Android.
+The worker and publisher check the same identifier for each store.
+
 The Android hybrid builder requires a JDK, an installed stable platform
-and `ANDROID_HOME`. Supply a launcher PNG for your own app. The worker
-builds an arm64 core app and converts hyphens in the app ID to underscores.
+and `ANDROID_HOME`. It builds an arm64 core app. Supply a launcher PNG for your app.
 For an embedded game such as Plant Life, set up the hybrid builder's Vulkan
 shader tools. The worker packages the declared world, its renderer and
 its baked files. UI-only apps omit the renderer.
@@ -22,6 +26,18 @@ its baked files. UI-only apps omit the renderer.
 Android `image` decodes raster files only. The build fails with
 `android-svg-image` when a reachable `image` names a literal `.svg`
 path under `assets/`. Use an inline `svg` or a PNG asset instead.
+An iOS build draws each such `.svg` asset to a PNG and keeps the
+original file. It also draws complete `.svg` paths under `assets/` that
+an `image` source names in the arms of an enum or option `match`, or
+takes from a literal list through `for` or a `match` on `.at()`. Write
+the list in place or in a `state` or `derive`: the build does not follow
+a `data` list. It also does not draw a path held in a string `state`,
+read from a record field or interpolated from a list item, such as
+`` `assets/icons/${name}.svg` ``. The build draws static shapes and
+gradients but no text, and loads no external resources or embedded
+images. For a path written directly or in a ternary, the build fails
+when it cannot draw the file or the drawing's longest edge exceeds 4096
+pixels. It skips such a file when only a `match` or a list selects it.
 
 ```sh
 out="$HOME/exact-release"
@@ -186,6 +202,24 @@ are supported. If the identity is missing from
 `security find-identity -v -p codesigning`, check that the keychain is
 unlocked and the [Apple WWDR G3 intermediate](https://developer.apple.com/help/account/certificates/wwdr-intermediate-certificates/)
 is available.
+
+For an `ios` input, check `keychain-access-groups` in `input.json`.
+An empty list leaves the entitlement out of the signature. If the app
+requests its own group, the profile must allow that group or the team's
+wildcard. If the field is missing, rebuild and approve a fresh input.
+
+If you prepare the input with `ios` and the app's `grants` include
+`notifications.push`, the profile must set `aps-environment` to
+`production`. If an `ios` input links an app-owned provider that
+requires `signin.apple`, `app.json` must grant `signin.apple` and the
+profile must set `com.apple.developer.applesignin` to `["Default"]`.
+With `ios-archive`, the imported app already carries its signed
+entitlements.
+
+For either input, if `host.ios.associatedDomains` is a nonempty list,
+the profile must allow each entry or allow all entries with `*`. The
+publisher checks that the signed archive and the exported app carry
+exactly the requested list. `true`, `false` and `[]` request no domains.
 
 Set `out` to the absolute path of the directory containing the approved
 `device-input`. Set `EXACT_APPLE_TEAM`,

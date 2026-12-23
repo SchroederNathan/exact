@@ -6,15 +6,26 @@ use exact_image_api::ImageSize;
 
 pub(super) struct Surface<'a> {
     pub view: View<'a>,
+    pub sampling: crate::frame::Sampling,
     pub media: Option<&'a crate::host::Media>,
     #[cfg(all(feature = "commands", feature = "origin"))]
     pub collection_modal: Option<u64>,
     pub nav: &'a Navigation,
+    // A local host can refill a window and dispatch its press in one turn.
+    pub joins_press: bool,
     pub engine: &'a CoreEngine,
     pub presented: Option<&'a Painted>,
 }
 
 impl Surface<'_> {
+    pub fn ground(&self, palette: crate::paint::Palette) -> crate::Frame {
+        crate::Frame {
+            width: self.view.size.0,
+            height: self.view.size.1,
+            pixels: vec![crate::frame::opaque(palette.canvas())],
+        }
+    }
+
     pub fn inert(&self, node: u32) -> bool {
         let scene = self.view.snapshot;
         self.nav.covered(scene, node)
@@ -159,11 +170,13 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
     fn surface(&self) -> Surface<'_> {
         Surface {
             view: self.view(),
+            sampling: self.sampling,
             #[cfg(all(feature = "commands", feature = "origin"))]
             collection_modal: None,
             media: self.media.as_deref(),
             nav: &self.navigation,
             engine: self.engine(),
+            joins_press: true,
             presented: self.presented(),
         }
     }
@@ -253,6 +266,22 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
             }
             Action::Size(w, h) => self.resize(worker::dimensions(w, h)?),
             Action::Scroll(t, position) => self.report_scroll(t.node, position),
+            Action::Jump(j) => {
+                let Some(key) = j.key else { return Ok(()) };
+                let target = self.press_after_scroll(
+                    j.owner.node,
+                    j.owner.generation,
+                    j.positions,
+                    j.index,
+                    &key,
+                )?;
+                let _ = j.completion.set(target.map(|(node, generation)| Target {
+                    visit: j.owner.visit,
+                    node,
+                    generation,
+                }));
+                Ok(())
+            }
             Action::Height(_, e) => {
                 let input = if e.deliveries == self.deliveries {
                     e.input

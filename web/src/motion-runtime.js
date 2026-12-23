@@ -4,6 +4,8 @@
 const PROPS = ['translate', 'scale', 'rotate', 'opacity', 'height'];
 const GP_KINDS = ['began', 'changed', 'ended', 'cancelled'];
 const GP_HAPTICS = ['selection', 'impact-light', 'impact-medium', 'commit'];
+const GP_PHASES = ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'lostpointercapture'];
+const GP_SAMPLES = GP_PHASES.slice(1);
 
 function touchActionCss(mask) {
   const m = mask & 0x3f;
@@ -109,7 +111,7 @@ export async function engine({
   };
   const now = () => (clock.agent ? clock.now : Math.max(clock.now, wall()));
   const api = controller ?? defaultController(views);
-  const nodes = new Map(), authored = new Map(), heights = new Map(), observedEls = new Map(), gpDetachers = new Map(), gpHeightNodes = new Set();
+  const nodes = new Map(), heights = new Map(), observedEls = new Map(), gpDetachers = new Map(), gpHeightNodes = new Set();
 
   const visObserver = typeof IntersectionObserver === 'function' && w.m_set_visible
     ? new IntersectionObserver((entries) => {
@@ -296,7 +298,6 @@ export async function engine({
       if (id == null) return () => {};
       const prevTouchAction = el.style?.touchAction ?? '';
       if (!handleBinding && el.style) el.style.touchAction = gestureProgram.touchAction(id);
-      const PHASE = { pointerdown: 0, pointermove: 1, pointerup: 2, pointercancel: 3, lostpointercapture: 4 };
       const hitChainOf = (start) => {
         const chain = [];
         for (let cur = start; cur; cur = cur.parentElement) {
@@ -313,18 +314,15 @@ export async function engine({
         return rtl ? [right, left] : [left, right];
       };
       let deadlineTimer = null;
-      const dispatchBatch = ({ status, events }) => {
+      const dispatchBatch = ({ status, events }, move) => {
         for (const ev of events) {
           const targetEl = views.get(ev.node) ?? (ev.node === id ? el : null);
           if (ev.type === 'lifecycle') {
             if (ev.kind === 'began') {
-              if (targetEl?.style && !authored.has(ev.node)) authored.set(ev.node, targetEl.style.cssText ?? '');
+              if (move?.isTrusted && ev.node === id) el.setPointerCapture(move.pointerId);
               api.animate?.({ op: 'animate', id: ev.node, property: ev.property, delay: 0, duration: 0, values: [] });
-            } else if (ev.kind === 'ended') {
-              if (ev.committedTarget && targetEl) applyLiveProp(targetEl, ev.property, ev.committedTarget);
-              authored.delete(ev.node);
-            } else if (ev.kind === 'cancelled') {
-              authored.delete(ev.node);
+            } else if (ev.kind === 'ended' && ev.committedTarget && targetEl) {
+              applyLiveProp(targetEl, ev.property, ev.committedTarget);
             }
             onEvent?.(ev, { ancestorScrollAxes });
           } else if (ev.type === 'present') {
@@ -365,28 +363,50 @@ export async function engine({
           scheduleDeadline(d);
         }, delayMs);
       };
+      // Track the contact beyond the hit box without taking the child's click.
+      const scope = el.ownerDocument?.defaultView ?? el;
+      let contacts;
+      const stopTracking = () => {
+        for (const type of GP_SAMPLES) scope.removeEventListener(type, onPointer, true);
+        for (const pointer of contacts) {
+          if (el.hasPointerCapture?.(pointer)) el.releasePointerCapture(pointer);
+        }
+        contacts = null;
+      };
       const onPointer = (e) => {
         if (e.type === 'lostpointercapture' && e.target && e.target !== el) return;
-        const phase = PHASE[e.type];
-        if (phase == null) return;
+        const phase = GP_PHASES.indexOf(e.type);
+        const pointer = e.pointerId ?? 1;
+        if (phase !== 0 && !contacts?.has(pointer)) return;
         const point = handleBinding ? handleBinding.sample(e, phase) : e;
         if (!point) return;
-        if (phase === 0) { try { el.setPointerCapture?.(e.pointerId); } catch {} }
+        if (phase === 0) {
+          if (!contacts) {
+            contacts = new Set();
+            for (const type of GP_SAMPLES) scope.addEventListener(type, onPointer, true);
+          }
+          contacts.add(pointer);
+          if (e.isTrusted && (handleBinding || e.target === el)) el.setPointerCapture(pointer);
+        } else if (phase >= 2) {
+          contacts.delete(pointer);
+          if (!contacts.size) stopTracking();
+        }
         const timeS = (typeof e.timeStamp === 'number' && Number.isFinite(e.timeStamp) && e.timeStamp >= 0 ? e.timeStamp : now()) / 1000;
         const [lead, trail] = phase === 0 ? edgeDistances(e) : [Infinity, Infinity];
         const chain = phase === 0 ? hitChainOf(el) : [];
-        dispatchBatch(gestureProgram.pointer(e.pointerId ?? 1, phase, point.clientX ?? 0, point.clientY ?? 0, timeS, chain, lead, trail));
+        const batch = gestureProgram.pointer(pointer, phase, point.clientX ?? 0, point.clientY ?? 0, timeS, chain, lead, trail);
+        dispatchBatch(batch, phase === 1 ? e : null);
         handleBinding?.afterSample(e, phase);
         scheduleDeadline(timeS);
       };
-      const types = Object.keys(PHASE);
-      for (const t of types) el.addEventListener?.(t, onPointer);
+      el.addEventListener('pointerdown', onPointer);
       let detached = false;
       const detach = () => {
         if (detached) return;
         detached = true;
         if (deadlineTimer != null) { clearTimeout(deadlineTimer); deadlineTimer = null; }
-        for (const t of types) el.removeEventListener?.(t, onPointer);
+        el.removeEventListener('pointerdown', onPointer);
+        if (contacts) stopTracking();
         if (!handleBinding && el.style) el.style.touchAction = prevTouchAction;
         if (cancelNodeOnDetach) gestureProgram.cancelNode(id);
         else if (programId) gestureProgram.remove(programId);
@@ -419,7 +439,6 @@ export async function engine({
       if (ds) for (const d of [...ds]) d();
       heights.delete(id);
       nodes.delete(id);
-      authored.delete(id);
       w.m_remove?.(id);
       api.destroy?.(id);
     },
@@ -619,6 +638,32 @@ export async function mountMotion(root, options = {}) {
       records.get(el) === record && el.getAttribute('data-k') === key && el.getAttribute('data-transformdragfor') === target.id &&
       target.contains(el) && target.getAttribute('data-k') === targetKey && clip.getAttribute('data-k') === clipKey);
   }/*}else{*//*}photo*/
+  function observeTransform(el, id) {
+    mo.observe(id, [el.style?.translate || '0px 0px', parseFloat(el.style?.scale) || 1, parseFloat(el.style?.rotate) || 0, parseFloat(el.style?.opacity) || 1, el.style?.transition || null, null]);
+  }
+  /*release{*/function photoActions(el, record) {
+    const current = () => records.get(el) === record && root.contains(el) &&
+      el.getAttribute('data-k') === record.key && el.getAttribute('data-exact-gesture') === record.dsl;
+    let pose;
+    return {
+      onEvent({node, kind, property}) {
+        if (node !== record.id) return;
+        if (kind === 'began' && property === 'translate') {
+          const {translate, scale, rotate} = el.style;
+          pose = {translate, scale, rotate};
+        } else if (pose && (kind === 'cancelled' || (kind === 'ended' && property === 'scale'))) {
+          // A release action that keeps the same values can skip the style write.
+          if (current()) Object.assign(el.style, pose);
+          pose = null;
+        }
+      },
+      onCommit({node, wireKind}) {
+        if (node !== record.id || wireKind !== 13 || !current()) return;
+        el.style.touchAction ||= mo.gestureProgram.touchAction(node);
+        observeTransform(el, node);
+      },
+    };
+  }/*}else{*//*}release*/
   function update(el) {
     /*order{*/if (el.getAttribute('data-reorderfor')) {
       if (!el.hasAttribute('role')) el.setAttribute('role','button');
@@ -637,8 +682,8 @@ export async function mountMotion(root, options = {}) {
     if (!record) record = register(el, el, dsl, key);
     const h = parseFloat(el.style?.height);
     if (Number.isFinite(h)) mo.height(record.id, [h, el.style?.transition || null]);
-    mo.observe(record.id, [el.style?.translate || '0px 0px', parseFloat(el.style?.scale) || 1, parseFloat(el.style?.rotate) || 0, parseFloat(el.style?.opacity) || 1, el.style?.transition || null, null]);
-    mo.gesture(el, dsl);
+    observeTransform(el, record.id);
+    mo.gesture(el, dsl /*release{*/, el.$trelease ? photoActions(el, record) : undefined/*}else{*//*}release*/);
   }
   function sync() {
     if (closed || !root?.querySelectorAll) return;

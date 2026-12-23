@@ -126,6 +126,7 @@ fn non_list_scroll_and_mismatched_list_archetypes_never_pair() {
     );
 }
 
+#[cfg(debug_assertions)] // probe_window_position exists only in debug builds
 #[test]
 fn virtual_list_replace_revives_suffix_zero_height_row_when_head_drops() {
     let src = r#"type Row = {
@@ -1412,4 +1413,87 @@ fn live_design_replacement_keeps_non_keyed_and_keyed_dynamic_widths() {
             }
         }
     }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn markdown_links_follow_the_displayed_words_and_the_current_destination() {
+    let plan = contract::compile(
+        r#"component App:
+  state next = false
+  action advance:
+    next = !next
+  view:
+    column:
+      button "Next" testId="advance" press=advance
+      text (next ? "🌎 [map](https://example.org/2) and [key](http://example.org/)" : "🌎 [map](https://example.org/1) and [key](http://example.org/)") testId="guide" markup="markdown" user-select="text" data-markdown-links="true"
+      text "[map](https://example.org/)" testId="label" markup="markdown" data-markdown-links="true"
+      text "[map](https://example.org/)" testId="plain" markup="markdown" user-select="text"
+      text "[map](https://example.org/)" testId="toggle" markup="markdown" user-select="text" data-markdown-links=(next ? "false" : "true")
+      text "[go](javascript:alert) [bad](https://user@example.org/) [relative](//example.org/)" testId="other" markup="markdown" user-select="text" data-markdown-links="true"
+"#,
+    )
+    .unwrap();
+    let mut inputs = host(VIEWPORT);
+    inputs.column = if cfg!(exact_host_appkit) {
+        exact_core_plan::StyleColumn::Mac
+    } else {
+        exact_core_plan::StyleColumn::Ios
+    };
+    let mut engine = CoreEngine::new(&plan, 1, inputs).unwrap();
+    engine.open("/").unwrap();
+    let mut snap = Snapshot::default();
+    let [guide, label, plain, toggle, other, advance] =
+        ["guide", "label", "plain", "toggle", "other", "advance"]
+            .map(|id| find_node(&mut engine, id));
+    for page in 1..=2 {
+        if page == 2 {
+            assert_eq!(engine.post(Event::Press { node: advance }), Verdict::Queued);
+            assert_eq!(engine.run(), Verdict::Accepted);
+        }
+        let revision = engine.take_revision().unwrap().unwrap();
+        snap.apply(&revision).unwrap();
+        ack(&mut engine, &revision);
+        let links = |node| {
+            snap.row::<exact_scene::ParagraphLinks>(node)
+                .map(|(_, v)| v.as_str())
+        };
+        let text = snap.row::<exact_scene::Text>(guide).unwrap();
+        assert_eq!(text.0.selectable, 1);
+        assert_eq!(text.1, "🌎 map and key");
+        #[cfg(exact_apple_markdown)]
+        assert!(snap.row::<exact_scene::MarkdownRuns>(guide).is_some());
+        assert_eq!(
+            links(guide).unwrap(),
+            format!("3:3:https://example.org/{page}\n11:3:http://example.org/\n")
+        );
+        assert_eq!(links(toggle).is_some(), page == 1);
+        for node in [label, plain, other] {
+            assert_eq!(links(node), None);
+        }
+    }
+}
+
+#[cfg(all(exact_native, not(exact_android_canvas)))]
+#[test]
+fn popover_default_closedby_follows_html_mode_unless_authored() {
+    let plan = contract::compile(
+        "component App:\n  view:\n    column:\n      column id=\"a\" popover=\"auto\" testId=\"a\":\n        text \"Auto\"\n      column id=\"m\" popover=\"manual\" testId=\"m\":\n        text \"Manual\"\n      column id=\"an\" popover=\"auto\" closedby=\"none\" testId=\"an\":\n        text \"AutoNone\"\n      column id=\"ac\" popover=\"auto\" closedby=\"closerequest\" testId=\"ac\":\n        text \"AutoCloseRequest\"\n      dialog id=\"ma\" popover=\"manual\" closedby=\"any\" testId=\"ma\":\n        text \"ManualAny\"\n",
+    )
+    .unwrap();
+    let mut engine = CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    engine.open("/").unwrap();
+    let rev = engine.take_revision().unwrap().unwrap();
+    let mut snap = Snapshot::default();
+    snap.apply(&rev).unwrap();
+    let dlg = |id| snap.row::<exact_scene::Dialog>(id).unwrap().0;
+    let mut policy = |t| {
+        let d = dlg(find_node(&mut engine, t));
+        (d.kind, d.closedby)
+    };
+    assert_eq!(policy("a"), (3, 2));
+    assert_eq!(policy("m"), (3, 0));
+    assert_eq!(policy("an"), (3, 0));
+    assert_eq!(policy("ac"), (3, 1));
+    assert_eq!(policy("ma"), (3, 2));
 }

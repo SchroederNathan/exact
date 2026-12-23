@@ -89,9 +89,17 @@ enum Reveal {
     Text(usize, bool),
 }
 
+pub enum AfterReplacement {
+    Preserve,
+    Select,
+    Start,
+    End,
+}
+
 #[derive(PartialEq)]
 pub struct EditTarget {
     revision: u64,
+    service_epoch: u64,
     composition: Option<Range<usize>>,
     selection: Range<usize>,
     style: TS_SELECTIONSTYLE,
@@ -169,10 +177,7 @@ fn range(start: i32, end: i32) -> Result<Range<usize>> {
 }
 
 fn require(valid: bool) -> Result<()> {
-    if !valid {
-        return Err(E_INVALIDARG.into());
-    }
-    Ok(())
+    valid.then_some(()).ok_or_else(|| E_INVALIDARG.into())
 }
 
 fn text_change(old: &Range<usize>, end: usize) -> TS_TEXTCHANGE {
@@ -376,33 +381,150 @@ impl Store {
         self.document.borrow().selection()
     }
 
-    /// Text services can move the active end without changing the range
-    /// while a clipboard request or visual movement is outstanding.
+    /// A service can move the caret and put it back before a paste returns.
     pub fn edit_target(&self) -> Option<EditTarget> {
         self.unlocked_target().filter(|t| t.composition.is_none())
     }
 
+    /// Apply a command from the owner of this exact draft. A refused
+    /// command must not move the selection or split a typing group.
+    pub fn replace_range(
+        &self,
+        revision: u64,
+        offsets: Option<[u32; 2]>,
+        text: &str,
+        mode: AfterReplacement,
+    ) -> Result<bool> {
+        let Some(target) = self.edit_target() else {
+            return Ok(false);
+        };
+        if target.revision != revision {
+            return Ok(false);
+        }
+        let old = &target.selection;
+        let doc = self.document.borrow();
+        let range = match offsets {
+            Some([a, b]) if a <= b => (a as usize).min(doc.units())..(b as usize).min(doc.units()),
+            Some(_) => return Ok(false),
+            None => old.clone(),
+        };
+        let inserted = text.encode_utf16().count();
+        if doc.chars(&range).is_err() || !doc.fits(range.len(), inserted) {
+            return Ok(false);
+        }
+        drop(doc);
+        let start = range.start;
+        let end = start + inserted;
+        let shift = |offset, inside| {
+            if offset > range.end {
+                offset - range.end + end
+            } else if offset > start {
+                inside
+            } else {
+                offset
+            }
+        };
+        let selection = match mode {
+            AfterReplacement::Preserve => shift(old.start, start)..shift(old.end, end),
+            AfterReplacement::Select => start..end,
+            AfterReplacement::Start => start..start,
+            AfterReplacement::End => end..end,
+        };
+        self.commit_replacement(&target, range, text, selection)
+    }
+
+    /// Replace a range in the captured draft and select another original
+    /// range, if supplied. Both ranges use UTF-16 offsets before the edit.
+    pub fn replace_at(
+        &self,
+        target: &EditTarget,
+        range: Range<usize>,
+        text: &str,
+        following: Option<Range<usize>>,
+        max_bytes: usize,
+    ) -> Result<bool> {
+        if self.edit_target().as_ref() != Some(target) {
+            return Ok(false);
+        }
+        let doc = self.document.borrow();
+        let Ok(chars) = doc.chars(&range) else {
+            return Ok(false);
+        };
+        let inserted = text.encode_utf16().count();
+        let kept = doc.text.len_bytes() - doc.text.slice(chars).len_bytes();
+        if !doc.fits(range.len(), inserted) || kept + text.len() > max_bytes {
+            return Ok(false);
+        }
+        let end = range.start + inserted;
+        let shift = |at| at - range.end + end;
+        let selection = match following {
+            None => end..end,
+            Some(next) if doc.chars(&next).is_err() => return Ok(false),
+            Some(next) if next.end <= range.start => next,
+            Some(next) if next.start >= range.end => shift(next.start)..shift(next.end),
+            Some(_) => return Ok(false),
+        };
+        drop(doc);
+        self.commit_replacement(target, range, text, selection)
+    }
+
+    fn commit_replacement(
+        &self,
+        target: &EditTarget,
+        range: Range<usize>,
+        text: &str,
+        selection: Range<usize>,
+    ) -> Result<bool> {
+        if self.read_only
+            || self.append_start.get().is_some()
+            || self.rejecting.get()
+            || text.contains(['\0', '\r'])
+            || (!self.multiline && text.contains('\n'))
+        {
+            return Ok(false);
+        }
+        self.enable_history();
+        self.service_write(|| {
+            let mut change = None;
+            self.with_service_history(|| {
+                change = self.replace(range, text, Kind::Atomic)?;
+                self.set_selection(selection, caret())
+            })?;
+            let changed = self.document.borrow().revision() != target.revision;
+            self.notify(
+                change.filter(|_| changed),
+                self.selection() != target.selection,
+            )
+        })?;
+        Ok(true)
+    }
+
     fn unlocked_target(&self) -> Option<EditTarget> {
+        self.input_target().filter(|_| self.lock.get() == 0)
+    }
+
+    fn input_target(&self) -> Option<EditTarget> {
         let doc = self.document.try_borrow().ok()?;
-        (self.lock.get() == 0).then(|| self.target_for(&doc))
-    }
-
-    fn input_target(&self) -> EditTarget {
-        self.target_for(&self.document.borrow())
-    }
-
-    fn target_for(&self, doc: &Document) -> EditTarget {
-        EditTarget {
+        Some(EditTarget {
             revision: doc.revision(),
+            service_epoch: self.service_epoch(),
             composition: doc.composition(),
             selection: doc.selection(),
             style: self.style.get(),
             trailing: self.trailing.get(),
-        }
+        })
     }
 
     pub fn submit_target(&self) -> Option<(crate::Field, u64)> {
-        if self.multiline || self.read_only {
+        if self.multiline {
+            return None;
+        }
+        self.command_target()
+    }
+
+    /// Bind an editor command to the exact unlocked draft after text services.
+    pub fn command_target(&self) -> Option<(crate::Field, u64)> {
+        if self.read_only {
             return None;
         }
         let target = self.edit_target()?;
@@ -411,12 +533,8 @@ impl Store {
 
     pub fn selected_at(&self, point: POINT) -> Result<bool> {
         let range = self.selection();
-        self.with_layout(|layout| {
-            Ok(!range.is_empty()
-                && layout
-                    .hit(point, 0)
-                    .is_ok_and(|hit| range.contains(&hit.at)))
-        })
+        let selected = |hit: viewport::Hit| range.contains(&hit.at);
+        self.with_layout(|l| Ok(!range.is_empty() && l.hit(point, 0).is_ok_and(selected)))
     }
 
     pub fn selection_bounds(&self) -> Result<RECT> {
@@ -465,6 +583,10 @@ impl Store {
         Ok(doc.text.slice(range).into())
     }
 
+    pub fn has_pending_edits(&self) -> bool {
+        !self.edits.try_borrow().is_ok_and(|edits| edits.is_empty())
+    }
+
     pub fn take_edits(&self) -> Vec<Edit> {
         self.edits.take()
     }
@@ -507,8 +629,7 @@ impl Store {
         let before = state();
         let result = apply();
         if before != state() {
-            self.service_epoch
-                .set(self.service_epoch.get().wrapping_add(1));
+            self.service_epoch.set(self.service_epoch().wrapping_add(1));
             self.service_paint();
         }
         result
@@ -594,11 +715,19 @@ impl Store {
     }
 
     fn anchor_and_caret(&self, selection: &Range<usize>) -> (usize, usize) {
-        if self.style.get().ase == TS_AE_START {
-            (selection.end, selection.start)
-        } else {
-            (selection.start, selection.end)
+        match self.style.get().ase {
+            TS_AE_START => (selection.end, selection.start),
+            _ => (selection.start, selection.end),
         }
+    }
+
+    /// A Shift-double-click keeps the exact anchor until the drag starts.
+    pub fn word_drag_origin(&self, extend: bool) -> Result<[usize; 2]> {
+        let mut word = self.selection();
+        if extend {
+            word = self.word_at(self.anchor_and_caret(&word).0, false)?;
+        }
+        Ok([word.start, word.end])
     }
 
     pub fn navigate(&self, motion: Motion, extend: bool) -> Result<()> {
@@ -644,12 +773,13 @@ impl Store {
             WordLeft | WordRight => self.word_steps(point, matches!(motion, WordRight), steps)?,
             WordAt(p) | ExtendWord(p, _) => {
                 let hit = self.with_layout(|l| l.hit(p, GXFPF_NEAREST))?;
-                let word = self.word_at(hit)?;
-                let [start, end] = match motion {
-                    ExtendWord(_, origin) => origin,
-                    _ => [word.start, word.end],
+                let word = self.word_at(hit.at, hit.trailing)?;
+                let (start, end, backward) = match motion {
+                    ExtendWord(_, [a, b]) => (a, b, word.start < a),
+                    _ if extend => (anchor, anchor, hit.at <= anchor),
+                    _ => (word.start, word.end, false),
                 };
-                if word.start < start {
+                if backward {
                     anchor = end;
                     word.start
                 } else {
@@ -719,6 +849,40 @@ impl Store {
 
     pub fn insert_breaks(&self, count: u16) -> Result<()> {
         self.insert_repeated('\n', count, Kind::Atomic)
+    }
+
+    #[cfg(feature = "markdown")]
+    pub fn enter(&self) -> Result<()> {
+        let edit = self.document.borrow().list_break();
+        match edit {
+            Some((at, text)) => self.host_edit(at, &text, Kind::Atomic),
+            None => self.insert_breaks(1),
+        }
+    }
+
+    #[cfg(feature = "markdown")]
+    pub fn format(&self, format: crate::Format) -> Result<bool> {
+        self.begin_host_action()?;
+        if self.is_read_only() || self.is_composing() {
+            return Ok(false);
+        }
+        let before = self.selection();
+        let Some(edit) = self
+            .markdown()?
+            .and_then(|md| md.format(before.clone(), format))
+        else {
+            return Ok(false);
+        };
+        let mut change = None;
+        self.with_service_history(|| {
+            change = self.replace(edit.at, &edit.text, Kind::Atomic)?;
+            if change.is_some() {
+                self.set_selection(edit.selection, caret())?;
+            }
+            Ok(())
+        })?;
+        self.notify(change, before != self.selection())?;
+        Ok(change.is_some())
     }
 
     fn insert_repeated(&self, ch: char, count: u16, kind: Kind) -> Result<()> {

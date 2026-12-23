@@ -29,15 +29,79 @@ extension ExactMacAppDelegate {
     child.additionalSafeAreaInsets = NSEdgeInsets(top: 31, left: 17, bottom: 9, right: 13)
     options.layoutIfNeeded()
     precondition(child.safeAreaInsets.top == 31 && pane.safeAreaInsets.top == 23)
+    var localTop: CGFloat = 31
+    var factor: CGFloat = 1
+    func zoom(_ action: String, _ value: CGFloat) {
+      guard let button = find(action), host.performAccessiblePress(button) else {
+        fatalError(action)
+      }
+      factor = value
+      until(action) { host.pageZoom.factor == value }
+    }
+    func checkScroll() {
+      var last = ""
+      until("nested list at \(factor) with child insets \(child.safeAreaInsets)") {
+        guard let port = find("items").flatMap({ host.views[$0] as? SceneScrollView }),
+          port.window === options, let reading = find("clip").flatMap({ host.snapshot?.text($0) })
+        else { return false }
+        let safe = child.safeAreaInsets
+        let clip = port.contentView.contentInsets
+        let row = port.flippedDoc.convert(CGPoint.zero, to: child)
+        let reported = reading.split(separator: ",").compactMap { Double($0) }
+        let expected = [safe.top, safe.right, safe.bottom, safe.left].map { max(0, $0 - 4) }
+        if port.automaticallyAdjustsContentInsets,
+          [clip.top, clip.right, clip.bottom, clip.left] == expected,
+          reported == expected.map({ Double($0) }),
+          abs(row.y - safe.top) < 0.51, abs(row.x - safe.left) < 0.51
+        {
+          return true
+        }
+        let info =
+          "Clip \(clip) read \(reading) row \(row) pane \(safe) frame \(port.frame) auto \(port.automaticallyAdjustsContentInsets)"
+        if last != info {
+          FileHandle.standardError.write(Data((info + "\n").utf8))
+          last = info
+        }
+        return false
+      }
+    }
+    var picks = ""
+    func pick(_ index: Int) {
+      guard let row = find("pick-\(index)").flatMap({ host.views[$0] }),
+        row.window === options
+      else { fatalError("missing option \(index)") }
+      let point = row.convert(NSPoint(x: row.bounds.midX, y: row.bounds.midY), to: nil)
+      guard let hit = host.contentHit(at: point), hit === row else {
+        fatalError(
+          "missed option \(index) at \(point), zoom \(factor), insets \(child.safeAreaInsets)")
+      }
+      func mouse(_ type: NSEvent.EventType) -> NSEvent {
+        NSEvent.mouseEvent(
+          with: type, location: point, modifierFlags: [], timestamp: 0,
+          windowNumber: options.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+          pressure: 1)!
+      }
+      hit.mouseDown(with: mouse(.leftMouseDown))
+      hit.mouseUp(with: mouse(.leftMouseUp))
+      picks += "/\(index)"
+      until("expected picks \(picks)") {
+        find("picks").flatMap { host.snapshot?.text($0) } == picks
+      }
+    }
     func checkChain() {
       var last = ""
       until(
-        "nested sheet with presenter \(pane.safeAreaInsets.top), document \(host.safeAreaInsets.top)"
+        "nested sheet at \(factor) with presenter \(pane.safeAreaInsets.top), document \(host.windowInsets.top)"
       ) {
+        guard child.window === options, options.sheetParent === paneWindow,
+          paneWindow.sheetParent === window, child.safeAreaInsets.top == localTop,
+          let local = find("local").flatMap({ host.snapshot?.node($0) }),
+          let global = find("document").flatMap({ host.snapshot?.node($0) })
+        else { return false }
         let top = max(
           0, child.convert(child.bounds, to: nil).maxY - options.contentLayoutRect.maxY)
         let expected = [
-          child.safeAreaInsets.top, pane.safeAreaInsets.top, host.safeAreaInsets.top,
+          child.safeAreaInsets.top, pane.safeAreaInsets.top, host.windowInsets.top,
           child.safeAreaInsets.top, top, options.screen?.safeAreaInsets.top ?? -1,
           options.frame.maxY
             - paneWindow.convertToScreen(pane.convert(pane.bounds, to: nil)).maxY,
@@ -45,14 +109,40 @@ extension ExactMacAppDelegate {
         ]
         .map { String(Int($0.rounded())) }.joined(separator: ",")
         let actual = find("nested-chain").flatMap { host.snapshot?.text($0) } ?? "missing"
-        let detail = "expected \(expected), read \(actual)"
-        if actual != expected && detail != last {
+        let documentTop = host.windowInsets.top / factor
+        if actual == expected && abs(CGFloat(local.height) - localTop) < 0.02
+          && abs(CGFloat(global.height) - documentTop) < 0.02
+        {
+          return true
+        }
+        let detail =
+          "expected \(expected), read \(actual)"
+          + " local \(local.height)/\(localTop) document \(global.height)/\(documentTop)"
+        if detail != last {
           FileHandle.standardError.write(Data((detail + "\n").utf8))
           last = detail
         }
-        return actual == expected
+        return false
       }
+      checkScroll()
+      pick(5)
     }
+    checkChain()
+    zoom("larger", 1.25)
+    checkChain()
+    let local = child.additionalSafeAreaInsets
+    localTop = 43
+    var changed = local
+    changed.top = localTop
+    child.additionalSafeAreaInsets = changed
+    options.layoutIfNeeded()
+    checkChain()
+    // Change the three other edges without moving the top of the list.
+    changed.left = 8
+    changed.bottom = 18
+    changed.right = 3
+    child.additionalSafeAreaInsets = changed
+    options.layoutIfNeeded()
     checkChain()
     let original = pane.additionalSafeAreaInsets
     var extra = original
@@ -61,14 +151,33 @@ extension ExactMacAppDelegate {
     paneWindow.layoutIfNeeded()
     precondition(pane.safeAreaInsets.top == 42)
     checkChain()
+    let windowTop = host.windowInsets.top
     let document = host.additionalSafeAreaInsets
     extra = document
     extra.top += 53
     host.additionalSafeAreaInsets = extra
     window.layoutIfNeeded()
+    precondition(host.windowInsets.top == windowTop + 53)
+    checkChain()
+    zoom("smaller", 0.5)
+    checkChain()
+    localTop = 31
+    child.additionalSafeAreaInsets = local
+    options.layoutIfNeeded()
     checkChain()
     pane.additionalSafeAreaInsets = original
     host.additionalSafeAreaInsets = document
     checkChain()
+    zoom("reset", 1)
+    checkChain()
+    let port = host.views[find("items")!] as! SceneScrollView
+    port.contentView.scroll(to: NSPoint(x: 0, y: 40 * 40))
+    until("scrolled options") {
+      guard let row = find("pick-45").flatMap({ host.views[$0] }) else { return false }
+      return row.window === options
+        && row.visibleRect.contains(
+          NSPoint(x: row.bounds.midX, y: row.bounds.midY))
+    }
+    pick(45)
   }
 }

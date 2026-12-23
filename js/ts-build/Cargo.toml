@@ -7,6 +7,7 @@ publish = false
 description = "Native TypeScript type-checking, bundling, and origin-aware admission without a JS runtime"
 
 [dependencies]
+exact-native-cache = { path = "../native-cache" }
 exact-module-schema = { path = "../../modules/schema" }
 exact-js-admit = { path = "../admit" }
 exact-js-ibex-compile = { path = "../ibex-compile" }
@@ -24,6 +25,11 @@ tempfile = "3"
 [dev-dependencies]
 contract = { path = "../../contract/cli" }
 exact-plan = { path = "../../plan" }
+
+# Each release fixture hashes both native tools for its manifest. Use the
+# hardware backend for the corpus without changing app build dependencies.
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dev-dependencies]
+sha2 = { version = "0.10", features = ["asm"] }
 
 [[bin]]
 name = "exact-ts-build"

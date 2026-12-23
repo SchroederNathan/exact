@@ -1,7 +1,4 @@
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use core::any::Any;
 use exact_plan::SlotsId;
 
@@ -10,6 +7,18 @@ pub struct MutationEffects {
     pub value: Option<(SlotsId, Value)>,
     pub refresh: Vec<usize>,
     prepared: Box<dyn Any>,
+}
+
+impl<const F: usize> From<MutationChanges<F>> for MutationEffects {
+    fn from(mut changes: MutationChanges<F>) -> Self {
+        Self {
+            flags: changes.flags().collect(),
+            value: changes.value.take(),
+            // Preparation needs every occurrence after demand combines equal targets.
+            refresh: changes.refresh.clone(),
+            prepared: Box::new(changes),
+        }
+    }
 }
 
 type Project =
@@ -93,143 +102,40 @@ impl dyn Book {
     }
 }
 
-/// The implementation is named only by a selected source link. Prepared
-/// work crosses back into the same book after the core seals the turn.
-pub trait Book: Any {
-    #[cfg(debug_assertions)]
-    fn retained_work(&self) -> String;
-    #[cfg(debug_assertions)]
-    fn member_work(&self, family: usize) -> Option<(usize, usize)>;
-    fn resources(&self) -> ResourceRows<'_>;
-    fn sampled_rows(&self) -> &[usize];
-    fn viewport_sample_mut(&mut self) -> Option<&mut viewport::Sample>;
-    fn surface_rows(&self) -> &[usize];
-    fn replace_terminal_surface(
-        &mut self,
-        sample: terminal_surface::Sample,
-    ) -> Option<terminal_surface::Sample>;
-    fn host_fact_rows(&self) -> &[usize];
-    fn replace_window_page(
-        &mut self,
-        page: Option<exact_plan::page::Page>,
-    ) -> Option<exact_plan::page::Page>;
-    fn host_facts(&self) -> Option<&host_facts::HostFacts>;
-    fn replace_host_facts(&mut self, facts: host_facts::HostFacts)
-        -> Option<host_facts::HostFacts>;
-    #[cfg(not(exact_core_no_std))]
-    fn enable_accounts(&mut self) -> String;
-    #[cfg(not(exact_core_no_std))]
-    fn account_seal(&self) -> Option<&str>;
-    #[cfg(not(exact_core_no_std))]
-    fn note_account_answer(&mut self, resource: usize, value: &Value);
-    fn due(&self) -> Option<(f64, Due)>;
-    fn step_poll(
-        &mut self,
-        index: usize,
-        plan: &Plan,
-        now_ms: f64,
-        nominal: f64,
-        live: bool,
-        cutoff: f64,
-    ) -> Option<usize>;
-    fn reschedule_poll(&mut self, index: usize, nominal: f64, done: f64, cutoff: f64);
-    fn set_follow(&mut self, index: usize, armed: bool, now: f64);
-    fn next_failure(&self, index: usize) -> Option<&Value>;
-    fn finish_follow(&mut self, index: usize, now: f64);
-    fn defer(&mut self, index: usize, deferred: bool) -> bool;
-    fn waiting(&self, index: usize) -> usize;
-    fn binding(&self, index: usize) -> usize;
-    fn bind(&mut self, index: usize, binding: usize);
-    fn cell(&self, index: usize, part: ResourcePart) -> usize;
-    fn is_current(&self, index: usize) -> bool;
-    fn question_current(&self, index: usize, question: &Question) -> bool;
-    fn failure_readers(&self) -> &[usize];
-    #[cfg(not(exact_core_no_std))]
-    fn failure_message(&self, index: usize) -> Option<&str>;
-    fn cause<'a>(&'a self, resource: usize, question: &'a Question) -> Option<&'a Failure>;
-    fn ask(
-        &self,
-        index: usize,
-        plan: &Plan,
-        run: Run,
-        scope: &mut dyn Scope,
-        demand: Demand,
-        prior: Option<&Question>,
-        layout: Option<Value>,
-    ) -> Result<Option<Question>, Trap>;
-    fn state(&self, cap: Capability) -> TicketState;
-    /// The target of a live capability, from its issuing record.
-    fn target(&self, cap: Capability) -> Option<Target>;
-    fn is_http(&self, target: Target) -> bool;
-    /// The canonical asked arguments currently held for root resource `index`, if any.
-    fn resource_asked(&self, index: usize) -> Option<&[Value]>;
-    /// The type a reply to this target settles: the resource's or the mutation's.
-    fn reply_type(&self, plan: &Plan, target: Target) -> TypesId;
-    /// The reply to `target`, decoded against `held`, the value a resource holds.
-    fn decode(&self, plan: &Plan, target: Target, body: &[u8], held: Option<&Value>) -> Answer;
-    fn member_answer(
-        &self,
-        family: usize,
-        id: usize,
-        answer: Answer,
-        prior: Option<Question>,
-    ) -> Question;
-    fn indexed_changes(
-        &self,
-        plan: &Plan,
-        region: u32,
-        questions: &BTreeMap<usize, Question>,
-    ) -> Option<BTreeMap<usize, Value>>;
-    fn aggregate<'a>(&'a self, family: usize, question: Option<&'a Question>) -> Option<&'a Value>;
-    fn failed_family(&self, index: usize) -> bool;
-    fn member_value(&self, family: usize, id: usize) -> Option<&Value>;
-    fn body_failure(&self, plan: &Plan, target: Target, body: &[u8]) -> Failure;
-    fn take_calls(&mut self) -> Vec<Issued>;
-    fn take_http(&mut self) -> Vec<IssuedHttp>;
-    fn take_cancelled(&mut self) -> Vec<u64>;
-    fn take_events(&mut self) -> Events;
-    fn reserve_failure(&mut self) -> Result<(), CoreFault>;
-    fn pending_failures(&self) -> &[(Target, u64, Failure)];
-    fn settled_failures(&mut self);
-    fn spent(
-        &mut self,
-        cap: Capability,
-        refused: Option<Failure>,
-        outcome: Result<(), Option<&str>>,
-    );
-    fn mutations(
-        &self,
-        plan: &Plan,
-        sends: Vec<Send>,
-        writes: &mut Vec<(SlotsId, Value)>,
-        head: Option<usize>,
-        landed: Option<(Capability, Answer)>,
-    ) -> Result<Option<MutationEffects>, CoreFault>;
-    fn prepare<'a>(
-        &mut self,
-        plan: &Plan,
-        turn: &mut Turn<'_>,
-        questions: BTreeMap<usize, Question>,
-        mutations: Option<MutationEffects>,
-        reads: &dyn Fn(usize) -> Option<RootReads<'a>>,
-    ) -> Result<Box<dyn Any>, CoreFault>;
-    fn install(&mut self, prepared: Box<dyn Any>, now: f64);
-    #[cfg(not(exact_core_no_std))]
-    fn canonical_encode(&self, omit_cached: bool, out: &mut Vec<u8>) -> BTreeMap<u64, u64>;
+// The selected Data type and its object-safe interface share every signature and cfg.
+macro_rules! book {
+    (
+        $(const $param:ident: $kind:ty,)*
+        $(
+            $(#[$attr:meta])*
+            fn $name:ident $(<$lt:lifetime>)? ($($args:tt)*) $(-> $ret:ty)? $body:block
+        )*
+    ) => {
+        /// The implementation is named only by a selected source link. Prepared
+        /// work crosses back into the same book after the core seals the turn.
+        pub trait Book: Any {
+            $(
+                $(#[$attr])*
+                fn $name $(<$lt>)? ($($args)*) $(-> $ret)?;
+            )*
+        }
+
+        impl<$(const $param: $kind),*> Book for Data<$($param),*> {
+            $(
+                $(#[$attr])*
+                fn $name $(<$lt>)? ($($args)*) $(-> $ret)? $body
+            )*
+        }
+    };
 }
 
-impl<
-        const SENDS: bool,
-        const CALLS: bool,
-        const MEMBERS: bool,
-        const PAGINATED: bool,
-        const F: usize,
-    > Book for Data<SENDS, CALLS, MEMBERS, PAGINATED, F>
-{
-    #[cfg(debug_assertions)]
-    fn member_work(&self, index: usize) -> Option<(usize, usize)> {
-        Some(self.resources.get(index)?.family()?.live.work())
-    }
+book! {
+    const SENDS: bool,
+    const CALLS: bool,
+    const MEMBERS: bool,
+    const PAGINATED: bool,
+    const F: usize,
+
     #[cfg(debug_assertions)]
     fn retained_work(&self) -> String {
         format!(
@@ -245,67 +151,11 @@ impl<
         )
     }
 
-    fn due(&self) -> Option<(f64, Due)> {
-        let mutation = SENDS
-            .then(|| self.due.first().map(|(at, due)| (f64::from_bits(at), due)))
-            .flatten();
-        let poll = self.polls.as_ref().and_then(|p| p.due());
-        [mutation, poll]
-            .into_iter()
-            .flatten()
-            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+    #[cfg(debug_assertions)]
+    fn member_work(&self, family: usize) -> Option<(usize, usize)> {
+        Some(self.resources.get(family)?.family()?.live.work())
     }
-    fn step_poll(
-        &mut self,
-        index: usize,
-        plan: &Plan,
-        now_ms: f64,
-        nominal: f64,
-        live: bool,
-        cutoff: f64,
-    ) -> Option<usize> {
-        self.polls
-            .as_mut()?
-            .step(index, plan, now_ms, nominal, live, cutoff)
-    }
-    fn reschedule_poll(&mut self, index: usize, nominal: f64, done: f64, cutoff: f64) {
-        if let Some(polls) = self.polls.as_mut() {
-            polls.reschedule_live(index, nominal, done, cutoff);
-        }
-    }
-    fn set_follow(&mut self, index: usize, armed: bool, now: f64) {
-        if SENDS {
-            let mut row = core::mem::take(&mut self.mutations[index]);
-            row.follow = armed;
-            self.install_row(index, row, now);
-        }
-    }
-    fn next_failure(&self, index: usize) -> Option<&Value> {
-        self.mutations[index].next_failure()
-    }
-    fn finish_follow(&mut self, index: usize, now: f64) {
-        Data::finish_follow(self, index, now);
-    }
-    fn defer(&mut self, index: usize, deferred: bool) -> bool {
-        if !SENDS {
-            return false;
-        }
-        let row = &mut self.mutations[index];
-        if row.deferred == deferred || (deferred && row.armed.is_none()) {
-            return false;
-        }
-        row.deferred = deferred;
-        self.due
-            .set(index, (!deferred).then_some(row.armed).flatten());
-        true
-    }
-    fn waiting(&self, index: usize) -> usize {
-        if SENDS {
-            self.mutations[index].waiting.len()
-        } else {
-            0
-        }
-    }
+
     fn resources(&self) -> ResourceRows<'_> {
         ResourceRows {
             rows: &self.resources,
@@ -321,14 +171,17 @@ impl<
     fn sampled_rows(&self) -> &[usize] {
         self.viewport.as_ref().map_or(&[], |view| &view.rows)
     }
+
     fn viewport_sample_mut(&mut self) -> Option<&mut viewport::Sample> {
         Some(&mut self.viewport.as_mut()?.sample)
     }
+
     fn surface_rows(&self) -> &[usize] {
         self.terminal_surface
             .as_ref()
             .map_or(&[], |surf| &surf.rows)
     }
+
     fn replace_terminal_surface(
         &mut self,
         sample: terminal_surface::Sample,
@@ -336,26 +189,31 @@ impl<
         let surf = self.terminal_surface.as_mut()?;
         (surf.sample != sample).then(|| core::mem::replace(&mut surf.sample, sample))
     }
+
+    fn host_fact_rows(&self) -> &[usize] {
+        self.host_facts.as_ref().map_or(&[], |h| &h.rows)
+    }
+
     fn replace_window_page(
         &mut self,
         page: Option<exact_plan::page::Page>,
     ) -> Option<exact_plan::page::Page> {
-        let facts = &mut self.host_facts.as_mut()?.facts;
+        let facts = &mut self.host_facts.as_mut()?.sample;
         core::mem::replace(&mut facts.window_page, page)
     }
-    fn host_fact_rows(&self) -> &[usize] {
-        self.host_facts.as_ref().map_or(&[], |h| &h.rows)
-    }
+
     fn host_facts(&self) -> Option<&host_facts::HostFacts> {
-        self.host_facts.as_ref().map(|h| &h.facts)
+        self.host_facts.as_ref().map(|h| &h.sample)
     }
+
     fn replace_host_facts(
         &mut self,
         facts: host_facts::HostFacts,
     ) -> Option<host_facts::HostFacts> {
         let host = self.host_facts.as_mut()?;
-        (host.facts != facts).then(|| core::mem::replace(&mut host.facts, facts))
+        (host.sample != facts).then(|| core::mem::replace(&mut host.sample, facts))
     }
+
     #[cfg(not(exact_core_no_std))]
     fn enable_accounts(&mut self) -> String {
         let acc = self
@@ -363,10 +221,12 @@ impl<
             .get_or_insert_with(|| Box::new(AccountState::fresh()));
         acc.seal.clone()
     }
+
     #[cfg(not(exact_core_no_std))]
     fn account_seal(&self) -> Option<&str> {
         self.account.as_deref().map(|a| a.seal.as_str())
     }
+
     #[cfg(not(exact_core_no_std))]
     fn note_account_answer(&mut self, resource: usize, value: &Value) {
         if let Some(acc) = self.account.as_deref_mut() {
@@ -380,32 +240,81 @@ impl<
         }
     }
 
+    fn due(&self) -> Option<(f64, Due)> {
+        let mutation = SENDS
+            .then(|| self.due.first().map(|(at, due)| (f64::from_bits(at), due)))
+            .flatten();
+        let poll = self.polls.as_ref().and_then(|p| p.due());
+        [mutation, poll]
+            .into_iter()
+            .flatten()
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+    }
+
+    fn step_poll(
+        &mut self,
+        index: usize,
+        plan: &Plan,
+        now_ms: f64,
+        nominal: f64,
+        live: bool,
+        cutoff: f64,
+    ) -> Option<usize> {
+        self.polls
+            .as_mut()?
+            .step(index, plan, now_ms, nominal, live, cutoff)
+    }
+
+    fn reschedule_poll(&mut self, index: usize, nominal: f64, done: f64, cutoff: f64) {
+        if let Some(polls) = self.polls.as_mut() {
+            polls.reschedule_live(index, nominal, done, cutoff);
+        }
+    }
+
+    fn set_follow(&mut self, index: usize, armed: bool, now: f64) {
+        if SENDS {
+            let mut row = core::mem::take(&mut self.mutations[index]);
+            row.follow = armed;
+            self.install_row(index, row, now);
+        }
+    }
+
+    fn next_failure(&self, index: usize) -> Option<&Value> {
+        self.mutations[index].next_failure()
+    }
+
+    fn finish_follow(&mut self, index: usize, now: f64) {
+        Data::finish_follow(self, index, now);
+    }
+
+    fn defer(&mut self, index: usize, deferred: bool) -> bool {
+        if !SENDS {
+            return false;
+        }
+        let row = &mut self.mutations[index];
+        if row.deferred == deferred || (deferred && row.armed.is_none()) {
+            return false;
+        }
+        row.deferred = deferred;
+        self.due
+            .set(index, (!deferred).then_some(row.armed).flatten());
+        true
+    }
+
+    fn waiting(&self, index: usize) -> usize {
+        if SENDS {
+            self.mutations[index].waiting.len()
+        } else {
+            0
+        }
+    }
+
     fn binding(&self, index: usize) -> usize {
         self.resources[index].binding
     }
 
     fn bind(&mut self, index: usize, binding: usize) {
         self.resources[index].binding = binding;
-    }
-
-    fn failure_readers(&self) -> &[usize] {
-        &self.failure_readers
-    }
-
-    #[cfg(not(exact_core_no_std))]
-    fn failure_message(&self, index: usize) -> Option<&str> {
-        self.resources.get(index)?.held.failure.as_deref()
-    }
-
-    fn cause<'a>(&'a self, resource: usize, question: &'a Question) -> Option<&'a Failure> {
-        match question {
-            Question::Rejected { cause, .. } => Some(cause),
-            Question::Pages(update) if PAGINATED => update.get::<pages::Change>()?.cause(),
-            Question::Family(update) if MEMBERS => {
-                update.cause(&self.resources[resource].family()?.live)
-            }
-            _ => None,
-        }
     }
 
     fn cell(&self, index: usize, part: ResourcePart) -> usize {
@@ -443,6 +352,26 @@ impl<
         }
     }
 
+    fn failure_readers(&self) -> &[usize] {
+        &self.failure_readers
+    }
+
+    #[cfg(not(exact_core_no_std))]
+    fn failure_message(&self, index: usize) -> Option<&str> {
+        self.resources.get(index)?.held.failure.as_deref()
+    }
+
+    fn cause<'a>(&'a self, resource: usize, question: &'a Question) -> Option<&'a Failure> {
+        match question {
+            Question::Rejected { cause, .. } => Some(cause),
+            Question::Pages(update) if PAGINATED => update.get::<pages::Change>()?.cause(),
+            Question::Family(update) if MEMBERS => {
+                update.cause(&self.resources[resource].family()?.live)
+            }
+            _ => None,
+        }
+    }
+
     fn ask(
         &self,
         index: usize,
@@ -467,7 +396,7 @@ impl<
             SampleKind::HostFact => self
                 .host_facts
                 .as_ref()
-                .and_then(|h| (h.project)(plan, &plan.resources[index], &h.facts)),
+                .and_then(|h| (h.project)(plan, &plan.resources[index], &h.sample)),
             SampleKind::Poll(entry) => self.polls.as_ref().map(|p| p.entries[entry].value.clone()),
             #[cfg(not(exact_core_no_std))]
             SampleKind::Account => self.account.as_deref().and_then(|a| a.cached.clone()),
@@ -493,6 +422,11 @@ impl<
         }
     }
 
+    /// The target of a live capability, from its issuing record.
+    fn target(&self, cap: Capability) -> Option<Target> {
+        Data::target(self, cap)
+    }
+
     fn is_http(&self, target: Target) -> bool {
         match target {
             Target::Resource(index) | Target::Member { family: index, .. } => {
@@ -502,14 +436,12 @@ impl<
         }
     }
 
-    fn target(&self, cap: Capability) -> Option<Target> {
-        Data::target(self, cap)
-    }
-
+    /// The canonical asked arguments currently held for root resource `index`, if any.
     fn resource_asked(&self, index: usize) -> Option<&[Value]> {
         self.resources.get(index)?.held.asked.as_deref()
     }
 
+    /// The type a reply to this target settles: the resource's or the mutation's.
     fn reply_type(&self, plan: &Plan, target: Target) -> TypesId {
         match target {
             Target::Resource(index) | Target::Member { family: index, .. } => {
@@ -519,6 +451,7 @@ impl<
         }
     }
 
+    /// The reply to `target`, decoded against `held`, the value a resource holds.
     fn decode(&self, plan: &Plan, target: Target, body: &[u8], held: Option<&Value>) -> Answer {
         let value = match target {
             Target::Resource(index) | Target::Member { family: index, .. } => {
@@ -560,6 +493,7 @@ impl<
         land.add(&f.live, id, answer, self.resources[family].context);
         ListChange::reply(land)
     }
+
     fn indexed_changes(
         &self,
         plan: &Plan,
@@ -576,6 +510,7 @@ impl<
         let live = &self.resources[family].family()?.live;
         Some(change.get::<members::Land>()?.positions(live))
     }
+
     fn aggregate<'a>(&'a self, family: usize, question: Option<&'a Question>) -> Option<&'a Value> {
         if PAGINATED {
             if let Some(pages) = self.resources[family].pages() {
@@ -591,12 +526,14 @@ impl<
             _ => live.aggregate(),
         })
     }
+
     fn failed_family(&self, index: usize) -> bool {
         MEMBERS
             && self.resources[index]
                 .family()
                 .is_some_and(|f| f.live.failed())
     }
+
     fn member_value(&self, family: usize, id: usize) -> Option<&Value> {
         if !MEMBERS {
             return None;
@@ -681,12 +618,7 @@ impl<
             }
             Target::Mutation { index, .. } => {
                 if let Some(cause) = refused {
-                    let active = &mut self.mutations[index].active;
-                    let seq = active
-                        .iter()
-                        .find(|(live, _)| *live == cap)
-                        .map_or(0, |a| a.1);
-                    active.retain(|(live, _)| *live != cap);
+                    let seq = self.mutations[index].take_sequence(cap).unwrap_or(0);
                     self.pending_failures.push((target, seq, cause));
                 }
             }
@@ -704,14 +636,16 @@ impl<
         if !SENDS {
             return Ok(None);
         }
-        let assigned: BTreeSet<_> = (!self.mutation_by_slot.is_empty())
-            .then(|| {
+        let mut assigned = Vec::new();
+        if !self.mutation_by_slot.is_empty() {
+            assigned.extend(
                 writes
                     .iter()
-                    .filter_map(|(id, _)| self.mutation_by_slot.get(id).copied())
-                    .collect()
-            })
-            .unwrap_or_default();
+                    .filter_map(|(id, _)| self.mutation_by_slot.get(id).copied()),
+            );
+            assigned.sort_unstable();
+            assigned.dedup();
+        }
         if assigned.is_empty()
             && head.is_none()
             && sends.is_empty()
@@ -723,13 +657,8 @@ impl<
         {
             return Ok(None);
         }
-        let mut changes = Data::mutations(self, plan, sends, assigned, writes, head, landed)?;
-        Ok(Some(MutationEffects {
-            flags: changes.flags().collect(),
-            value: changes.value.take(),
-            refresh: changes.refresh.clone(),
-            prepared: Box::new(changes),
-        }))
+        let changes = Data::mutations(self, plan, sends, assigned, writes, head, landed)?;
+        Ok(Some(changes.into()))
     }
 
     fn prepare<'a>(
@@ -779,11 +708,9 @@ impl<
             if let Some(pages) = PAGINATED.then(|| row.pages()).flatten() {
                 out.push(2);
                 pages.canonical_encode(omit_cached, out);
-            } else if let Some(family) = row.family() {
+            } else if let Some(set) = MEMBERS.then(|| row.family()).flatten() {
                 out.push(1);
-                family
-                    .live
-                    .canonical_encode(omit_cached, &mut ticket_map, out);
+                set.live.canonical_encode(omit_cached, &mut ticket_map, out);
             } else {
                 out.push(0);
             }
@@ -810,7 +737,7 @@ impl<
             if let Some(b) = b {
                 out.extend_from_slice(&b.to_le_bytes());
             }
-            push_bytes(out, &failure.report().to_bytes());
+            push_bytes(out, &failure.report().unwrap_or(&Value::NONE).to_bytes());
         }
         let due = self.due();
         out.push(u8::from(due.is_some()));

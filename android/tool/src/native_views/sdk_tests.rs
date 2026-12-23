@@ -54,7 +54,7 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::process::Command;
 
-fn run(dir: &Path, name: &str, args: &[&str]) -> Vec<u8> {
+pub(super) fn run(dir: &Path, name: &str, args: &[&str]) -> Vec<u8> {
     let out = Command::new(name)
         .args(args)
         .current_dir(dir)
@@ -197,7 +197,7 @@ fn seeded_gradle_verifies_transitives_and_reuses_unchanged_library_builds() {
     assert!(!dir.join("bad").exists());
 }
 
-fn resource_app() -> (tempfile::TempDir, exact_plan::Plan) {
+pub(super) fn resource_app() -> (tempfile::TempDir, exact_plan::Plan) {
     let (tmp, plan) = app();
     for slug in ["one", "two"] {
         fs::remove_file(
@@ -232,6 +232,39 @@ with zipfile.ZipFile("widgets.aar","w") as z:
 }
 
 #[test]
+fn seeded_aar_minimum_cannot_raise_the_app_minimum() {
+    let (tmp, plan) = resource_app();
+    let root = tmp.path().join("app");
+    let out = tmp.path().join("stage");
+    aar(
+        &root,
+        "one",
+        "example.widgets",
+        "R.txt",
+        "",
+        r#"<uses-sdk xmlns:android="http://schemas.android.com/apk/res/android" android:minSdkVersion="30"/>"#,
+    );
+    let error = stage_android_native_views(&plan, &root, &out).unwrap_err();
+    assert!(!out.exists());
+    let path = root.join("app.json");
+    let mut app: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    app["host"]["android"]["minSdkVersion"] = 30.into();
+    fs::write(path, app.to_string()).unwrap();
+    stage_android_native_views(&plan, &root, &out).unwrap();
+    let xml = fs::read_to_string(out.join("AndroidManifest.xml")).unwrap();
+    assert!(xml.contains(r#"android:minSdkVersion="30""#));
+    assert!(xml.contains(r#"android:targetSdkVersion="36""#));
+    for text in [
+        "local/one -> widgets.aar!/AndroidManifest.xml",
+        "API 30",
+        "API 29",
+        "host.android.minSdkVersion",
+    ] {
+        assert!(error.contains(text), "{error}");
+    }
+}
+
+#[test]
 fn seeded_resource_archives_reject_unsafe_paths_and_conflicting_namespaces() {
     let (tmp, plan) = resource_app();
     let root = tmp.path().join("app");
@@ -239,11 +272,6 @@ fn seeded_resource_archives_reject_unsafe_paths_and_conflicting_namespaces() {
     for (file, extra, expected) in [
         ("res/../classes.dex", "", "resource path"),
         ("res/raw/classes.dex", "", "resource path"),
-        (
-            "res/values/strings.xml",
-            r#"<uses-sdk xmlns:android="http://schemas.android.com/apk/res/android" android:minSdkVersion="30"/>"#,
-            "unsupported Android contribution",
-        ),
         (
             "res/values/one.xml",
             "<application><provider/></application>",

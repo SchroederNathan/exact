@@ -425,16 +425,18 @@ test('using a foreign sibling as the range cursor fails the same scalar and cros
 },60000);
 
 async function rowAdoptionAcceptance(seed=s=>s,focus=false,nested=false,foreignTag='aside'){
+ // A focused row stays where it is, so the focus runs hold the second row: the first must still be placed.
+ const original=`document.querySelectorAll('[data-testid=adopt-row]')[${focus?1:0}]`;
  streaming=true;
  try {for(const size of [8,64])for(const suffix of ['', '-dev'])await page('adopt-'+(nested?'nested-':'')+size+suffix,480,async e=>{
   expect(await e('viewportErrors')).toEqual([]);
-  expect(await e(`originalRow===document.querySelector('[data-testid=adopt-row]')`)).toBe(true);
+  expect(await e(`originalRow===${original}`)).toBe(true);
   expect(await e('originalRow.value')).toBe('Draft before activation');
   expect(await e('adoptionWork.created')).toBe(0);
   if(focus){expect(await e('adoptionWork.moves')).toBe(0);expect(await e('document.activeElement===originalRow')).toBe(true);expect(await e('hostAside.isConnected')).toBe(true);}
  },seed,{inject:`globalThis.adoptionWork={created:0,moves:0};const create=document.createElement.bind(document);document.createElement=(tag,...args)=>{if(tag==='input')adoptionWork.created++;return create(tag,...args);};const insert=Node.prototype.insertBefore;Node.prototype.insertBefore=function(node,before){if(node.isConnected&&node.nodeType===1){adoptionWork.moves++;(adoptionWork.moved??=[]).push(node.tagName+':'+node.dataset.k);}return insert.call(this,node,before);};`,beforeActivate:async(e,send)=>{
   await fixtureReady({evaluate:e},'streamed rows',`document.querySelectorAll('[data-testid=adopt-row]').length===${size}`);
-  await e(`globalThis.originalRow=document.querySelector('[data-testid=adopt-row]');originalRow.focus();`);
+  await e(`globalThis.originalRow=${original};originalRow.focus();`);
   expect(await e('document.activeElement===originalRow')).toBe(true);
   await send('Input.insertText',{text:'Draft before activation'});
   if(focus)await e(`globalThis.hostAside=document.createElement(${JSON.stringify(foreignTag)});hostAside.textContent='Host';originalRow.before(hostAside);adoptionWork.created=0;`);
@@ -473,19 +475,79 @@ test('unrounded and unvalidated samples fail the same integer and replay accepta
  for(const seed of [s=>once(s,'read:()=>[Math.round(innerWidth),Math.round(innerHeight)]','read:()=>[innerWidth,Math.round(innerHeight)]'),s=>once(s,sample+'if(row.platform.valid(value)){',sample+'{')])await refuses(integerAcceptance,seed);
 },60000);
 
-async function fieldPaintAcceptance(seed=s=>s,kinds=['fields','document','derive','local','param'],width=480){
- streaming=true;
- try {for(const kind of kinds)for(const suffix of ['', '-dev'])await page('paint-'+kind+suffix,width,async e=>{
-  expect(await e('viewportErrors')).toEqual([]);
-  expect(await e('guardAdded')).toBe(0);
-  expect(await e('viewportPaints.length')).toBeGreaterThan(0);
-  expect(await e(`performance.getEntriesByType('paint').find(p=>p.name==='first-contentful-paint').startTime<activationAt`)).toBe(true);
- },s=>once(seed(s),'adopt(r,view());','globalThis.activationAt=performance.now();adopt(r,view());'),{height:844});}finally{streaming=false;}
+async function fieldPaintAcceptance(kind, seed, check) {
+  streaming = true;
+  try {
+    const width = kind === 'shared' ? 720 : 480;
+    for (const suffix of ['', '-dev']) await page('paint-' + kind + suffix, width, async (e, send) => {
+      expect(await e('viewportErrors')).toEqual([]);
+      await check?.(e, send);
+    }, seed, {height:844, beforeActivate: async e => {
+      await fixtureReady({evaluate:e}, kind, "!!document.querySelector('[data-testid=content]')");
+      expect(await e('guardAdded')).toBe(0);
+      await fixtureReady({evaluate:e}, kind, "performance.getEntriesByName('first-contentful-paint').length");
+      expect(await e('viewportPaints.length')).toBeGreaterThan(0);
+    }});
+  } finally { streaming = false; }
 }
-for(const kind of ['fields','document','derive','local','param'])test('first paint compares '+kind+' without hiding equal answers',async()=>{await fieldPaintAcceptance(s=>s,[kind]);},60000);
-test('whole-width paint classification fails each equal-answer acceptance',async()=>{
- for(const kind of ['fields','document','derive','local','param'])await refuses(seed=>fieldPaintAcceptance(seed,[kind]),s=>once(s,'if((v[0]>=640)!==false'+(kind==='fields'?'||v[1]!==844':'')+')document.head.append(guard);','if(v[0]!==390)document.head.append(guard);'));
-},60000);
+for (const kind of ['fields','document','derive']) {
+  test('first paint compares '+kind+' without hiding equal answers', () => fieldPaintAcceptance(kind), 30000);
+  test('whole-width paint classification fails the '+kind+' comparison', async () => {
+    const extra = kind === 'fields' ? '||v[1]!==844' : '';
+    await refuses(seed => fieldPaintAcceptance(kind, seed), s => once(s,
+      `if((v[0]>=640)!==false${extra})document.head.append(guard);`, 'if(v[0]!==390)document.head.append(guard);'));
+  }, 30000);
+}
+
+async function handlerPaint(kind, seed) {
+  const shared = kind === 'shared';
+  await fieldPaintAcceptance(kind, seed, async (e, send) => {
+    expect(html.includes('exactViewportPending')).toBe(false);
+    const press = index => e(`document.querySelectorAll('button')[${index}].click();document.querySelector('button').textContent`);
+    expect(await press(shared ? 1 : 0)).toBe(shared ? 'Idle' : 'Narrow');
+    await send('Emulation.setDeviceMetricsOverride', {width:960,height:844,deviceScaleFactor:1,mobile:false});
+    await frames(e);
+    if (shared) expect(await press(0)).toBe('Idle');
+    expect(await press(shared ? 1 : 0)).toBe(shared ? 'Huge' : 'Wide');
+  });
+}
+for (const kind of ['local','param','shared']) {
+  test('handler-only '+kind+' reads skip the guard and follow resizes', () => handlerPaint(kind), 30000);
+}
+test('dropping the handler resize subscription fails the live press', async () => {
+  await refuses(seed => handlerPaint('param', seed), s => once(s, "addEventListener('resize',platformChanged);", ''), /Narrow/);
+}, 30000);
+
+async function autofocusPaint(target, seed) {
+  streaming = true;
+  try {
+    for (const name of ['autofocus','autofocus-dev']) await page(name, 800, async e => {
+      expect(await e('viewportErrors')).toEqual([]);
+      expect(await e('document.activeElement.dataset.testid')).toBe(target);
+    }, seed, {beforeActivate: async (e, send) => {
+      await fixtureReady({evaluate:e}, name, "!!document.querySelector('[data-testid=other]')");
+      await frames(e);
+      expect(await e('getComputedStyle(document.body).visibility')).toBe('hidden');
+      expect(await e('document.activeElement===document.body')).toBe(true);
+      if (target === 'other') {
+        await e(`const field=document.querySelector('[data-testid=other]');
+          field.style.setProperty('visibility','visible','important');field.focus()`);
+        expect(await e('document.activeElement.dataset.testid')).toBe('other');
+      } else if (target === 'compact') {
+        await send('Emulation.setDeviceMetricsOverride', {width:480,height:600,deviceScaleFactor:1,mobile:false});
+        await frames(e);
+        expect(await e('document.activeElement.dataset.testid')).toBe('compact');
+      }
+    }});
+  } finally { streaming = false; }
+}
+test('reveal focuses the first eligible autofocus field in the committed view', () => autofocusPaint('draft'), 30000);
+test('reveal preserves focus already claimed by another control', () => autofocusPaint('other'), 30000);
+test('a resize back to the baked layout restores autofocus before activation', () => autofocusPaint('compact'), 30000);
+test('omitted and stolen autofocus fail the same reveal checks', async () => {
+  await refuses(seed => autofocusPaint('draft', seed), s => once(s, 'el.focus({preventScroll:true})', 'void el'), /draft/);
+  await refuses(seed => autofocusPaint('other', seed), s => once(s, 'if(document.activeElement!==root)return;', ''), /other/);
+}, 30000);
 
 async function earlyResizeAcceptance(seed=s=>s){
  streaming=true;
@@ -614,11 +676,6 @@ test('live width changes equal cold publications for structure, styles and displ
 test('replaying the bake fails the same cold and live comparison',async()=>{
  await refuses(coldParityAcceptance,s=>once(s,'platformLatest.set(i,value.slice());','platformLatest.set(i,value.map((n,j)=>j===0?390:n));'));
 },60000);
-test('a shared action uses only the painted route arguments for its comparison facts',async()=>{await fieldPaintAcceptance(s=>s,['shared'],720);},60000);
-test('an unselected shared action comparison fails its same painted-route acceptance',async()=>{
- await refuses(seed=>fieldPaintAcceptance(seed,['shared'],720),s=>once(s,'if((v[0]>=800)!==false)document.head.append(guard);','if((v[0]>=800)!==false||(v[0]>=640)!==false)document.head.append(guard);'));
-},60000);
-
 const pointerValues = ['fine', 'coarse', 'none'];
 const mediaProbe = feature => `globalThis.mediaWork = {queries:[], registrations:[], removals:[]};
 globalThis.mediaOracle = matchMedia.bind(globalThis);

@@ -1,9 +1,8 @@
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
+use crate::{Due, PAGINATED, SCHEDULED, TIMERS};
 use exact_core_data::{
-    cell, Capability, Events, Issued, IssuedHttp, MutationEffects, Question, TicketState,
+    cell, Answer, Book, Capability, Events, Failure, Issued, IssuedHttp, MutationEffects, Question,
+    RootReads, TicketState, PAGE_CELLS,
 };
 use exact_core_eval::ResourcePart::{self, Current, Failed, Pending};
 
@@ -17,15 +16,28 @@ pub(super) struct Baked {
 }
 
 impl Baked {
+    fn decode(state: &State, index: usize) -> Value {
+        let plan = state.plan.as_ref().expect("mounted plan");
+        Value::from_bytes(plan.bytes(plan.resources[index].initial)).expect("validated at mount")
+    }
+
     pub(super) fn read(&self, state: &State, index: usize, expression: bool) -> &Value {
         if expression {
             self.kept.set(true);
         }
-        self.decoded.get_or_init(|| {
-            let plan = state.plan.as_ref().expect("mounted plan");
-            Value::from_bytes(plan.bytes(plan.resources[index].initial))
-                .expect("validated at mount")
-        })
+        self.decoded.get_or_init(|| Self::decode(state, index))
+    }
+
+    fn matches(&self, state: &State, index: usize, value: &Value) -> bool {
+        let decoded;
+        let base = match self.decoded.get() {
+            Some(cached) => cached,
+            None => {
+                decoded = Self::decode(state, index);
+                &decoded
+            }
+        };
+        exact_core_eval::equivalent(base, value)
     }
 
     fn release(&mut self, slot: &mut Value) {
@@ -57,7 +69,7 @@ impl State {
     // An equal write, including a revert in the same turn, keeps the cell empty.
     pub(super) fn resource_write(&self, i: usize, value: Value) -> Value {
         match self.released_baked(i) {
-            Some(b) if exact_core_eval::equivalent(b.read(self, i, false), &value) => Value::Unit,
+            Some(b) if b.matches(self, i, &value) => Value::Unit,
             _ => value,
         }
     }
@@ -75,7 +87,7 @@ pub(super) fn root_reads<'a>(
     graph: &'a Bindings<Value, (), Destination>,
     candidate: Option<&'a Candidate<Value>>,
     index: usize,
-) -> Option<exact_core_data::RootReads<'a>> {
+) -> Option<RootReads<'a>> {
     let binding = graph.bindings.get(index)?;
     let derive = match binding.target {
         Destination::Derive(slot, _, id) => Some((slot.0 as usize, id.0 as usize)),
@@ -84,7 +96,7 @@ pub(super) fn root_reads<'a>(
     };
     let cells = candidate.map_or(&binding.reads, |c| c.reads(graph, index));
     let clock = graph.clock_source();
-    Some(exact_core_data::RootReads {
+    Some(RootReads {
         cells,
         derive,
         after_alias: derive.is_some() && graph.slots.len() < clock && cells.contains(&(clock - 1)),
@@ -131,9 +143,9 @@ pub(super) fn sources<const SELECT: u32>(
                 source(Value::Bool(false))?;
             }
         }
-        if SELECT & crate::PAGINATED != 0 {
+        if SELECT & PAGINATED != 0 {
             for _ in 0..pages {
-                for _ in 1..exact_core_data::PAGE_CELLS {
+                for _ in 1..PAGE_CELLS {
                     source(Value::Bool(false))?;
                 }
                 source(Value::NONE)?;
@@ -152,31 +164,6 @@ pub(super) fn sources<const SELECT: u32>(
 
 pub(super) fn mutation_cell(start: usize, index: usize, failed: bool) -> usize {
     start + index * 2 + usize::from(failed)
-}
-
-pub(super) fn stage_mutations(
-    state: &State,
-    turn: &mut Turn<'_>,
-    candidate: &mut Candidate<Value>,
-    affected: &mut BTreeSet<usize>,
-    mutations: &MutationEffects,
-) -> Result<(), CoreFault> {
-    for (index, pending, failure) in &mutations.flags {
-        for (is_failed, value) in [
-            (false, Value::Bool(*pending)),
-            (true, exact_core_data::Failure::option(failure.as_ref())),
-        ] {
-            candidate.stage(
-                &state.graph,
-                turn,
-                mutation_cell(state.mutation_start, *index, is_failed),
-                value,
-                affected,
-                exact_core_eval::equivalent,
-            )?;
-        }
-    }
-    Ok(())
 }
 
 pub(super) fn ask(
@@ -199,10 +186,8 @@ pub(super) fn ask(
     )
 }
 
-fn tail_flags<const SELECT: u32>(
-    question: &Question,
-) -> Option<[Value; exact_core_data::PAGE_CELLS]> {
-    if SELECT & crate::PAGINATED != 0 {
+fn tail_flags<const SELECT: u32>(question: &Question) -> Option<[Value; PAGE_CELLS]> {
+    if SELECT & PAGINATED != 0 {
         question.page_flags()
     } else {
         None
@@ -239,8 +224,7 @@ pub(super) fn boot_question<const SELECT: u32>(
             }
         }
         if let Some(index) = state.failure_cell(resource) {
-            state.graph.slots[index].value =
-                exact_core_data::Failure::option(data.cause(resource, &question));
+            state.graph.slots[index].value = Failure::option(data.cause(resource, &question));
         }
         if !state.route_guards.is_empty()
             && matches!(
@@ -265,150 +249,161 @@ pub(super) fn boot_question<const SELECT: u32>(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn stage_flags(
-    plan: &Plan,
-    state: &State,
-    turn: &mut Turn<'_>,
-    candidate: &mut Candidate<Value>,
-    affected: &mut BTreeSet<usize>,
-    resource: usize,
-    pending: bool,
-    failed: bool,
-    current: bool,
-) -> Result<(), CoreFault> {
-    for (part, value) in [(Pending, pending), (Failed, failed), (Current, current)] {
-        candidate.stage(
-            &state.graph,
-            turn,
-            cell(plan, resource, part),
-            Value::Bool(value),
-            affected,
-            exact_core_eval::equivalent,
-        )?;
-    }
-    Ok(())
+/// Writes and subscriptions for one settlement, held until the turn commits.
+pub(super) struct Staging<'a> {
+    pub plan: &'a Plan,
+    pub state: &'a State,
+    pub candidate: Candidate<Value>,
+    pub affected: BTreeSet<usize>,
+    pub questions: BTreeMap<usize, Question>,
 }
 
-pub(super) fn stage_question<const SELECT: u32>(
-    plan: &Plan,
-    state: &State,
-    turn: &mut Turn<'_>,
-    candidate: &mut Candidate<Value>,
-    affected: &mut BTreeSet<usize>,
-    resource: usize,
-    question: &Question,
-) -> Result<(), CoreFault> {
-    let data = state.data.as_ref().ok_or(CoreFault::InvalidPlan)?;
-    stage_flags(
-        plan,
-        state,
-        turn,
-        candidate,
-        affected,
-        resource,
-        question.pending(),
-        question.failed(),
-        data.question_current(resource, question),
-    )?;
-    let mut stage = |index, value| {
-        candidate.stage(
-            &state.graph,
+impl Staging<'_> {
+    pub fn stage(
+        &mut self,
+        turn: &mut Turn<'_>,
+        index: usize,
+        value: Value,
+    ) -> Result<(), CoreFault> {
+        self.candidate.stage(
+            &self.state.graph,
             turn,
             index,
             value,
-            affected,
+            &mut self.affected,
             exact_core_eval::equivalent,
         )
-    };
-    if let Some(flags) = tail_flags::<SELECT>(question) {
-        let start = data.cell(resource, ResourcePart::HasMore);
-        for (offset, value) in flags.into_iter().enumerate() {
-            stage(start + offset, value)?;
+    }
+
+    pub fn mutations(
+        &mut self,
+        turn: &mut Turn<'_>,
+        mutations: &MutationEffects,
+    ) -> Result<(), CoreFault> {
+        for (index, pending, failure) in &mutations.flags {
+            for (is_failed, value) in [
+                (false, Value::Bool(*pending)),
+                (true, Failure::option(failure.as_ref())),
+            ] {
+                let cell = mutation_cell(self.state.mutation_start, *index, is_failed);
+                self.stage(turn, cell, value)?;
+            }
         }
+        Ok(())
     }
-    if let Some(index) = state.failure_cell(resource) {
-        let cause = data.cause(resource, question);
-        stage(index, exact_core_data::Failure::option(cause))?;
-    }
-    let value = match question {
-        Question::Sample(value) | Question::Baked { value, .. } | Question::Unmount(value) => {
-            Some(value.clone())
+
+    fn flags(
+        &mut self,
+        turn: &mut Turn<'_>,
+        resource: usize,
+        pending: bool,
+        failed: bool,
+        current: bool,
+    ) -> Result<(), CoreFault> {
+        for (part, value) in [(Pending, pending), (Failed, failed), (Current, current)] {
+            self.stage(turn, cell(self.plan, resource, part), Value::Bool(value))?;
         }
-        Question::Ask { args, .. } if !data.is_current(resource) => state
-            .kept_seed
-            .as_deref()
-            .and_then(|kept| kept.match_resource(plan, resource, args)),
-        _ => None,
-    };
-    if let Some(value) = value {
-        let next = state.resource_write(resource, value);
-        stage(cell(plan, resource, ResourcePart::Value), next)?;
+        Ok(())
     }
-    if question.list_changed() {
-        let index = cell(plan, resource, ResourcePart::Value);
-        if const { SELECT & crate::PAGINATED != 0 } {
-            if let Some(lengths) = question.page_lengths() {
+
+    pub fn value(
+        &mut self,
+        turn: &mut Turn<'_>,
+        resource: usize,
+        value: Value,
+    ) -> Result<(), CoreFault> {
+        let next = self.state.resource_write(resource, value);
+        self.stage(turn, cell(self.plan, resource, ResourcePart::Value), next)
+    }
+
+    pub fn question<const SELECT: u32>(
+        &mut self,
+        turn: &mut Turn<'_>,
+        resource: usize,
+        question: Question,
+    ) -> Result<(), CoreFault> {
+        let data = self.state.data.as_ref().ok_or(CoreFault::InvalidPlan)?;
+        let current = data.question_current(resource, &question);
+        self.flags(
+            turn,
+            resource,
+            question.pending(),
+            question.failed(),
+            current,
+        )?;
+        if let Some(flags) = tail_flags::<SELECT>(&question) {
+            let start = data.cell(resource, ResourcePart::HasMore);
+            for (offset, value) in flags.into_iter().enumerate() {
+                self.stage(turn, start + offset, value)?;
+            }
+        }
+        if let Some(index) = self.state.failure_cell(resource) {
+            let cause = Failure::option(data.cause(resource, &question));
+            self.stage(turn, index, cause)?;
+        }
+        let value = match &question {
+            Question::Sample(v) | Question::Baked { value: v, .. } | Question::Unmount(v) => {
+                Some(v.clone())
+            }
+            Question::Ask { args, .. } if !data.is_current(resource) => self
+                .state
+                .kept_seed
+                .as_deref()
+                .and_then(|kept| kept.match_resource(self.plan, resource, args)),
+            _ => None,
+        };
+        if let Some(value) = value {
+            self.value(turn, resource, value)?;
+        }
+        if question.list_changed() {
+            let index = cell(self.plan, resource, ResourcePart::Value);
+            let lengths = if const { SELECT & PAGINATED != 0 } {
+                question.page_lengths()
+            } else {
+                None
+            };
+            if let Some(lengths) = lengths {
                 // An empty append and an equal-length refresh also replace
                 // the page chain. Each landing owns a fresh set of lengths.
-                return candidate.stage(
-                    &state.graph,
+                self.candidate.stage(
+                    &self.state.graph,
                     turn,
                     index,
                     lengths,
-                    affected,
+                    &mut self.affected,
                     exact_core_eval::same,
-                );
+                )?;
+            } else {
+                let changed = self.state.graph.slots[index].value != Value::Bool(true);
+                self.stage(turn, index, Value::Bool(changed))?;
             }
         }
-        let turn_value = Value::Bool(state.graph.slots[index].value != Value::Bool(true));
-        stage(index, turn_value)?;
+        self.questions.insert(resource, question);
+        Ok(())
     }
-    Ok(())
-}
 
-pub(super) fn stage_reply(
-    plan: &Plan,
-    state: &State,
-    turn: &mut Turn<'_>,
-    candidate: &mut Candidate<Value>,
-    affected: &mut BTreeSet<usize>,
-    resource: usize,
-    answer: exact_core_data::Answer,
-) -> Result<(), CoreFault> {
-    let current = answer.is_ok() || state.data.as_ref().is_some_and(|d| d.is_current(resource));
-    stage_flags(
-        plan,
-        state,
-        turn,
-        candidate,
-        affected,
-        resource,
-        false,
-        answer.is_err(),
-        current,
-    )?;
-    if let Some(index) = state.failure_cell(resource) {
-        candidate.stage(
-            &state.graph,
-            turn,
-            index,
-            exact_core_data::Failure::option(answer.as_ref().err()),
-            affected,
-            exact_core_eval::equivalent,
-        )?;
+    pub fn reply(
+        &mut self,
+        turn: &mut Turn<'_>,
+        resource: usize,
+        answer: Answer,
+    ) -> Result<(), CoreFault> {
+        let current = answer.is_ok()
+            || self
+                .state
+                .data
+                .as_ref()
+                .is_some_and(|d| d.is_current(resource));
+        self.flags(turn, resource, false, answer.is_err(), current)?;
+        if let Some(index) = self.state.failure_cell(resource) {
+            let cause = Failure::option(answer.as_ref().err());
+            self.stage(turn, index, cause)?;
+        }
+        if let Ok(value) = answer {
+            self.value(turn, resource, value)?;
+        }
+        Ok(())
     }
-    if let Ok(value) = answer {
-        candidate.stage(
-            &state.graph,
-            turn,
-            cell(plan, resource, ResourcePart::Value),
-            state.resource_write(resource, value),
-            affected,
-            exact_core_eval::equivalent,
-        )?;
-    }
-    Ok(())
 }
 
 /// The committed writes at the carrier boundary. A continuation is a second turn and can
@@ -425,56 +420,40 @@ impl<const SELECT: u32> Session<true, SELECT> {
     #[cfg(debug_assertions)]
     #[doc(hidden)]
     pub fn retained_work(&self) -> Option<String> {
-        self.state
-            .as_ref()?
-            .data
-            .as_ref()
-            .map(|d| d.retained_work())
+        self.data().map(|d| d.retained_work())
     }
 
     /// Member record reads and reply writes at this family, including projections.
     #[cfg(debug_assertions)]
     pub fn member_work(&self, family: usize) -> Option<(usize, usize)> {
-        self.state.as_ref()?.data.as_ref()?.member_work(family)
+        self.data()?.member_work(family)
     }
 
     /// The aggregate recorded by a successful member call, while no member is failed.
     pub fn member_call_write(&self, family: usize) -> Option<&Value> {
-        let data = self.state.as_ref()?.data.as_ref()?;
-        if data.failed_family(family) {
-            return None;
-        }
-        data.aggregate(family, None)
+        let data = self.data()?;
+        (!data.failed_family(family)).then(|| data.aggregate(family, None))?
     }
 
     /// The canonical asked arguments currently held for root resource `index`, if any.
     pub fn resource_asked(&self, index: usize) -> Option<&[Value]> {
-        self.state.as_ref()?.data.as_ref()?.resource_asked(index)
+        self.data()?.resource_asked(index)
     }
     pub fn work_state(&self, cap: Capability) -> TicketState {
-        self.state
-            .as_ref()
-            .and_then(|state| state.data.as_ref())
-            .map_or(TicketState::Unknown, |data| data.state(cap))
+        self.data().map_or(TicketState::Unknown, |d| d.state(cap))
     }
 
     pub fn take_calls(&mut self) -> Vec<Issued> {
-        self.state
-            .as_mut()
-            .and_then(|state| state.data.as_mut())
-            .map_or_else(Vec::new, |data| data.take_calls())
+        self.data_mut().map_or_else(Vec::new, |d| d.take_calls())
     }
 
     pub fn take_http(&mut self) -> Vec<IssuedHttp> {
-        self.state
-            .as_mut()
-            .and_then(|state| state.data.as_mut())
-            .map_or_else(Vec::new, |data| data.take_http())
+        self.data_mut().map_or_else(Vec::new, |d| d.take_http())
     }
 
     /// The target of a live capability, from its issuing record.
     pub fn work_target(&self, cap: Capability) -> Option<exact_core_data::Target> {
-        self.state.as_ref()?.data.as_ref()?.target(cap)
+        self.data()?.target(cap)
     }
 
     /// Resolve the source and any single resource in the issuing session.
@@ -490,28 +469,19 @@ impl<const SELECT: u32> Session<true, SELECT> {
     }
 
     pub fn is_http(&self, cap: Capability) -> bool {
-        let data = self.state.as_ref().and_then(|state| state.data.as_ref());
-        data.zip(self.work_target(cap))
-            .is_some_and(|(data, target)| data.is_http(target))
+        self.data()
+            .zip(self.work_target(cap))
+            .is_some_and(|(d, t)| d.is_http(t))
     }
 
     pub fn take_cancelled(&mut self) -> Vec<u64> {
-        self.state
-            .as_mut()
-            .and_then(|state| state.data.as_mut())
-            .map_or_else(Vec::new, |data| data.take_cancelled())
-    }
-
-    pub fn work_events(&mut self) -> Events {
-        self.state
-            .as_mut()
-            .and_then(|state| state.data.as_mut())
-            .map_or_else(Events::default, |data| data.take_events())
+        self.data_mut()
+            .map_or_else(Vec::new, |d| d.take_cancelled())
     }
 
     /// The result type from the issuing record of a live app call.
     pub fn call_type(&self, cap: Capability) -> Option<exact_plan::TypesId> {
-        let data = self.state.as_ref()?.data.as_ref()?;
+        let data = self.data()?;
         let target = data.target(cap)?;
         (!data.is_http(target)).then(|| data.reply_type(&self.plan, target))
     }
@@ -519,17 +489,12 @@ impl<const SELECT: u32> Session<true, SELECT> {
     /// A live module call can fill only the space left by the retained pages.
     #[inline]
     pub fn call_page_budget(&self, cap: Capability) -> Option<(u64, usize)> {
-        if SELECT & crate::PAGINATED == 0 {
-            return None;
-        }
-        self.state.as_ref()?.data.as_ref()?.page_budget(cap)
+        (SELECT & PAGINATED != 0).then(|| self.data()?.page_budget(cap))?
     }
 
     /// Waiting sends exclude the in-flight head.
     pub fn queued(&self, index: usize) -> usize {
-        self.state
-            .as_ref()
-            .and_then(|s| s.data.as_ref())
+        self.data()
             .filter(|_| index < self.plan.mutations.len())
             .map_or(0, |d| d.waiting(index))
     }
@@ -541,11 +506,8 @@ impl<const SELECT: u32> Session<true, SELECT> {
         cap: Capability,
         value: Option<Value>,
     ) -> Result<Vec<SlotsId>, ActionError> {
-        let receipt = self.settle_reply(
-            cap,
-            value.ok_or_else(exact_core_data::Failure::unspecified),
-            |_, _| Ok(()),
-        )?;
+        let receipt =
+            self.settle_reply(cap, value.ok_or_else(Failure::unspecified), |_, _| Ok(()))?;
         receipt.refused.map_or(Ok(receipt.writes), |(_, e)| Err(e))
     }
 
@@ -557,25 +519,19 @@ impl<const SELECT: u32> Session<true, SELECT> {
         value: Option<Value>,
         now: Option<f64>,
     ) -> Result<Delivered, ActionError> {
-        self.deliver_answer_at(
-            cap,
-            value.ok_or_else(exact_core_data::Failure::unspecified),
-            now,
-        )
+        self.deliver_answer_at(cap, value.ok_or_else(Failure::unspecified), now)
     }
 
     pub fn deliver_answer_at(
         &mut self,
         cap: Capability,
-        value: exact_core_data::Answer,
+        value: Answer,
         now: Option<f64>,
     ) -> Result<Delivered, ActionError> {
-        if SELECT & crate::SCHEDULED != 0 && self.state.as_ref().is_some_and(|s| s.schedule) {
+        if SELECT & SCHEDULED != 0 && self.state.as_ref().is_some_and(|s| s.schedule) {
             return scheduled::deliver(self, cap, value, now);
         }
-        self.sampled(now, ActionError::MissingRouter, |s| {
-            s.settle_reply(cap, value, |_, _| Ok(()))
-        })
+        self.deliver_answer_unlanded(cap, value, now)
     }
 
     /// Settle a reply without automatically draining `Due::Then` / `Due::Queue` continuations
@@ -583,7 +539,7 @@ impl<const SELECT: u32> Session<true, SELECT> {
     pub fn deliver_answer_unlanded(
         &mut self,
         cap: Capability,
-        value: exact_core_data::Answer,
+        value: Answer,
         now: Option<f64>,
     ) -> Result<Delivered, ActionError> {
         self.sampled(now, ActionError::MissingRouter, |s| {
@@ -655,7 +611,7 @@ impl<const SELECT: u32> Session<true, SELECT> {
     pub(super) fn settle_reply(
         &mut self,
         cap: Capability,
-        mut value: exact_core_data::Answer,
+        mut value: Answer,
         before_settlement: impl FnOnce(&mut Turn<'_>, &State) -> Result<(), CoreFault>,
     ) -> Result<Delivered, ActionError> {
         let (before, landed) = self.show(cap, &mut value);
@@ -700,12 +656,16 @@ impl<const SELECT: u32> Session<true, SELECT> {
 }
 
 impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
+    pub(super) fn data(&self) -> Option<&dyn Book> {
+        DATA.then(|| self.state.as_ref()?.data.as_deref()).flatten()
+    }
+    pub(super) fn data_mut(&mut self) -> Option<&mut dyn Book> {
+        DATA.then(|| self.state.as_mut()?.data.as_deref_mut())
+            .flatten()
+    }
     /// Whether root resource `index` currently holds a live-confirmed answer (`current(r)`).
     pub fn is_resource_current(&self, index: usize) -> bool {
-        self.state
-            .as_ref()
-            .and_then(|s| s.data.as_ref())
-            .is_some_and(|d| d.is_current(index))
+        self.data().is_some_and(|d| d.is_current(index))
     }
 
     pub fn resource_value(&self, index: usize) -> Option<&Value> {
@@ -745,20 +705,20 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         }
     }
 
-    pub fn due(&self) -> Option<(f64, crate::Due)> {
+    pub fn due(&self) -> Option<(f64, Due)> {
         self.due_for_clock(false)
     }
 
     /// A live update wait joins an outstanding publication. A virtual clock
     /// has no presenter and observes the timer's nominal beat.
-    pub fn due_for_clock(&self, live: bool) -> Option<(f64, crate::Due)> {
+    pub fn due_for_clock(&self, live: bool) -> Option<(f64, Due)> {
         let live_time = self
             .state
             .as_ref()?
             .live_times
             .as_deref()
             .and_then(|lt| lt.due())
-            .map(|at| (at, crate::Due::LiveTime));
+            .map(|at| (at, Due::LiveTime));
         [self.task_due(live), live_time]
             .into_iter()
             .flatten()
@@ -766,20 +726,19 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     }
 
     /// First deadline that can run application work during a seek.
-    pub fn task_due(&self, live: bool) -> Option<(f64, crate::Due)> {
+    pub fn task_due(&self, live: bool) -> Option<(f64, Due)> {
         let state = self.state.as_ref()?;
-        let data = if DATA {
-            state.data.as_ref().and_then(|d| d.due())
-        } else {
-            None
-        };
-        let timer = if const { SELECT & crate::TIMERS != 0 } {
-            timers::due(
-                &state.timers,
-                &self.plan,
-                live && self.core.awaiting_presentation(),
-            )
-            .map(|(at, i)| (at, crate::Due::Timer(i)))
+        let data = self.data().and_then(|d| d.due());
+        let timer = if const { SELECT & TIMERS != 0 } {
+            let pending = live && self.core.awaiting_presentation();
+            let root = timers::due(&state.timers, &self.plan, pending);
+            // An instance's timer is due as its row: the step runs the earliest instance.
+            let instance = timers::instance_due(&state.instance_timers, &self.plan, pending);
+            [root, instance]
+                .into_iter()
+                .flatten()
+                .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+                .map(|(at, i)| (at, Due::Timer(i)))
         } else {
             None
         };
@@ -794,22 +753,12 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     pub fn visit_due(
         &mut self,
         through: f64,
-        visit: impl FnMut(&mut Self, f64, crate::Due) -> bool,
+        visit: impl FnMut(&mut Self, f64, Due) -> bool,
     ) -> bool {
-        self.visit_due_bounded(through, true, visit)
+        self.visit_clock_due(through, true, false, visit)
     }
 
-    /// Like [`Self::visit_due`], capping either total fires (`limit_total = true`, live clock)
-    /// or consecutive fires at the same timestamp (`limit_total = false`, seek clock).
-    pub fn visit_due_bounded(
-        &mut self,
-        through: f64,
-        limit_total: bool,
-        visit: impl FnMut(&mut Self, f64, crate::Due) -> bool,
-    ) -> bool {
-        self.visit_clock_due(through, limit_total, false, visit)
-    }
-
+    /// Cap total fires for a live clock or consecutive fires at one timestamp for a seek.
     /// Recheck publication after each action. Even a timer in this batch
     /// can create a new update before the next timer is considered.
     pub fn visit_clock_due(
@@ -817,26 +766,21 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         through: f64,
         limit_total: bool,
         live: bool,
-        mut visit: impl FnMut(&mut Self, f64, crate::Due) -> bool,
+        mut visit: impl FnMut(&mut Self, f64, Due) -> bool,
     ) -> bool {
-        self.visit_clock_batch(through, limit_total, live, 0, |session, at, due, _| {
-            visit(session, at, due)
-        })
+        Self::visit_clock_batch_on(
+            self,
+            |s| s,
+            through,
+            limit_total,
+            live,
+            0,
+            |session, at, due, _| visit(session, at, due),
+        )
     }
 
     /// A host can shorten the cutoff to finish the current deadline, then
     /// resume with the fires already charged to the same advance.
-    pub fn visit_clock_batch(
-        &mut self,
-        through: f64,
-        limit_total: bool,
-        live: bool,
-        fires: usize,
-        visit: impl FnMut(&mut Self, f64, crate::Due, &mut f64) -> bool,
-    ) -> bool {
-        Self::visit_clock_batch_on(self, |s| s, through, limit_total, live, fires, visit)
-    }
-
     /// Lend the caller its entire engine between firings so it can present
     /// each turn and deliver the layout observations the next action reads.
     pub fn visit_clock_batch_on<T>(
@@ -846,7 +790,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         limit_total: bool,
         live: bool,
         mut fires: usize,
-        mut visit: impl FnMut(&mut T, f64, crate::Due, &mut f64) -> bool,
+        mut visit: impl FnMut(&mut T, f64, Due, &mut f64) -> bool,
     ) -> bool {
         let mut deferred = Vec::new();
         let mut last_at = None;
@@ -866,9 +810,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             fires += 1;
             if !visit(owner, at, due, &mut through) {
                 match due {
-                    crate::Due::Queue(i) | crate::Due::Then(i) | crate::Due::Completion(i, _)
-                        if DATA =>
-                    {
+                    Due::Queue(i) | Due::Then(i) | Due::Completion(i, _) if DATA => {
                         if session(owner).defer_due_mutation(i, true) {
                             deferred.push(i);
                         }
@@ -885,31 +827,30 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
 
     /// Mark a mutation's queued head as deferred (stalled) or ready again.
     pub fn defer_due_mutation(&mut self, index: usize, deferred: bool) -> bool {
-        if !DATA {
-            return false;
-        }
-        self.state
-            .as_mut()
-            .and_then(|s| s.data.as_mut())
+        self.data_mut()
             .is_some_and(|book| book.defer(index, deferred))
     }
 
     /// Snapshot of root slots, derives, and resources used to detect whether a
     /// standing commit changed state since a stalled queue head refused.
     pub fn queue_stall_basis(&self) -> Vec<Value> {
-        let mut basis = Vec::new();
-        for (i, slot) in self.plan.slots.iter().enumerate() {
-            if slot.owner.is_none() {
-                if let Some(v) = self.slot(SlotsId(i as u32)) {
-                    basis.push(v.clone());
-                }
-            }
-        }
-        for i in 0..self.plan.derives.len() {
-            if let Some(v) = self.derive(exact_plan::DerivesId(i as u32)) {
-                basis.push(v.clone());
-            }
-        }
+        let mut basis = Vec::with_capacity(
+            self.plan.slots.len()
+                + self.plan.derives.len()
+                + if DATA { self.plan.resources.len() } else { 0 },
+        );
+        basis.extend(
+            self.plan
+                .slots
+                .iter()
+                .enumerate()
+                .filter(|(_, slot)| slot.owner.is_none())
+                .filter_map(|(i, _)| self.slot(SlotsId(i as u32)).cloned()),
+        );
+        basis.extend(
+            (0..self.plan.derives.len())
+                .filter_map(|i| self.derive(exact_plan::DerivesId(i as u32)).cloned()),
+        );
         if DATA {
             basis.extend(
                 (0..self.plan.resources.len()).filter_map(|i| self.resource_value(i).cloned()),
@@ -929,41 +870,30 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             return Ok(vec![]);
         };
         match due {
-            crate::Due::LiveTime => self.tick_live_times(),
-            crate::Due::Timer(index) if const { SELECT & crate::TIMERS != 0 } => {
+            Due::LiveTime => self.tick_live_times(),
+            Due::Timer(index) if const { SELECT & TIMERS != 0 } => {
                 timers::step(self, index, live, cutoff)
             }
-            crate::Due::Poll(index) if DATA => {
-                let (old_key, now_ms, resource) = {
+            Due::Poll(index) if DATA => {
+                let (old_key, resource) = {
                     let state = self.state.as_mut().ok_or(ActionError::MissingRouter)?;
                     let old_key = state.change_key;
-                    let now_ms = self.now_ms;
                     let resource = state
                         .data
                         .as_mut()
-                        .and_then(|d| d.step_poll(index, &self.plan, now_ms, at, live, cutoff))
+                        .and_then(|d| d.step_poll(index, &self.plan, self.now_ms, at, live, cutoff))
                         .ok_or(ActionError::MissingRouter)?;
                     state.change_key = Some(at);
-                    (old_key, now_ms, resource)
+                    (old_key, resource)
                 };
-                let _ = now_ms;
-                let res = self.settle(
-                    &Context::default(),
-                    |_, _| {
-                        Ok(ActionIntents {
-                            demands: BTreeMap::from([(resource, Demand::Refresh)]),
-                            ..Default::default()
-                        })
-                    },
-                    |_, _| Ok(()),
-                );
+                let res = self.settle_intents(super::turns::refresh_rows(&[resource]));
                 if let Some(state) = self.state.as_mut() {
                     state.change_key = old_key;
                 }
                 res
             }
             due if DATA
-                && SELECT & crate::SCHEDULED != 0
+                && SELECT & SCHEDULED != 0
                 && self.state.as_ref().is_some_and(|s| s.schedule) =>
             {
                 scheduled::step(self, at, due)
@@ -975,14 +905,31 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     }
 
     /// Drained work events for turn records; empty on products without data links.
-    pub fn take_work_events(&mut self) -> Events {
-        if DATA {
-            self.state
-                .as_mut()
-                .and_then(|s| s.data.as_mut())
-                .map_or_else(Events::default, |d| d.take_events())
-        } else {
-            Events::default()
-        }
+    pub fn work_events(&mut self) -> Events {
+        self.data_mut()
+            .map_or_else(Events::default, |d| d.take_events())
     }
+}
+
+#[test]
+fn equal_resource_writes_leave_the_baked_value_released() {
+    use exact_plan::{builder::PlanBuilder, ResourcesId};
+    let source =
+        "component App\n  resource label = read() as shape string\n  view\n    text \"Ready\"\n";
+    let mut builder = PlanBuilder::from_plan(contract::compile(source).unwrap());
+    let value = Value::str(&"hello".repeat(512));
+    builder.set_resource_initial(ResourcesId(0), &value);
+    builder.set_resource_initial_args(ResourcesId(0), &[]);
+    let mut session = crate::boot(
+        &builder.finish().unwrap(),
+        7,
+        Constraints::new(20480, 40960),
+    )
+    .unwrap();
+    session.visit_baked(|_, _, v| assert_eq!(v, &value));
+    let state = session.state.as_ref().unwrap();
+    let baked = state.released_baked(0).unwrap();
+    assert_eq!(state.resource_write(0, value.clone()), Value::Unit);
+    assert!(baked.decoded.get().is_none());
+    assert_eq!(state.resource_cell(0), &value);
 }

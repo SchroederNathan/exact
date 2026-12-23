@@ -10,6 +10,7 @@ fn seeded_color_label_keeps_the_card_and_clips_to_one_line() -> Result<()> {
         let dc = surface.GetMemoryDC();
         let target = Line::software_target()?;
         let view = Viewport {
+            dark: false,
             text_scale: 1.,
             offset: 0,
             pixels: (200, 120),
@@ -95,6 +96,7 @@ fn seeded_contrast_replaces_the_page_and_visible_label_colors() -> Result<()> {
             text: COLORREF(0x51f3ff),
         };
         let view = Viewport {
+            dark: false,
             text_scale: 1.,
             offset: 0,
             pixels: (540, 620),
@@ -131,6 +133,30 @@ fn seeded_contrast_replaces_the_page_and_visible_label_colors() -> Result<()> {
                 if visible { colors.text } else { colors.paper }
             );
         }
+        page.labels.clear();
+        page.painted.frame = exact_windows::Frame {
+            width: 1,
+            height: 1,
+            pixels: vec![0xffff0000, 0xff0000ff],
+        };
+        let view = Viewport {
+            contrast: None,
+            ..view
+        };
+        let dc = surface.GetMemoryDC();
+        assert_ne!(SetStretchBltMode(dc, BLACKONWHITE), 0);
+        // An extra row exposes an unchecked upload without reading past the buffer.
+        assert!(compose(&page, view, &surface, &factory, &target).is_err());
+        assert_eq!(GetPixel(dc, 0, 0), colors.paper);
+        assert_eq!(GetStretchBltMode(dc), BLACKONWHITE.0);
+
+        // Switching contrast off must restore the top-down picture on the same DC.
+        page.painted.frame.height = 2;
+        assert!(exact_windows::draw_frame(dc.0, &page.painted.frame, (0, 620)).is_err());
+        let dc = compose(&page, view, &surface, &factory, &target)?;
+        assert_eq!(GetStretchBltMode(dc), BLACKONWHITE.0);
+        assert_eq!(GetPixel(dc, 0, 0), COLORREF(0xff));
+        assert_eq!(GetPixel(dc, 539, 619), COLORREF(0xff0000));
         Ok(())
     }
 }
@@ -149,6 +175,7 @@ fn seeded_reservation_wraps_the_heading_and_notice_at_large_text_sizes() -> Resu
     assert!(form.resize_scaled((403, 446), 2.25).unwrap());
     let page = form.stage().unwrap();
     let view = Viewport {
+        dark: false,
         text_scale: 2.25,
         offset: 0,
         pixels: (504, 558),

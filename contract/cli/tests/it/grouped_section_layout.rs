@@ -70,12 +70,18 @@ fn automatic_card_inset_keeps_the_encoded_sheet() {
         footer:
           text "Per person"
 "#;
+    let explicit = source.replace("list listStyle", r#"list cardInset="automatic" listStyle"#);
     let mut plan = contract::compile(source).unwrap();
+    assert_eq!(
+        contract::compile(&explicit).unwrap().encode(),
+        plan.encode()
+    );
     // A change to any platform's schema updates this field in every plan.
     plan.kernel_schema_digest = 0;
+    // The list owns the closing gap after its last footer (LLP 1245.000 S3).
     assert_eq!(
         contract::plan_digest(&plan.encode()),
-        "497036e6edf2d68e507ca6955f3f18dba0de5ab5bf226a6b97579ca6b9ed0987"
+        "d7e02e72b0acb6510ae983b7677c71eb41461481d930330d290a5ad9b09c43d9"
     );
 }
 

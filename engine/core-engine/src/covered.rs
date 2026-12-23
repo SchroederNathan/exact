@@ -11,13 +11,7 @@
 //! coverage through ordinary row edits. Their scroll and target checks share a snapshot
 //! only for the same reader epoch and router state.
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
-use alloc::collections::BTreeSet;
-use exact_core::scene_delta::{PendingItem, StringProperty as Sp, TextNode};
-use exact_core::SlotId;
-use exact_core_plan::vocab::{NodeType, PropId};
+use exact_core::scene_delta::{PendingItem, StringProperty as Sp};
 use exact_scene::{flag, Kind};
 
 /// What the pending delta changes of the rows that coverage is read from: nothing, or the
@@ -112,26 +106,33 @@ fn covered<'a>(
     selected: Option<&core::ops::Range<u32>>,
 ) -> Vec<u32> {
     let mut entries: Vec<_> = entries.map(|(entry, _)| entry).collect();
-    entries.sort_by_key(|entry| entry.order);
-    let on = |entry: &&&exact_scene::Entry| selected.is_none_or(|s| s.contains(&entry.order));
-    let has_modal = entries.iter().filter(on).any(|e| e.modal_group != 0);
+    entries.sort_by_key(|entry| entry.stack_order());
+    let on =
+        |entry: &&&exact_scene::Entry| selected.is_none_or(|s| s.contains(&entry.stack_order()));
+    let partition = |entry: &exact_scene::Entry, outlet| {
+        if entry.presenter_live() {
+            (entry.modal_group, u32::MAX)
+        } else {
+            (outlet, entry.column)
+        }
+    };
     let (mut top, mut outlet) = (alloc::collections::BTreeMap::new(), 0);
     let mut modal_top = None;
     for entry in entries.iter().filter(on) {
         if entry.node != 0 {
             outlet = entry.outlet;
         }
-        if entry.modal_group != 0 {
-            modal_top = Some(entry.order);
+        if entry.modal_group != 0 && !entry.presenter_live() {
+            modal_top = Some((entry.modal_group, entry.stack_order()));
         } else {
-            top.insert((outlet, entry.column), entry.order);
+            top.insert(partition(entry, outlet), entry.stack_order());
         }
     }
     let takes = |entry: &&&exact_scene::Entry| {
-        if has_modal {
-            entry.modal_group != 0 && modal_top == Some(entry.order)
+        if let Some((group, order)) = modal_top.filter(|(g, _)| entry.modal_group <= *g) {
+            (entry.modal_group, entry.stack_order()) == (group, order)
         } else {
-            top.get(&(entry.outlet, entry.column)) == Some(&entry.order)
+            top.get(&partition(entry, entry.outlet)) == Some(&entry.stack_order())
         }
     };
     let shown = entries.iter().filter(|entry| entry.node != 0);
@@ -195,7 +196,7 @@ where
             core: &core,
             last,
             scene: &self.view.scene.snapshot(),
-            dup_keys: last.keyed.by_key.values().any(|nodes| nodes.len() > 1),
+            dup_keys: core::cell::OnceCell::new(),
             #[cfg(exact_native)]
             tab_routes: last.nav.is_some()
                 && self.plan.routes.iter().filter(|r| r.tab).nth(1).is_some(),
@@ -232,12 +233,8 @@ where
             }
         }
         let core = session.style_reader();
-        let mut numbers = view.numbers.clone();
-        let tables = view
-            .sites
-            .project::<EDITS>(&core, &view.entries, &mut numbers)
-            .ok()?
-            .tables;
+        let (projection, _) = view.project::<EDITS>(&core).ok()?;
+        let tables = projection.tables;
         core.table_work()
             .count(|c| c.pending_projected += tables.items.len() as u64);
         let mut scene = Box::new(Producer::new(view.scene.session(), view.generation).ok()?);
@@ -500,9 +497,8 @@ where
     fn live_coverage(&self) -> Option<BTreeSet<SlotId>> {
         let session = self.session.as_ref()?;
         let core = &session.style_reader();
-        let mut numbers = self.view.numbers.clone();
-        let projection = (self.view.sites).project::<EDITS>(core, &self.view.entries, &mut numbers);
-        let tables = projection.ok()?.tables;
+        let (projection, numbers) = self.view.project::<EDITS>(core).ok()?;
+        let tables = projection.tables;
         core.table_work()
             .count(|c| c.pending_projected += tables.items.len() as u64);
         #[cfg(not(exact_native))]
@@ -530,7 +526,7 @@ struct PendingInput<'a, const SELECT: u32> {
     core: &'a exact_core_plan::paint::Reader<'a>,
     last: &'a publication::Projection,
     scene: &'a exact_scene::Snapshot,
-    dup_keys: bool,
+    dup_keys: core::cell::OnceCell<bool>,
     #[cfg(exact_native)]
     tab_routes: bool,
 }
@@ -542,13 +538,11 @@ impl<'a, const SELECT: u32> PendingInput<'a, SELECT> {
             return true;
         }
         #[cfg(exact_native)]
-        if row.properties.string(Sp::Href).is_some_and(|h| {
-            h.with_str(|s| {
-                !s.is_empty()
-                    && (!s.starts_with('/') || s.starts_with("//"))
-                    && !valid_href_scheme(s)
-            })
-        }) {
+        if row
+            .properties
+            .string(Sp::Href)
+            .is_some_and(|h| !h.with_str(exact_core_plan::href))
+        {
             return true;
         }
         site.node_type == NodeType::Head as u8
@@ -564,7 +558,10 @@ impl<'a, const SELECT: u32> PendingInput<'a, SELECT> {
             PendingItem::Updated(row) => self.row(row, false),
             PendingItem::Parent(id) => {
                 self.independent(id)?;
-                (!self.dup_keys).then_some(())
+                let dup = self
+                    .dup_keys
+                    .get_or_init(|| self.last.keyed.by_key.values().any(|nodes| nodes.len() > 1));
+                (!*dup).then_some(())
             }
             PendingItem::Removed(id) => {
                 let node = self.independent(id)?;
@@ -634,7 +631,7 @@ impl<'a, const SELECT: u32> PendingInput<'a, SELECT> {
         }
         let node = self.independent(row.id)?;
         let published = &self.scene.item(node)?.node;
-        let hidden = kind == Kind::Box && site.node_type == NodeType::Text as u8;
+        let hidden = publication::hidden_label(kind, site);
         let disabled = carried && p.flag(PropId::Disabled as u16) == Some(true);
         if self.last.keyed.holds(node)
             || parent.map(|p| self.view.numbers.held(p)) != self.scene.parent(node).map(Some)
@@ -670,21 +667,10 @@ impl<'a, const SELECT: u32> PendingInput<'a, SELECT> {
             if !same_href || interactive != effect.is_none_or(|(r, _)| r.interactive != 0) {
                 return None;
             }
-            #[cfg(target_os = "ios")]
-            if SELECT & exact_core_plan::PROPERTY_WORDS != 0
-                && kind == Kind::Text
-                && site.press
-                && (p.role() == Some(exact_scene::Role::Button as u32)
-                    && parent
-                        .and_then(|id| sites.site(self.core, id))
-                        .is_some_and(|(k, _)| k == Kind::Text))
-                    != (published.flags & flag::PRESSABLE != 0)
-            {
-                return None;
-            }
             if let Some(nav) = &self.last.nav {
                 let update =
-                    crate::native::Navigation::extract(node, row, site, &sites.plan, None).ok()?;
+                    crate::native::Navigation::extract(node, row, (kind, site), &sites.plan, None)
+                        .ok()?;
                 if update.route.is_some() || nav.nodes.get(&node)?.props != update.props {
                     return None;
                 }
@@ -701,14 +687,4 @@ fn row_touches_dialogs(p: &exact_core::scene_delta::Properties) -> bool {
             .is_some_and(|s| s.with_str(exact_core_plan::native_tables::is_alertdialog_role))
         || p.string(Sp::Id).is_some()
         || crate::native::has_dialog_prop(p)
-}
-
-#[cfg(exact_native)]
-pub(crate) fn valid_href_scheme(href: &str) -> bool {
-    href.split_once(':').is_some_and(|(scheme, _)| {
-        !scheme.is_empty()
-            && scheme.chars().enumerate().all(|(i, c)| {
-                c.is_ascii_alphabetic() || (i > 0 && (c.is_ascii_digit() || "+-.".contains(c)))
-            })
-    })
 }

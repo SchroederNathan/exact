@@ -1,15 +1,57 @@
 use super::*;
 
-#[derive(Clone, Copy, Default)]
+use exact_core_plan::lists::program::{RowKey, Snapshot, Visit};
+
+pub(in crate::desktop) struct Port {
+    pub extent: (i32, i32),
+    pub hide_bars: bool,
+    pub joins_press: bool,
+    pub quiet: Option<(f64, f64)>,
+    pub rows: Option<(i32, i32)>,
+    pub program: Option<Snapshot>,
+    pub snap: [scroll::Stops; 2],
+}
+
+#[derive(Default)]
+pub(in crate::desktop) struct Interactions {
+    pub(in crate::desktop) routed: bool,
+    pub(in crate::desktop) reorder: bool,
+    pub(in crate::desktop) first: Option<Action>,
+}
+
+#[derive(Default)]
 pub(super) struct Visits {
+    pub(super) rows: Visit,
     serial: u64,
     pub(super) page: u64,
     pub(super) active: u64,
 }
 
 impl Visits {
+    // Resolve after the frame queue drains. A press from a superseded
+    // list must not follow a target into the next data set.
+    pub(super) fn validate(
+        &self,
+        engine: &exact_core_engine::CoreEngine,
+        mut action: Action,
+    ) -> Action {
+        let current = |data: &Snapshot| self.rows.current(data, |name| engine.slot_by_name(name));
+        match &mut action {
+            Action::Jump(request) => {
+                request.key = current(&request.data)
+                    .and_then(|items| request.data.row_key(items.get(request.index)?));
+            }
+            Action::RowPress(t, data) if current(data).is_some() => return Action::Press(*t),
+            _ => {}
+        }
+        action
+    }
+
     pub(super) fn change(&mut self, new_page: bool, modal: bool) {
         if new_page {
+            if self.page != 0 {
+                self.rows = Visit::default();
+            }
             self.serial += 1;
             self.page = self.serial;
         }
@@ -44,7 +86,26 @@ impl Receipt {
     }
 }
 
+pub(in crate::desktop) struct Jump {
+    pub owner: Target,
+    pub positions: [Option<exact_engine_api::ScrollPosition>; 2],
+    pub data: Snapshot,
+    pub index: usize,
+    pub key: Option<RowKey>,
+    pub completion: std::sync::Arc<std::sync::OnceLock<Option<Target>>>,
+}
+
+impl Action {
+    pub(super) fn activates(&self) -> bool {
+        matches!(
+            self,
+            Action::Press(_) | Action::Menu(..) | Action::Back(_) | Action::Jump(_)
+        )
+    }
+}
+
 pub(in crate::desktop) enum Action {
+    Jump(Box<Jump>),
     #[cfg(feature = "signed-live")]
     Live(Update),
     #[cfg(feature = "activities")]
@@ -78,7 +139,9 @@ pub(in crate::desktop) enum Action {
     CanvasSize(canvas::WindowSample),
     Back(u64),
     Scroll(Target, exact_engine_api::ScrollPosition),
+    Window(Target, [exact_engine_api::ScrollPosition; 2]),
     Press(Target),
+    RowPress(Target, Snapshot),
     #[cfg(all(feature = "commands", feature = "origin"))]
     Link(Target, origin::links::Request),
     Menu(Target, Box<layers::Command>),
@@ -178,7 +241,12 @@ impl Pickers {
     }
 }
 
-pub(super) fn intercept_press(surface: &Surface<'_>, t: Target, _host: &impl Backend) -> bool {
+pub(super) fn intercept_press(
+    surface: &Surface<'_>,
+    t: Target,
+    _host: &impl Backend,
+    open_web: &dyn Fn(String),
+) -> bool {
     let Some(meta) = surface.view.companion.nodes.get(&t.node) else {
         return false;
     };
@@ -203,7 +271,6 @@ pub(super) fn intercept_press(surface: &Surface<'_>, t: Target, _host: &impl Bac
     if _host.provider().regions().is_some() {
         return true;
     }
-    let url = url.to_owned();
-    glib::idle_add_once(move || entry::launch(&url, None));
+    open_web(url.to_owned());
     true
 }

@@ -255,9 +255,10 @@ component App
   over the screen is a sheet (`contract vocab modal`).
 - A fragment names a place on a screen, never another screen: `path("recipe", name) +
   "#steps"`, a `link href="#steps"` on the screen shown, or a deep link's `#steps` is the
-  same visit with `fragment(e) == "steps"`. Once the route's data has arrived each host
-  scrolls the route to its `id="steps"` (`top`, or no such id: its top; `logs` name a missing id); a
-  return by Back or a tab keeps its place. A test opens there with `at "/recipe/Ramen#steps"`.
+  same visit with `fragment(e) == "steps"`. A web session that reads `fragment(e)` looks
+  for `id="steps"` as content arrives. If the target is missing, a jump on the same visit
+  leaves the web page in place. Native hosts fall back to the top and log a missing id.
+  Back restores the reading position. A test opens there with `at "/recipe/Ramen#steps"`.
 - A welcome shown at first launch only is not a second route: the main screen is the root
   route and shows the welcome while a `persist` flag is unset (docs/recipes/first-launch.md).
   A stack's first visit keeps its root route: `replace` to another route is refused there.
@@ -571,10 +572,10 @@ More: docs/recipes/list-rows.md (search, filter, the long-press menu)
 ## task: a timer, once or repeating (every, after)
 names: every, after, timer, interval, setInterval, setTimeout, debounce
 
-A root `task` has one schedule: `every(ms, action)` repeats, `after(ms, action)` fires once,
-`every(frame, action)` ticks once a display frame. `task t mount` runs from launch; `task t
-when cond` only while `cond` holds, and `key=x` restarts it when `x` changes. The interval is
-a literal number of milliseconds, and the action takes no parameters.
+`every(ms, action)` repeats, `after(ms, action)` fires once and `every(frame, action)`
+ticks each display frame. The action takes no parameters. Use literal milliseconds
+except for a gated or keyed `after`. `mount` starts at launch, `when cond` runs while
+`cond` holds and `key=x` restarts the task when `x` changes.
 
 ```contract
 component App
@@ -587,12 +588,13 @@ component App
     text `${seconds}s` testId="n"
 ```
 
-- A `derive` that reads `performanceNow()` is not read again as time passes: the tick's action
-  writes it to state. In a test `clock +N` fires the timers; never wait in real time.
-- Measure time, never count ticks: on a device, ticks missed while the app was suspended fire
-  once, not once each.
+- Store `performanceNow()` in state. A derive does not update as time passes.
+  Missed ticks fire once on resume. In tests, advance time with `clock +N`.
+- Each child use gets its own timer. An `if` or view `match` arm stops it
+  while hidden and keeps the child's state. In a `for` row, an optional
+  `match` arm, a tab panel or a route screen, keep the task in the root.
 
-More: docs/recipes/timers.md
+More: docs/recipes/timers.md, docs/recipes/timer-in-a-component.md
 
 ## mutation: send a write and observe its reply
 names: send, mutate, post, put, patch, request
@@ -657,7 +659,7 @@ component App
 More: docs/recipes/fetch-loading-error.md
 
 ## source: one HTTP request declared in Contract (a GET, a GraphQL query), with no data module
-names: declared, http, get, rest, endpoint, url, api, graphql, json, pointer
+names: declared, http, get, rest, endpoint, url, api, graphql, json, pointer, refusal
 
 `source name(param: type) -> T` (or inside an `api` block) at the top of `app.contract` declares
 an HTTP read or write directly in Contract: `url` (required; `{param}` puts the argument in,
@@ -684,9 +686,13 @@ component App
     text `${now.temperature_2m}°` testId="temp"
 ```
 
-- `failure(now)`: `offline`, `timeout` or `refused` as the network failed, `error` for a status
-  outside 200–299 or a GraphQL `errors` (its `extensions.code` is `reason`), `shape` for an answer
-  outside the shape. Custom transforms, token refresh, pagination, and offline queues use named
+- For a status outside 200–299, a nonempty top-level string `reason` supplies both
+  `code` and `reason`. Add `refusal "error"` to try `error` second. An `api` sets a default
+  that a source can override or clear with `refusal none`. Without a matching string,
+  `code` is `"error"` and `reason` is `""`.
+- `failure(now)` can also report `offline`, `timeout`, `refused`, a GraphQL error
+  (`extensions.code` supplies `reason`) or `shape` for an answer outside the shape.
+  Custom transforms, token refresh, pagination, and offline queues use named
   exports in `app.ts`, or Rust when TypeScript cannot express the work well.
 - A `send` may use one with `method "POST"` and `body json`; rename a field in a `derive`.
 
@@ -862,7 +868,7 @@ component Tag
       text label
 ```
 
-- Resources, mutations and tasks are the root's: a child takes their results as props.
+- Pass results of root tasks, mutations and resources to children as props.
 
 ## derive: a value computed from state
 names: computed, memo, useMemo, selector, getter
@@ -907,30 +913,34 @@ component App
 - `state name = value` is what actions write; `persist` keeps it across launches.
 - An action reads the state it started with: bind a value with `let` to read it after writing it.
 
-## stepper: a count with plus and minus (a number field)
+## stepper: an editable count with plus and minus buttons
 names: UIStepper, NSStepper, quantity, spin-button, increment, counter
 
-`input type="number"` with `min`, `max` and `step` is a field with the platform's stepper
-(UIStepper, NSStepper, the browser's spin buttons); the field stays editable;
-`appearance="textfield"` drops the stepper. A count 1-99:
+On iOS and macOS, `input type="number"` is an editable field without a stepper.
+Width, `min`, `max` and `step` do not add buttons.
+On the web, browsers may show spin buttons that change the value by `step`
+(default 1). Use `appearance="textfield"` to hide them.
+
+For steps of 5 without opening the keyboard, add buttons. Enable them
+only for multiples of 5 and stop at 5 and 30.
 
 ```contract
-component App
-  state qty = "1"
-  action edit(v: string)
-    qty = v
-  view
-    input type="number" min=1 max=99 value=qty input=edit aria-label="Quantity" testId="qty"
+component App:
+  state qty = "10"
+  derive n = match parseNumber(qty) { case some(v) => v, case none => 0 }
+  derive valid = n >= 5 && n <= 30 && n % 5 == 0
+  action adjust(by: number):
+    qty = `${n + by}`
+  view:
+    row gap=8:
+      button press=adjust(-5) disabled=(!valid || n == 5) aria-label="Decrease" testId="less":
+        text "−"
+      input bind=qty inputmode="numeric" aria-label="Quantity" testId="qty" flex=1 min-width=0
+      button press=adjust(5) disabled=(!valid || n == 30) aria-label="Increase" testId="more":
+        text "+"
 ```
 
-- The value is text, as any field's: a step is an `input` and a `change` with the new text, which a
-  derive parses with `parseNumber` (`number-field`).
-- A press adds `step` (1 unsaid), the value's unit: `step=50` for millilitres. A freely typed
-  amount has no stepper: a plain `input` with `inputmode`.
-- On iOS the stepper needs the field about 130 pt wide (`flex=1` in a row), else the field shows alone.
-- A test types the value (`type "qty" "5"`); `agent … layout qty` gives `native.stepper`'s
-  `increment` point, and `tap qty at <x> <y>` presses it.
-
+In a test, `tap "more"` changes 10 to 15.
 
 ## gradients: CSS backgrounds and masks
 names: background-image, mask-image, repeating-linear-gradient
@@ -1344,7 +1354,7 @@ component App:
       text `${n}`
 ```
 
-For iOS and Android, call `haptic(kind)` in the action. It plays after the action commits.
+On iOS, Android and the web, call `haptic(kind)` to request feedback after the action commits.
 An action can also report an outcome with `"success"`, `"warning"` or `"error"`.
 Use `exact check web`, `exact check ios` or `exact check android` to check the app for its host.
 
@@ -1441,45 +1451,32 @@ component App
 - Nothing moves the traffic lights or sets the row's height: the title bar is AppKit's.
 - More: docs/contract-grammar.md (lengths).
 
-## share: the share sheet, with a link, words, a file or a picture of an element
+## share: share text, a link or a picture of an element
 names: share-sheet, sharesheet, UIActivityViewController, NSSharingServicePicker, navigator.share, Share.share, Sharing.shareAsync, shareAsync, share-card, share-image, share-png
 
-`share(title=, text=, url=, files=)` opens the system share sheet with the Web Share API's
-arguments. Each `text`, `url` and file is its own item: the sheet's header counts them ("1
-Link and 1 Image") and every target receives all of them. Pass what the button names: a
-Share Card button the picture alone, a Share Link button the `url`. A `files` entry `"#id"`
-is a PNG of that element as drawn now, named by `title` (else by the id), so `title` names
-the file a person receives; `title` is otherwise the subject Mail takes.
+`share(title=, text=, url=, files=)` opens the system share sheet. Pass
+`text=` for a message or `url=` for a link. On iOS and macOS, each
+`"#id"` in `files=` shares a picture of that element as it appears on
+screen. The web rejects `files=`.
 
 ```contract
-type Page = {
-  canSharePictures: bool,
-}
-
-component App
-  state name = "untitled"
-  resource page = exactPage() as shape Page
-  action shareCard
-    share(title=`sample-${name}`, files=["#card"])
-  action shareLink
-    share(url=`https://example.com/p/${name}`)
-  view
-    column padding=16 gap=12
-      column id="card" padding=16 border-radius=12 background-color="#111111"
-        text name color="#ffffff"
-      if page.canSharePictures
-        button press=shareCard testId="share-card"
-          text "Share Card"
-      button press=shareLink testId="share-link"
-        text "Share Link"
+component App:
+  action shareCard:
+    share(title="Sample", files=["#card"])
+  action shareLink:
+    share(url="https://example.com/sample")
+  view:
+    column padding=16 gap=12:
+      column id="card" padding=16:
+        text "Sample"
+      button "Share Card" press=shareCard
+      button "Share Link" press=shareLink
 ```
 
-- The PNG above is `sample-untitled.png`, the one item in the sheet, as a ported app's
-  `Sharing.shareAsync(file)` shares it.
-- A picture is iOS's and the Mac's; the web refuses one by name, so offer it where
-  `exactPage().canSharePictures` holds. An `app:/` file needs the `fs.read` grant
-  (`contract vocab files-and-grants`).
-- More: docs/contract-grammar.md (host commands), LLP 1125 D12.
+On iOS and macOS, `exactPage().canShareFiles` is false even with an
+`fs.read` grant. The host check rejects a literal `app:/` path in
+`files=`. If a computed entry is a path, the host refuses the whole
+request at run time.
 
 ## use: an app in several `.contract` files
 names: import, imports, export, exports, require, include, multiple files, several files, split

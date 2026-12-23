@@ -12,7 +12,7 @@
 //! `children` node is replaced by the nodes indented under its use, inlined
 //! in the *use site's* scope — afresh at each `children` node, under the
 //! region arms around it, so each place a fill renders is its own instance
-//! with its own state (owned by the arm around that `children`).
+//! with its own state (see [`Owner`]).
 
 use crate::ast::{
     Action, Attr, Binding, Component, Expr, File, MutationDecl, Node, Param, ResourceDecl, Stmt,
@@ -36,6 +36,7 @@ mod vnext;
 pub use derives::resolved_derives;
 pub use subst::subst_values;
 use subst::{renamed_locals, subst_expr, subst_stmts, Subst};
+pub use vnext::is_popover;
 
 fn err<T>(
     id: &'static str,
@@ -134,6 +135,8 @@ pub struct Expanded {
     /// Non-empty only when closed-interface components bypass full expansion to prevent
     /// $O(2^D)$ `slot` blowup or $O(U \cdot |C|)$ frontend work.
     pub unexpanded: BTreeSet<String>,
+    /// A literal argument rules out a nonempty arm that [`expand_pruned`] can omit.
+    pub decided_arms: bool,
 }
 
 /// A component-owned resource's row in the expanded root.
@@ -166,18 +169,14 @@ pub struct Thunk {
     pub span: crate::Span,
 }
 
-/// What owns a slot of the expanded root, and so when its initializer runs.
-/// A child's state lives exactly as long as its instance: it is created,
-/// its initializer evaluated in the use site's scope, when the instance is
-/// (after settlement, so it may read derives, resources, a `match` binding
-/// or a row's item), and dropped with it. It runs once per instance; a
-/// later change to what it read does not run it again.
+/// A child slot initializes once in the scope of its owner, after
+/// settlement unless a resource needs it earlier (LLP 1191 S4b).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Owner {
     /// The root's own `state`: initialized at boot, before settlement.
     Root,
-    /// A child used outside every region: a root slot, initialized when
-    /// the root instance first renders, after boot settlement.
+    /// A root slot for a child outside every region or one with a task.
+    /// The timer runs outside arm frames, so its state survives hiding.
     Instance,
     /// A child used inside a region: arm `arm` of the region tagged `tag`
     /// (a `for` row is arm 0; an `if`'s then/else and a `match`'s
@@ -237,7 +236,7 @@ fn first((expanded, mut errors): (Expanded, Vec<SyntaxError>)) -> Result<Expande
 
 /// Expand a verification program with its declaration identities and no caller locations.
 pub fn expand_for_verification(file: &File) -> Result<Expanded, SyntaxError> {
-    first(expand_hygienic(file, false))
+    first(expand_hygienic(file, (false, Expansion::Full)))
 }
 
 /// Expand, recording every use that cannot be expanded and going on: a use
@@ -247,11 +246,18 @@ pub fn expand_for_verification(file: &File) -> Result<Expanded, SyntaxError> {
 /// when no error is returned; a file without a component returns an empty
 /// expansion and a refusal. Instance ownership is preserved for lowering.
 pub fn expand_all(file: &File, _mapped: bool) -> (Expanded, Vec<SyntaxError>) {
-    expand_hygienic(file, true)
+    expand_hygienic(file, (true, Expansion::Full))
 }
 
-fn expand_hygienic(file: &File, capture_callers: bool) -> (Expanded, Vec<SyntaxError>) {
-    let (mut expanded, errors) = expand_with_sites(file, capture_callers, false, None);
+#[derive(Clone, Copy)]
+enum Expansion {
+    Full,
+    Typed,
+    Pruned,
+}
+
+fn expand_hygienic(file: &File, flags: (bool, Expansion)) -> (Expanded, Vec<SyntaxError>) {
+    let (mut expanded, errors) = expand_with_sites(file, flags, None);
     hygiene(&mut expanded, file);
     (expanded, errors)
 }
@@ -259,7 +265,7 @@ fn expand_hygienic(file: &File, capture_callers: bool) -> (Expanded, Vec<SyntaxE
 /// [`expand_all`] before [`hygiene`]: what the type pass checks, so a
 /// caller's own names are still the author's when a `let` is refused.
 pub fn expand_checked(file: &File, _mapped: bool) -> (Expanded, Vec<SyntaxError>) {
-    expand_with_sites(file, true, false, None)
+    expand_with_sites(file, (true, Expansion::Full), None)
 }
 
 /// [`expand_checked`] keeping closed-interface components in `unexpanded` uninlined so
@@ -270,17 +276,16 @@ pub fn expand_checked_selective(
     capture_callers: bool,
     unexpanded: &BTreeSet<String>,
 ) -> (Expanded, Vec<SyntaxError>) {
-    if unexpanded.is_empty() {
-        return expand_with_sites(file, capture_callers, false, None);
-    }
-    let (mut expanded, errors) = expand_with_sites(file, capture_callers, false, Some(unexpanded));
+    let compiled = (!unexpanded.is_empty()).then_some(unexpanded);
+    let flags = (capture_callers, Expansion::Full);
+    let (mut expanded, errors) = expand_with_sites(file, flags, compiled);
     expanded.unexpanded = unexpanded.clone();
     (expanded, errors)
 }
 
 /// Expand with ownership identities but without retaining component caller spans.
 pub fn expand_checked_for_verification(file: &File) -> (Expanded, Vec<SyntaxError>) {
-    expand_with_sites(file, false, false, None)
+    expand_with_sites(file, (false, Expansion::Full), None)
 }
 
 /// [`expand_all`] with every typed prop's and inject's argument ascribed
@@ -289,35 +294,39 @@ pub fn expand_checked_for_verification(file: &File) -> (Expanded, Vec<SyntaxErro
 /// semantics' checker to judge. The plan compiler expands without it.
 /// Its calls are renamed apart as the plan's are ([`hygiene`]).
 pub fn expand_typed(file: &File) -> (Expanded, Vec<SyntaxError>) {
-    let (mut expanded, errors) = expand_with_sites(file, true, true, None);
-    hygiene(&mut expanded, file);
-    (expanded, errors)
+    expand_hygienic(file, (true, Expansion::Typed))
 }
 
-/// Expand everything except uses of components in `compiled`, keeping those
-/// uses intact for compiled-once lowering while returning call-expanded,
-/// hygiene-renamed child components alongside the selectively expanded root.
-pub fn expand_selective(
-    file: &File,
-    compiled: &BTreeSet<String>,
-    capture_callers: bool,
-) -> (Expanded, Vec<Component>, Vec<SyntaxError>) {
-    expand_selective_sites(file, compiled, None, capture_callers)
+/// Expand for publication, omitting arms excluded by literal arguments.
+pub fn expand_pruned(file: &File, capture_callers: bool) -> (Expanded, Vec<SyntaxError>) {
+    expand_hygienic(file, (capture_callers, Expansion::Pruned))
 }
 
-/// Like [`expand_selective`], optionally restricting retained `Node::Use` sites
-/// by `(component_name, use_span)`: a use whose `(name, span)` is not in `sites`
-/// is expanded inline while the remaining sites stay compiled once (`LLP 1243.002` D4).
+/// Filter calls by name, span and whether the nearest element is a popover.
+/// An inlined helper can put one call in both contexts.
+pub type KeepSite<'a> = dyn Fn(&str, crate::Span, bool) -> bool + 'a;
+
+/// Retain calls to `compiled` components that pass the site filter and inline
+/// the rest (LLP 1243.002 D4). For validation, `keep_decided` preserves the
+/// arms [`expand_pruned`] omits in the root and in shared component bodies.
 pub fn expand_selective_sites(
     file: &File,
     compiled: &BTreeSet<String>,
-    sites: Option<&BTreeSet<(String, crate::Span)>>,
-    capture_callers: bool,
+    sites: Option<&KeepSite<'_>>,
+    (capture_callers, keep_decided): (bool, bool),
 ) -> (Expanded, Vec<Component>, Vec<SyntaxError>) {
-    let (called, called_errors) = calls::expand_file(file);
+    let (called, mut errors) = calls::expand_file(file);
     let mut called = called.into_owned();
+    let mode = if keep_decided {
+        Expansion::Full
+    } else {
+        Expansion::Pruned
+    };
+    let flags = (capture_callers, mode);
+    // Inlining a prepared body would substitute caller actions into nested defaults.
+    let (mut expanded, root_errors) = expand_prepared(&called, flags, Some(compiled), sites, true);
     let (body_instances, body_errors) =
-        vnext::inline_non_compiled_body_uses(&mut called, compiled, sites, capture_callers);
+        vnext::inline_non_compiled_body_uses(&mut called, compiled, sites, flags);
     let records = record_constructors(&called);
     let declarations: BTreeMap<_, _> = file
         .components
@@ -332,15 +341,12 @@ pub fn expand_selective_sites(
             ascribe_use_args(&mut c.view, file, &declarations);
         }
     }
-    let (mut expanded, mut errors) =
-        expand_prepared(&called, capture_callers, false, Some(compiled), sites);
     expanded.body_instances = body_instances;
     ascribe_use_args(&mut expanded.root.view, file, &declarations);
     calls::hygiene(&mut expanded.root.actions, &records);
-    let mut all = called_errors;
-    all.extend(body_errors);
-    all.append(&mut errors);
-    (expanded, called.components, all)
+    errors.extend(body_errors);
+    errors.extend(root_errors);
+    (expanded, called.components, errors)
 }
 
 fn ascribe_use_args(nodes: &mut [Node], file: &File, declarations: &BTreeMap<&str, &Component>) {
@@ -412,25 +418,23 @@ fn absent(span: crate::Span) -> Expr {
 
 fn expand_with_sites(
     file: &File,
-    capture_callers: bool,
-    typed_props: bool,
+    flags: (bool, Expansion),
     compiled: Option<&BTreeSet<String>>,
 ) -> (Expanded, Vec<SyntaxError>) {
     // Same-component calls first, each in its own component's scope (LLP
     // 1089 D7): lifting then substitutes caller and callee alike.
     let (called, mut called_errors) = calls::expand_file(file);
-    let (expanded, mut errors) =
-        expand_prepared(&called, capture_callers, typed_props, compiled, None);
+    let (expanded, mut errors) = expand_prepared(&called, flags, compiled, None, true);
     called_errors.append(&mut errors);
     (expanded, called_errors)
 }
 
 fn expand_prepared(
     file: &File,
-    capture_callers: bool,
-    typed_props: bool,
+    (capture_callers, mode): (bool, Expansion),
     compiled: Option<&BTreeSet<String>>,
-    compiled_sites: Option<&BTreeSet<(String, crate::Span)>>,
+    compiled_sites: Option<&KeepSite<'_>>,
+    app_root: bool,
 ) -> (Expanded, Vec<SyntaxError>) {
     let Some(source) = file.components.first() else {
         return (
@@ -466,18 +470,19 @@ fn expand_prepared(
         members: Default::default(),
         span: source.span,
     };
-    // A child's device facts are the root's resources, one a component.
-    for c in file.components.iter().skip(1) {
-        for r in c.resources.iter().filter(|r| reads_device(r)) {
-            root.resources.push(ResourceDecl {
-                name: hoisted(&c.name, &r.name),
-                ..r.clone()
-            });
+    // Only the app owns the device facts shared by all instances.
+    if app_root {
+        for c in file.components.iter().skip(1) {
+            for r in c.resources.iter().filter(|r| reads_device(r)) {
+                root.resources.push(ResourceDecl {
+                    name: hoisted(&c.name, &r.name),
+                    ..r.clone()
+                });
+            }
         }
     }
-    // @ref LLP 1038 D3 — a compiler slot, before authored initializers and
-    // before the per-use states are lifted. `none` is only an AST placeholder;
-    // types supplies Router and lowering leaves its initialization to launch.
+    // The router precedes authored initializers. Type checking supplies its type,
+    // and launch replaces the placeholder with the initial URL (LLP 1038 D3).
     if let Some(routes) = &file.routes {
         root.states.insert(
             0,
@@ -514,12 +519,7 @@ fn expand_prepared(
         discarded_slots: &discarded_slots,
         counter: &mut counter,
         depth: 0,
-        path: file
-            .components
-            .first()
-            .map(|c| c.name.clone())
-            .into_iter()
-            .collect(),
+        path: vec![source.name.clone()],
         site_depth: 0,
         provides: Vec::new(),
         fill: None,
@@ -538,18 +538,21 @@ fn expand_prepared(
         sibling_captures: BTreeMap::new(),
         extra_resources: Vec::new(),
         extra_mutations: Vec::new(),
+        extra_tasks: Vec::new(),
         owned: Vec::new(),
         requests: BTreeMap::new(),
         route_entry: None,
         instance: 0,
         capture_callers,
-        typed_props,
+        mode,
+        decided_arms: false,
         compiled,
         compiled_sites,
+        popover_child: false,
         errors: Vec::new(),
         missing_injects: HashMap::new(),
         instances: vec![Instance {
-            component: file.components[0].name.clone(),
+            component: source.name.clone(),
             parent: None,
             span: None,
         }],
@@ -560,28 +563,18 @@ fn expand_prepared(
         ctx.provides
             .push((b.name.clone(), subst_expr(&b.expr, &mut subst)));
     }
-    // Expand declarative `outlet` before implicit_notfound so `notfound` wraps it.
+    // The implicit not-found screen wraps the expanded outlet (LLP 1116.009 D2).
     let outlet_view = routes::expand_outlets(file, &source.view);
     let view_after_outlet = outlet_view.as_deref().unwrap_or(&source.view);
-    // @ref LLP 1116.009 D2 — an app with no `notfound` route is given one, and
-    // its screen where the app draws a route per stack entry.
     let screen = implicit_notfound(file)
         .then(|| {
             let routes = file.routes.as_ref()?;
             implicit_notfound_view(routes, view_after_outlet)
         })
         .flatten();
-    let written;
-    let source_view = match screen {
-        Some(view) => {
-            written = view;
-            &written
-        }
-        None => view_after_outlet,
-    };
+    let source_view = screen.as_deref().unwrap_or(view_after_outlet);
     let renamed = rename_nodes(source_view, &BTreeMap::new(), 0, &discarded_slots);
-    let view = inline_nodes(&renamed, &mut subst, &mut ctx).unwrap_or_default();
-    root.view = view;
+    root.view = inline_nodes(&renamed, &mut subst, &mut ctx).unwrap_or_default();
     let mut owners = vec![Owner::Root; root.states.len()];
     let mut state_instances = vec![0; root.states.len()];
     for (b, owner, instance) in ctx.extra_states {
@@ -603,6 +596,8 @@ fn expand_prepared(
         &mut ctx.curried_args,
         &mut ctx.errors,
     );
+    owned::check_task_actions(&root, &owners, &ctx.extra_tasks, &mut ctx.errors);
+    root.tasks.extend(ctx.extra_tasks);
     let early = owned::early_states(&root, &owners, &ctx.owned, &mut ctx.errors);
     let errors = ctx.errors;
     let expanded = Expanded {
@@ -620,6 +615,7 @@ fn expand_prepared(
         requests: ctx.requests,
         early,
         unexpanded: BTreeSet::new(),
+        decided_arms: ctx.decided_arms,
     };
     (expanded, errors)
 }
@@ -681,6 +677,8 @@ struct Ctx<'a> {
     extra_resources: Vec<ResourceDecl>,
     /// Component-owned `mutation`s lifted into the root (`owned`).
     extra_mutations: Vec<MutationDecl>,
+    /// Component-owned `task`s lifted into the root (`owned::lift_tasks`).
+    extra_tasks: Vec<crate::ast::Task>,
     /// The component-owned resources among `extra_resources`.
     owned: Vec<OwnedRow>,
     /// `Expanded::requests`.
@@ -689,12 +687,12 @@ struct Ctx<'a> {
     /// The instantiation whose view is being inlined: 0 at the root.
     instance: u32,
     capture_callers: bool,
-    /// Ascribe every typed prop's and inject's argument (`expand_typed`).
-    typed_props: bool,
+    mode: Expansion,
+    decided_arms: bool,
     /// Components kept as `Node::Use` for compiled-once lowering.
     compiled: Option<&'a BTreeSet<String>>,
-    /// Optional per-use-site filter for compiled-once retention (`(name, span)`).
-    compiled_sites: Option<&'a BTreeSet<(String, crate::Span)>>,
+    compiled_sites: Option<&'a KeepSite<'a>>,
+    popover_child: bool,
     /// Every instantiation so far, the root first (LLP 1035.005 D3).
     instances: Vec<Instance>,
     /// A shared call site can lack different providers on different visits.
@@ -733,11 +731,11 @@ struct Fill {
 }
 
 impl Ctx<'_> {
-    fn retained(&self, name: &str, span: crate::Span) -> bool {
+    fn retained(&self, name: &str, span: crate::Span, popover: bool) -> bool {
         self.compiled.is_some_and(|set| set.contains(name))
             && self
                 .compiled_sites
-                .is_none_or(|sites| sites.contains(&(name.to_owned(), span)))
+                .is_none_or(|keep| keep(name, span, popover))
     }
 
     // A framed child owns its state. An inlined child needs the arms around
@@ -746,21 +744,28 @@ impl Ctx<'_> {
         if children.is_empty() {
             return false;
         }
-        let mut pending = vec![children];
+        let mut pending = vec![(children, self.popover_child)];
         let mut seen = BTreeSet::new();
-        while let Some(nodes) = pending.pop() {
-            for node in Node::walk(nodes) {
+        while let Some((nodes, popover)) = pending.pop() {
+            for node in nodes {
+                let child_popover = match node {
+                    Node::Element { attrs, .. } => is_popover(attrs),
+                    _ => popover,
+                };
+                for list in node.child_lists().filter(|list| !list.is_empty()) {
+                    pending.push((list, child_popover));
+                }
                 match node {
-                    Node::Use { name, span, .. } if !self.retained(name, *span) => {
+                    Node::Use { name, span, .. } if !self.retained(name, *span, popover) => {
                         let Some(&index) = self.component_index.get(name.as_str()) else {
                             continue;
                         };
-                        if seen.insert(index) {
+                        if seen.insert((index, popover)) {
                             let c = &self.file.components[index];
                             if !c.states.is_empty() {
                                 return true;
                             }
-                            pending.push(&c.view);
+                            pending.push((&c.view, popover));
                         }
                     }
                     Node::Children { .. } | Node::Slot { .. } if self.fill.is_some() => {
@@ -791,11 +796,9 @@ impl Ctx<'_> {
         gate: Option<Expr>,
         f: impl FnOnce(&mut Self) -> T,
     ) -> T {
-        self.arms.push(Owner::Arm { tag, arm });
-        self.gates.push(gate);
+        self.push_arm(tag, arm, gate);
         let out = f(self);
-        self.gates.pop();
-        self.arms.pop();
+        self.pop_arm();
         out
     }
 
@@ -875,8 +878,17 @@ fn inline_when(
             depth: ctx.gates.len() + 1,
         })
     });
+    let written = cond;
     let cond = subst_expr(cond, subst);
     let negated = Expr::Unary(crate::ast::UnOp::Not, Box::new(cond.clone()), span);
+    let decided = use_node::decided_arm(written, &cond, then, otherwise);
+    let prune = matches!(ctx.mode, Expansion::Pruned);
+    ctx.decided_arms |= !prune && decided.is_some();
+    let (then, otherwise): (&[Node], &[Node]) = match decided.filter(|_| prune) {
+        Some(true) => (then, &[]),
+        Some(false) => (&[], otherwise),
+        None => (then, otherwise),
+    };
     ctx.push_arm(tag, 0, Some(cond.clone()));
     let then = inline_nodes(then, subst, ctx);
     ctx.pop_arm();
@@ -980,7 +992,7 @@ fn inline_nodes(
                 args,
                 children,
                 span,
-            } if ctx.retained(name, *span) && !ctx.lifts_state(children) => {
+            } if ctx.retained(name, *span, ctx.popover_child) && !ctx.lifts_state(children) => {
                 vnext::inline_compiled_use(name, args, children, *span, subst, ctx, &mut out)
             }
             Node::Use { .. } => {
@@ -1084,6 +1096,18 @@ fn inline_nodes(
     Ok(out)
 }
 
+pub(crate) fn renamed_values(attrs: &[Attr], map: &BTreeMap<String, String>) -> Vec<Attr> {
+    attrs
+        .iter()
+        .map(|a| Attr {
+            name: a.name.clone(),
+            value: renamed_locals(&a.value, map),
+            span: a.span,
+            written: a.written,
+        })
+        .collect()
+}
+
 // View binders must differ from lifted declarations as well as parent names:
 // a substituted derive or provider still reads its component's scope.
 // Borrow renamed strings directly; subst_expr retains each reference's span.
@@ -1130,15 +1154,7 @@ fn rename_nodes(
                 span,
             } => Node::Use {
                 name: name.clone(),
-                args: args
-                    .iter()
-                    .map(|a| Attr {
-                        name: a.name.clone(),
-                        value: renamed_locals(&a.value, map),
-                        span: a.span,
-                        written: a.written,
-                    })
-                    .collect(),
+                args: renamed_values(args, map),
                 // A fill no one renders is not copied; one placeholder keeps the
                 // span `syntax-no-slot` names for a slotless component.
                 children: if discarded_slots.contains(name) {
@@ -1264,7 +1280,8 @@ fn rename_nodes(
 
 // Class names, surface names and transfer constructors are syntax. Share only their values.
 enum AttrValue<'a> {
-    ClassChoice(&'a Expr, &'a Expr, &'a Expr, crate::Span),
+    /// A `class=` choice tree; only its conditions are values (`crate::class`).
+    ClassChoice(&'a Expr),
     AttributeCall(&'a str, &'a [Expr], crate::Span),
     Syntax,
     Value(&'a Expr),
@@ -1272,9 +1289,7 @@ enum AttrValue<'a> {
 
 fn attr_value(a: &Attr) -> AttrValue<'_> {
     match (a.name.as_str(), &a.value) {
-        ("class", Expr::Ternary(cond, yes, no, span)) => {
-            AttrValue::ClassChoice(cond, yes, no, *span)
-        }
+        ("class", Expr::Ternary(..)) => AttrValue::ClassChoice(&a.value),
         ("surface" | "dataTransfer", Expr::Call(name, args, span)) => {
             AttrValue::AttributeCall(name, args, *span)
         }
@@ -1284,22 +1299,23 @@ fn attr_value(a: &Attr) -> AttrValue<'_> {
 }
 
 /// Expressions read by an attribute, excluding syntax such as class names.
-pub fn attribute_values(a: &Attr) -> &[Expr] {
-    match attr_value(a) {
-        AttrValue::ClassChoice(value, ..) | AttrValue::Value(value) => std::slice::from_ref(value),
+pub fn attribute_values(a: &Attr) -> impl Iterator<Item = &Expr> {
+    let mut conditions = Vec::new();
+    let values: &[Expr] = match attr_value(a) {
+        AttrValue::ClassChoice(tree) => {
+            crate::class::for_each_cond(tree, &mut |cond| conditions.push(cond));
+            &[]
+        }
+        AttrValue::Value(value) => std::slice::from_ref(value),
         AttrValue::AttributeCall(_, args, _) => args,
         AttrValue::Syntax => &[],
-    }
+    };
+    values.iter().chain(conditions)
 }
 
 fn map_attr_value(a: &Attr, mut f: impl FnMut(&Expr) -> Expr) -> Expr {
     match attr_value(a) {
-        AttrValue::ClassChoice(cond, yes, no, span) => Expr::Ternary(
-            Box::new(f(cond)),
-            Box::new(yes.clone()),
-            Box::new(no.clone()),
-            span,
-        ),
+        AttrValue::ClassChoice(tree) => crate::class::map_conds(tree, &mut f),
         AttrValue::AttributeCall(name, args, span) => {
             let fields = args.iter().map(|arg| match arg {
                 Expr::NamedArg(key, value, at) if a.name == "dataTransfer" => {
@@ -1327,14 +1343,20 @@ fn map_positional(tag: &str, e: &Expr, f: impl FnOnce(&Expr) -> Expr) -> Expr {
 
 /// Whether a statement of `body`, in a called action's too, is `name(…)`.
 pub fn commands(body: &[Stmt], name: &str) -> bool {
+    any_command(body, &|n, _| n == name)
+}
+
+/// Test each host command, including those in called actions.
+pub fn any_command(body: &[Stmt], test: &impl Fn(&str, &[Expr]) -> bool) -> bool {
+    let nested = |body: &[Stmt]| any_command(body, test);
     body.iter().any(|s| match s {
-        Stmt::Command { name: n, .. } => n == name,
+        Stmt::Command { name, args, .. } => test(name, args),
         Stmt::If {
             then, otherwise, ..
-        } => commands(then, name) || commands(otherwise, name),
-        Stmt::Match { some, none, .. } => commands(&some.1, name) || commands(none, name),
-        Stmt::MatchArms { arms, .. } => arms.iter().any(|arm| commands(&arm.body, name)),
-        Stmt::Call { body, .. } => commands(body, name),
+        } => nested(then) || nested(otherwise),
+        Stmt::Match { some, none, .. } => nested(&some.1) || nested(none),
+        Stmt::MatchArms { arms, .. } => arms.iter().any(|arm| nested(&arm.body)),
+        Stmt::Call { body, .. } => nested(body),
         _ => false,
     })
 }

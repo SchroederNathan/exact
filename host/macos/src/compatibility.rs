@@ -3,10 +3,11 @@ use super::{macos_target_triple, prebuilt, select, MacosAppConfig, PresentedApp}
 use serde_json::{json, Value};
 #[cfg(any(target_os = "macos", all(test, unix)))]
 use sha2::Digest;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+use std::time::{SystemTime, UNIX_EPOCH};
 use std::{
     fs,
     path::{Path, PathBuf},
-    time::SystemTime,
 };
 
 pub(super) fn requirements(
@@ -16,14 +17,9 @@ pub(super) fn requirements(
     worlds: bool,
 ) -> (bool, Value) {
     let plan = &app.plan;
-    let mut required = select::select_with_modules(
-        plan,
-        config,
-        false,
-        app.packages.local_views(),
-        app.packages.calls,
-    )
-    .capabilities();
+    let mut required = app.select_modules(config, false).capabilities();
+    let delivery = dir.join("delivery.json").is_file();
+    let sources = dir.join("app.ts").is_file() || exact_core_plan::has_app_sources(plan);
     for (selected, binding) in [
         (app.packages.selected(), "packages"),
         (!app.resources.is_empty(), "resources"),
@@ -31,16 +27,11 @@ pub(super) fn requirements(
         (worlds, "worlds"),
         (config.workspace.is_some(), "workspace_bindings"),
         (!config.url_schemes.is_empty(), "url_schemes"),
-        (dir.join("delivery.json").is_file(), "delivery"),
-        (
-            dir.join("app.ts").is_file() || exact_core_plan::has_app_sources(plan),
-            "app_sources",
-        ),
+        (delivery, "delivery"),
+        (sources, "app_sources"),
         (crate::reader::selected(plan), "reader"),
     ] {
-        if selected {
-            required.insert(binding);
-        }
+        required.extend(selected.then_some(binding));
     }
     let provided = select::dynamic_dev_selection(&config.minimum_os).capabilities();
     let missing: Vec<_> = required.difference(&provided).collect();
@@ -60,22 +51,22 @@ pub(super) fn manifest(inputs: &str, report: &Value) -> Result<Value, String> {
         super::sdk_tool("xcrun", &super::strings(args))
             .map_err(|e| format!("identify macOS toolchain: {e:?}"))
     };
-    let sdk = version(&["--sdk", "macosx", "--show-sdk-build-version"])?;
-    let swift = version(&["--sdk", "macosx", "swiftc", "--version"])?;
-    let clang = version(&["--sdk", "macosx", "clang", "--version"])?;
     Ok(json!({
-        "sdk": sdk, "swift": swift, "clang": clang,
+        "sdk": version(&["--sdk", "macosx", "--show-sdk-build-version"])?,
+        "swift": version(&["--sdk", "macosx", "swiftc", "--version"])?,
+        "clang": version(&["--sdk", "macosx", "clang", "--version"])?,
         "builder": prebuilt::digest(&builder)?,
         "inputs": inputs, "provided": report["provided"], "plan_format": report["plan_format"],
         "target": report["target"], "minimum_os": report["minimum_os"],
     }))
 }
 
+fn host_key(dir: &Path) -> Option<Value> {
+    serde_json::from_slice(&fs::read(dir.join(".host-key")).ok()?).ok()
+}
+
 pub(super) fn mismatch<'a>(dir: &Path, executable: &Path, manifest: &'a Value) -> Option<&'a str> {
-    let Some(record) = fs::read(dir.join(".host-key"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-    else {
+    let Some(record) = host_key(dir) else {
         return Some("missing or unreadable template record");
     };
     for (key, value) in manifest.as_object().into_iter().flatten() {
@@ -128,12 +119,10 @@ fn stamp(hash: &mut super::Sha256, path: &Path) -> Option<i64> {
 pub(super) fn rust_inputs(deps: &Path, root: &Path, started: SystemTime) -> Option<super::Sha256> {
     let mut hash = super::Sha256::new();
     // A source edited during Cargo validation must not get a fresh stamp.
-    let elapsed = started.duration_since(SystemTime::UNIX_EPOCH).ok()?;
-    let cutoff = elapsed.as_secs() as i64;
-    let mut source = |path: &Path| (stamp(&mut hash, path)? < cutoff).then_some(());
-    let data = visit_inputs(deps, root, &mut source)?;
-    hash.update(data.as_bytes());
-    Some(hash)
+    let cutoff = started.duration_since(UNIX_EPOCH).ok()?.as_secs();
+    let source = |path: &Path| (stamp(&mut hash, path)? < cutoff as i64).then_some(());
+    let data = visit_inputs(deps, root, source)?;
+    Some(hash.chain_update(data))
 }
 
 #[cfg(any(target_os = "macos", all(test, unix)))]
@@ -144,15 +133,11 @@ fn visit_inputs(
 ) -> Option<String> {
     let data = fs::read_to_string(deps).ok()?;
     let (_, files) = data.trim_end().split_once(": ")?;
-    if files.is_empty() || files.contains(['\\', '\n']) {
-        return None;
-    }
+    (!files.is_empty() && !files.contains(['\\', '\n'])).then_some(())?;
 
     let mut dirs = std::collections::BTreeSet::new();
     for file in files.split_whitespace().map(Path::new) {
-        if !file.is_absolute() {
-            return None;
-        }
+        file.is_absolute().then_some(())?;
         source(file)?;
         for dir in file.parent()?.ancestors() {
             if !dir.starts_with(root) || !dirs.insert(dir) {
@@ -172,19 +157,18 @@ fn visit_inputs(
 }
 
 #[cfg(any(target_os = "macos", all(test, unix)))]
-pub(super) fn archive_path(work: &Path) -> PathBuf {
-    work.join("rust-core-dynamic")
-        .join(macos_target_triple())
-        .join("release/libexact_apple_inputs.a")
+fn archive_path(work: &Path, manifest: &Value) -> Option<PathBuf> {
+    let path = Path::new(manifest["archive_path"].as_str()?);
+    path.components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)))
+        .then(|| work.join(path))
 }
 
 #[cfg(any(target_os = "macos", all(test, unix)))]
-pub(super) fn prepare_archive(work: &Path, root: &Path) -> Result<(), String> {
+fn restored_input(work: &Path, dir: &Path, root: &Path) -> Option<bool> {
     use std::os::unix::fs::MetadataExt;
-    let archive = archive_path(work);
-    let Ok(meta) = archive.metadata() else {
-        return Ok(());
-    };
+    let archive = archive_path(work, &host_key(dir)?["manifest"])?;
+    let meta = archive.metadata().ok()?;
     let built = (meta.mtime(), meta.mtime_nsec());
     // Cargo can return a fresh archive for a replacement with an old mtime.
     // Reset only the dynamic compiler cache, under its lock, before asking Cargo.
@@ -195,9 +179,17 @@ pub(super) fn prepare_archive(work: &Path, root: &Path) -> Result<(), String> {
             && (input.mtime(), input.mtime_nsec()) <= built;
         Some(())
     });
-    if restored {
+    Some(restored)
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+pub(super) fn prepare_archive(work: &Path, dir: &Path, root: &Path) -> Result<(), String> {
+    let cache = work.join("rust-core-dynamic");
+    if cache.try_exists().map_err(|e| e.to_string())?
+        && restored_input(work, dir, root).unwrap_or(true)
+    {
         let old = tempfile::tempdir_in(work).map_err(|e| e.to_string())?;
-        fs::rename(work.join("rust-core-dynamic"), old.path().join("stale"))
+        fs::rename(cache, old.path().join("stale"))
             .map_err(|e| format!("reset stale Mac development archive: {e}"))?;
     }
     Ok(())
@@ -211,15 +203,14 @@ pub(super) fn snapshot(
     inputs: &str,
     started: SystemTime,
 ) -> Option<(String, Value)> {
+    use exact_apple_tool::developer_dir;
     use std::env;
     let root = super::root();
-    let archive = archive_path(work);
     let record = fs::read(current.join(".host-key")).ok()?;
     let host: Value = serde_json::from_slice(&record).ok()?;
     let manifest = host.get("manifest")?;
-    if manifest["inputs"] != inputs {
-        return None;
-    }
+    (manifest["inputs"] == inputs).then_some(())?;
+    let archive = archive_path(work, manifest)?;
     let mut hash = rust_inputs(&archive.with_extension("d"), &root, started)?;
     hash.update(&record);
     for file in [executable, &archive, &env::current_exe().ok()?] {
@@ -249,16 +240,8 @@ pub(super) fn snapshot(
         }
     }
 
-    let dev = env::var_os("DEVELOPER_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| "/var/db/xcode_select_link".into());
-    for name in [
-        "Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc",
-        "Toolchains/XcodeDefault.xctoolchain/usr/bin/swift-frontend",
-        "Toolchains/XcodeDefault.xctoolchain/usr/bin/clang",
-        "Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/SDKSettings.json",
-    ] {
-        stamp(&mut hash, &dev.join(name))?;
+    for file in developer_dir::mac_tools(developer_dir::selected().0)? {
+        stamp(&mut hash, &file)?;
     }
     for name in ["cargo", "rustc", "xcrun"] {
         let path = env::split_paths(&env::var_os("PATH")?)
@@ -269,10 +252,8 @@ pub(super) fn snapshot(
     let rustup = location("RUSTUP_HOME", ".rustup");
     let pin = fs::read_to_string(root.join("rust-toolchain.toml")).ok()?;
     let channel = pin.split_once("channel = \"")?.1.split_once('"')?.0;
-    let bin = rustup.join(format!(
-        "toolchains/{channel}-{}/bin",
-        macos_target_triple()
-    ));
+    let target = macos_target_triple();
+    let bin = rustup.join(format!("toolchains/{channel}-{target}/bin"));
     for name in ["cargo", "rustc"] {
         stamp(&mut hash, &bin.join(name))?;
     }
@@ -300,15 +281,4 @@ pub(super) fn snapshot(
         }
     }
     Some((format!("{:x}", hash.finalize()), manifest.clone()))
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(super) fn snapshot(
-    _: &Path,
-    _: &Path,
-    _: &Path,
-    _: &str,
-    _: SystemTime,
-) -> Option<(String, Value)> {
-    None
 }

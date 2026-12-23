@@ -10,7 +10,9 @@ pub use auth::{web_auth, AuthManifest, WebAuth, WEB_FIX, WEB_PATHS};
 mod schema;
 mod web_routes;
 mod widgets;
-pub use web_routes::reserved_literals_refusal;
+pub use web_routes::{
+    admit_external_paths, external_paths, reserved_literals_refusal, WEB_OUTPUT_DIRECTORIES,
+};
 pub use widgets::{Configuration, Parameter, Widget};
 mod activities;
 pub use activities::Activity;
@@ -75,8 +77,33 @@ fn read_manifest(
 }
 
 impl Manifest {
+    /// Include malformed declarations so packaging reports the same errors as checking.
+    pub fn declares_data_actor(dir: &Path) -> bool {
+        match Self::read_diagnostics(dir) {
+            Ok(m) => m.data_actor().is_some(),
+            Err(errors) => errors.iter().any(|d| d.pointer.starts_with("/dataActor")),
+        }
+    }
+
+    /// The manifest schema fixes the lifetime and admits exactly one name.
+    pub fn data_actor(&self) -> Option<&str> {
+        self.json["dataActor"]["sources"][0].as_str()
+    }
+
+    /// Restrict retained realms to standalone development hosts (LLP 1192 D1).
+    pub fn admit_data_actor(
+        &self,
+        standalone_apple: bool,
+        development: bool,
+    ) -> Result<(), String> {
+        if self.data_actor().is_some() && !(standalone_apple && development) {
+            return Err("app.json/dataActor requires a standalone development build. Use the source CLI on a Mac with Xcode and run `exact build ios --sdk simulator` or `exact build macos`. Release awaits owner ratification and verification on a physical iPhone. Remove dataActor for other products.".into());
+        }
+        Ok(())
+    }
+
     /// App-owned packages linked ahead of use in the primary executable.
-    pub(crate) fn linked_locals(&self) -> impl Iterator<Item = &str> {
+    pub fn linked_locals(&self) -> impl Iterator<Item = &str> {
         self.json["link"]
             .as_array()
             .into_iter()
@@ -239,19 +266,16 @@ impl Manifest {
         if errors.is_empty() {
             Ok((manifest, bytes))
         } else {
-            Err(errors
-                .iter()
-                .map(|error| {
-                    format!(
-                        "{}{}: {}",
-                        error.file.display(),
-                        error.pointer,
-                        error.remedy
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n"))
+            Err(Self::error_message(&errors))
         }
+    }
+
+    pub(crate) fn error_message(errors: &[crate::PreflightDiagnostic]) -> String {
+        errors
+            .iter()
+            .map(|e| format!("{}{}: {}", e.file.display(), e.pointer, e.remedy))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// The manifest and the structured refusals from its publication reader.

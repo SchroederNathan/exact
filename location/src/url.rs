@@ -80,13 +80,36 @@ pub fn protocol_location_of(href: &str, protocol: &str, template: &str) -> Optio
 
 /// JavaScript's `encodeURIComponent` for a Rust string.
 pub fn encode_uri_component(value: &str) -> String {
-    encode(value, |b| {
-        !b.is_ascii_alphanumeric()
-            && !matches!(
-                b,
-                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
-            )
-    })
+    encode(value, component_escape)
+}
+
+fn component_escape(b: u8) -> bool {
+    !b.is_ascii_alphanumeric() && !b"-_.!~*'()".contains(&b)
+}
+
+/// A web path's comparison key uses the same spelling as the route index's
+/// finite domains. Only a raw colon in a pattern introduces a capture.
+pub fn web_path_key(path: &str, pattern: bool) -> Option<Cow<'_, str>> {
+    let body = path.strip_prefix('/')?;
+    let plain = |s: &str| pattern && s.starts_with(':') || crate::plain_literal(s);
+    if body.is_empty() || body.split('/').all(plain) {
+        return Some(Cow::Borrowed(path));
+    }
+    let mut key = String::with_capacity(path.len());
+    for part in body.split('/') {
+        key.push('/');
+        if plain(part) {
+            key.push_str(part);
+            continue;
+        }
+        let escaped = encode(part, path_escape);
+        let text = crate::codec::unescape_cow(&escaped).ok()?;
+        if !crate::model::valid_path_text(&text) {
+            return None;
+        }
+        encode_into(&mut key, &text, component_escape);
+    }
+    Some(Cow::Owned(key))
 }
 
 /// Encode a route parameter that survives standard URL canonicalization.
@@ -217,14 +240,17 @@ fn path_query(input: &str) -> String {
 }
 
 fn dot_kind(s: &str) -> u8 {
-    match s.len() {
-        1 if s == "." => 1,
-        2 if s == ".." => 2,
-        3 if s.eq_ignore_ascii_case("%2e") => 1,
-        4 if s.eq_ignore_ascii_case(".%2e") || s.eq_ignore_ascii_case("%2e.") => 2,
-        6 if s.eq_ignore_ascii_case("%2e%2e") => 2,
-        _ => 0,
+    let mut bytes = s.as_bytes();
+    for dots in 1..=2 {
+        bytes = match bytes {
+            [b'.', rest @ ..] | [b'%', b'2', b'e' | b'E', rest @ ..] => rest,
+            _ => return 0,
+        };
+        if bytes.is_empty() {
+            return dots;
+        }
     }
+    0
 }
 
 fn encode_into(out: &mut String, input: &str, escape: impl Fn(u8) -> bool) {

@@ -1,5 +1,8 @@
 use std::path::{Path, PathBuf};
 
+#[path = "support/activation.rs"]
+mod activation;
+
 #[test]
 fn journey_publications() {
     publish("turn-journey", "EXACT_JOURNEY_OUTPUT");
@@ -13,13 +16,49 @@ fn delivery_publications() {
 #[test]
 fn delivery_startup_publications() {
     let output = "EXACT_DELIVERY_STARTUP_OUTPUT";
-    publish("delivery-turn/startup", output);
-
     let source = include_str!("../../apps/web-fixture/delivery-turn/startup/app.contract");
     let component = "component App:\n";
     let shell = "      text `${range(marks).length}` testId=\"marked\"";
     let loaded = "resource loaded = inventory() when atCatalogue";
     let other = "      link href=\"/other\" testId=\"away\":";
+    let icon = "symbol:icon|data-exact-route-requests|0 0 24 24|M0 0H1V1Z|";
+    let caption = r#"text "Mark""#;
+    let row = edit(source, &[(caption, r#"text "$symbolRow(""#)]);
+    let state = edit(
+        &row,
+        &[(
+            component,
+            &format!("{component}  state sample = \"{icon}\"\n"),
+        )],
+    );
+    let failure = edit(
+        source,
+        &[
+            (
+                component,
+                &format!("{component}  state sample = \"{icon}\"\n"),
+            ),
+            (
+                shell,
+                &format!(
+                    r#"{shell}
+      text(match failure(loaded) {{ case some(f) => `${{f.code}}|${{f.reason}}`, case none => "$symbolRow(" }}, testId="why")"#
+                ),
+            ),
+        ],
+    );
+    let test_id = edit(
+        &row,
+        &[(r#"testId="marker-0""#, &format!(r#"testId="{icon}""#))],
+    );
+    let comparison = edit(
+        &row,
+        &[(
+            r#"text "Other pane""#,
+            &format!(r#"text (route.name == "{icon}" ? "Matched" : "Other pane")"#),
+        )],
+    );
+    let visible = edit(source, &[(caption, r#"text "data-exact-route-requests""#)]);
     let keyed = edit(source, &[
         (component, concat!(
             "source supplement(id: string) -> Catalogue:\n",
@@ -126,6 +165,17 @@ fn delivery_startup_publications() {
             (other, &format!("{input_view}{other}")),
         ],
     );
+    let cold_input = edit(
+        &inputs,
+        &[(
+            "input keydown=remember",
+            "input value=lastKey input=remember",
+        )],
+    );
+    // Only the always-mounted buttons record early presses.
+    let cold_press = source
+        .replace("press=retry ", "")
+        .replace("press=mark testId=\"marker-", "testId=\"marker-");
     let gap = edit(
         &inputs,
         &[
@@ -244,7 +294,30 @@ fn delivery_startup_publications() {
             "          box height=480 flex-shrink=0\n",
         ), count))])
     };
+    // Large built pages start their reads early. These pages test the ordinary request, so
+    // the launch set cannot read their gates. `early` keeps the authored one.
+    let ordinary = |name: &str, source: String| {
+        if name == "early" || name.starts_with("arguments") {
+            return source;
+        }
+        source
+            .replace(
+                "when atCatalogue as shape",
+                "when atCatalogue && marks >= -1 as shape",
+            )
+            .replace(
+                "loaded = inventory() as shape",
+                "loaded = inventory() when marks >= -1 as shape",
+            )
+    };
     for (name, source) in [
+        ("", source.to_owned()),
+        ("early", source.to_owned()),
+        ("marker-state", state),
+        ("marker-id", test_id),
+        ("marker-failure", failure),
+        ("marker-comparison", comparison),
+        ("marker-caption", visible),
         ("keyed", keyed),
         ("pending", pending),
         ("gate", gate),
@@ -256,6 +329,8 @@ fn delivery_startup_publications() {
         ("mutation", mutation),
         ("referrer", referrer),
         ("inputs", inputs),
+        ("cold-input", cold_input),
+        ("cold-press", cold_press),
         ("scrollers-8", scrollers(8)),
         ("scrollers-64", scrollers(64)),
         ("gap", gap),
@@ -266,7 +341,7 @@ fn delivery_startup_publications() {
         ("restored-control", restored_control),
     ] {
         let app = tempfile::tempdir().unwrap();
-        std::fs::write(app.path().join("app.contract"), source).unwrap();
+        std::fs::write(app.path().join("app.contract"), ordinary(name, source)).unwrap();
         std::fs::write(
             app.path().join("app.json"),
             include_str!("../../apps/web-fixture/delivery-turn/startup/app.json"),
@@ -300,7 +375,7 @@ fn read_at_start(out: &Path, startup: [bool; 3]) -> Result<(), String> {
         .zip(startup);
     for mode in ["release", "development"] {
         for (page, startup) in pages.clone() {
-            let html = std::fs::read_to_string(out.join(mode).join(page)).unwrap();
+            let html = activation::document(&out.join(mode), page);
             if html.contains("function routeOpen(") != startup {
                 return Err(format!("{mode}/{page}: startup boundary {}", !startup));
             }
@@ -553,7 +628,7 @@ fn publish_to(app: &Path, output: Option<PathBuf>) {
             fragment: None,
         });
         assert_eq!(result.exit_code, 0, "{mode}: {:?}", result.findings);
-        let html = std::fs::read_to_string(dest.join("index.html")).unwrap();
+        let html = activation::document(&dest, "index.html");
         assert_eq!(html.contains("r.turnWork=$work;"), development);
     }
 }

@@ -3,6 +3,9 @@
 //! an envelope its schema accepts; each repaired command passes. Run with
 //! `EXACT_BLESS=1` to write the records the CLI now produces.
 
+#[path = "support/android.rs"]
+mod android;
+
 mod support;
 
 use std::collections::BTreeSet;
@@ -101,20 +104,70 @@ fn check_entry(entry: &Entry, emitted: &mut BTreeSet<(String, String)>) -> Vec<S
         let text = String::from_utf8_lossy(error);
         let (stream, error) = text.trim().split_once('\n').unwrap_or(("stdout", ""));
         (exact_cli::output_failed(stream, error), None)
-    } else if let Some(path) = input(entry, "missing-sdk") {
-        let scratch = Scratch::new(&[]);
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_exact"))
-            .current_dir(&scratch.0)
-            .env(
-                "ANDROID_HOME",
-                scratch.0.join(std::str::from_utf8(path).unwrap().trim()),
-            )
-            .args(["build", "android", "--json"])
-            .output()
-            .unwrap();
+    } else if input(entry, "missing-sdk").is_some() || input(entry, "android-stderr").is_some() {
+        let mut build = std::process::Command::new(env!("CARGO_BIN_EXE_exact"));
+        build.args(["build", "android", "--json"]);
+        let (scratch, verdict) = if let Some(stderr) = input(entry, "android-stderr") {
+            let core = serde_json::json!({
+                "version": 2, "commit": "a".repeat(40), "target": exact_toolchain::TARGET,
+                "component": "core", "parts": {},
+                "files": { (format!("bin/exact{}", std::env::consts::EXE_SUFFIX)):
+                    {"sha256":"a".repeat(64), "bytes":1, "executable":true} }
+            });
+            let scratch = Scratch::new(&[
+                ("manifest.json", core.to_string().as_bytes()),
+                (
+                    "app.contract",
+                    b"component App:\n  view:\n    text \"Scan\"\n",
+                ),
+                (
+                    "app.json",
+                    br#"{"app":{"id":"dev.exact.scan","name":"Scan"}}"#,
+                ),
+                ("platforms/android-36/android.jar", b""),
+                (
+                    "android/hybrid/build.sh",
+                    b"cat android-stderr >&2\nexit 1\n",
+                ),
+            ]);
+            let root = &scratch.0;
+            build
+                .current_dir(root)
+                .env("EXACT_TOOLCHAIN_ROOT", root)
+                .env("ANDROID_HOME", root);
+            android::install(root, root);
+            android::configure(&mut build, root);
+            #[cfg(unix)]
+            {
+                for tool in ["sh", "cat"] {
+                    std::os::unix::fs::symlink(format!("/bin/{tool}"), root.join("bin").join(tool))
+                        .unwrap();
+                }
+            }
+            let report = std::str::from_utf8(stderr)
+                .unwrap()
+                .strip_prefix("exact-android-tool: ")
+                .unwrap()
+                .repeat(10);
+            let file = root.join("android-stderr");
+            std::fs::write(&file, format!("compiler log\nexact-android-tool: {report}")).unwrap();
+            let long: Value = serde_json::from_slice(&build.output().unwrap().stdout).unwrap();
+            assert_eq!(long["findings"][0]["message"], report.trim_end());
+            std::fs::write(file, stderr).unwrap();
+            (scratch, Verdict::Findings)
+        } else {
+            let scratch = Scratch::new(&[]);
+            let path = std::str::from_utf8(input(entry, "missing-sdk").unwrap())
+                .unwrap()
+                .trim();
+            build.env("ANDROID_HOME", scratch.0.join(path));
+            (scratch, Verdict::Environment)
+        };
+        build.current_dir(&scratch.0);
+        let output = build.output().unwrap();
         let json: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(output.status.code(), Some(Verdict::Environment.exit_code()));
-        assert_eq!(json["verdict"], "environment");
+        assert_eq!(output.status.code(), Some(verdict.exit_code()));
+        assert_eq!(json["verdict"], verdict.word());
         assert_eq!(json["findings"].as_array().unwrap().len(), 1);
         let record: exact_diag::Diagnostic =
             serde_json::from_value(json["findings"][0].clone()).unwrap();
@@ -167,8 +220,20 @@ fn check_entry(entry: &Entry, emitted: &mut BTreeSet<(String, String)>) -> Vec<S
             entry.record
         ));
     }
+    // These commands share the diagnostic, but require different repairs
+    // from the attribute edit in the check.finding fixture.
+    let extra = (name == "check.finding").then(|| [
+        run("exact migrate --write", &[]),
+        run("exact module inspect ios", &[
+            ("app.json", br#"{"app":{"id":"com.example.probe","name":"Probe"},"packages":["local/probe"],"grants":["notifications.push"]}"#),
+            ("app.contract", b"use probe-view from \"local/probe\"\ncomponent App:\n  view:\n    probe-view(width=350, height=140)\n"),
+            ("modules/probe/module.contract", b"module:\n  requires notifications.push\n  view probe-view:\n    prop title: string = \"APNs\"\n"),
+            ("modules/probe/ios/Probe.swift", b""),
+        ]),
+    ]);
     for envelope in envelope
         .into_iter()
+        .chain(extra.into_iter().flatten())
         .chain(lines.map(|line| run(line, &files(entry.input))))
     {
         if envelope.findings.len() != 1 || envelope.findings[0].id != name {
@@ -215,16 +280,27 @@ fn check_entry(entry: &Entry, emitted: &mut BTreeSet<(String, String)>) -> Vec<S
 fn every_cli_id_is_produced_by_its_fixture() {
     let mut failures = Vec::new();
     let mut emitted = BTreeSet::new();
-    for entry in ENTRIES.iter().filter(|e| e.layer == "cli") {
+    let supported = |name: &str| match name {
+        "build.android-refused" => !cfg!(windows), // Injects Unix shell builder stderr.
+        // Windows refuses an iOS build before stamping it.
+        "build.stamp-refused" => !cfg!(windows),
+        "build.entitlements-conflict" => cfg!(target_os = "macos"),
+        _ => true,
+    };
+    for entry in ENTRIES
+        .iter()
+        .filter(|e| e.layer == "cli" && supported(e.id.name))
+    {
         failures.extend(check_entry(entry, &mut emitted));
     }
     // The session's ids, `verify`'s among them, are produced through the built binary by the
     // session's tests.
     for op in exact_cli::table::OPERATIONS {
         for id in op.refusals.iter().filter(|id| {
-            !["session.", "studio.", "verify."]
-                .iter()
-                .any(|p| id.name.starts_with(p))
+            supported(id.name)
+                && !["session.", "studio.", "verify."]
+                    .iter()
+                    .any(|p| id.name.starts_with(p))
         }) {
             if !emitted.contains(&(op.verb.to_string(), id.name.to_string())) {
                 failures.push(format!(

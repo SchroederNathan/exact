@@ -5,17 +5,38 @@
 //!
 //! The Windows CPU trial uses the same display without the Wayland surface (LLP 1197).
 
+/// Keep each desktop binary's provider selection local to its entry point.
+/// Only Linux resolves the presenter and its platform dependencies.
+#[cfg(feature = "desktop")]
+#[macro_export]
+macro_rules! desktop_main {
+    ($launch:expr) => {
+        #[cfg(target_os = "linux")]
+        fn main() -> Result<(), String> {
+            $launch
+        }
+
+        #[cfg(not(target_os = "linux"))]
+        fn main() -> Result<(), String> {
+            Err("Linux x86-64 required".into())
+        }
+    };
+}
+
 pub mod answer;
 #[cfg(all(target_os = "linux", feature = "desktop"))]
 pub mod desktop;
 pub mod font;
 pub mod frame;
 pub mod host;
-#[cfg(all(
-    target_os = "linux",
-    any(feature = "reads", feature = "signed-network")
+#[cfg(any(
+    feature = "loopback",
+    feature = "web-reads",
+    all(target_os = "linux", feature = "http-tls")
 ))]
 mod http_agent;
+#[cfg(any(test, feature = "script-worker"))]
+mod idle;
 pub mod keymap;
 pub mod keys;
 #[cfg(all(target_os = "linux", feature = "queries"))]
@@ -26,15 +47,32 @@ mod navigation;
 pub mod paint;
 #[cfg(all(target_os = "linux", any(test, feature = "providers")))]
 pub mod providers;
-#[cfg(all(target_os = "linux", feature = "reads"))]
+#[cfg(any(feature = "web-reads", all(target_os = "linux", feature = "reads")))]
 pub mod reads;
+#[cfg(all(
+    feature = "loopback",
+    not(any(feature = "web-reads", all(target_os = "linux", feature = "reads")))
+))]
+mod reads;
+#[cfg(feature = "loopback")]
+pub use reads::Loopback;
+#[cfg(feature = "loopback-stream")]
+mod ndjson;
+#[cfg(feature = "loopback-stream")]
+pub use exact_core_link::PostStream;
 pub mod remote;
 #[cfg(all(target_os = "linux", feature = "sends"))]
 mod sends;
 #[cfg(target_os = "linux")]
 pub mod wayland;
+#[cfg(feature = "script-worker")]
+pub mod worker;
 
 pub use answer::{Answer, HttpAnswer, Typed};
+#[cfg(feature = "desktop-audio")]
+pub use exact_core_engine::{AudioEvent, AudioTrack};
+#[cfg(feature = "range-text")]
+pub use exact_core_engine::{ReplacementSelection, TextReplacement};
 pub use frame::{Frame, Picture, Rect};
 pub use host::{After, Calls, Host, Http, Keyboard, Leave, Pictures, Search, TOUCH_SLOP};
 pub use keys::{Held, Key, Keys};

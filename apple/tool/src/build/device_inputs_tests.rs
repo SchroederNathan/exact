@@ -1164,3 +1164,102 @@ fn host_inputs_are_read_from_cargo_records() {
         "expected Cargo records of the three host recipes"
     );
 }
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn outliner_functions(prefix: &str, salt: u64) -> String {
+    let mut src = String::new();
+    for i in 0..8u64 {
+        let k = salt + i * 17;
+        src.push_str(&format!(
+            "#[no_mangle]\n#[inline(never)]\npub extern \"C\" fn {prefix}_{i}(a: u64, b: u64, c: u64, d: u64) -> u64 {{\n\
+             let x = a.wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(13) ^ b.wrapping_add(0x517c_c1b7_2722_0a95);\n\
+             let y = x.wrapping_mul(0xbf58_476d_1ce4_e5b9).rotate_right(17) ^ c.wrapping_sub(0x94d0_49bb_1331_11eb);\n\
+             let z = y.wrapping_mul(0x2545_f491_4f6c_dd1d).rotate_left(29) ^ d.wrapping_add({k});\n\
+             z ^ (z >> 31) ^ a.wrapping_add(b).wrapping_add(c)\n\
+             }}\n"
+        ));
+    }
+    src
+}
+
+// Keep the outliner-protection wrapper check explicit even though shipping
+// recipes keep only `mergefunc` and drop forced outlining (`LLP 1258.002` D3).
+#[test]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn macos_release_outliner_exempts_speed_crates() {
+    let probe = Probe::new("macos-outliner-speed");
+    let root = &probe.root.0;
+    let mut manifest = String::from(
+        "[workspace]\n[package]\nname = 'probe'\nversion = '0.0.0'\nedition = '2021'\n[dependencies]\n",
+    );
+    let mut lock = String::from("version = 4\n");
+    let mut source = outliner_functions("cold", 101);
+    for (name, prefix, salt) in [
+        ("exact-layout-flex", "flex", 1),
+        ("exact-core-engine", "engine", 2),
+    ] {
+        let dir = root.join(name);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        let package = format!("name = '{name}'\nversion = '0.0.0'\n");
+        manifest.push_str(&format!("{name} = {{ path = '{name}' }}\n"));
+        lock.push_str(&format!("\n[[package]]\n{package}"));
+        fs::write(
+            dir.join("Cargo.toml"),
+            format!("[package]\n{package}edition = '2021'\n"),
+        )
+        .unwrap();
+        fs::write(dir.join("src/lib.rs"), outliner_functions(prefix, salt)).unwrap();
+        source.push_str(&format!("extern crate {};\n", name.replace('-', "_")));
+    }
+    lock.push_str(
+        "\n[[package]]\nname = 'probe'\nversion = '0.0.0'\n\
+         dependencies = ['exact-core-engine', 'exact-layout-flex']\n",
+    );
+    fs::write(root.join("Cargo.toml"), manifest).unwrap();
+    fs::write(root.join("Cargo.lock"), lock).unwrap();
+    fs::write(root.join("src/lib.rs"), source).unwrap();
+
+    let bytes = catalogue::DeviceWrapper::read(&super::root()).unwrap();
+    let wrapper = catalogue::DeviceWrapper::publish(root, &probe.target, &bytes).unwrap();
+    let outlined_callers = |wrapper: &catalogue::DeviceWrapper, suffix: &str| {
+        let dir = probe.target.join(suffix);
+        let target = "aarch64-apple-darwin";
+        let mut args = rust_archive_in(target, dir.to_str().unwrap(), "probe");
+        args.extend(strings(&["--offline", "--message-format=json"]));
+        push_rustflags(
+            &mut args,
+            &[
+                "-Cllvm-args=-enable-machine-outliner=always",
+                "-Cllvm-args=-machine-outliner-reruns=2",
+            ],
+        );
+        let cargo = catalogue::archive_command(&mut args, wrapper, suffix).unwrap();
+        let output = catalogue::run_recipe_command(root, cargo, "cargo", &args).unwrap();
+        let path = core_product::artifact_archive(&output, "probe").unwrap();
+        let path = path.to_str().unwrap();
+        let disasm = run(
+            "/usr/bin/objdump",
+            &strings(&["--no-show-raw-insn", "-dr", path]),
+        )
+        .unwrap();
+        let mut callers = std::collections::BTreeSet::new();
+        let mut current = None;
+        for line in disasm.lines() {
+            if let Some(symbol) = line.strip_suffix(':') {
+                current = ["cold", "engine", "flex"]
+                    .into_iter()
+                    .find(|name| symbol.contains(&format!("<_{name}_")));
+            } else if line.contains("OUTLINED_FUNCTION_") {
+                callers.extend(current);
+            }
+        }
+        callers.into_iter().collect::<Vec<_>>()
+    };
+
+    // Both speed crates must exhibit the regression without the wrapper.
+    assert_eq!(
+        outlined_callers(&probe.wrapper, "unprotected"),
+        ["cold", "engine", "flex"]
+    );
+    assert_eq!(outlined_callers(&wrapper, "guarded"), ["cold"]);
+}

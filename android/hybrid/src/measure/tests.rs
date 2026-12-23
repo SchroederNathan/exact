@@ -116,6 +116,8 @@ fn cache_distinguishes_text_style_and_width_while_reusing_equal_requests() {
     larger.font_size += 1.0;
     let mut taller = base;
     taller.line_height = Some(19.0);
+    let mut spaced = base;
+    spaced.letter_spacing = 6.0;
     let mut numeric = base;
     numeric.font_variant_numeric ^= 1;
     let cases = [
@@ -124,6 +126,7 @@ fn cache_distinguishes_text_style_and_width_while_reusing_equal_requests() {
         (text, bolder, 100.0),
         (text, larger, 100.0),
         (text, taller, 100.0),
+        (text, spaced, 100.0),
         (text, numeric, 100.0),
         (text, base, 10.0),
         ("a\0🌳", base, 100.0),
@@ -149,12 +152,22 @@ fn later_spans_and_their_boundaries_stay_in_the_key() {
         font_weight: a.font_weight + 1,
         ..a
     };
+    let tight = ResolvedStyle {
+        letter_spacing: -0.4,
+        ..b
+    };
+    let cases = [
+        ("🌱", "ab", a),
+        ("🌱", "ab", b),
+        ("🌱", "ab", tight),
+        ("🌱a", "b", b),
+    ];
     for _ in 0..2 {
-        for (start, end, style) in [("🌱", "ab", a), ("🌱", "ab", b), ("🌱a", "b", b)] {
+        for (start, end, style) in cases {
             let runs = [TextRun::new(start, a), TextRun::new(end, style)];
             ask(&cache, &runs, 120.0);
         }
-        assert_eq!(cache.inner.0.get(), 3);
+        assert_eq!(cache.inner.0.get(), cases.len());
     }
 }
 
@@ -324,8 +337,12 @@ fn measurement_header_packs_the_line_limit_without_aliasing_text_or_flags() {
         }
     }
     let mut headers = std::collections::HashSet::new();
-    for text in ["", "A\0", "文🌱"] {
-        for max_lines in [0, 1, 2, line_limit(WhiteSpace::Normal as u32, u32::MAX)] {
+    let mut limits = vec![0, 1, 2, line_limit(WhiteSpace::Normal as u32, u32::MAX)];
+    if cfg!(any(exact_text_box, not(exact_native))) {
+        limits.extend([ALPHABETIC_END, ALPHABETIC_END | 2]);
+    }
+    for text in ["", "A", "A\0", "文🌱"] {
+        for &max_lines in &limits {
             for (italic, tabular) in [(false, false), (true, false), (false, true), (true, true)] {
                 let key = MeasureKey {
                     text: Cow::Borrowed(text),
@@ -336,6 +353,7 @@ fn measurement_header_packs_the_line_limit_without_aliasing_text_or_flags() {
                     family: 0,
                     italic,
                     line_bits: 0,
+                    spacing_bits: 0,
                     tabular,
                     width_bits: 0,
                     max_lines,

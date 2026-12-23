@@ -1,20 +1,27 @@
 //! Cohesive owned state groups for [`CoreEngine`].
-//!
-//! Each group owns one concern and exposes focused methods borrowing only its own fields,
-//! preserving zero-indirection layout and compile-time `DATA`/`EDITS`/`ROUTES`/`SELECT`
-//! elimination in `#![no_std]` products.
+//! Methods borrow only their group's fields. Product selection removes unused
+//! state at compile time without adding indirection.
 
 use super::*;
+use exact_core::{
+    layout_seam::{LayoutEnv, MeasurePoints},
+    scene_delta::{PendingChange, ReaderProjection},
+    scene_names::NodeNumbers,
+};
+use exact_core_plan::{paint::Reader, CARRIED};
+use exact_route::ViewportGeometry;
+#[cfg(exact_native)]
+use exact_scene::NativeDecision;
 
 /// Boxed layout environment and fold state owned by `WindowState` (`LLP 1245.000` S1).
 /// Allocated lazily on non-default regions/fold/keyboard so `apps/hello` pays `+0 B`.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct BoxedEnv {
-    pub(super) chain: Option<alloc::rc::Rc<[exact_core_plan::NativeBand]>>,
+    pub(super) chain: Option<exact_core_plan::NativeSnapshot>,
     pub(super) keyboard_reported: bool,
     pub(super) announced_keyboard: f32,
     pub(super) preferences: u32,
-    pub(super) env: exact_core::layout_seam::LayoutEnv,
+    pub(super) env: LayoutEnv,
     pub(super) font: f32,
 }
 
@@ -30,94 +37,15 @@ pub(super) fn take_commands<T>(
         .unwrap_or_default()
 }
 
-/// Ordered host command delivered after revision apply (`LLP 1258.001` D3).
-/// A field name becomes a node only after the turn has projected its scene.
 #[cfg(not(exact_core_no_std))]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ShareRequest<Id> {
-    pub origin: Option<u32>,
-    pub title: String,
-    pub text: String,
-    pub url: Option<String>,
-    pub pictures: Vec<Id>,
-}
-
-#[cfg(not(exact_core_no_std))]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TextReplacement {
-    pub text: String,
-    pub range: Option<[u32; 2]>,
-    pub selection: ReplacementSelection,
-}
-
-#[cfg(not(exact_core_no_std))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u32)]
-pub enum ReplacementSelection {
-    Preserve = 0,
-    Select = 1,
-    Start = 2,
-    End = 3,
-}
-
-#[cfg(not(exact_core_no_std))]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum HostCommand<Id = u32, Target = u32> {
-    SetScheme(u8),
-    Focus(Id),
-    SelectText(Id),
-    ReplaceText(Id, Box<TextReplacement>),
-    TextRange(Id, Box<TextRange>),
-    RemoveAllRanges,
-    Blur,
-    FocusWindow,
-    HideWindow,
-    SetWindowOpacity(u32),
-    SetPageZoom(u64),
-    ExitFullscreen,
-    /// Top, right, bottom and left in layout units for the following aligned reveal.
-    RevealInsets(Target, [i32; 4]),
-    Reveal(Target, RevealPosition),
-    /// A refused request still occupies its place in the ordered drain.
-    Share(Option<Box<ShareRequest<Id>>>),
-    /// Named scroll view and signed x/y distances as finite float bits.
-    ScrollBy(Id, [u32; 2]),
-    /// The authored URL. The host checks it, since only the host knows its schemes.
-    OpenUrl(String),
-}
-
-#[cfg(not(exact_core_no_std))]
-pub use exact_scene::selection_payload::RangeMode;
-
-#[cfg(not(exact_core_no_std))]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TextRange {
-    pub offsets: [u32; 2],
-    pub mode: RangeMode,
-    pub generation: u32,
-    pub revision: u64,
-}
-
-#[cfg(not(exact_core_no_std))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RevealPosition {
-    Align { block: u8, inline: u8, smooth: bool },
-    Offset(u32),
-}
-
-#[cfg(not(exact_core_no_std))]
-pub(super) enum RevealTarget {
-    Element(String),
-    Row(exact_core::SlotId),
-}
-
-#[cfg(not(exact_core_no_std))]
-pub(super) type PendingHostCommand = HostCommand<String, RevealTarget>;
+pub(super) use host_commands::PendingHostCommand;
 
 /// Viewport constraints, split geometry, window identity, and outbound window/surface queues.
 #[derive(Default)]
 pub(super) struct WindowState {
     pub(super) viewport: Constraints,
+    #[cfg(feature = "display-list-seek")]
+    pub(super) display_list_seek: bool,
     pub(super) env: Option<Box<BoxedEnv>>,
     pub(super) rooted: bool,
     pub(super) back_to_first_tab: bool,
@@ -128,12 +56,17 @@ pub(super) struct WindowState {
     pub(super) app: Option<alloc::sync::Arc<app::ExactApp>>,
     #[cfg(not(exact_core_no_std))]
     pub(super) seen_auth_epoch: u64,
+    #[cfg(all(not(exact_core_no_std), any(exact_data_actor, not(exact_core_product))))]
+    pub(super) navigation_epoch: u64,
     #[cfg(not(exact_core_no_std))]
     pub(super) is_primary: bool,
     /// Single-window app-level color-scheme preference (`0=system, 1=light, 2=dark`) when not
     /// attached to a shared `ExactApp` (`LLP 1258.001` D3).
     #[cfg(not(exact_core_no_std))]
     pub(super) local_app_scheme: u8,
+    /// The foreground interval of the press being dispatched, consumed by its first save.
+    #[cfg(exact_mac_text_export)]
+    pub(super) export_activation: u32,
     /// Host commands in action order, before field names resolve.
     #[cfg(not(exact_core_no_std))]
     pub(super) pending_host_commands: Vec<PendingHostCommand>,
@@ -154,9 +87,12 @@ impl WindowState {
     // An element reveal can cancel a measured end without changing the scene.
     #[cfg(all(exact_native, exact_host_appkit, not(exact_core_no_std)))]
     pub(super) fn reveals_element(&self) -> bool {
-        self.pending_host_commands
-            .iter()
-            .any(|command| matches!(command, HostCommand::Reveal(RevealTarget::Element(_), _)))
+        self.pending_host_commands.iter().any(|command| {
+            matches!(
+                command,
+                HostCommand::Reveal(host_commands::RevealTarget::Element(_), _)
+            )
+        })
     }
 
     pub(super) fn new(viewport: Constraints, body: BodyFont, points: Option<[f32; 2]>) -> Self {
@@ -193,7 +129,7 @@ impl WindowState {
         }
     }
 
-    pub(super) fn layout_env(&self) -> exact_core::layout_seam::LayoutEnv {
+    pub(super) fn layout_env(&self) -> LayoutEnv {
         if let Some(boxed) = self.env.as_deref() {
             boxed.env
         } else {
@@ -201,15 +137,10 @@ impl WindowState {
                 self.viewport.width as f32 / 64.0,
                 self.viewport.height as f32 / 64.0,
             ]);
-            exact_core::layout_seam::LayoutEnv {
-                safe_area: [
-                    self.insets[0] as f32 / 64.0,
-                    self.insets[1] as f32 / 64.0,
-                    self.insets[2] as f32 / 64.0,
-                    self.insets[3] as f32 / 64.0,
-                ],
+            LayoutEnv {
+                safe_area: self.insets.map(|v| v as f32 / 64.0),
                 viewport: vp,
-                ..exact_core::layout_seam::LayoutEnv::default()
+                ..LayoutEnv::default()
             }
         }
     }
@@ -224,20 +155,17 @@ impl WindowState {
             .map_or_else(|| self.body.points(), |b| b.font)
     }
 
-    pub(super) fn fold(&self) -> exact_core::layout_seam::ViewportFold {
-        self.env
-            .as_deref()
-            .map_or_else(exact_core::layout_seam::ViewportFold::continuous, |b| {
-                b.env.fold
-            })
+    pub(super) fn fold(&self) -> &ViewportFold {
+        const FLAT: ViewportFold = ViewportFold::continuous();
+        self.env.as_deref().map_or(&FLAT, |b| &b.env.fold)
     }
 
-    pub(super) fn split_geometry(&self) -> exact_route::ViewportGeometry {
+    pub(super) fn split_geometry(&self) -> ViewportGeometry {
         self.split_geometry_at(self.viewport)
     }
 
-    pub(super) fn split_geometry_at(&self, viewport: Constraints) -> exact_route::ViewportGeometry {
-        routing::viewport_geometry_from_fold(viewport, &self.fold(), self.preferences())
+    pub(super) fn split_geometry_at(&self, viewport: Constraints) -> ViewportGeometry {
+        routing::viewport_geometry_from_fold(viewport, self.fold(), self.preferences())
     }
 }
 
@@ -249,13 +177,13 @@ pub(super) struct KeptStore {
     pub(super) dirty: bool,
     /// Outbound non-forced launch refresh tickets carrying `If-None-Match` / `If-Modified-Since`
     /// derived from `image`, mapped to `(res_idx, expected_request_key)`.
-    pub(super) conditional: alloc::collections::BTreeMap<Ticket, (usize, [u8; 32])>,
+    pub(super) conditional: BTreeMap<Ticket, (usize, [u8; 32])>,
 }
 
 /// Host measurement, layout driver hooks, style column, and host-supplied facts.
 pub(super) struct HostConfig {
     pub(super) facts: Option<Box<exact_core_plan::host_facts::HostFacts>>,
-    pub(super) measure: exact_core::layout_seam::MeasurePoints,
+    pub(super) measure: MeasurePoints,
     #[cfg(exact_host_appkit)]
     pub(super) text_scale: alloc::rc::Rc<core::cell::Cell<f32>>,
     #[cfg(exact_tier2_text)]
@@ -265,7 +193,7 @@ pub(super) struct HostConfig {
     /// The kernel text-style table column the host selected.
     pub(super) column: usize,
     #[cfg(not(exact_core_no_std))]
-    pub(super) image_intrinsics: alloc::collections::BTreeMap<u32, (u32, (f32, f32))>,
+    pub(super) image_intrinsics: BTreeMap<u32, (u32, (f32, f32))>,
     #[cfg(not(exact_core_no_std))]
     pub(super) platform_dark: bool,
     #[cfg(exact_button_metrics)]
@@ -278,7 +206,7 @@ pub(super) struct HostConfig {
 }
 
 impl HostConfig {
-    pub(super) fn new(measure: exact_core::layout_seam::MeasurePoints, column: usize) -> Self {
+    pub(super) fn new(measure: MeasurePoints, column: usize) -> Self {
         Self {
             facts: None,
             measure,
@@ -329,16 +257,16 @@ impl HostConfig {
     ) -> SessionInputs {
         let mut inputs =
             SessionInputs::with_column(scene_session, self.column).expect("kernel font column");
+        #[cfg(exact_markdown_labels)]
+        {
+            inputs.markdown_runs = Some(crate::carried::markdown::runs);
+        }
         #[cfg(not(exact_host_appkit))]
         {
             inputs.measure = Some(self.measure.clone());
         }
         #[cfg(exact_host_appkit)]
         {
-            #[cfg(exact_mac_markdown)]
-            {
-                inputs.markdown_runs = Some(crate::carried::markdown::runs);
-            }
             // Keep cached CoreText advances display independent. Only the
             // layout receipt belongs to this particular window's pixel grid.
             let measure = self.measure.clone();
@@ -371,6 +299,10 @@ impl HostConfig {
         inputs.border_grid = self.border_grid;
         #[cfg(exact_tier2_text)]
         if let Some(hook) = self.tier2_driver.as_mut() {
+            #[cfg(exact_markdown_runs)]
+            {
+                inputs.markdown_runs = Some(crate::carried::markdown::runs);
+            }
             hook.apply(&mut inputs);
         }
         inputs
@@ -445,7 +377,7 @@ pub(super) type WallClock =
 /// Live clock source, boot timestamp, and armed timer deadline state.
 #[derive(Default)]
 pub(super) struct ClockState {
-    #[cfg(all(feature = "development", exact_dynamic_host))]
+    #[cfg(exact_engine_development)]
     pub(super) seek: Option<(f64, usize)>,
     pub(super) clock: Option<Box<dyn FnMut() -> f64>>,
     pub(super) boot_clock: f64,
@@ -468,9 +400,9 @@ impl ClockState {
     }
 
     pub(super) fn authored_seek(&self) -> Option<(f64, usize)> {
-        #[cfg(all(feature = "development", exact_dynamic_host))]
+        #[cfg(exact_engine_development)]
         return self.seek;
-        #[cfg(not(all(feature = "development", exact_dynamic_host)))]
+        #[cfg(not(exact_engine_development))]
         None
     }
 }
@@ -480,7 +412,7 @@ pub(super) struct PublicationState<const SELECT: u32> {
     pub(super) scene: Scene,
     pub(super) generation: u32,
     pub(super) sites: publication::Sites<SELECT>,
-    pub(super) numbers: exact_core::scene_names::NodeNumbers,
+    pub(super) numbers: NodeNumbers,
     pub(super) last: Option<publication::Projection>,
     /// Live reader epoch used with the last publication and current scroll offsets.
     #[cfg(not(exact_core_no_std))]
@@ -488,14 +420,14 @@ pub(super) struct PublicationState<const SELECT: u32> {
     pub(super) entries: routing::Entries,
     pub(super) covered: covered::Covered,
     #[cfg(exact_native)]
-    pub(super) covered_headers: alloc::collections::BTreeSet<exact_core::SlotId>,
+    pub(super) covered_headers: alloc::collections::BTreeSet<SlotId>,
     pub(super) status: exact_core::HostPublication,
     /// The entries of the scene the producer holds as acknowledged and of the one in
     /// flight, for the development counters.
     #[cfg(exact_native)]
     pub(super) held: (u64, u64),
     #[cfg(exact_native)]
-    pub(super) native_decision: exact_scene::NativeDecision,
+    pub(super) native_decision: NativeDecision,
     #[cfg(exact_native)]
     pub(super) key_receiver_installed: bool,
     /// Whether the host's scroll reports come from a gesture or its deceleration.
@@ -513,6 +445,19 @@ pub(super) struct PublicationState<const SELECT: u32> {
 }
 
 impl<const SELECT: u32> PublicationState<SELECT> {
+    /// A full walk assigns fresh node numbers on a copy. Only a successful publication
+    /// installs the numbers, and readers must resolve against the copy they walked.
+    pub(super) fn project<const EDITS: bool>(
+        &self,
+        core: &Reader<'_>,
+    ) -> Result<(publication::Projection, NodeNumbers), String> {
+        let mut numbers = self.numbers.clone();
+        let projection = self
+            .sites
+            .project::<EDITS>(core, &self.entries, &mut numbers)?;
+        Ok((projection, numbers))
+    }
+
     pub(super) fn new(scene: Scene, generation: u32, sites: publication::Sites<SELECT>) -> Self {
         Self {
             scene,
@@ -530,7 +475,7 @@ impl<const SELECT: u32> PublicationState<SELECT> {
             #[cfg(exact_native)]
             held: (0, 0),
             #[cfg(exact_native)]
-            native_decision: exact_scene::NativeDecision::default(),
+            native_decision: NativeDecision::default(),
             #[cfg(exact_native)]
             key_receiver_installed: false,
             #[cfg(exact_native)]
@@ -555,11 +500,8 @@ impl<const SELECT: u32> PublicationState<SELECT> {
     pub(super) fn delta_allowed(&self, allowed: bool, #[cfg(test)] seed: Seed) -> bool {
         #[cfg(test)]
         let allowed = allowed && seed != Seed::FullProjection;
-        #[cfg(exact_native)]
-        if self.sites.snap || self.sites.reorder {
-            return false;
-        }
-        allowed && !self.status.recovering()
+        // A one-node projection already visits only the affected leaf.
+        !cfg!(exact_text_root) && allowed && !self.status.recovering()
     }
 
     // Every routed product keeps the published node-to-visit index. The
@@ -570,13 +512,13 @@ impl<const SELECT: u32> PublicationState<SELECT> {
         node: u32,
         #[cfg(all(test, not(exact_native)))] reads: &core::cell::Cell<u64>,
     ) -> Option<u32> {
-        let entries = scene.rows::<exact_scene::Entry>();
-        let matches = |entry: &exact_scene::Entry| {
+        let entries = scene.rows::<Entry>();
+        let matches = |entry: &Entry| {
             #[cfg(all(test, not(exact_native)))]
             reads.set(reads.get() + 1);
             entry.node == node
                 && entry.modal_group != 0
-                && entry.presentation != exact_scene::Presentation::FullScreen as u32
+                && entry.presentation != Presentation::FullScreen as u32
         };
         let Some(published) = &self.last else {
             // A design replacement can discard the index before the next publication.
@@ -591,15 +533,9 @@ impl<const SELECT: u32> PublicationState<SELECT> {
         matches(entry).then_some(entry.route)
     }
 
-    pub(super) fn is_active_modal_slot(
-        &self,
-        reader: &exact_core::scene_delta::ReaderProjection,
-        slot: exact_core::SlotId,
-    ) -> bool {
+    pub(super) fn is_active_modal_slot(&self, reader: &ReaderProjection, slot: SlotId) -> bool {
         use exact_core::scene_delta::StringProperty::NavigationKey;
-        let modal = |e: &exact_scene::Entry| {
-            e.modal_group != 0 || e.presentation == exact_scene::Presentation::Sheet as u32
-        };
+        let modal = |e: &Entry| e.modal_group != 0 || e.presentation == Presentation::Sheet as u32;
         if let (Some(node), Some(last)) = (self.numbers.held(slot), &self.last) {
             let entries = &last.tables.sides.entries;
             if entries.values().any(|(e, _)| e.node == node && modal(e)) {
@@ -614,15 +550,11 @@ impl<const SELECT: u32> PublicationState<SELECT> {
             .is_some_and(|(e, _)| modal(e))
     }
 
-    pub(super) fn slot_inert(
-        &self,
-        reader: &exact_core::scene_delta::ReaderProjection,
-        slot: exact_core::SlotId,
-    ) -> bool {
-        if SELECT & exact_core_plan::CARRIED == 0 {
+    pub(super) fn slot_inert(&self, reader: &ReaderProjection, slot: SlotId) -> bool {
+        if SELECT & CARRIED == 0 {
             return false;
         }
-        let inert = exact_core_plan::vocab::PropId::Inert as u16;
+        let inert = PropId::Inert as u16;
         let mut cur = Some(slot);
         while let Some(id) = cur {
             let Some(row) = reader.get(id) else {
@@ -639,15 +571,11 @@ impl<const SELECT: u32> PublicationState<SELECT> {
         false
     }
 
-    pub(super) fn slot_disabled(
-        &self,
-        reader: &exact_core::scene_delta::ReaderProjection,
-        slot: exact_core::SlotId,
-    ) -> bool {
-        if SELECT & exact_core_plan::CARRIED == 0 {
+    pub(super) fn slot_disabled(&self, reader: &ReaderProjection, slot: SlotId) -> bool {
+        if SELECT & CARRIED == 0 {
             return false;
         }
-        let disabled = exact_core_plan::vocab::PropId::Disabled as u16;
+        let disabled = PropId::Disabled as u16;
         reader
             .get(slot)
             .is_some_and(|r| r.properties.flag(disabled) == Some(true))
@@ -657,24 +585,21 @@ impl<const SELECT: u32> PublicationState<SELECT> {
     #[allow(clippy::type_complexity)]
     pub(super) fn pending_projection<const EDITS: bool>(
         &self,
-        core: &exact_core_plan::paint::Reader<'_>,
-        numbers: &exact_core::scene_names::NodeNumbers,
+        core: &Reader<'_>,
+        numbers: &NodeNumbers,
         based: bool,
     ) -> (
-        Option<exact_core::scene_delta::PendingChange>,
+        Option<PendingChange>,
         bool,
-        Option<Vec<(exact_core::SlotId, stacking::Inputs)>>,
+        Option<Vec<(SlotId, stacking::Inputs)>>,
     ) {
         let change = based
             .then(|| match EDITS {
                 true => core.pending_change(),
-                false => {
-                    core.pending_updates()
-                        .map(|updated| exact_core::scene_delta::PendingChange {
-                            updated,
-                            ..Default::default()
-                        })
-                }
+                false => core.pending_updates().map(|updated| PendingChange {
+                    updated,
+                    ..Default::default()
+                }),
             })
             .flatten();
         let keyed = |row: &exact_core::scene_delta::TextNode| {
@@ -709,11 +634,13 @@ impl<const SELECT: u32> PublicationState<SELECT> {
     }
 }
 
-/// Non-`no_std` call refusal log and settlement counters.
+/// Session call provenance, refusal log and settlement counters.
 #[cfg(not(exact_core_no_std))]
 #[derive(Default)]
 pub(super) struct CallMetrics {
-    pub(super) refusals: alloc::collections::BTreeMap<Ticket, String>,
+    #[cfg(feature = "app-modules")]
+    pub(super) activated: BTreeMap<Ticket, exact_engine_api::ContentOwnerId>,
+    pub(super) refusals: BTreeMap<Ticket, String>,
     pub(super) keep_finished: core::cell::Cell<bool>,
     pub(super) settled: core::cell::Cell<usize>,
     pub(super) ticket_visits: core::cell::Cell<usize>,
@@ -722,6 +649,8 @@ pub(super) struct CallMetrics {
 #[cfg(not(exact_core_no_std))]
 impl CallMetrics {
     pub(super) fn reset(&mut self) {
+        #[cfg(feature = "app-modules")]
+        self.activated.clear();
         self.refusals.clear();
         self.settled.set(0);
     }
@@ -732,7 +661,7 @@ impl CallMetrics {
 #[derive(Default)]
 pub(super) struct InspectionState {
     pub(super) sites: Option<sites::DevelopmentSites>,
-    #[cfg(all(feature = "development", not(exact_core_product)))]
+    #[cfg(exact_engine_development)]
     pub(super) dev: Option<Box<development::DevState>>,
 }
 
@@ -759,32 +688,7 @@ where
     Self: DataPath,
 {
     fn open_kept(&mut self, url: &str, kept: &[u8]) -> Result<String, Refusal> {
-        if self.session.is_some() {
-            return Err(Refusal {
-                reason: Reason::Table,
-                detail: "session is already open".into(),
-                fix: "call open",
-            });
-        }
-        if !DATA || kept.is_empty() || !exact_core_plan::kept::has_kept_declared(&self.plan) {
-            return self.open_with_seed(url, None);
-        }
-        let Some(decoded) = exact_core_plan::kept::KeptImage::decode(&self.plan, kept) else {
-            return self.open_with_seed(url, None);
-        };
-        match self.open_with_seed(url, Some(&decoded)) {
-            Ok(canonical) => {
-                // Keep previously stored entries in memory so subsequent take_kept() preserves
-                // other kept resources when a single resource updates, without marking dirty now.
-                self.kept = Some(Box::new(KeptStore {
-                    image: decoded,
-                    dirty: false,
-                    conditional: alloc::collections::BTreeMap::new(),
-                }));
-                Ok(canonical)
-            }
-            Err(_) => self.open_with_seed(url, None),
-        }
+        self.open_kept_scoped(url, kept, None)
     }
 
     fn take_kept(&mut self) -> Option<Vec<u8>> {

@@ -49,9 +49,24 @@ fn emit_tier2_selects_per_plan_solver_driver_and_shared_predicate_matches() {
         .args([
             "--has-images",
             "--tier2-text",
+            "--has-markdown",
             "--has-video",
             "--has-list-placement",
         ])
+        .arg(&path)
+        .output()
+        .unwrap();
+    let reader = contract::compile(
+        r#"component App:
+  state plain = true
+  view:
+    text "Water **level**" markup=(plain ? "none" : "markdown")
+"#,
+    )
+    .unwrap();
+    std::fs::write(&path, reader.encode()).unwrap();
+    let markup = std::process::Command::new(env!("CARGO_BIN_EXE_exact-core-link"))
+        .args(["--tier2-text", "--has-markdown"])
         .arg(&path)
         .output()
         .unwrap();
@@ -69,7 +84,9 @@ fn emit_tier2_selects_per_plan_solver_driver_and_shared_predicate_matches() {
     assert!(placement.status.success(), "{placement:?}");
     assert_eq!(placement.stdout, b"1\n");
     assert!(result.status.success(), "{result:?}");
-    assert_eq!(result.stdout, b"0 1 0 0\n");
+    assert_eq!(result.stdout, b"0 1 0 0 0\n");
+    assert!(markup.status.success(), "{markup:?}");
+    assert_eq!(markup.stdout, b"0 1\n");
     assert!(String::from_utf8(result.stderr)
         .unwrap()
         .contains("balance"));
@@ -1277,5 +1294,77 @@ component App
             contract::compile(&source.replace("var(--exact-safe-area-inset-start)", bad)).is_err(),
             "{bad}"
         );
+    }
+}
+
+#[path = "../../../layout/api/tests/support/allocations.rs"]
+mod allocations;
+
+#[test]
+fn custom_font_stacks_write_escaped_names_and_faces_into_one_buffer() {
+    use exact_plan::builder::{Face, PlanBuilder};
+    use exact_plan::StackMemberKind::{Family, Serif};
+
+    let mut b = PlanBuilder::new(0, 0);
+    let face = Face {
+        source: "assets/b.ttf",
+        weight: [300, 700],
+        stretch: [1000, 1000],
+        italic: true,
+    };
+    let family = b.font_family("A\"B", &[face]);
+    b.font_stack(&[(Family, Some(family)), (Serif, None)]);
+    b.font_stack(&[(Family, Some(family))]);
+    let plan = b.finish().unwrap();
+    let (bytes, count, _, _) =
+        allocations::measure(|| exact_core_link::serialize_custom_font_stacks(&plan).unwrap());
+    assert_eq!(
+        bytes,
+        br#"{"stacks":{"8":["A\"B","serif"],"9":["A\"B"]},"faces":{"A\"B":[{"source":"assets/b.ttf","weight":300,"weightMax":700,"italic":true}]}}"#
+    );
+    assert_eq!(count, 1);
+}
+
+#[test]
+fn grouped_list_bottom_in_a_class_choice_links_on_both_apple_hosts() {
+    use exact_core_plan::AdmissionHost;
+
+    let computed = "style Partial = Normal with:\n  padding-bottom=(6 + 6)";
+    for (style, choice) in [
+        ("style Flush:\n  padding-bottom=0", "flush ? Flush : Normal"),
+        (computed, "flush ? Partial : Normal"),
+        (computed, "flush ? Normal : Partial"),
+    ] {
+        let source = format!(
+            r#"
+style Normal:
+  background-color="white"
+{style}
+component App:
+  state flush = false
+  view:
+    list listStyle="grouped" class=({choice}):
+      section:
+        row height=52
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        for (host, units) in [(AdmissionHost::UIKit, 20 * 64), (AdmissionHost::AppKit, 0)] {
+            let (code, _) = exact_core_link::emit_apple_with_sites(
+                &plan,
+                false,
+                true,
+                host,
+                Some(true),
+                false,
+                &mut Vec::new(),
+            )
+            .unwrap();
+            let padding = format!(
+                r#"v.as_str() == Some("-exact-grouped-list-bottom") => Some(Set(Length({units})))"#
+            );
+            assert!(code.contains(&padding), "{choice} missing {padding}");
+        }
+        exact_core_link::emit(&plan).unwrap();
     }
 }

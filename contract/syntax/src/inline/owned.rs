@@ -1,14 +1,16 @@
 //! Component-owned requests (LLP 1172.013 E9, LLP 1191 S4b).
 //!
-//! A child's data `resource`s and `mutation`s are lifted into the root, a
+//! A child's data `resource`s, `mutation`s and `task`s are lifted into the root, a
 //! row of each for each use, renamed apart as its states are (`feed#3`), so
 //! two uses of one component never share a request, an answer or a pending
 //! send. A resource whose use sits under `if` arms or view `match` arms is
 //! gated on what shows them: hiding an arm unmounts the instance and lets
 //! its request go, and a reply to a request let go lands nowhere; showing
-//! the arm again asks afresh. A mutation is lifted only where its use is never unmounted,
-//! outside every region arm, so the session owns its sends as it owns the
-//! root's. Every other placement is refused by name.
+//! the arm again asks afresh. Mutations use root rows only where the
+//! instance lives for the whole session. A task under `if` and view
+//! `match` arms is gated on what shows them, as a resource is. Its timer
+//! fires outside every arm's frame, so the use's state lives in root slots
+//! the timer can write, and keeps its value while the arm is hidden.
 //!
 //! Boot settlement asks a resource before the states of instances outside
 //! every region start (they may read what it settles): the states a
@@ -46,6 +48,13 @@ fn placement(ctx: &Ctx<'_>, span: crate::Span) -> Option<Option<Expr>> {
         })
 }
 
+fn gated(shown: &Option<Expr>, own: Option<Expr>, span: crate::Span) -> Option<Expr> {
+    match (shown.clone(), own) {
+        (Some(s), Some(g)) => Some(Expr::Binary(BinOp::And, Box::new(s), Box::new(g), span)),
+        (s, g) => s.or(g),
+    }
+}
+
 /// Lift `c`'s owned requests for use `n`. Return `None` when placement
 /// rules refuse the use, so its body cannot read an unbound request.
 /// `subst` maps the child's names to expressions at this use. `owned`
@@ -59,6 +68,7 @@ pub(super) fn lift(
     value_names: &BTreeSet<String>,
     span: crate::Span,
     routed: bool,
+    state_owner: Owner,
     ctx: &mut Ctx<'_>,
 ) -> Option<Vec<Action>> {
     let name = &c.name;
@@ -94,6 +104,25 @@ pub(super) fn lift(
         );
         return None;
     }
+    // Check every list before lifting any request. An earlier request
+    // can read state that a refused use will never lift.
+    let mut has_list = false;
+    for r in c.resources.iter().filter(|r| r.each.is_some()) {
+        has_list = true;
+        ctx.refuse(
+            "syntax-child-request-place",
+            format!(
+                "Declare the list resource `{}` and its input list in the root component `{}`. Pass the results to `{}` as a prop.",
+                r.name,
+                ctx.file.components[0].declared_name(),
+                c.declared_name()
+            ),
+            r.span,
+        );
+    }
+    if has_list {
+        return None;
+    }
     // A state an arm instance owns, and a name a `match` arm binds, has no
     // value at the root, where a resource's arguments and gate are read.
     let mut framed: BTreeSet<String> = ctx
@@ -103,28 +132,14 @@ pub(super) fn lift(
         .map(|(b, _, _)| b.name.clone())
         .chain(ctx.binders.iter().cloned())
         .collect();
-    if shown.is_some() {
+    if matches!(state_owner, Owner::Arm { .. }) {
         framed.extend(c.states.iter().map(|s| lifted(&s.name, n)));
     }
     let mut renamed = Subst::new(subst, ctx.records).with_value_only(value_names);
     for r in c.resources.iter().filter(|r| owned.contains_key(&r.name)) {
-        if r.each.is_some() {
-            ctx.refuse(
-                "syntax-child-request-place",
-                format!(
-                    "`{name}`'s resource `{}` is a list resource (`for … in`); a component owns one request per instance: render `{name}` in a `for` over the list instead, or declare the list resource in the root",
-                    r.name
-                ),
-                r.span,
-            );
-            continue;
-        }
         let (args, pages) = super::subst::subst_request(r, &mut renamed);
         let own = r.gate.as_ref().map(|g| subst_expr(g, &mut renamed));
-        let gate = match (shown.clone(), own) {
-            (Some(s), Some(g)) => Some(Expr::Binary(BinOp::And, Box::new(s), Box::new(g), span)),
-            (s, g) => s.or(g),
-        };
+        let gate = gated(&shown, own, span);
         let lifted = ResourceDecl {
             name: owned[&r.name].clone(),
             args,
@@ -165,41 +180,10 @@ pub(super) fn lift(
                 (root, *at)
             })
             .collect();
-        // A lifted action takes its captured props before the argument
-        // supplied by the scheduler. A wrapper supplies those props.
-        let mut continuation = |(a, at): &(String, crate::Span), failed: bool| match subst.get(a) {
-            Some(Expr::Call(f, held, _)) if !held.is_empty() => {
-                let kind = if failed { "failedWrapper" } else { "then" };
-                let wrapper = lifted(&format!("@{kind}:{}", m.name), n);
-                let mut args = held.clone();
-                let mut params = Vec::new();
-                if failed {
-                    params.push(Param {
-                        name: "@error".into(),
-                        ty: Some(crate::TypeExpr::Named("Failure".into(), *at)),
-                        span: *at,
-                    });
-                    args.push(Expr::Ident("@error".into(), *at));
-                }
-                wrappers.push(Action {
-                    name: wrapper.clone(),
-                    params,
-                    requires: Vec::new(),
-                    body: vec![Stmt::Call {
-                        action: format!("{}{f}", calls::MARK),
-                        args,
-                        body: Vec::new(),
-                        authored: usize::from(failed),
-                        curried: 0,
-                        binding: None,
-                        span: *at,
-                    }],
-                    span: *at,
-                });
-                (wrapper, *at)
-            }
-            Some(Expr::Call(f, _, _)) => (f.clone(), *at),
-            _ => (a.clone(), *at),
+        let mut continuation = |(a, at): &(String, crate::Span), failed: bool| {
+            let kind = if failed { "failedWrapper" } else { "then" };
+            let wrapper = || lifted(&format!("@{kind}:{}", m.name), n);
+            (callback(a, *at, subst, wrapper, failed, &mut wrappers), *at)
         };
         ctx.extra_mutations.push(MutationDecl {
             name: owned[&m.name].clone(),
@@ -210,6 +194,191 @@ pub(super) fn lift(
         });
     }
     Some(wrappers)
+}
+
+/// A lifted action takes its captured props before any argument from the
+/// scheduler. Only actions with captures need a wrapper to supply them.
+fn callback(
+    action: &str,
+    at: crate::Span,
+    subst: &BTreeMap<String, Expr>,
+    wrapper: impl FnOnce() -> String,
+    failed: bool,
+    wrappers: &mut Vec<Action>,
+) -> String {
+    let Some(Expr::Call(f, held, _)) = subst.get(action) else {
+        return action.to_owned();
+    };
+    if held.is_empty() {
+        return f.clone();
+    }
+    let name = wrapper();
+    let mut args = held.clone();
+    let mut params = Vec::new();
+    if failed {
+        params.push(Param {
+            name: "@error".into(),
+            ty: Some(crate::TypeExpr::Named("Failure".into(), at)),
+            span: at,
+        });
+        args.push(Expr::Ident("@error".into(), at));
+    }
+    wrappers.push(Action {
+        name: name.clone(),
+        params,
+        requires: Vec::new(),
+        body: vec![Stmt::Call {
+            action: format!("{}{f}", calls::MARK),
+            args,
+            body: Vec::new(),
+            authored: usize::from(failed),
+            curried: 0,
+            binding: None,
+            span: at,
+        }],
+        span: at,
+    });
+    name
+}
+
+pub(super) fn lift_tasks(
+    c: &Component,
+    n: u32,
+    child: &mut Subst<'_, Expr>,
+    span: crate::Span,
+    routed: bool,
+    ctx: &mut Ctx<'_>,
+) -> Option<Vec<Action>> {
+    let shown = placement(ctx, span).filter(|_| !routed);
+    let Some(shown) = shown else {
+        let name = c.declared_name();
+        let task = &c.tasks[0].name;
+        ctx.refuse(
+            "syntax-child-request-place",
+            format!(
+                "`{name}` owns task `{task}`. A root timer cannot reach state in a `for` row, an optional `match` arm, a tab panel or a route screen. Move `{name}` outside these regions or declare the task in the root and pass state as props."
+            ),
+            span,
+        );
+        return None;
+    };
+    let mut wrappers = Vec::new();
+    for t in &c.tasks {
+        let (delay, action, at) = &t.timer;
+        let own = t.gate.as_ref().map(|g| subst_expr(g, child));
+        let gate = gated(&shown, own, t.span);
+        let key = t.key.as_ref().map(|k| subst_expr(k, child));
+        let delay = subst_expr(delay, child);
+        // The action's substitution is a call with its captured props.
+        let exprs = gate
+            .iter()
+            .chain(&key)
+            .chain([&delay])
+            .chain(child.map().get(action));
+        if let Some(read) = framed_read(ctx, exprs) {
+            let name = c.declared_name();
+            ctx.refuse(
+                "syntax-child-request-state",
+                format!(
+                    "Task `{}` in `{name}` reads `{read}`, which belongs to an enclosing arm. Pass a value from outside the arm so the root timer can read it.",
+                    t.name
+                ),
+                t.span,
+            );
+            continue;
+        }
+        let wrapper = || lifted(&format!("@task:{}", t.name), n);
+        let action = callback(action, *at, child.map(), wrapper, false, &mut wrappers);
+        ctx.extra_tasks.push(crate::ast::Task {
+            name: lifted(&t.name, n),
+            kind: t.kind,
+            gate,
+            key,
+            timer: (delay, action, *at),
+            // Scheduling options are literals. A prop named `idle` cannot bind `wait=idle`.
+            options: t.options.clone(),
+            span: t.span,
+        });
+    }
+    Some(wrappers)
+}
+
+/// The first name in `exprs` that an arm instance owns or a `match` arm
+/// binds, which a root timer cannot read, as its author wrote it.
+fn framed_read<'e>(ctx: &Ctx<'_>, exprs: impl IntoIterator<Item = &'e Expr>) -> Option<String> {
+    if ctx.gates.is_empty() {
+        return None;
+    }
+    let mut reads = BTreeSet::new();
+    for e in exprs {
+        super::routes::collect_expr_idents(e, &mut BTreeSet::new(), &mut reads);
+    }
+    let framed = |id: &&String| {
+        ctx.binders.contains(*id)
+            || (ctx.extra_states.iter())
+                .any(|(b, owner, _)| matches!(owner, Owner::Arm { .. }) && &b.name == *id)
+    };
+    let id = reads.iter().find(framed)?;
+    Some(id.split('#').next().unwrap_or(id).to_string())
+}
+
+/// Refuse a task-owning use's state that starts from what its arm owns or
+/// binds: the state lives in a root slot, which the root initializes.
+pub(super) fn refuse_framed_state(c: &Component, expr: &Expr, st: &Binding, ctx: &mut Ctx<'_>) {
+    if let Some(read) = framed_read(ctx, [expr]) {
+        let name = c.declared_name();
+        ctx.refuse(
+            "syntax-child-request-state",
+            format!(
+                "State `{}` in `{name}` starts from `{read}`, which belongs to an enclosing arm. A child with a task initializes its state at launch. Pass the initial value from outside the arm.",
+                st.name
+            ),
+            st.span,
+        );
+    }
+}
+
+/// A callback passed as an action prop can reach its parent's state
+/// without capturing a value. Its body is available only after call expansion.
+pub(super) fn check_task_actions(
+    root: &Component,
+    owners: &[Owner],
+    tasks: &[crate::ast::Task],
+    errors: &mut Vec<SyntaxError>,
+) {
+    if tasks.is_empty() {
+        return;
+    }
+    let framed: BTreeSet<_> = root
+        .states
+        .iter()
+        .zip(owners)
+        .filter(|(_, owner)| matches!(owner, Owner::Arm { .. }))
+        .map(|(s, _)| s.name.as_str())
+        .collect();
+    if framed.is_empty() {
+        return;
+    }
+    let actions: HashMap<_, _> = root.actions.iter().map(|a| (&a.name, a)).collect();
+    for task in tasks {
+        let Some(action) = actions.get(&task.timer.1) else {
+            continue;
+        };
+        let mut names = BTreeSet::new();
+        derives::stmt_reads(&action.body, &mut names);
+        names.extend(action.effects().iter().map(|effect| effect.target));
+        if let Some(state) = names.intersection(&framed).next() {
+            let state = state.split('#').next().unwrap();
+            let task_name = task.name.split('#').next().unwrap();
+            errors.push(SyntaxError {
+                id: "syntax-child-request-state",
+                message: format!(
+                    "The action for task `{task_name}` uses `{state}` from an enclosing arm. Move `{state}` and the action outside the arm so the timer can reach them."
+                ),
+                span: task.span,
+            });
+        }
+    }
 }
 
 impl ResourceDecl {

@@ -1,9 +1,59 @@
 //! Opt-in release fault capture, offline sidecar symbolication, and bounded RUM/game field
 //! telemetry (`LLP 1209.004` D1–D3, recorded Beta waiver 2026-12-04; 0 B when unconfigured, P9).
 
-use crate::RollbackEvent;
+use crate::{ActiveRelease, ReleaseId};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
+use std::io::Write;
+
+/// Structured rollback event emitted on next healthy launch when the optional fault sink
+/// is linked (LLP 1209.004 D2).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RollbackEvent {
+    pub demoted_release: ReleaseId,
+    pub recovered_to: ActiveRelease,
+    pub reason: RollbackReason,
+    pub abnormal_exit_count: u32,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum RollbackReason {
+    RepeatedAbnormalExitWithinStabilityWindow,
+    ExplicitReportUnhealthy,
+    SchemaIncompatibility,
+}
+
+/// Fail-closed safe-mode refusal screen payload if a corrupted bundle ever violates E4
+/// (LLP 1209.004 D2 — never fetches a hotfix at failure time).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SafeModeRefusal {
+    pub on_disk_schema: u32,
+    pub embedded_min_read: u32,
+    pub embedded_max_read: u32,
+    pub remediation: String,
+}
+
+impl SafeModeRefusal {
+    pub fn check_embedded(
+        on_disk_schema: u32,
+        embedded_min_read: u32,
+        embedded_max_read: u32,
+    ) -> Option<Self> {
+        if (embedded_min_read..=embedded_max_read).contains(&on_disk_schema) {
+            return None;
+        }
+        Some(Self {
+            on_disk_schema,
+            embedded_min_read,
+            embedded_max_read,
+            remediation: format!(
+                "installed app binary reads schema {embedded_min_read}..={embedded_max_read} but persisted state is at version {on_disk_schema}; install a store binary update without fetching an online hotfix"
+            ),
+        })
+    }
+}
 
 /// E8 release identity tuple attached to every fault envelope and sidecar symbol archive.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -164,9 +214,14 @@ pub fn symbolicate(
                 error_code,
             } => {
                 let mut frames = Vec::with_capacity(bytecode_offsets.len());
+                let mut key_buf = [0u8; 24];
                 for &offset in bytecode_offsets {
-                    let key = SymbolArchive::ibex_key(*module_id, offset);
-                    let loc = archive.ibex_offsets.get(&key).cloned().ok_or_else(|| {
+                    let mut cur = std::io::Cursor::new(&mut key_buf[..]);
+                    write!(cur, "{module_id}:{offset}")
+                        .expect("two u32 values and a colon fit in 21 bytes");
+                    let len = cur.position() as usize;
+                    let key = std::str::from_utf8(&key_buf[..len]).unwrap();
+                    let loc = archive.ibex_offsets.get(key).cloned().ok_or_else(|| {
                         SymbolicationError::UnknownSite(format!("ibex offset {key}"))
                     })?;
                     frames.push(loc);
@@ -233,11 +288,12 @@ pub struct TelemetrySample {
 
 /// Rejects telemetry attribute keys that could carry PII (`LLP 1209.004` D3).
 pub fn validate_telemetry_tag_key(key: &str) -> Result<(), &'static str> {
-    let lower = key.to_ascii_lowercase();
-    for forbidden in [
+    let k = key.as_bytes();
+    for bad in [
         "email", "phone", "token", "secret", "password", "cookie", "ip", "user_id",
     ] {
-        if lower.contains(forbidden) {
+        let b = bad.as_bytes();
+        if k.windows(b.len()).any(|w| w.eq_ignore_ascii_case(b)) {
             return Err("telemetry attribute key forbidden by schema PII exclusion");
         }
     }

@@ -20,6 +20,51 @@ pack = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pack)
 
 class PackHost(unittest.TestCase):
+    def test_windows_android_part_matches_the_core(self):
+        import zipfile
+
+        def build(args, *, cwd, env, **kwargs):
+            self.assertEqual(cwd, Path(args[-1]).parent / "core/examples" / cwd.name)
+            self.assertNotIn("EXACT_TOOLCHAIN_ROOT", env)
+            export = Path(env["EXACT_ANDROID_EXPORT"])
+            export.mkdir()
+            (export / "libexact_android.so").write_bytes(cwd.name.encode())
+            out = Path(args[-1])
+            out.mkdir()
+            with zipfile.ZipFile(out / "app.apk", "w") as apk:
+                apk.writestr("assets/app.plan", cwd.name.encode())
+                apk.writestr("classes.dex", b"code")
+                apk.writestr("classes2.dex", b"more")
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(pack.subprocess, "run", build):
+            core = Path(tmp) / "core"
+            part = Path(tmp) / "android-builder"
+            hello = core / "examples/hello"
+            hello.mkdir(parents=True)
+            (hello / "app.json").write_text("{}")
+            with self.assertRaisesRegex(SystemExit, "toolchain.android-kit"):
+                pack.stage_windows_android(core, part, "exact.exe", "other")
+            pack.stage_windows_android(core, part, "exact.exe", "hello")
+            self.assertEqual((part / "unstripped/libexact_android.so").read_bytes(), b"hello")
+            self.assertEqual((part / "dex/classes.dex").read_bytes(), b"code")
+            self.assertEqual((part / "dex/classes2.dex").read_bytes(), b"more")
+            recipe = core / "android/unsigned.apk"
+            self.assertEqual(recipe.read_bytes(), (part / "unsigned.apk").read_bytes())
+            with zipfile.ZipFile(recipe) as apk:
+                self.assertEqual(apk.namelist(), ["assets/app.plan"])
+                self.assertEqual(apk.read("assets/app.plan"), b"hello")
+            self.assertFalse((part / "counter").exists())
+            other = Path(tmp) / "plain"
+            shutil.copytree(core / "examples", other / "core/examples")
+            pack.stage_windows_android(other / "core", other / "part", "exact.exe", "plain")
+            for name in ("counter", "card"):
+                host = other / "part" / name
+                self.assertEqual((host / "unstripped/libexact_android.so").read_bytes(), name.encode())
+                recipe = other / "core/android" / name / "unsigned.apk"
+                self.assertEqual(recipe.read_bytes(), (host / "unsigned.apk").read_bytes())
+                with zipfile.ZipFile(recipe) as apk:
+                    self.assertEqual(apk.read("assets/app.plan"), name.encode())
+
     def test_module_guide_examples_ship_with_the_core(self):
         with tempfile.TemporaryDirectory() as tmp:
             tracked = set(pack.command("git", "ls-files").splitlines())
@@ -28,7 +73,7 @@ class PackHost(unittest.TestCase):
             guide = root / "examples/modules/AUTHORING.md"
             self.assertTrue(guide.is_file())
             for doc in (root / "examples").rglob("*.md"):
-                for ref in re.findall(r"\]\((\.\./[^)]+)\)", doc.read_text()):
+                for ref in re.findall(r"\]\((\.\./[^)]+)\)", doc.read_text(encoding="utf-8")):
                     self.assertTrue((doc.parent / ref.split("#")[0]).exists(), (doc, ref))
             self.assertTrue((root / "examples/apps/stocktake/modules/camera/apple/Camera.swift").is_file())
             self.assertFalse(list(root.rglob("*.jar")))
@@ -870,7 +915,7 @@ class ExternalParts(unittest.TestCase):
                 helper, libraries = run()
                 verify.assert_called_once_with(str(root / "bootstrap"), "verify-payload", "managed-rust", target, str(compiler))
                 self.assertEqual(libraries, [plan, dep])
-                self.assertEqual(helper, root / "target" / target / ("release/exact-web-bake" + suffix))
+                self.assertEqual(helper, root / pack.BUILD_DIRECTORY / target / pack.BUILD_PROFILE / ("exact-web-bake" + suffix))
                 expected = {**env, "RUSTFLAGS": "-Ctarget-feature=+crt-static"} if suffix else env
                 self.assertEqual(native.call_args.kwargs["env"], expected)
                 self.assertNotIn("RUSTFLAGS", build.call_args.kwargs["env"])

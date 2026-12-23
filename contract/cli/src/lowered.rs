@@ -128,7 +128,19 @@ fn compile_path_lowered(
         );
     }
     let mut own = Vec::new();
-    let compiled = loaded.and_then(|file| {
+    let compiled = loaded.and_then(|mut file| {
+        if cx.authored_test && file.collections().is_empty() {
+            // Unit commands need a private mutation to receive a test reply.
+            for m in &mut file.modules {
+                if m.package.starts_with("@exact/")
+                    && m.package != "@exact/clipboard"
+                    && m.request.starts_with("schema:")
+                    && m.kind != contract_syntax::ModuleKind::Event
+                {
+                    m.package.insert_str(0, "local/");
+                }
+            }
+        }
         let warned = warned.is_some().then_some(&mut own);
         // A language check runs before the selected host admits collections and streams.
         let (tier, checking, holes) = match mode {
@@ -136,7 +148,7 @@ fn compile_path_lowered(
             PathMode::Check(checked) => (ComponentTier::Frames, true, Some(&mut checked.holes)),
         };
         sources.allow_web_options = checking;
-        let target = (capture, surfaces, profile, checking, tier);
+        let target = (capture, surfaces, profile, checking, tier, None);
         compile_loaded_lowered_with_holes(
             cx,
             path,
@@ -230,7 +242,7 @@ pub(crate) fn compile_publication_in(
     })?;
     let mut own = Vec::new();
     let collect = warned.is_some().then_some(&mut own);
-    let compiled = loaded.and_then(|(file, mut sources)| {
+    let compiled = loaded.and_then(|(mut file, mut sources)| {
         if let Some(snapshot) = &mut cx.diagnostic_sources {
             snapshot.extend(
                 sources
@@ -241,13 +253,23 @@ pub(crate) fn compile_publication_in(
             );
         }
         sources.allow_web_options = target == Some("web");
+        if matches!(target, Some("ios" | "macos")) && file.collections().is_empty() {
+            exact_module_schema::local::bind_apple_calls(&mut file, target == Some("ios"));
+        }
         // All shipping targets (`CoreEngine` on Apple/Android/Desktop and `exact-static-web`)
         // execute Format-6 `FRAMES_FORMAT_DIGEST` framed components natively (`LLP 1243.002` D2/D3).
         // Collection-port builds still keep components inline inside `CollectionPlan` (via
         // `origin.is_some()`), while ordinary apps on the ported path use the same `Frames` tier
         // as `compile_path_mapped`.
         let tier = ComponentTier::Frames;
-        let options = (capture, true, contract_lower::Profile::Web, port, tier);
+        let options = (
+            capture,
+            true,
+            contract_lower::Profile::Web,
+            port,
+            tier,
+            target,
+        );
         compile_loaded_lowered(
             cx,
             path,
@@ -278,7 +300,14 @@ pub(crate) fn compile_loaded(
 ) -> Result<(Plan, Option<SourceMap>), Vec<CompileError>> {
     let mut cx = CompileCx::empty();
     let mut refused = sources::Refused::default();
-    let target = (capture, surfaces, profile, false, ComponentTier::Frames);
+    let target = (
+        capture,
+        surfaces,
+        profile,
+        false,
+        ComponentTier::Frames,
+        None,
+    );
     let compiled = compile_loaded_lowered(
         &mut cx,
         path,
@@ -293,14 +322,14 @@ pub(crate) fn compile_loaded(
     refused.join(compiled)
 }
 
-/// What a compile is for: its sites' capture, whether surface arguments are checked, its
-/// profile, whether its target carries the collection port, and its component lowering tier.
-type Target = (
+/// Site capture, surface checks, profile, collection port, component tier and publication host.
+type Target<'a> = (
     CaptureSites,
     bool,
     contract_lower::Profile,
     bool,
     ComponentTier,
+    Option<&'a str>,
 );
 
 #[allow(clippy::too_many_arguments)]
@@ -310,7 +339,7 @@ pub(crate) fn compile_loaded_lowered(
     app_root: &Path,
     file: File,
     sources: sources::Sources,
-    target: Target,
+    target: Target<'_>,
     warned: Option<&mut Vec<CompileError>>,
     refused: &mut sources::Refused,
 ) -> Result<(LoweredPlan, Option<SourceMap>), Vec<CompileError>> {
@@ -324,24 +353,36 @@ fn compile_loaded_lowered_with_holes(
     cx: &mut CompileCx<'_>,
     path: &Path,
     app_root: &Path,
-    file: File,
+    mut file: File,
     mut sources: sources::Sources,
-    (capture, surfaces, profile, port, tier): Target,
+    (capture, surfaces, profile, port, tier, host): Target<'_>,
     mut warned: Option<&mut Vec<CompileError>>,
     holes_out: Option<&mut TypedHoles>,
     refused: &mut sources::Refused,
 ) -> Result<(LoweredPlan, Option<SourceMap>), Vec<CompileError>> {
+    let invalid_manifest = |message, file: &Path| {
+        vec![CompileError {
+            pass: "app",
+            id: "app-manifest".into(),
+            message,
+            file: Some(file.into()),
+            span: Span::default(),
+            related: Box::new([]),
+        }]
+    };
     if sources.manifest.is_none() {
-        let (manifest, bytes) = Manifest::read_with_source(app_root).map_err(|message| {
-            vec![CompileError {
-                pass: "app",
-                id: "app-manifest".into(),
-                message,
-                file: Some(path.into()),
-                span: Span::default(),
-                related: Box::new([]),
-            }]
-        })?;
+        let (manifest, file, errors, bytes) = Manifest::inspect(app_root);
+        if !errors.is_empty() {
+            let mut failures = invalid_manifest(Manifest::error_message(&errors), path);
+            if errors
+                .iter()
+                .any(|e| e.pointer == Manifest::ANDROID_MINIMUM)
+            {
+                failures[0].span = Manifest::android_minimum_span(&bytes).unwrap_or_default();
+                failures[0].file = Some(file.into_boxed_path());
+            }
+            return Err(failures);
+        }
         sources.manifest = Some(manifest);
         sources.manifest_bytes = bytes;
     }
@@ -349,6 +390,20 @@ fn compile_loaded_lowered_with_holes(
         .manifest
         .as_ref()
         .expect("compiler holds its manifest");
+    if sources.allow_web_options {
+        manifest::admit_external_paths(&mut file, &manifest.json)
+            .map_err(|message| invalid_manifest(message, &app_root.join("app.json")))?;
+    }
+    if manifest.json.get("ndjson_posts").is_some() {
+        return Err(vec![CompileError {
+            pass: "app",
+            id: "ndjson-post-target".into(),
+            message: "Build ndjson_posts with the Windows local-stream host. This target accepts only single replies to POST.".into(),
+            file: Some(app_root.join("app.json").into()),
+            span: Span::default(),
+            related: Box::new([]),
+        }]);
+    }
     if !sources.allow_web_options && manifest.json.get("event_streams").is_some() {
         return Err(vec![CompileError {
             pass: "app",
@@ -359,6 +414,31 @@ fn compile_loaded_lowered_with_holes(
             related: Box::new([]),
         }]);
     }
+    if let (Some(streams), Some(root)) =
+        (manifest.json.get("event_streams"), file.components.first())
+    {
+        for resource in root
+            .resources
+            .iter()
+            .filter(|r| streams.get(&r.name).is_some())
+        {
+            let Some(source) = file.sources.iter().find(|s| s.name == resource.source) else {
+                continue;
+            };
+            if let Some(line) = source.lines.iter().find(|l| {
+                l.key == contract_syntax::SourceForm::Refusal.word()
+                    && matches!(l.refusal_field(false), Ok(Some(_)))
+            }) {
+                let error = contract_lower::LowerError {
+                    id: "source-line",
+                    message: format!("Event stream `{}` does not read error bodies. Remove `refusal` or clear the API default with `refusal none` on `{}`.", resource.name, source.name),
+                    span: line.span,
+                };
+                return Err(vec![sources.resolve(error.into())]);
+            }
+        }
+    }
+    let android_target = host == Some("android");
     // A target without the port refuses a collection: what it reports first is the
     // types' refusals, then the port's.
     if !port && !file.collections().is_empty() {
@@ -375,6 +455,7 @@ fn compile_loaded_lowered_with_holes(
             None,
             None,
             None,
+            android_target,
             BTreeMap::new(),
         )
         .map(ordinary)
@@ -429,43 +510,93 @@ fn compile_loaded_lowered_with_holes(
     let strings = strings::load_with_manifest(&app_root, manifest).map_err(joined)?;
     let checking = holes_out.is_some();
     let finish = |plan: &mut Plan| -> Result<(), Vec<CompileError>> {
+        if matches!(
+            host,
+            Some("ios" | "macos" | "android" | "linux" | "windows")
+        ) {
+            contract_lower::native_palette(plan);
+        }
         if let Some(routes) = &file.routes {
             let options = &manifest.json["web_routes"];
             let reserved = options["reserved_literals"] == true;
-            if reserved && sources.allow_web_options {
+            let enabled = reserved && sources.allow_web_options;
+            if sources.allow_web_options {
+                let invalid =
+                    |path: &str| exact_route::loc::url::web_path_key(path, true).is_none();
+                let refuse = |name: &str, span| {
+                    let err = contract_lower::LowerError {
+                        id: "route-pattern",
+                        message: format!(
+                            "Use valid UTF-8 escapes without separators or NUL in {name}"
+                        ),
+                        span,
+                    };
+                    vec![sources.resolve(err.into())]
+                };
+                for row in &routes.rows {
+                    if row.pattern.contains('%') && invalid(&row.pattern) {
+                        return Err(refuse(&row.pattern, row.span));
+                    }
+                }
+                for row in &routes.redirects {
+                    let from = &row.from_pattern;
+                    if !from.contains('%') {
+                        continue;
+                    }
+                    // The host matches literal redirects by spelling. In a capture
+                    // pattern, empty literals between slashes are significant.
+                    let path = exact_route::canonical(from);
+                    if path.contains("/:")
+                        && path
+                            .split('/')
+                            .any(|part| part.contains('%') && invalid(&format!("/{part}")))
+                    {
+                        return Err(refuse(&format!("redirect {from}"), row.span));
+                    }
+                }
+            }
+            let conflict = |later, enabled| {
+                contract_types::routes::conflict(
+                    &file,
+                    &exact_core_route::route_table(plan),
+                    later,
+                    enabled,
+                )
+            };
+            if enabled {
                 if let Some(why) = crate::reserved_literals_refusal(plan) {
                     let err = contract_lower::LowerError {
                         id: "route-pattern",
-                        message: why.into(),
+                        message: conflict(None, false)
+                            .map_or_else(|| why.to_string(), |pair| format!("{why}. {pair}")),
                         span: routes.span,
                     };
                     return Err(vec![sources.resolve(err.into())]);
                 }
-                contract_types::routes::check_reserved_paths(&file)
-                    .map_err(|error| vec![sources.resolve(error.into())])?;
             }
             let client_shell = sources.allow_web_options && options["client_shell"] == true;
             let check_table = checking || client_shell;
             // Separate documents can use Unicode literals. Check captures for
             // overlap and leave output path conflicts to the publisher.
             let documents = sources.allow_web_options && !check_table && !reserved;
-            let checked = if plan.routes.iter().any(|r| {
-                plan.str(r.pages) == exact_plan::STATIC_PAGES
-                    || (documents && plan.str(r.pattern).contains(':'))
-            }) {
-                exact_core_route::check_open_patterns(plan)
-            } else if sources.allow_web_options && reserved {
-                let patterns: Vec<_> = routes
-                    .rows
+            let checked = if enabled {
+                // Static pages have already been checked against the literal paths.
+                let patterns: Vec<_> = plan
+                    .routes
                     .iter()
-                    .filter(|r| !r.notfound)
+                    .filter(|r| !r.notfound && plan.str(r.pages) != exact_plan::STATIC_PAGES)
                     .map(|r| exact_route::loc::PathPattern {
-                        name: &r.name,
-                        pattern: &r.pattern,
+                        name: plan.str(r.name),
+                        pattern: plan.str(r.pattern),
                         params: &[],
                     })
                     .collect();
                 exact_route::loc::check_reserved_path_patterns(&patterns)
+            } else if plan.routes.iter().any(|r| {
+                plan.str(r.pages) == exact_plan::STATIC_PAGES
+                    || (documents && plan.str(r.pattern).contains(':'))
+            }) {
+                exact_core_route::check_open_patterns(plan)
             } else if check_table || (reserved && !sources.allow_web_options) {
                 exact_core_route::canonical_url(plan, None).map(drop)
             } else {
@@ -475,10 +606,14 @@ fn compile_loaded_lowered_with_holes(
                 let row = routes.rows.iter().find(|row| row.name == e.detail);
                 let err = contract_lower::LowerError {
                     id: "route-pattern",
-                    message: e.to_string(),
+                    message: conflict(Some(&e.detail), enabled).unwrap_or_else(|| e.to_string()),
                     span: row.map_or(routes.span, |row| row.span),
                 };
                 return Err(vec![sources.resolve(err.into())]);
+            }
+            if enabled {
+                contract_types::routes::check_reserved_paths(&file)
+                    .map_err(|error| vec![sources.resolve(error.into())])?;
             }
         }
         let placed = package_views::placed(plan);
@@ -540,6 +675,7 @@ fn compile_loaded_lowered_with_holes(
                 Some(&mut own),
                 Some(&mut finish_account),
                 holes_out,
+                android_target,
                 declared_views,
             );
             warned.extend(own.into_iter().map(|e| sources.resolve(e)));
@@ -554,6 +690,7 @@ fn compile_loaded_lowered_with_holes(
             None,
             Some(&mut finish_account),
             holes_out,
+            android_target,
             declared_views,
         ),
     };
@@ -575,9 +712,20 @@ fn compile_loaded_lowered_with_holes(
     if !surface.is_empty() {
         return Err(cap_diagnostics(surface));
     }
+    // Only an account partition can select the door that fills sealed headers.
+    let finish_without_account = |plan: &mut Plan| {
+        if let Some(host) = host {
+            manifest::auth::check_unsealed_headers(host, &file, &sources)?;
+        }
+        finish(plan)
+    };
+    let mut sites = sites;
+    if let Some((plan, _)) = sites.as_mut().and_then(|s| s.unpruned.as_deref_mut()) {
+        finish_without_account(plan)?;
+    }
     let lowered = match lowered {
         LoweredPlan::Ordinary(mut plan) => {
-            finish(&mut plan)?;
+            finish_without_account(&mut plan)?;
             if let (Some(warnings), Some(grants)) = (warned, &sources.fetch_grants) {
                 warnings.extend(grants.warning(&file, &plan, &app_root));
             }
@@ -587,7 +735,7 @@ fn compile_loaded_lowered_with_holes(
             if collection.account_partition().is_none() =>
         {
             let mut plan = collection.plan().clone();
-            finish(&mut plan)?;
+            finish_without_account(&mut plan)?;
             match plan == *collection.plan() {
                 true => LoweredPlan::Collection(collection, envelope),
                 false => enveloped(path, plan, &collection, envelope)?,
@@ -704,6 +852,7 @@ pub(crate) fn compile_file_lowered<'a>(
         warned,
         finalize_account,
         None,
+        false,
         BTreeMap::new(),
     )
 }
@@ -718,8 +867,16 @@ fn compile_file_lowered_with_holes<'a>(
     warned: Option<&mut Vec<CompileError>>,
     finalize_account: Option<&'a mut FinalizeAccount<'a>>,
     holes_out: Option<&mut TypedHoles>,
+    android_target: bool,
     declared_views: BTreeMap<String, DeclaredView>,
 ) -> Result<(LoweredPlan, Option<contract_lower::Sites>), Vec<CompileError>> {
+    let reserve_literals = (holes_out.is_some()
+        || matches!(capture, CaptureSites::Publication { .. }))
+        && manifest.is_some_and(|m| m["web_routes"]["reserved_literals"] == true)
+        && file
+            .routes
+            .as_ref()
+            .is_some_and(contract_types::routes::overlapping_captures);
     let mapped = capture.is_mapped();
     // Each pass runs on what the one before it accepted, and reports all of
     // its own refusals.
@@ -742,11 +899,40 @@ fn compile_file_lowered_with_holes<'a>(
         cap_diagnostics(all)
     };
     contract_analyze::check_routes_root(file, true).map_err(CompileError::from)?;
-    // The design server's retention build reuses the last types and
-    // expansion when the program is what they were checked from
-    // (`retained`); any other build checks them.
     let held = strings.clone();
     let verification = capture == CaptureSites::Verification;
+    // Only ordinary plans can skip lowering. Other calls collect additional outputs
+    // or finalize an account while lowering the collection port.
+    let cache_key = (cx.cache.is_some()
+        && !verification
+        && holes_out.is_none()
+        && !port
+        && warned.is_none()
+        && cx.retention.is_none())
+    .then(|| crate::cache::LoweredKey {
+        strings: held.clone(),
+        asset_root: asset_root.map(Path::to_path_buf),
+        manifest: manifest.cloned(),
+        capture,
+        profile,
+        tier,
+        android_target,
+        declared_views: declared_views.clone(),
+    });
+    if let Some(key) = &cache_key {
+        if let Some(last) = cx
+            .cache
+            .as_deref_mut()
+            .and_then(|c| c.reuse_lowered(file, key))
+        {
+            let (plan, sites) = (last.plan.clone(), last.sites.clone());
+            if let Some(paths) = &mut cx.observed_paths {
+                paths.extend(last.icon_paths.iter().cloned());
+            }
+            return Ok((LoweredPlan::Ordinary(plan), sites));
+        }
+    }
+    // The design server can reuse checked types while rebuilding the plan.
     let reused = if verification {
         None
     } else {
@@ -804,14 +990,17 @@ fn compile_file_lowered_with_holes<'a>(
     let analysis = contract_analyze::check_all(&checked);
     let mut lower_warnings = Vec::new();
     let lower_options = LowerOptions {
+        android_target,
+        reserve_literals,
         declared_views: declared_views.clone(),
         stop: cx.retention.as_ref().map(|r| r.stop),
         keep_design_scan: cx.retention.is_some(),
         offered_design_scan: cx.retention.as_mut().and_then(|r| r.offered_scan.take()),
-        observe_icon_paths: cx.observed_paths.is_some(),
+        observe_icon_paths: cx.observed_paths.is_some() || cache_key.is_some(),
         capture_framing_census: false,
+        record_reads: cache_key.is_some(),
     };
-    let mut capture_slot = (cx.retention.is_some() || cx.observed_paths.is_some())
+    let mut capture_slot = (cx.retention.is_some() || lower_options.observe_icon_paths)
         .then(contract_lower::LowerCapture::default);
     let result = match analysis {
         Ok(analysis) => {
@@ -873,6 +1062,8 @@ fn compile_file_lowered_with_holes<'a>(
                     LoweredPlan::Ordinary(p) => p,
                     LoweredPlan::Collection(p, _) => p.plan(),
                 };
+                crate::vnext::check_delays(plan, &checked.expanded.root)
+                    .map_err(|all| each(all, |e| e))?;
                 for row in plan.resources.iter() {
                     if plan.str(row.source) != exact_plan_analysis::page::SOURCE {
                         continue;
@@ -907,6 +1098,20 @@ fn compile_file_lowered_with_holes<'a>(
     if let Some(warned) = warned {
         warned.extend(lower_warnings.into_iter().map(CompileError::warning));
     }
+    if let (Some(key), Some(cap), Ok((LoweredPlan::Ordinary(plan), sites))) =
+        (cache_key, &mut capture_slot, &result)
+    {
+        if let (Some(cache), Some(reads)) = (cx.cache.as_deref_mut(), cap.reads.take()) {
+            cache.lowered = Some(Box::new(crate::cache::Lowered {
+                file: file.clone(),
+                key,
+                reads,
+                plan: plan.clone(),
+                sites: sites.clone(),
+                icon_paths: cap.icon_paths.clone(),
+            }));
+        }
+    }
     if let (Some(paths), Some(cap)) = (&mut cx.observed_paths, &mut capture_slot) {
         paths.append(&mut cap.icon_paths);
     }
@@ -917,4 +1122,11 @@ fn compile_file_lowered_with_holes<'a>(
         ret.keep(file, &held, mapped, checked);
     }
     result
+}
+
+/// Lower one-shot module operations onto the test session's call carrier.
+pub fn compile_path_for_authored_test(path: &Path) -> Result<(Plan, SourceMap), CompileError> {
+    let mut cx = CompileCx::empty();
+    cx.authored_test = true;
+    compile_path_mapped_in(&mut cx, path)
 }

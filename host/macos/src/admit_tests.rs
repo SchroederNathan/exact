@@ -1,7 +1,7 @@
 use crate::admit::*;
 
 #[test]
-fn macos_refuses_pull_to_refresh_even_when_unrelated_styling_enables_native_hints() {
+fn macos_presents_refresh_with_and_without_other_native_hints() {
     let source = r#"component App
   state count = 0
   action tick
@@ -10,16 +10,21 @@ fn macos_refuses_pull_to_refresh_even_when_unrelated_styling_enables_native_hint
     scroll refresh=tick opacity=0.9 height=200
       text `${count}`
 "#;
-    let plan = contract::compile(source).expect("compile pull-to-refresh contract");
-    let dir = tempfile::tempdir().expect("tempdir");
-    let refusals = admit_plan(&plan, dir.path(), false)
-        .expect_err("macOS must refuse <scroll refresh=tick opacity=0.9>");
-    assert!(
-        refusals
-            .iter()
-            .any(|r| r.key.as_deref() == Some("host.macos.pull-to-refresh")),
-        "expected host.macos.pull-to-refresh refusal, got {refusals:?}"
-    );
+    for view in [source.to_string(), source.replace(" opacity=0.9", "")] {
+        let plan = contract::compile(&view).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        admit_plan(&plan, dir.path(), false).unwrap();
+        let config = crate::MacosAppConfig::defaults_for("refresh");
+        let selected = crate::build::select_for_plan(&plan, &config, true);
+        assert!(selected.native_hints && selected.native_events && selected.scroll);
+        let (_, links) = crate::build::emit_links(&selected);
+        assert!(links.contains("class MacRefreshControl"));
+        assert!(!links.contains("postAppNativeEvent(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ value: String, _ snapshot: Snapshot) -> Bool { false }"));
+    }
+    let plain = contract::compile("component App\n  view\n    scroll height=120\n").unwrap();
+    let cfg = crate::MacosAppConfig::defaults_for("scroll");
+    let (_, links) = crate::build::emit_links(&crate::build::select_for_plan(&plain, &cfg, true));
+    assert!(!links.contains("class MacRefreshControl"));
 }
 
 /// A standalone AppKit product links the placement consumer and admits a list that opens at
@@ -59,4 +64,61 @@ fn macos_admits_an_end_start_only_where_the_placement_consumer_is_linked() {
     let refusal = check_list_placement(&end, false).unwrap_err();
     assert!(refusal.message.contains("scroll-start=\"start\""));
     assert!(check_list_placement(&follow, false).is_ok());
+}
+
+#[test]
+fn appkit_accent_paint_uses_the_same_catalogue_as_a_literal() {
+    let cfg = crate::MacosAppConfig::defaults_for("hello");
+    let catalogue = |colour: &str| {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    view background-color=\"{colour}\"\n"
+        ))
+        .unwrap();
+        crate::build::select_for_plan(&plan, &cfg, true)
+            .archive_plan
+            .catalogue
+    };
+    assert_eq!(catalogue("AccentColor"), catalogue("#0088ff"));
+}
+
+#[test]
+fn seeded_text_export_needs_a_document_grant_and_a_standalone_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let plan = |args: &str| {
+        contract::compile(&format!(
+            "component App:\n  action save:\n    saveFile(\"export\", {args})\n  view:\n    button \"Export\" press=save\n"
+        ))
+        .unwrap()
+    };
+    let text = plan(r#"text="茶", suggestedName="Tea.tsv""#);
+    let manifest = |grant: &str| {
+        let value = serde_json::json!({
+            "app": {"id":"org.example.export","name":"Export"}, "grants":[grant]
+        });
+        std::fs::write(dir.path().join("app.json"), value.to_string()).unwrap();
+    };
+    let missing = admit_plan(&text, dir.path(), false).unwrap_err();
+    assert!(missing.iter().any(|r| r.message.contains("fs.write doc:/")));
+    manifest("fs.write doc:/");
+    admit_plan(&text, dir.path(), false).unwrap();
+    for (plan, shared) in [
+        (&plan(r#""app:/data/tea.tsv", "Tea.tsv""#), false),
+        (&text, true),
+    ] {
+        let refusals = admit_plan(plan, dir.path(), shared).unwrap_err();
+        assert!(
+            refusals.iter().any(|r| r.message.contains("saveFile")),
+            "{refusals:?}"
+        );
+    }
+    for grant in ["fs.write app:/", "fs.read doc:/", "fs.write doc:/nested"] {
+        manifest(grant);
+        let refusals = admit_plan(&text, dir.path(), false).unwrap_err();
+        assert!(
+            refusals
+                .iter()
+                .any(|r| r.message.contains("fs.write doc:/")),
+            "{refusals:?}"
+        );
+    }
 }

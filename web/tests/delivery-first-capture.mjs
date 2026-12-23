@@ -1,6 +1,7 @@
 import {expect, test} from 'bun:test';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
+import {inlineDevelopment} from './support/route-scripts.mjs';
 
 const captureStamp = 'state={scope:routeScope,router:published,...old,...fields}';
 function withoutCaptureStamp(html) {
@@ -17,7 +18,8 @@ async function capturedRoute(page, key, scope) {
 async function stageEarlier(page, output, mode, writer) {
   const first = await entry(page);
   if (!writer) return first;
-  const html = readFileSync(join(output(), writer, mode, 'index.html'), 'utf8');
+  const site = join(output(), writer, mode);
+  const html = inlineDevelopment(site, readFileSync(join(site, 'index.html'), 'utf8'));
   const fingerprints = [...html.matchAll(/const scopeKey="([0-9a-f]{16})";/g)];
   expect(fingerprints).toHaveLength(1);
   const stack = [[80,'catalogue','/','catalogue',[],'']];
@@ -116,7 +118,7 @@ export function firstCaptureTests({engine, mode, gap, beginNavigation, resume, i
       expect(await page.evaluate(`${read('kept')}.textContent`)).toBe('1');
       await page.evaluate(`${read('mark')}.focus({preventScroll:true});${read('scroller')}.scrollTop=39`);
       await frames();
-      await page.getByTestId('away').evaluate(node=>{node.target='_self';node.click();});
+      await page.getByTestId('away').evaluate(node=>{node.target='_top';node.click();});
       await abandonDeparture(page, await nativeRequest());
       const captured = (await entry(page)).state;
       expect(captured?.scope, 'first capture writes the session scope').toBe(stamped.state.scope);
