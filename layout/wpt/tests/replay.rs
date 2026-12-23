@@ -203,6 +203,7 @@ mod seeds {
         let minimums = scripted(crate::findings::flex_basis::MINIMUMS);
         let balanced = simple("", crate::findings::flex_balance::BALANCED);
         let reversed_scroll = simple("", crate::findings::flex_balance::REVERSED_SCROLL);
+        let unsafe_center = simple("", crate::findings::flex_balance::UNSAFE_CENTER);
         let siblings = page(
             "",
             "",
@@ -314,6 +315,11 @@ mod seeds {
             Seed {
                 edit: Some(("flex-wrap:wrap-reverse balance;", "flex-wrap:balance;")),
                 ..same("lost-scroll-direction", reversed_scroll, "reading-differs")
+            },
+            same("unsafe-flex-center", unsafe_center.clone(), "pass"),
+            Seed {
+                edit: Some(("align-self:unsafe center;", "align-self:center;")),
+                ..same("lost-flex-overflow", unsafe_center, "reading-differs")
             },
             same("flex-siblings", siblings.clone(), "pass"),
             Seed {

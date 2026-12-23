@@ -1228,18 +1228,6 @@ impl LineHeight {
     }
 }
 
-pub fn positioned_alignment(value: &str) -> Result<exact_layout::GridAlignment, String> {
-    let alignment =
-        crate::parity::grid_alignment(value).map_err(|reason| format!("style adapter {reason}"))?;
-    // The edge variants store only a safe flag. Default alignment can
-    // limit overflow where an explicit unsafe preference would not.
-    if value.starts_with("unsafe ") && !matches!(alignment, exact_layout::GridAlignment::Unsafe(_))
-    {
-        return Err("positioned alignment".into());
-    }
-    Ok(alignment)
-}
-
 pub fn parse_track_list(
     value: &str,
     calc: &mut exact_layout::CalcTable,

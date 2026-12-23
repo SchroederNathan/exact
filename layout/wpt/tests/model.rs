@@ -34,6 +34,7 @@ mod flow;
 mod grid_labels;
 mod grid_tracks;
 mod inline_spacing;
+mod positioned;
 mod replaced_flow;
 mod subgrid;
 mod tables;
@@ -601,15 +602,21 @@ fn compute(
                 }
                 "align-self" | "justify-self" if positioned => {
                     let canonical = values::alignment_keyword(value);
-                    let alignment = values::positioned_alignment(canonical)?;
-                    // A flex parent resolves self-start and self-end along
-                    // its cross axis when it supplies the static position.
-                    if grid_parent || flex_parent && name == "align-self" {
+                    let alignment = positioned::alignment(canonical)?;
+                    let flex_align = flex_parent && name == "align-self";
+                    if grid_parent || flex_align && matches!(alignment, GridAlignment::Standard(_))
+                    {
                         emit(name, canonical);
                         continue;
                     }
                     if name == "align-self" {
                         abspos_align_self = Some(alignment);
+                        // The flex cross axis sets the static position. Insets
+                        // can also use this edge on the containing block's block axis.
+                        if flex_align && matches!(canonical, "self-start" | "self-end") {
+                            emit(name, canonical);
+                            continue;
+                        }
                     } else {
                         abspos_justify_self = Some(alignment);
                     }
@@ -908,17 +915,7 @@ pub fn convert_with_overrides(
                 style.style.max_size[a] = LengthValue::Keyword(kw);
             }
         }
-        if let Some(align) = styles[index].abspos_align_self {
-            style.style.grid_item.align_self = align;
-            if let GridAlignment::Standard(a) | GridAlignment::Safe(a) | GridAlignment::Unsafe(a) =
-                align
-            {
-                style.style.align_self = a;
-            }
-        }
-        if let Some(align) = styles[index].abspos_justify_self {
-            style.style.grid_item.justify_self = align;
-        }
+        styles[index].apply_positioned_alignment(&mut style.style, parent)?;
         let font = styles[index].font;
         style.text.font.weight = font.weight;
         style.text.font.font = match (font.family, font.weight, styles[index].writing.mode) {

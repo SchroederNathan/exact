@@ -723,3 +723,51 @@ fn balanced_flex_lines_require_one_contiguous_wrap_value() {
         "property flex-line-count",
     );
 }
+
+#[test]
+fn positioned_self_edges_keep_the_flex_cross_axis_and_the_block_axis_separate() {
+    for (insets, start, end) in [
+        ("inset:0", [80, 0], [80, 80]),
+        ("top:0;bottom:0", [0, 0], [80, 80]),
+        ("left:0;right:0", [80, 0], [80, 0]),
+        ("", [0, 0], [80, 0]),
+    ] {
+        for (edge, [x, y]) in [("self-start", start), ("self-end", end)] {
+            let page = format!(
+                r#"<div style="position:relative;display:flex;flex-flow:column balance;
+                    direction:rtl;width:100px;height:100px">
+                <div id="t" style="position:absolute;direction:ltr;width:20px;height:20px;
+                    {insets};align-self:{edge}" data-offset-x="{x}" data-offset-y="{y}"></div></div>"#
+            );
+            admit(&page, CHECK);
+        }
+    }
+}
+
+pub(crate) const UNSAFE_CENTER: &str = r#"<div style="position:relative;display:flex;flex-wrap:balance;width:10px;height:10px">
+    <div id="t" style="position:absolute;inset:0;width:20px;height:20px;place-self:unsafe center"
+        data-offset-x="-5" data-offset-y="-5"></div></div>"#;
+
+#[test]
+fn positioned_flex_children_keep_their_overflow_preference_after_an_edit() {
+    let page = UNSAFE_CENTER;
+    admit(page, CHECK);
+    let edit = "<script>document.getElementById('t').style.placeSelf = 'center'; checkLayout('#t');</script>";
+    let safe = page.replace("\"-5\"", "\"0\"");
+    admit(&safe, edit);
+    admit(&safe.replace("unsafe center", "safe center"), CHECK);
+    assert!(matches!(
+        fixture(page, edit, HARNESS).outcome,
+        Outcome::Differs(d) if d.got == "0"
+    ));
+}
+
+#[test]
+fn safe_alignment_can_move_the_static_position_on_the_other_axis() {
+    let page = r#"<div style="position:relative;display:flex;flex-flow:row-reverse balance;
+        writing-mode:vertical-lr;width:10px;height:10px">
+        <div id="t" style="position:absolute;writing-mode:horizontal-tb;width:20px;height:20px;
+            left:0;right:0;align-self:safe center" data-offset-y="-10"></div></div>"#;
+    admit(&page.replace("safe center", "center"), CHECK);
+    refuse(page, CHECK, "safe flex static position");
+}

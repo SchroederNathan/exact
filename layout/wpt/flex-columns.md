@@ -96,6 +96,15 @@ values store only whether alignment is safe, so they lose the
 distinction between default and unsafe overflow.
 [CSS Align 3 §4.4.1.2](https://drafts.csswg.org/css-align-3/#auto-safety-position)
 
+For a positioned flex child, `align-self` sets the static position
+on the flex cross axis. Between opposing insets it also aligns the
+child on the containing block's block axis. In a right-to-left
+column, `self-start` on a left-to-right child can mean left on the
+first axis and top on the second. Keep the edge for both decisions.
+Refuse explicit `safe` on `align-self` if either axis uses a static
+position. The static rectangle cannot express safe overflow, and
+orthogonal writing modes can make either axis depend on it.
+
 ## Nested flex columns
 
 An inline flex column can contain a second flex column as its sole item.
