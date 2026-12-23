@@ -7,9 +7,6 @@ extern crate alloc;
 
 const _: () =
     assert!(exact_core::layout_seam::MAX_LAYOUT_DEPTH as usize == exact_plan::MAX_SITE_DEPTH);
-
-const _: () =
-    assert!(exact_core::layout_seam::MAX_LAYOUT_DEPTH as usize == exact_plan::MAX_SITE_DEPTH);
 // The tests compile the shared style parser with its usual crate path.
 #[cfg(test)]
 extern crate self as exact_core_plan;

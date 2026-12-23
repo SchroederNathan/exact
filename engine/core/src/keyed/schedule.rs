@@ -538,11 +538,10 @@ fn equal_orders_keep_table_then_row_order_inside_the_interval() {
     assert!(tree.children(Group::Node(1)).is_empty());
 }
 
-
 #[cfg(test)]
 mod layout_depth_tests {
     use super::{Interval, Place, Topology};
-    use alloc::vec::Vec;
+    use alloc::{vec, vec::Vec};
 
     #[test]
     fn descendants_enforce_keyed_depth() {
@@ -571,8 +570,16 @@ mod layout_depth_tests {
     #[test]
     fn descendants_rechecks_a_shared_arm_at_a_deeper_use() {
         let mut nodes = vec![
-            Place { arm: None, parent: None, order: 0 },
-            Place { arm: None, parent: Some(0), order: 0 },
+            Place {
+                arm: None,
+                parent: None,
+                order: 0,
+            },
+            Place {
+                arm: None,
+                parent: Some(0),
+                order: 0,
+            },
         ];
         for id in 0..126u32 {
             nodes.push(Place {
@@ -582,8 +589,16 @@ mod layout_depth_tests {
             });
         }
         let uses = [
-            Place { arm: None, parent: Some(0), order: 0 },
-            Place { arm: None, parent: Some(1), order: 0 },
+            Place {
+                arm: None,
+                parent: Some(0),
+                order: 0,
+            },
+            Place {
+                arm: None,
+                parent: Some(1),
+                order: 0,
+            },
         ];
         let span = Interval::new(core::iter::once((Some(0), 0))).unwrap();
         let topology = Topology::with_uses(span, &nodes, &[], &uses, &[], &[]).unwrap();
