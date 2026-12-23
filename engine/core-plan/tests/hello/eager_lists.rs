@@ -676,7 +676,7 @@ fn eager_flex_width_accepts_a_full_width_list_in_a_row_with_width() {
   state wide = true
   view:
     row width=120:
-      list listStyle="none" height=40 width="100%" padding-bottom=8:
+      list listStyle="none" height=40 width="100%" padding-top=4 padding-bottom=8:
         view height=24
 "#;
     for (row, used) in [

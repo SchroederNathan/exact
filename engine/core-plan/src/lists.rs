@@ -1258,7 +1258,7 @@ fn repairs() -> impl Iterator<Item = (&'static str, &'static str)> {
         ("list.intrinsic-row-height", "Give the measured text or its enclosing row a definite row height"),
         ("list.grouped-cells", "Use an ungrouped list or select the grouped-cell host"),
         ("list.scroll-overflow", "Use auto, scroll or hidden vertical overflow on the eager list so the layout supplies its scroll extent"),
-        ("list.eager-cross-size", "Give the list a positive fixed width, or give its keyed block row a positive minimum width without horizontal margins, translation or scaling"),
+        ("list.eager-cross-size", "Give the list a positive fixed width, let it fill a root flex row with `flex=1` or `width=\"100%\"`, or give its keyed block row a positive minimum width without horizontal margins, translation or scaling"),
         ("list.content-alignment", "Start the list content at its block start instead of aligning overflowing rows to the center or end"),
         ("list.collapsing-margin", "Put the vertical spacing inside the row or use a flex parent to contain the list margin"),
         ("list.window-flex-percentage-height", "Give the flex row a fixed height or its descendants fixed height bounds"),
