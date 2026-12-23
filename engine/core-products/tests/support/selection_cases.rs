@@ -28,7 +28,9 @@ pub const UIKIT: &[(&str, &str, &str, &str)] = &[
         r#"component App:
   state query = " "
   state shown = true
-  state names = ["Lake", "Peak"]
+  state names: string[2] = ["Lake", "Peak"]
+  derive prefix = names.slice(0, 0)
+  derive rows = prefix.concat(names)
   derive live = query
   action swap:
     names = ["Peak", "Lake"]
@@ -43,7 +45,7 @@ pub const UIKIT: &[(&str, &str, &str, &str)] = &[
       button "Change" press=change testId="change"
       button "Toggle" press=toggle testId="toggle"
       if shown:
-        for name, i in names key=name:
+        for name, i in rows key=name:
           text name testId=name filter=(i == 0 ? effect : "none")
         Panel(label="Fixed", query=" ")
         Panel(label="Live", query=live)

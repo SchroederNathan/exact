@@ -110,6 +110,25 @@ fn the_blur_guard_follows_keyed_labels_across_remounts() {
         ..WITH
     };
     assert!(PLAIN.styles.unwrap().display_scope.is_none());
+    // Both bodies are linked. Only the empty prefix fits beside two names.
+    let mut oversized = plan.clone();
+    let prefix = plan
+        .derives
+        .iter()
+        .position(|d| plan.str(d.name) == "prefix")
+        .unwrap();
+    let names = plan
+        .slots
+        .iter()
+        .find(|s| plan.str(s.name) == "names")
+        .unwrap();
+    oversized.derives[prefix].body = names.init;
+    let oversized = Plan::decode(&oversized.encode()).unwrap();
+    let gaps = uikit
+        .admit_linked::<{ WITH.data.is_some() }, { WITH.selection() }>(&oversized)
+        .unwrap()
+        .missing;
+    assert_eq!(gaps, [("style-binding.computed".into(), 1)].into());
     const NONE: &exact_core_plan::StyleUnit = &exact_core_plan::StyleUnit {
         display_scope: None,
         ..*WITH.styles.unwrap()
