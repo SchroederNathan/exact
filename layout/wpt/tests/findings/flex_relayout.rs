@@ -80,6 +80,8 @@ fn each_list_item_needs_one_line_after_the_marker_indent() {
     // The body has 784 px. After the 40 px indent, 46 em fit and 47 do not.
     admit(&row(46), "");
     for page in [
+        RESIZED_COLUMN.replace("<ul>", "<li>Outside</li><ul>"),
+        RESIZED_COLUMN.replace("<ul>", "").replace("</ul>", ""),
         row(47),
         RESIZED_COLUMN
             .replace("<ul>", "<ul><ul>")
@@ -108,7 +110,9 @@ fn each_list_item_needs_one_line_after_the_marker_indent() {
         ".inner{writing-mode:vertical-rl}",
         "body{block-size:20px}",
         "body{margin:0}",
-        "body[style] .pane{width:1px}",
+        "#stack{justify-self:center}",
+        ".inner{flex-wrap:wrap}",
+        ".inner{max-width:60px}",
         ".pane{width:1px}",
         "li::before{content:'';display:block}",
     ] {

@@ -30,6 +30,7 @@ basis limited by an 18 px line and a 27 px basis give the inner column a
 A block flex column can fill the body and stretch its items to that
 width through several changes of height. Require one flex line at each
 level. A block item with `overflow-y:hidden` can hold an unstyled `ul`.
+Each `li` must be a direct child of the list.
 The [outside marker](https://www.w3.org/TR/css-lists-3/#list-style-position-property)
 leaves the text the full width after the list's 40 px indent. In regular
 16 px serif, bound each ASCII letter, digit, space and period by one em
