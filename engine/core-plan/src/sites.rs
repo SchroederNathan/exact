@@ -44,6 +44,20 @@ pub fn mount_parents(p: &Plan) -> impl Iterator<Item = NodesId> + '_ {
         .chain(p.component_slots.iter().filter_map(|s| s.parent))
 }
 
+pub(super) fn fixed_children<'p>(
+    plan: &'p Plan,
+    children: &'p [usize],
+) -> impl Fn(usize, usize) -> bool + 'p {
+    let dynamic = core::cell::LazyCell::new(move || {
+        let mut parents = exact_core::vm::KeyTable::new();
+        for parent in mount_parents(plan) {
+            parents.get_or_insert_with(parent.0.into(), || ());
+        }
+        parents
+    });
+    move |i, count| children[i] == count && !dynamic.contains_key(i as u128)
+}
+
 pub(super) fn svg_part(n: &NodesRow) -> bool {
     NodeType::from_wire(n.node_type).is_some_and(|ty| ty == NodeType::SvgGroup || ty.is_svg_shape())
 }
@@ -119,14 +133,58 @@ pub(super) fn native_paragraph<const SELECT: u32>(
     true
 }
 
+pub(crate) struct FilterChecks {
+    pub inputs: Option<fn(&Plan, &BindingsRow) -> Option<bool>>,
+    pub label: for<'p> fn(
+        &'p Plan,
+        Option<&'p crate::ComponentCache<'p>>,
+        NodesRow,
+        &dyn Fn(exact_plan::BindingsId, &BindingsRow) -> Option<bool>,
+    ) -> bool,
+}
+
+impl FilterChecks {
+    pub const fn new<const COMPONENTS: bool>(
+        inputs: Option<fn(&Plan, &BindingsRow) -> Option<bool>>,
+    ) -> Self {
+        Self {
+            inputs,
+            label: foreground_text::<COMPONENTS>,
+        }
+    }
+}
+
+impl crate::paint::PaintUnit {
+    /// A literal needs only the label check. A choice can call a function
+    /// through a derive or local state initializer, which needs the input walk.
+    pub const fn filter_checks<
+        const COMPONENTS: bool,
+        const CHOICES: bool,
+        const INDIRECT: bool,
+    >(
+        mut self,
+    ) -> Self {
+        self.filter = Some(
+            &const {
+                FilterChecks::new::<COMPONENTS>(if CHOICES {
+                    Some(crate::paint::filter_inputs::<INDIRECT>)
+                } else {
+                    None
+                })
+            },
+        );
+        self
+    }
+}
+
 /// A foreground text filter draws the label's own ink, including its font and colour.
-pub(super) fn foreground_text<const SELECT: u32>(
-    mounts: &crate::Mounts<'_, SELECT>,
+fn foreground_text<'p, const COMPONENTS: bool>(
+    plan: &'p Plan,
+    index: Option<&'p crate::ComponentCache<'p>>,
     mut node: NodesRow,
-    opt_out: &impl Fn(exact_plan::BindingsId, &BindingsRow) -> Option<bool>,
+    opt_out: &dyn Fn(exact_plan::BindingsId, &BindingsRow) -> Option<bool>,
 ) -> bool {
     use crate::vocab::StyleId as S;
-    let plan = mounts.plan;
     if node.node_type != NodeType::Text as u8 || !node.handlers.is_empty() {
         return false;
     }
@@ -192,13 +250,19 @@ pub(super) fn foreground_text<const SELECT: u32>(
             return false;
         }
     }
-    node.arm.is_none()
-        || plan.component_uses.is_empty()
-        || SELECT & crate::COMPONENTS != 0
-            && !mounts
-                .ancestors_until(None, node.arm, None, |_, _, _| false)
-                .into_iter()
-                .any(|id| shares_ink(&plan.node(id)))
+    if node.arm.is_none() || plan.component_uses.is_empty() {
+        return true;
+    }
+    let mounts = crate::Mounts {
+        plan,
+        components: index,
+    };
+    COMPONENTS
+        && index.is_some()
+        && !mounts
+            .ancestors(&node)
+            .into_iter()
+            .any(|id| shares_ink(&plan.node(id)))
 }
 
 #[derive(Copy, Clone, Default)]

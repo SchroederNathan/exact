@@ -16,7 +16,8 @@ fn uikit_blurs_standalone_text_and_refuses_other_filter_surfaces() {
         let quiet = contract::compile(&source.replace(r#"(active ? "blur(2px)" : "none")"#, quiet))
             .unwrap();
         assert!(!exact_core_link::plan_uses_foreground_blur(&quiet));
-        exact_core_link::emit_uikit(&quiet, false, false, false, false).unwrap();
+        let product = exact_core_link::emit_uikit(&quiet, false, false, false, false).unwrap();
+        assert!(product.contains("filter_checks"));
     }
     assert!(emit(source).unwrap().contains("PaintOp::foreground_blur("));
     for transform in [
@@ -74,6 +75,41 @@ fn a_product_checks_filter_surfaces_only_with_styles_or_host_controls() {
     assert_eq!(styled.get(filter), Some(&1), "{styled:?}");
     assert_eq!(plain.get("style.unlinked"), Some(&1), "{plain:?}");
     assert!(!plain.contains_key(filter), "{plain:?}");
+
+    links.styles = None;
+    let stripped = links
+        .admit_linked::<false, CONTROLS>(&plan)
+        .unwrap()
+        .missing;
+    assert_eq!(stripped.get("paint.unlinked"), Some(&1), "{stripped:?}");
+}
+
+#[test]
+fn a_style_reader_without_filters_cannot_mount_a_literal_blur() {
+    use exact_core_plan::{native_tables::NativeTables, paint, StyleUnit};
+
+    let source = "component App:\n  view:\n    text \"Lake\" filter=\"blur(2px)\"\n";
+    let plan = contract::compile(source).unwrap();
+    let mut links = exact_core_link::ios_target();
+    links.native = Some(&NativeTables::UIKIT_TEST);
+    assert!(links.admit(&plan).unwrap().missing.is_empty());
+    links.styles = Some(
+        &const {
+            StyleUnit {
+                paint: Some(&paint::BOUND),
+                ..*exact_core_link::ios_target().styles.unwrap()
+            }
+        },
+    );
+    let gaps = links.admit(&plan).unwrap().missing;
+    assert_eq!(gaps.get("paint.unlinked"), Some(&1), "{gaps:?}");
+    let emit = |source: &str| {
+        let plan = contract::compile(source).unwrap();
+        exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap()
+    };
+    assert!(emit(source).contains("filter_checks::<false, false, false>"));
+    let opacity = source.replace(r#"filter="blur(2px)""#, "opacity=0.5");
+    assert!(!emit(&opacity).contains("filter_checks"));
 }
 
 #[test]
@@ -87,7 +123,7 @@ fn a_filtered_label_must_stand_alone_at_each_component_mount() {
   view:
     let cleaned = query.trim()
     column:
-      text "Title"
+      text "Title" filter="blur(1px)"
       button appearance="auto":
         text "Apply"
       input aria-label="Search"
@@ -127,13 +163,17 @@ component Panel(query: string):
         let product = exact_core_link::emit_uikit(&plan, false, false, true, false);
         if matches!(kind, NodeType::View | NodeType::Pressable) {
             admission.unwrap();
-            product.unwrap();
+            assert!(product
+                .unwrap()
+                .contains("filter_checks::<true, true, false>"));
             continue;
         }
 
         assert!(admission.is_err() && product.is_err(), "{kind:?}");
-        // Only the shared label and the first caller's fill moved under this parent.
-        assert_eq!(gaps.paint.len(), 2, "{kind:?} {:?}", gaps.paint);
+        // The shared label and the first fill move together. A filtered parent
+        // also loses its own leaf status when it gains the component.
+        let expected = 2 + usize::from(kind == NodeType::Text);
+        assert_eq!(gaps.paint.len(), expected, "{kind:?} {:?}", gaps.paint);
         for (key, site) in gaps.paint {
             assert_eq!(key, exact_core_link::FILTER_VALUE);
             assert!(matches!(site, NodeBinding(n, _) if plan.node(n).arm != Some(sibling)));
@@ -441,11 +481,11 @@ fn an_unrelated_display_condition_does_not_select_a_filter_reader() {
         r#"filter=(query == " " ? "none" : "blur(4px)")"#,
         r#"opacity=(query == " " ? 0.5 : 1)"#,
     );
-    assert!(!emit(&opacity).unwrap().contains("with_filter_inputs"));
+    assert!(!emit(&opacity).unwrap().contains("filter_checks"));
     let calls = source.replace(r#"query == " ""#, "query.trim().isEmpty()");
     let both = emit(&calls).unwrap();
     assert!(both.contains("style_in_scope::<false, true, 0>"));
-    assert!(both.contains("with_filter_inputs::<false>"));
+    assert!(both.contains("filter_checks::<false, true, false>"));
     let equal = source
         .replace(r#"query == " ""#, "1 + 1 == 2")
         .replace("blur(4px)", "none");
@@ -512,7 +552,7 @@ fn a_blur_selects_only_the_row_inputs_its_condition_reads() {
             StyleUnit {
                 paint: Some(
                     &exact_core_plan::paint::bound_with::<{ exact_core_plan::GUARD_CALLS }>()
-                        .with_filter_inputs::<false>(),
+                        .filter_checks::<false, true, false>(),
                 ),
                 ..*exact_core_link::ios_target().styles.unwrap()
             }
@@ -530,7 +570,7 @@ fn a_blur_selects_only_the_row_inputs_its_condition_reads() {
         for value in ["none", "blur(2px)"] {
             let generated = emit(&condition.replace("blur(2px)", value));
             assert!(generated.contains("style_in_scope::<false, false, 0>"));
-            assert!(generated.contains("with_filter_inputs::<true>"));
+            assert!(generated.contains("filter_checks::<false, true, true>"));
         }
         let simple = condition.replace("query.trim().isEmpty()", r#"query == """#);
         assert!(!emit(&simple).contains("style_in_scope"));

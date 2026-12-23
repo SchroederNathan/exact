@@ -1001,7 +1001,7 @@ pub struct PaintUnit {
     pub(crate) rotation: Option<&'static crate::presentation::RotationChecks>,
     #[cfg(not(exact_core_no_std))]
     pub(crate) scale_origin: Option<fn(&Plan, &exact_plan::NodesRow, &BindingsRow) -> bool>,
-    pub(crate) filter: Option<fn(&Plan, &BindingsRow) -> Option<bool>>,
+    pub(crate) filter: Option<&'static crate::sites::FilterChecks>,
     pub(crate) bind: Option<crate::computed::Bind>,
 }
 
@@ -1026,7 +1026,7 @@ pub fn direct_filter_calls(p: &Plan, b: &BindingsRow) -> Option<bool> {
     direct.then_some(false)
 }
 
-fn filter_inputs<const INDIRECT: bool>(p: &Plan, b: &BindingsRow) -> Option<bool> {
+pub(super) fn filter_inputs<const INDIRECT: bool>(p: &Plan, b: &BindingsRow) -> Option<bool> {
     let calls = if INDIRECT {
         filter_calls(p, b)
     } else {
@@ -1034,13 +1034,6 @@ fn filter_inputs<const INDIRECT: bool>(p: &Plan, b: &BindingsRow) -> Option<bool
     };
     // A guard without calls still requires two distinct alternatives.
     (calls || crate::code::closed_values(p, b, |_| Some(())).is_some()).then_some(calls)
-}
-
-impl PaintUnit {
-    pub const fn with_filter_inputs<const INDIRECT: bool>(mut self) -> Self {
-        self.filter = Some(filter_inputs::<INDIRECT>);
-        self
-    }
 }
 
 pub const FIXED: PaintUnit = fixed_with::<0>();
@@ -1080,11 +1073,15 @@ pub const fn dynamic_bound_with<const ROWS: u32>() -> PaintUnit {
 pub const fn loader_with<const ROWS: u32, const PREVIEW: bool>() -> PaintUnit {
     PaintUnit {
         bind: Some(bind::<ROWS, true, PREVIEW>),
-        filter: if PREVIEW {
-            Some(|p, b| Some(filter_calls(p, b)))
-        } else {
-            Some(filter_inputs::<true>)
-        },
+        filter: Some(
+            &const {
+                crate::sites::FilterChecks::new::<true>(Some(if PREVIEW {
+                    |p, b| Some(filter_calls(p, b))
+                } else {
+                    filter_inputs::<true>
+                }))
+            },
+        ),
         ..dynamic_bound_with::<ROWS>()
     }
 }

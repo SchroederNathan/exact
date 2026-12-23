@@ -861,7 +861,8 @@ fn style_entries(
     let mut bound_block = false;
     let mut bound_display = false;
     let mut filter_calls = BTreeSet::new();
-    let mut filter_inputs = None;
+    let mut filters = None;
+    let mut indirect_filter = false;
     let mut table_choices = BTreeSet::new();
     let mut computed = grid_choices;
     let mut open_scalar = false;
@@ -1061,6 +1062,9 @@ fn style_entries(
             continue;
         }
         styled = true;
+        if id == StyleId::Filter {
+            *filters.get_or_insert(false) |= literal.is_none();
+        }
         if id == StyleId::Rotate {
             *rotation.get_or_insert(false) |= literal.is_none();
         }
@@ -1222,7 +1226,7 @@ fn style_entries(
             bound_display |= !block;
         }
         if id == StyleId::Filter {
-            *filter_inputs.get_or_insert(false) |= paint::direct_filter_calls(p, &b).is_none();
+            indirect_filter |= paint::direct_filter_calls(p, &b).is_none();
             if guarded && exact_core_plan::needs_guard_calls(p, &b) {
                 filter_calls.insert(binding);
             }
@@ -1390,8 +1394,12 @@ fn style_entries(
             (_, true, _) => format!("bound_with::<{selection}>()"),
             (_, false, _) => format!("fixed_with::<{selection}>()"),
         };
-        if let Some(indirect) = filter_inputs {
-            write!(unit, ".with_filter_inputs::<{indirect}>()").unwrap();
+        if let Some(choices) = filters {
+            write!(
+                unit,
+                ".filter_checks::<{components}, {choices}, {indirect_filter}>()"
+            )
+            .unwrap();
         }
         if let Some(choices) = rotation {
             if guards & !exact_core_plan::BOUND_STYLE != 0 {
