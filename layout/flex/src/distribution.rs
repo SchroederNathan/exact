@@ -7,6 +7,7 @@ use exact_layout_unit::FlexItem;
 /// A flex factor as the pinned browser holds it: single precision, widened
 /// exactly. One that is not positive, or not a number, is zero, and an
 /// infinite one is the largest finite value.
+#[inline]
 pub(crate) fn factor(v: f32) -> f64 {
     if v > 0. {
         f64::from(v.min(f32::MAX))
@@ -28,6 +29,7 @@ pub(crate) struct Target {
 }
 
 impl Target {
+    #[inline]
     pub fn new(css: FlexItem) -> Self {
         Self {
             size: css.base,
@@ -38,6 +40,7 @@ impl Target {
             violation: 0,
         }
     }
+    #[inline]
     pub fn hypothetical(&self) -> U {
         self.css.base.min(self.css.max).max(self.css.min).max(ZERO)
     }
@@ -51,6 +54,7 @@ pub(crate) struct PhaseShares {
 }
 
 impl PhaseShares {
+    #[inline]
     pub fn new(remaining: i64) -> Self {
         Self { remaining }
     }
@@ -59,8 +63,9 @@ impl PhaseShares {
     /// of the weights from the first unfrozen item to this one, added in
     /// CSS order in binary64. That sum is the weights left; the pinned
     /// browser does not form it by subtracting the weights already served.
+    #[inline]
     pub fn next(&mut self, weight: f64, through: f64) -> i64 {
-        if weight == 0. {
+        if weight == 0. || self.remaining == 0 {
             return 0;
         }
         // The pinned browser divides the weight by the weights left before
@@ -352,6 +357,50 @@ mod tests {
             batch(U::from_raw(1), &[item(f32::INFINITY)], |v| f64::from(v))
         });
         assert!(widened.is_err());
+    }
+
+    fn solved(capacity: i64, growing: bool, items: Vec<FlexItem>) -> Vec<i32> {
+        let mut targets: Vec<_> = items.into_iter().map(Target::new).collect();
+        let mut resolution = Resolution::new(capacity, growing);
+        while !resolution.step(&mut targets) {}
+        targets.iter().map(|t| t.size.raw()).collect()
+    }
+
+    /// Equal items of the largest size shrink to equal parts of 1,000 units, worked by hand.
+    /// From the last item back, each takes the nearest whole part of what is left. That is the
+    /// larger one until the smaller parts still to give are half of the items left, and from
+    /// there the two alternate.
+    #[test]
+    fn equal_items_of_the_largest_size_shrink_to_equal_parts() {
+        for (count, larger, smaller_parts) in [(17, 59, 3), (63, 16, 8), (1025, 1, 25)] {
+            let item = FlexItem {
+                base: U::from_raw(i32::MAX),
+                min: ZERO,
+                max: U::from_raw(i32::MAX),
+                grow: 0.,
+                shrink: 1048576.,
+            };
+            let parts: Vec<_> = (0..count)
+                .map(|i| larger - i32::from(i % 2 == 1 && i < 2 * smaller_parts))
+                .collect();
+            assert_eq!(parts.iter().sum::<i32>(), 1000);
+            assert_eq!(solved(1000, false, vec![item; count]), parts);
+        }
+    }
+
+    /// Two items that do not shrink keep sizes whose sum no length holds.
+    #[test]
+    fn items_past_the_largest_length_keep_their_sizes() {
+        let item = |base, grow| FlexItem {
+            base: U::from_raw(base),
+            min: ZERO,
+            max: U::from_raw(i32::MAX),
+            grow,
+            shrink: 0.,
+        };
+        let items = vec![item(i32::MAX, 1.), item(1_000_000, 0.)];
+        let sizes = solved(i32::MAX.into(), false, items);
+        assert_eq!(sizes, [i32::MAX, 1_000_000]);
     }
 
     #[test]

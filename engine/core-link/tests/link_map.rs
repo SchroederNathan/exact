@@ -92,6 +92,30 @@ const SESSIONS: &[&str] = &[
     "queued", "carried", "unread", "panel",
 ];
 
+const FLEX_RESUME: &[&str] = &["exact_layout_flex", "resume"];
+
+// Only a source bound to a collection needs to preserve number spellings, check
+// their types and scan GraphQL errors without converting the numbers again.
+// None of the products binds a source, including `fetch` and `queued`.
+const BOUND_READER: Family = Family {
+    path: &["exact_core_fetch"],
+    named: &["decode_bound", "Spelled", "Checked", "conforms_spelled"],
+    users: &[],
+    bound: None,
+};
+
+const PAINT_OP: &[&str] = &["exact_core_plan", "paint", "PaintOp"];
+const OVERFLOW: &[&str] = &["exact_schema", "generated", "Overflow"];
+
+const fn paint(named: &'static [&'static str], users: &'static [&'static str]) -> Family {
+    Family {
+        path: PAINT_OP,
+        named,
+        users,
+        bound: None,
+    }
+}
+
 const FAMILIES: &[Family] = &[
     // The admission table's `guards` block: the function that knows its rows, and the
     // binder and the baked values that admit its calls, are held only by a product whose
@@ -189,66 +213,26 @@ const FAMILIES: &[Family] = &[
         users: &["carried"],
         bound: Some(6_144),
     },
-    Family {
-        path: &["exact_core_plan", "paint", "tint_pair"],
-        named: &[],
-        users: &["style"],
-        bound: None,
-    },
+    paint(&["tint"], &["style"]),
     Family {
         path: &["exact_core_plan", "computed", "bind_border"],
         named: &[],
         users: &["colour"],
         bound: None,
     },
-    Family {
-        path: &["exact_core_plan", "paint", "corner_em"],
-        named: &[],
-        users: &["style"],
-        bound: None,
-    },
-    Family {
-        path: &["exact_core_plan", "paint", "colour_role"],
-        named: &[],
-        users: &["style", "unread"],
-        bound: None,
-    },
+    paint(&["em"], &["style"]),
+    paint(&["role"], &["style", "unread"]),
     Family {
         path: &["exact_core_plan", "paint", "shadows", "shadow_layers"],
         named: &[],
         users: &["style"],
         bound: None,
     },
-    Family {
-        path: &["exact_core_plan", "paint", "object_fit"],
-        named: &[],
-        users: &["style"],
-        bound: None,
-    },
-    Family {
-        path: &["exact_core_plan", "paint", "background"],
-        named: &[],
-        users: &["style"],
-        bound: None,
-    },
-    Family {
-        path: &["exact_core_plan", "paint", "corner_percent"],
-        named: &[],
-        users: &["style"],
-        bound: None,
-    },
-    Family {
-        path: &["exact_core_plan", "paint", "border"],
-        named: &[],
-        users: &["colour"],
-        bound: None,
-    },
-    Family {
-        path: &["exact_core_plan", "paint", "corner_points"],
-        named: &[],
-        users: &["colour"],
-        bound: None,
-    },
+    paint(&["fit"], &["style"]),
+    paint(&["background"], &["style"]),
+    paint(&["percent"], &["style"]),
+    paint(&["border"], &["colour"]),
+    paint(&["points"], &["colour"]),
     Family {
         path: &["exact_core_data"],
         named: &[],
@@ -288,18 +272,7 @@ const FAMILIES: &[Family] = &[
         users: &["fetch", "queued"],
         bound: Some(61_304 + 1_384),
     },
-    // The bound entry and what only it instantiates: the reader that hands each selected
-    // number over as its lexeme, the reader of a GraphQL reply's errors pass after it,
-    // which converts no number, and the conformance of a value so read. No product's plan
-    // binds a source to a collection yet, so every product, `fetch` and `queued` among
-    // them, holds none of it; a product binding a source to a collection becomes its
-    // first user.
-    Family {
-        path: &["exact_core_fetch"],
-        named: &["decode_bound", "Spelled", "Checked", "conforms_spelled"],
-        users: &[],
-        bound: None,
-    },
+    BOUND_READER,
     Family {
         path: &["exact_core_http"],
         named: &[],
@@ -346,13 +319,10 @@ const FAMILIES: &[Family] = &[
         users: &["flex", "panel"],
         bound: Some(67_183),
     },
-    // The reader of the layout a column kept: what an earlier turn saved, read when its
-    // frame is asked again. Only a plan a flex container of which may be a column links it:
-    // the panel product's panels are, and the flex product's is a row, which
-    // `seed_flex_columns` links it to.
+    // Block and flex can both read SavedChildren. Only a flex column needs this solver.
     Family {
-        path: &["exact_layout", "incremental", "children"],
-        named: &["SavedChildren"],
+        path: FLEX_RESUME,
+        named: &[],
         users: &["panel"],
         bound: None,
     },
@@ -418,6 +388,12 @@ const FAMILIES: &[Family] = &[
     Family {
         path: &["exact_kernel", "generated"],
         named: &[],
+        users: &[],
+        bound: None,
+    },
+    Family {
+        path: OVERFLOW,
+        named: &["from_name"],
         users: &["scroll"],
         bound: None,
     },
@@ -458,9 +434,14 @@ const FAMILIES: &[Family] = &[
         users: &["branch", "keyed", "unread", "panel"],
         bound: None,
     },
-    // Each walk over a node's style bindings, where work for a row with no unit is
-    // inlined and no symbol of its own names it: the paint walk and the region's shape,
-    // each bound at its reading in a product whose plan declares no such row (`OWN`).
+    // Only the unread plan passes this predicate to Template::declared.
+    Family {
+        path: &["exact_core_plan", "regions", "unread"],
+        named: &[],
+        users: &["unread"],
+        bound: None,
+    },
+    // Keep the paint and template bounds for work inlined into their walks.
     Family {
         path: &["exact_core_plan", "paint", "prepare"],
         named: &[],
@@ -566,6 +547,9 @@ const OWN: &[(&[&str], &str, u64)] = &[
 impl Family {
     /// Whether a kept section is the family's.
     fn holds(&self, s: &Section) -> bool {
+        if self.path == PAINT_OP || self.path == OVERFLOW {
+            return resolved::names_method(&s.name, self.path, self.named);
+        }
         s.of(self.path) && (self.named.is_empty() || self.named.iter().any(|n| s.names_item(n)))
     }
 
@@ -586,6 +570,34 @@ impl Family {
             .map(|s| s.size)
             .sum()
     }
+}
+
+#[test]
+fn paint_writer_checks_the_receiver_and_method_inside_a_closure() {
+    let fit = |name: &str| resolved::names_method(name, PAINT_OP, &["fit"]);
+    let s = "_RNvYNCNvMNtC15exact_core_plan5paintNtB7_7PaintOp3fit0INtNtNtC4core3ops8function6FnOnceTuEE9call_once";
+    assert!(fit(s));
+    assert!(!fit(&s.replace("3fit", "2em")));
+    assert!(!fit(&s.replace("PaintOp", "OtherOp")));
+    // OtherOp::fit::<PaintOp>() mentions both names.
+    let other = "_RINvMNtC15exact_core_plan5paintNtB3_7OtherOp3fitNtB3_7PaintOpE";
+    assert!(!fit(other));
+}
+
+#[test]
+fn scroll_requires_the_overflow_name_reader() {
+    let reader = FAMILIES.iter().find(|f| f.path == OVERFLOW).unwrap();
+    let holds = |name: &str| {
+        reader.holds(&Section {
+            path: symbol_path(&name[2..]).unwrap(),
+            object: "exact_schema".into(),
+            name: name.into(),
+            size: 1,
+        })
+    };
+    let symbol = "_RNvMNtC12exact_schema9generatedNtB2_8Overflow9from_name";
+    assert!(holds(symbol));
+    assert!(!holds(&symbol.replace("from_name", "from_wire")));
 }
 
 /// The bound a product is held to on a family: its own, or else the family's.
@@ -691,16 +703,20 @@ fn names_a_named_style(s: &Section) -> bool {
     s.of(&module) || resolved::names(&s.name, &module)
 }
 
-/// Destruction of the concrete evaluator state, including generic owners of it.
-fn state_drop(map: &Map) -> u64 {
+/// Destructors can be emitted in the product's object under a generic owner.
+fn drop_bytes(map: &Map, ty: &str) -> u64 {
     map.sections
         .iter()
         .filter(|s| {
             (s.name.contains("9drop_glue") || s.name.contains("13drop_in_place"))
-                && s.name.contains("5state5State")
+                && s.name.contains(ty)
         })
         .map(|s| s.size)
         .sum()
+}
+
+fn state_drop(map: &Map) -> u64 {
+    drop_bytes(map, "5state5State")
 }
 
 fn holds_whole_line_hash(map: &Map) -> bool {
@@ -847,9 +863,31 @@ fn step_held(map: &Map, step: &call_steps::Step) -> bool {
     step.modules().iter().any(held)
 }
 
-/// The conditional product with the keyed region link: the check refuses its kept rows by
-/// the family's name. The link by its public name shapes an arm with every row with no
-/// unit, which no symbol names: the shape's own bound refuses that.
+#[test]
+#[ignore = "builds release products; the hourly row runs it"]
+fn regions_link_the_literal_parser_only_with_styles() {
+    let mut mismatches = Vec::new();
+    for product_plan in &PRODUCTS {
+        let plan = plan(product_plan.contract);
+        if plan.regions.is_empty() {
+            continue;
+        }
+        let name = product_plan.name;
+        let map = product(&format!("product_{name}"), &plan.encode());
+        let bytes = map.family(&["exact_core", "style_ir", "literal", "value_in"]);
+        let styled = exact_core_link::linked_styles(&plan).is_some();
+        if (bytes != 0) != styled {
+            mismatches.push((name, styled, bytes));
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "product, styled, parser bytes: {mismatches:?}"
+    );
+}
+
+/// The public keyed link brings both kept rows and the unread style predicate
+/// into a conditional plan. Refuse both even if the template fits its byte bound.
 #[test]
 #[ignore = "builds a release product; the hourly row runs it"]
 fn the_conditional_product_with_kept_rows_is_refused() {
@@ -858,14 +896,10 @@ fn the_conditional_product_with_kept_rows_is_refused() {
     report("seeded branch", &map);
     let refused = refusals("branch", &map);
     println!("seed refused: {refused:#?}");
-    assert!(
-        refused
-            .iter()
-            .any(|r| r.contains("holds exact_core_plan::state::rows")),
-        "{refused:#?}"
-    );
-    let shape = "B of exact_core_regions::template naming declared, over its bound";
-    assert!(refused.iter().any(|r| r.contains(shape)), "{refused:#?}");
+    for family in ["state::rows", "regions::unread"] {
+        let held = format!("branch holds exact_core_plan::{family} ");
+        assert!(refused.iter().any(|r| r.starts_with(&held)), "{refused:#?}");
+    }
 }
 
 /// Measured-leaf products link no raw scanner, and state links no whole-line hashing.
@@ -944,10 +978,8 @@ fn a_raw_text_scan_in_a_measured_product_is_refused() {
     }
 }
 
-/// The row-only product with the flex driver that lays a column out again from the layout it
-/// kept: the check refuses the reader of that layout by the family's name, and the product
-/// links none of it. Nor does the product of a row over a text declared a flex column: a
-/// measured leaf, whose plan emits the links of the row alone.
+/// A row and a row with a measured leaf both omit the flex column solver.
+/// Adding that solver to the same plan must trigger a refusal by name.
 #[test]
 #[ignore = "builds a release product; the hourly row runs it"]
 fn the_row_only_product_with_the_column_solver_is_refused() {
@@ -955,35 +987,23 @@ fn the_row_only_product_with_the_column_solver_is_refused() {
     let bytes = plan(flex.contract).encode();
     let whole = product("product_flex", &bytes);
     let columns = product("seed_flex_columns", &bytes);
-    let reader = ["exact_layout", "incremental", "children"];
-    let reads = |map: &Map| {
-        let named = map.sections.iter().filter(|s| s.of(&reader));
-        named
-            .filter(|s| s.names_item("SavedChildren"))
-            .map(|s| s.size)
-            .sum::<u64>()
-    };
+    let reads = |map: &Map| map.family(FLEX_RESUME);
+    let held = format!("flex holds {} ", FLEX_RESUME.join("::"));
     println!(
-        "the kept-column reader: {} B in the row-only product, {} B in the seed",
+        "the kept-column solver: {} B in the row-only product, {} B in the seed",
         reads(&whole),
         reads(&columns)
     );
-    assert!(refusals("flex", &whole)
-        .iter()
-        .all(|r| !r.contains("SavedChildren")));
     assert_eq!(reads(&whole), 0);
+    assert!(!refusals("flex", &whole)
+        .iter()
+        .any(|r| r.starts_with(&held)));
     let leaves = plan(include_str!("fixtures/products/leaves.contract"));
     assert_eq!(exact_core_link::emit(&leaves).unwrap(), flex.links);
     let leaves = product("product_flex", &leaves.encode());
-    println!("the kept-column reader: {} B over a leaf", reads(&leaves));
     assert_eq!(reads(&leaves), 0);
     let refused = refusals("flex", &columns);
-    assert!(
-        refused
-            .iter()
-            .any(|r| r.contains("holds exact_layout::incremental::children naming SavedChildren")),
-        "{refused:#?}"
-    );
+    assert!(refused.iter().any(|r| r.starts_with(&held)), "{refused:#?}");
 }
 
 /// The state product with the scroll view's clip lowering linked in: the same
@@ -1068,13 +1088,10 @@ fn a_family_over_its_bound_is_refused() {
     }
 }
 
-/// Seed: the bound path's family over symbols the fetch crate emits. A list holding one
-/// method of the reader that hands numbers over as lexemes, one of its errors pass's
-/// reader and the bound entry is refused in every product by all three; a list holding
-/// only the converting reader's methods, which `decode` links, is refused by it in none.
+/// Every product must reject all three bound symbols while allowing the methods
+/// that `decode` uses to convert numbers.
 #[test]
 fn the_bound_path_is_found_by_name_and_not_in_the_converting_reader() {
-    let family = FAMILIES.iter().find(|f| !f.named.is_empty()).unwrap();
     let reader = "NvMNtCs7gHiJIBzqyS_16exact_core_fetch6selectINtB2_6ReaderNtNtB2_5bound";
     let section = |name: String| Section {
         path: symbol_path(&name).unwrap(),
@@ -1093,9 +1110,8 @@ fn the_bound_path_is_found_by_name_and_not_in_the_converting_reader() {
             total: symbols.len() as u64,
             sections: symbols.iter().cloned().map(section).collect(),
         };
-        let held = format!("{name} holds {} ", family.label());
-        let refused = refusals(name, &map);
-        refused
+        let held = format!("{name} holds {} ", BOUND_READER.label());
+        refusals(name, &map)
             .into_iter()
             .filter(|r| r.starts_with(&held))
             .collect::<Vec<_>>()
@@ -1202,6 +1218,11 @@ fn the_source_and_router_free_engine_product_links_neither_family() {
     let fetch = PRODUCTS.iter().find(|p| p.name == "fetch").unwrap();
     let requesting = product("product_fetch", &plan(fetch.contract).encode());
     assert!(requesting.family(&["exact_core_eval", "op", "load_resource"]) > 0);
+    assert_eq!(
+        drop_bytes(&requesting, "16exact_core_route6Routes"),
+        0,
+        "scalar fetch links the route table destructor"
+    );
     let member_bytes = |map: &Map| -> u64 {
         map.sections
             .iter()

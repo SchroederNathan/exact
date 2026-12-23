@@ -10,6 +10,9 @@
 -keep class exact.android.ExactFoldBridge {
     public *;
 }
+-keep class exact.android.ChildOrder
+-keep class exact.android.MaterialBackdrop
+-keep class exact.android.GestureController$ScaleSlot
 -keep class exact.android.ExactPickerHost
 -keep class exact.android.ExactActivity {
     public *;
@@ -27,6 +30,12 @@
 -keep class exact.android.WallClockNative {
     public static native <methods>;
 }
+-keep class exact.android.MotionNative {
+    public static native <methods>;
+}
+-keep class exact.android.PageNative {
+    public static native <methods>;
+}
 -keep class exact.android.ClipboardNative {
     public static native <methods>;
 }
@@ -34,10 +43,16 @@
     public static native <methods>;
     public static <methods>;
 }
+-keep class exact.android.images.ImageNative {
+    public static native <methods>;
+}
 -keep class exact.android.PlacementNative {
     public static native <methods>;
 }
 -keep class exact.android.LayoutNative {
+    public static native <methods>;
+}
+-keep class exact.android.PopoverNative {
     public static native <methods>;
 }
 -keep class exact.android.DialogNative {
@@ -49,10 +64,10 @@
 }
 -keep class exact.android.TextMeasurer {
     public java.lang.Object tier2Shaper;
-    public void measure(java.lang.String, float, int, int, boolean, float, boolean, float, int, float[]);
+    public void measure(java.lang.String, float, int, int, boolean, float, float, boolean, float, int, float[]);
 }
 -keepclassmembers class exact.android.PlanTextMeasurer {
-    public void measureRuns(java.lang.String, float, int, int, boolean, float, boolean, float, int, float[], byte[]);
+    public void measureRuns(java.lang.String, float, int, int, boolean, float, float, boolean, float, int, float[], byte[]);
 }
 -keep class exact.android.Tier2Shaper {
     public <methods>;

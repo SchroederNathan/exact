@@ -34,6 +34,7 @@ extern crate alloc;
 use alloc::{borrow::Cow, collections::BTreeMap, string::String, vec, vec::Vec};
 mod components;
 mod mutation_failures;
+mod sheets;
 mod timers;
 
 pub mod asm;
@@ -138,8 +139,8 @@ pub struct StrId(pub u32);
 /// string on the wire, as any `str` field (format.json and its digest are
 /// unchanged), but no [`StrId`], so `plan.str()` and the string pool don't
 /// take it. An even-odd icon's path starts `evenodd:`, which only
-/// `exact_kernel::Icon` strips; its one method (below) is the one way
-/// out, called by `exact_runner::icon_of` alone (a guard test holds that).
+/// `exact_schema::Icon` strips; its one method (below) is the one way
+/// out, called by `exact_core_plan::icons::icon_of` alone (a guard test holds that).
 ///
 /// Every way a row's path could be read as a string fails to compile. A sibling field reads as written:
 ///
@@ -217,8 +218,8 @@ impl core::fmt::Debug for IconPathId {
 }
 
 impl IconPathId {
-    /// The path's string id, for `exact_runner::icon_of` to hand
-    /// `exact_kernel::Icon::of_row`, the one reader of the marker. Call it
+    /// The path's string id, for `exact_core_plan::icons::icon_of` to hand
+    /// `exact_schema::Icon::of_row`, the one reader of the marker. Call it
     /// nowhere else.
     pub fn raw_for_icon(self) -> StrId {
         StrId(self.0)
@@ -543,21 +544,7 @@ impl Plan {
     ) -> Result<(), PlanError> {
         self.validate_unsettled_in(code)?;
         self.validate_list_maxima()?;
-        for (i, request) in self.route_inspectors.iter().enumerate() {
-            let slot = request.route.0;
-            if !self
-                .routes
-                .get(slot as usize)
-                .is_some_and(|r| r.parent.is_some() && r.presentation == RoutePresentation::Sheet)
-                || (i > 0 && self.route_inspectors[i - 1].route.0 >= slot)
-            {
-                return Err(PlanError::BadReference {
-                    table: "route_inspectors",
-                    row: i as u32,
-                    field: "route",
-                });
-            }
-        }
+        self.validate_sheet_routes()?;
         let activity = !self.activity_slots.is_empty();
         if self.snapshot_entry.is_empty() {
             if self.snapshot_refresh.is_some() || activity {
@@ -1412,6 +1399,33 @@ impl Plan {
             .find(|f| self.str(self.sources[f.source.0 as usize].name) == name)
     }
 
+    /// A second top-level string to try after `reason` on HTTP failure.
+    pub fn refusal_field(&self, source: SourcesId) -> Option<&str> {
+        self.refusals
+            .binary_search_by_key(&source.0, |row| row.source.0)
+            .ok()
+            .map(|i| self.str(self.refusals[i].field))
+    }
+
+    fn validate_refusals(&self) -> Result<(), PlanError> {
+        let mut fetches = self.fetches.iter();
+        let mut previous = None;
+        for (i, row) in self.refusals.iter().enumerate() {
+            if previous.is_some_and(|id| id >= row.source.0)
+                || !fetches.any(|f| f.source == row.source)
+                || matches!(self.str(row.field), "" | "reason")
+            {
+                return Err(PlanError::BadReference {
+                    table: "refusals",
+                    row: i as u32,
+                    field: "source or field",
+                });
+            }
+            previous = Some(row.source.0);
+        }
+        Ok(())
+    }
+
     /// A declared source's parts in `range`, each as `(name, value)`.
     pub fn fetch_parts(&self, range: FetchPartsRange) -> impl Iterator<Item = (&str, &str)> {
         let start = range.start as usize;
@@ -1444,13 +1458,14 @@ impl Plan {
     /// Root resource indices read transitively by `row.predicate` (`LLP 1212.001` D2),
     /// encoded as comma-separated decimal `u32` indices (`""` when synchronous).
     pub fn route_guard_resources(&self, row: &RouteGuardsRow) -> Vec<u32> {
-        let s = self.str(row.resources);
-        if s.is_empty() {
-            return Vec::new();
-        }
-        s.split(',')
-            .filter_map(|part| part.parse::<u32>().ok())
-            .collect()
+        self.route_guard_resource_ids(row).collect()
+    }
+
+    /// Iterate a guard's resource indices without materializing the list.
+    pub fn route_guard_resource_ids(&self, row: &RouteGuardsRow) -> impl Iterator<Item = u32> + '_ {
+        self.str(row.resources)
+            .split(',')
+            .filter_map(|part| part.parse().ok())
     }
 
     /// The synthesized `@route_hold` root bool slot, if any route guard is resource-backed

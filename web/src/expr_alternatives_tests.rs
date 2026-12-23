@@ -9,14 +9,10 @@ fn alternative_expansion_stops_before_building_the_next_leaf() {
             .map(|index| {
                 let condition = Condition {
                     js: format!("flag{index}"),
-                    key: None,
-                    taken: None,
+                    ..Condition::default()
                 };
-                choice(
-                    Entry::default(),
-                    (condition, Entry::default(), Entry::default()),
-                    true,
-                )
+                let arms = (condition, Entry::default(), Entry::default());
+                choice(Entry::default(), arms, true)
             })
             .collect();
         let args: Vec<_> = args.iter().collect();
@@ -49,59 +45,61 @@ fn nested_choices_exhaust_credential_budget_and_stay_conservative() {
     .unwrap();
     let mut builder = PlanBuilder::from_plan(compiled);
     let mut body = Asm::new();
-    let flag = SlotsId(0);
-    let seed = SlotsId(1);
     let a = builder.str("a");
     let b = builder.str("b");
-    body.load_slot(seed).bind_local();
+    body.load_slot(SlotsId(1)).bind_local();
     for level in 0u16..24 {
         let other = body.label();
         let done = body.label();
-        body.load_slot(flag)
-            .jump_if_false(other)
-            .load_local(level)
-            .str(a)
-            .simple(Opcode::Concat)
-            .jump(done)
-            .place(other)
-            .load_local(level)
-            .str(b)
-            .simple(Opcode::Concat)
-            .place(done)
-            .bind_local();
+        body.load_slot(SlotsId(0)).jump_if_false(other);
+        body.load_local(level).str(a).simple(Opcode::Concat);
+        body.jump(done).place(other);
+        body.load_local(level).str(b).simple(Opcode::Concat);
+        body.place(done).bind_local();
     }
     body.load_local(24);
     let code = builder.code(body);
     let plan_raw = builder.finish().unwrap();
     let plan = Plan::new(&plan_raw);
     let scope = Scope::default();
-    let mut probe_scope = scope.clone();
-    probe_scope.alternatives = true;
-    probe_scope.budget = Some(Default::default());
-    let err = match lower_checked(&plan, code, &probe_scope, None, &mut false, None) {
-        Ok(_) => panic!("expected budget exhaustion"),
-        Err(err) => err,
-    };
-    assert_eq!(err, EXHAUSTED);
-
+    let probe = scope.clone().probe();
+    let error = lower_checked(&plan, code, &probe, None, &mut false, None).err();
+    assert_eq!(error.as_deref(), Some(EXHAUSTED));
     assert!(matches(&plan, code, &scope, |s| s == "current-password"));
 
     // Only a child of the outer scope can spend its remaining allowance.
-    let mut outer = scope.clone();
-    outer.budget = Some(Default::default());
-    let spent = |scope: &Scope| scope.budget.as_ref().unwrap().get();
+    let outer = scope.clone().probe();
+    let spent = outer.budget.as_ref().unwrap();
     outer.spend(7).unwrap();
     assert!(constant(&plan, code, &scope).is_none());
-    assert_eq!(
-        spent(&outer),
-        7,
-        "an independent probe moved the outer budget"
-    );
+    assert_eq!(spent.get(), 7);
     assert!(constant(&plan, code, &outer).is_none());
-    assert!(
-        spent(&outer) > BUDGET,
-        "a probe inside the outer one spends the outer budget"
-    );
+    assert!(spent.get() > BUDGET);
+}
+
+/// When analysis runs out of work, keep the router instead of assuming a plain link.
+#[test]
+fn navigation_proves_forwarding_only_within_its_budget() {
+    use crate::expr::navigation_hints;
+    let source = "routes nav\n  home \"/\"\ncomponent App\n  view\n    text top(nav).url\n";
+    let raw = contract::compile(source).unwrap();
+    let nav = raw.router.unwrap();
+    let mut plan = PlanBuilder::from_plan(raw);
+    let chunk = 64 * 1024;
+    let text = plan.str(&"x".repeat(chunk));
+    let cases = [1, BUDGET / chunk + 1].map(|n| {
+        let mut body = Asm::new();
+        for _ in 0..n {
+            body.str(text).simple(Opcode::Pop);
+        }
+        body.load_slot(nav).load_param(0);
+        body.call(Stdlib::Go).store_slot(nav);
+        plan.code(body)
+    });
+    let raw = plan.finish().unwrap();
+    let accepts =
+        cases.map(|code| navigation_hints(&Plan::new(&raw), code, 0, &mut Default::default()));
+    assert_eq!(accepts, [true, false]);
 }
 
 #[test]
@@ -141,35 +139,91 @@ fn finite_rows_charge_intermediate_choices_to_the_probe() {
 }
 
 #[test]
-fn guard_scopes_reuse_match_classification_only_within_the_probe() {
+fn match_scope_binds_the_failure_only_in_the_first_arm() {
     let compiled = contract::compile(include_str!(
         "../../apps/web-fixture/requests/scalar.contract"
     ))
     .unwrap();
     let plan = Plan::new(&compiled);
-    let mut failures = vec![None; plan.regions.len()];
-    let cached = |arm, cache: &mut [Option<bool>]| {
-        crate::projection::props::site_scope_cached(&plan, None, Some(arm), cache)
-    };
-    for (index, region) in plan.regions.iter().enumerate() {
-        if region.kind != exact_plan::RegionKind::Match {
-            continue;
-        }
-        for arm in region.arms.iter() {
-            let direct = Scope::at_arm(&plan, arm);
-            for _ in 0..2 {
-                assert_eq!(cached(arm, &mut failures).frames, direct.frames);
-            }
-        }
-        assert_eq!(failures[index], Some(true));
+    let region = plan
+        .regions
+        .iter()
+        .find(|r| r.kind == exact_plan::RegionKind::Match)
+        .unwrap();
+    let arms: Vec<_> = region
+        .arms
+        .iter()
+        .map(|arm| Scope::at_arm(&plan, arm).frames[0].2)
+        .collect();
+    assert_eq!(arms, [true, false]);
+}
 
-        // Seed a different classification. Only the cached probe should see it.
-        failures[index] = Some(false);
-        let arm = region.arms.iter().next().unwrap();
-        assert_ne!(
-            cached(arm, &mut failures).frames,
-            Scope::at_arm(&plan, arm).frames
-        );
+#[test]
+fn match_scope_does_not_print_the_subject() {
+    let compiled = contract::compile(
+        r#"component App:
+  state amount = 1
+  derive tax = amount + 1
+  derive price = tax + tax
+  view:
+    column id=price.toString():
+      match some(price):
+        some(value):
+          if value > 0:
+            text value.toString()
+        none:
+          text "Unavailable"
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let region = plan
+        .regions
+        .iter()
+        .find(|r| r.kind == exact_plan::RegionKind::Match)
+        .unwrap();
+    let scope = Scope::at_arm(&plan, region.arms.iter().next().unwrap());
+    assert!(!scope.frames[0].2);
+    assert!(!plan.facts.expr_finite.get());
+    assert!(crate::projection::props::literal(&plan, 0, exact_kernel_style::PropId::Id).is_none());
+    assert!(!plan.facts.expr_finite.get());
+}
+
+#[test]
+fn guard_probes_fold_shared_derives_and_keep_dynamic_arms() {
+    let mut source = String::from("component App:\n  state flag = false\n  derive d0 = true\n");
+    for i in 0..8 {
+        let reads = vec![format!("d{i}"); 8].join(" && ");
+        source.push_str(&format!("  derive d{} = {reads}\n", i + 1));
     }
-    assert!(failures.contains(&Some(false)));
+    source.push_str(
+        r#"  derive label = d8 ? "yes" : "no"
+  view:
+    column id=`panel-${label}-title`:
+      if d8:
+        text "Known"
+      if flag:
+        text "Unknown"
+"#,
+    );
+    let compiled = contract::compile(&source).unwrap();
+    let plan = Plan::new(&compiled);
+    assert_eq!(crate::expr::constant_guards(&plan), [(0, 0)]);
+    let scope = Scope::default().probe();
+    scope.spend(BUDGET - 64 * 1024).unwrap();
+    assert_eq!(
+        constant(&plan, plan.regions[0].subject, &scope),
+        Some(Value::Bool(true))
+    );
+    let code = plan
+        .nodes
+        .iter()
+        .find_map(|n| crate::plan::first_prop(&plan, &n, exact_kernel_style::PropId::Id))
+        .unwrap()
+        .expr;
+    let id = crate::expr::id_text(&plan, code, &scope);
+    assert!(
+        matches!(id, Some(crate::expr::IdText::Edges { prefix, suffix })
+        if prefix == "panel-" && suffix == "-title")
+    );
 }

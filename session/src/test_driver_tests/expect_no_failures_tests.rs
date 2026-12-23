@@ -3,7 +3,7 @@ use super::*;
 const NO_FAILURES: &str = "expected no failures, but ";
 
 /// The failures each test in `tests` reports against `app`, by name.
-fn reported(app: &str, tests: &str) -> Vec<(String, Vec<String>)> {
+pub(super) fn reported(app: &str, tests: &str) -> Vec<(String, Vec<String>)> {
     let dir = Dir::fresh().unwrap();
     std::fs::write(dir.0.join("app.contract"), app).unwrap();
     std::fs::write(dir.0.join("app.test.contract"), tests).unwrap();
@@ -185,8 +185,9 @@ const ITEMS: crate::cli::AppBuilder = crate::cli::AppBuilder {
     rust: |_, _| Ok(None),
 };
 
-fn items(app: &Path, _: &str, _: &[String]) -> Result<Vec<u8>, String> {
-    let source = std::fs::read_to_string(app.join("items.ts")).map_err(|_| "missing items.ts")?;
+fn items(input: crate::cli::TypeScriptInput) -> Result<Vec<u8>, String> {
+    let source =
+        std::fs::read_to_string(input.app.join("items.ts")).map_err(|_| "missing items.ts")?;
     Ok(exact_js_ibex_compile::compile_module("items.ts", &source)
         .unwrap()
         .bytes)
@@ -367,4 +368,176 @@ test "checking a failure does not mask an unexpected decode error":
     for (row, name) in rows[1..4].iter().zip(["saved", "shown", "other"]) {
         assert_eq!(row.1, [format!("expected a new refused send for {name:?}")]);
     }
+}
+
+#[test]
+fn authored_answers_reach_local_modules_and_named_sources_without_a_device() {
+    let dir = Dir::fresh().unwrap();
+    let write = |name: &str, text: &str| std::fs::write(dir.0.join(name), text).unwrap();
+    std::fs::create_dir_all(dir.0.join("modules/item-code")).unwrap();
+    write(
+        "modules/item-code/module.contract",
+        "module:\n  async normalize(value: string) -> string\n",
+    );
+    write(
+        "app.json",
+        r#"{"app":{"id":"dev.exact.read","name":"Read"},"packages":["local/item-code"]}"#,
+    );
+    write(
+        "app.contract",
+        r#"use normalize as convert from "local/item-code"
+component App:
+  resource label = load() as shape string else empty()
+  mutation itemCode as shape string then display
+  state result = "none"
+  action run:
+    send itemCode = convert(value="bar")
+  action display:
+    match itemCode:
+      some(code):
+        result = code
+      none:
+        result = "absent"
+  view:
+    column:
+      button "Run" press=run testId="run"
+      text label testId="label"
+      text result testId="result"
+"#,
+    );
+    let steps = r#"test "read":
+  answer source "load" with "Ready"
+  answer call "normalize" with "BAR"
+  expect text "label" == "Ready"
+  tap "run"
+  expect text "result" == "BAR"
+  answer call "normalize" with "BAZ"
+  tap "run"
+  expect text "result" == "BAZ"
+  expect no failures
+"#;
+    write("app.test.contract", steps);
+    let outcome = exact_test(&dir.0, "app.test.contract");
+    assert_eq!(
+        failures(&outcome),
+        [("read".into(), vec![])],
+        "{:?}",
+        outcome.findings
+    );
+    write("app.test.contract", &steps.replacen("\"BAR\"", "123", 1));
+    assert!(exact_test(&dir.0, "app.test.contract")
+        .findings
+        .iter()
+        .any(|d| d.message.contains("answer call")));
+    write("app.test.contract", &steps.replace("normalize", "unknown"));
+    assert!(exact_test(&dir.0, "app.test.contract")
+        .findings
+        .iter()
+        .any(|d| d.message.contains("unknown")));
+}
+
+#[test]
+fn account_collection_tests_answer_the_account_in_an_isolated_partition() {
+    let dir = Dir::fresh().unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/notes/release");
+    for name in ["app.contract", "app.json"] {
+        std::fs::copy(fixture.join(name), dir.0.join(name)).unwrap();
+    }
+    let test = r#"test "account":
+  at "/"
+  answer call "exactAccount" with { "state": "signed-in", "subject": "fixture", "error": "" }
+  expect tree has "sign-out"
+  expect tree missing "sign-in"
+"#;
+    for (source, pass) in [
+        (test.to_string(), true),
+        (test.replace("signed-in", "signed-out"), false),
+    ] {
+        std::fs::write(dir.0.join("app.test.contract"), source).unwrap();
+        let result = exact_test(&dir.0, "app.test.contract");
+        let rows = failures(&result);
+        assert_eq!(rows.len(), 1, "{:?}", result.findings);
+        assert_eq!(rows[0].1.is_empty(), pass, "{rows:?}");
+        assert!(!dir.0.join(".exact/data").exists());
+    }
+}
+
+#[test]
+fn seeded_committed_browser_dismissal_spends_one_live_call() {
+    let dir = Dir::fresh().unwrap();
+    let write = |name: &str, text: &str| std::fs::write(dir.0.join(name), text).unwrap();
+    write(
+        "app.json",
+        r#"{"app":{"id":"dev.exact.browser","name":"Browser"}}"#,
+    );
+    write("app.ts", "export { openBrowser } from './items';");
+    write(
+        "items.ts",
+        r#"export function openBrowser(url: string) { return {action:"opened"} }"#,
+    );
+    write(
+        "app.contract",
+        r#"type BrowserResult = { action: string }
+component App:
+  mutation browser as shape BrowserResult
+  mutation other as shape BrowserResult
+  action second:
+    send other = openBrowser("https://example.org/other")
+  action launch:
+    send browser = openBrowser("https://example.org")
+  view:
+    column:
+      button "Open" press=launch testId="open"
+      button "Second" press=second testId="second"
+"#,
+    );
+    write(
+        "app.test.contract",
+        r#"test "dismiss":
+  tap "open"
+  expect sent openBrowser.0 == "https://example.org"
+  clock data
+  expect state browser == none
+  tap "@browser" dismissed
+  expect state browser.action == "dismissed"
+  tap "@browser" dismissed
+test "ordinary":
+  tap "open"
+  expect state browser.action == "opened"
+test "closed":
+  tap "@browser" dismissed
+test "two pending":
+  tap "open"
+  tap "second"
+  tap "@browser" dismissed
+  expect state browser == none
+  expect state other == none
+test "answer wins":
+  answer call "openBrowser" with {"action":"arranged"}
+  tap "open"
+  expect state browser.action == "arranged"
+  tap "@browser" dismissed
+"#,
+    );
+    let out = crate::cli::test_with_builder(&request(&dir.0, "app.test.contract"), ITEMS);
+    let rows = failures(&out);
+    assert_eq!(rows.len(), 5, "{:?}", out.findings);
+    assert_eq!(rows[0].1, ["no open browser to dismiss"]);
+    assert!(rows[1].1.is_empty(), "{rows:?}");
+    assert_eq!(rows[2].1, rows[0].1);
+    assert_eq!(rows[3].1, ["dismissal needs exactly one open browser"]);
+    assert_eq!(rows[4].1, rows[0].1);
+
+    let app = std::fs::read_to_string(dir.0.join("app.contract")).unwrap();
+    write("app.contract", &app.replace("BrowserResult", "OtherResult"));
+    write(
+        "app.test.contract",
+        r#"test "same name":
+  tap "open"
+  expect state browser.action == "opened"
+  tap "@browser" dismissed
+"#,
+    );
+    let out = crate::cli::test_with_builder(&request(&dir.0, "app.test.contract"), ITEMS);
+    assert_eq!(failures(&out)[0].1, rows[0].1);
 }

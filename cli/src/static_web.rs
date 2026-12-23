@@ -7,16 +7,25 @@ fn build(args: &[String], json: bool) -> Result<exact_op::Envelope, String> {
     let recording = web::build_record::Recording {
         toolchain: &revision,
         previous: options.previous.as_deref(),
+        app_source_maps: options.app_source_maps,
     };
     let recording = Some(&recording);
     Ok(if let Some(embed) = &options.embed {
         web::build_recorded_embed(&options.build, embed, recording)
     } else if options.agent_manifest {
         web::build_recorded_with_agent_manifest(&options.build, recording)
-    } else if json {
-        web::build_recorded(&options.build, recording)
     } else {
-        web::build_recorded_with_measure(&options.build, recording, web::Measure::RawOnly)
+        let publish = if options.test_hooks {
+            web::build_recorded_with_test_hooks
+        } else {
+            web::build_recorded_with_measure
+        };
+        let measure = if json {
+            web::Measure::ExactBrotli
+        } else {
+            web::Measure::RawOnly
+        };
+        publish(&options.build, recording, measure)
     })
 }
 
@@ -28,11 +37,13 @@ pub fn main() {
     let args = given.as_deref().unwrap_or_default();
     let json = args.iter().any(|s| s == "--json");
     let mut envelope = match &given {
-        Ok(args) => build(args, json).unwrap_or_else(web::usage),
+        Ok(args) => build(args, json).unwrap_or_else(|message| {
+            let maps = !json && args.iter().any(|arg| arg == "--map");
+            web::build_usage(message, maps)
+        }),
         Err(_) => web::usage("Arguments must be UTF-8"),
     };
-    let include_closure = args.iter().any(|s| s == "--closure");
-    if !include_closure {
+    if !args.iter().any(|s| s == "--closure") {
         if let Some(obj) = envelope.result.as_object_mut() {
             obj.remove("closure");
         }
@@ -58,7 +69,9 @@ pub fn main() {
 pub(super) struct Options {
     build: exact_static_web::Build,
     previous: Option<PathBuf>,
+    app_source_maps: bool,
     agent_manifest: bool,
+    test_hooks: bool,
     embed: Option<exact_static_web::EmbedBuild>,
 }
 
@@ -70,44 +83,43 @@ pub(super) fn parse(args: &[String]) -> Result<Options, String> {
         .get(1)
         .filter(|s| !s.starts_with('-'))
         .ok_or("Expected an app directory")?;
-    let mut out = None;
-    let mut fragment = None;
-    let mut previous = None;
-    let mut development = false;
-    let mut json = false;
-    let mut closure = false;
-    let mut agent_manifest = false;
-    let mut embed_flag = false;
-    let mut history: Option<String> = None;
-    let mut element: Option<String> = None;
-    let mut i = 2;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--dev" if !development => development = true,
-            "--json" if !json => json = true,
-            "--closure" if !closure => closure = true,
-            "--agent-manifest" if !agent_manifest => agent_manifest = true,
-            "--embed" if !embed_flag => embed_flag = true,
-            flag @ ("--out" | "--fragment" | "--previous" | "--history" | "--element") => {
-                i += 1;
+    let mut flags = std::collections::BTreeSet::new();
+    let mut values = std::collections::BTreeMap::new();
+    let mut args = args[2..].iter().map(String::as_str);
+    while let Some(flag) = args.next() {
+        match flag {
+            "--dev" | "--json" | "--closure" | "--map" | "--agent-manifest" | "--test-hooks"
+            | "--embed"
+                if flags.insert(flag) => {}
+            "--out" | "--fragment" | "--previous" | "--history" | "--element" => {
                 let value = args
-                    .get(i)
+                    .next()
                     .filter(|s| !s.starts_with('-'))
                     .ok_or_else(|| format!("{flag} needs a value"))?;
-                let slot = match flag {
-                    "--out" => &mut out,
-                    "--fragment" => &mut fragment,
-                    "--previous" => &mut previous,
-                    "--history" => &mut history,
-                    _ => &mut element,
-                };
-                if slot.replace(value.clone()).is_some() {
+                if values.insert(flag, value).is_some() {
                     return Err(format!("{flag} is repeated"));
                 }
             }
-            flag => return Err(format!("Unexpected argument {flag}")),
+            _ => return Err(format!("Unexpected argument {flag}")),
         }
-        i += 1;
+    }
+    let development = flags.contains("--dev");
+    let test_hooks = flags.contains("--test-hooks");
+    let agent_manifest = flags.contains("--agent-manifest");
+    let embed_flag = flags.contains("--embed");
+    let fragment = values.get("--fragment").copied().map(str::to_owned);
+    let element = values.get("--element").copied().map(str::to_owned);
+    let app_source_maps = flags.contains("--map");
+    if app_source_maps && !flags.contains("--json") {
+        return Err("--map needs --json to return private TypeScript maps".into());
+    }
+    if test_hooks && !development {
+        return Err("--test-hooks needs --dev".into());
+    }
+    if test_hooks && (agent_manifest || embed_flag || fragment.is_some()) {
+        return Err(
+            "--test-hooks cannot be combined with --agent-manifest, --embed or --fragment".into(),
+        );
     }
     if agent_manifest && fragment.is_some() {
         return Err("--agent-manifest cannot be combined with --fragment".into());
@@ -121,26 +133,13 @@ pub(super) fn parse(args: &[String]) -> Result<Options, String> {
     if element.is_some() && !embed_flag {
         return Err("--element requires --embed".into());
     }
-    let history_mode = match history.as_deref() {
-        None => {
-            if embed_flag {
-                exact_static_web::route_embed::HistoryMode::Memory
-            } else {
-                exact_static_web::route_embed::HistoryMode::Document
-            }
-        }
-        Some("document") => exact_static_web::route_embed::HistoryMode::Document,
-        Some("memory") => {
-            if !embed_flag {
-                return Err("--history memory requires --embed".into());
-            }
-            exact_static_web::route_embed::HistoryMode::Memory
-        }
-        Some("hash") => {
-            if !embed_flag {
-                return Err("--history hash requires --embed".into());
-            }
-            exact_static_web::route_embed::HistoryMode::Hash
+    use web::route_embed::HistoryMode;
+    let history_mode = match values.get("--history").copied() {
+        None | Some("memory") if embed_flag => HistoryMode::Memory,
+        None | Some("document") => HistoryMode::Document,
+        Some("hash") if embed_flag => HistoryMode::Hash,
+        Some(mode @ ("memory" | "hash")) => {
+            return Err(format!("--history {mode} requires --embed"));
         }
         Some(other) => {
             return Err(format!(
@@ -155,12 +154,14 @@ pub(super) fn parse(args: &[String]) -> Result<Options, String> {
     Ok(Options {
         build: exact_static_web::Build {
             app: PathBuf::from(app),
-            out: PathBuf::from(out.ok_or("Expected --out DIRECTORY")?),
+            out: PathBuf::from(values.get("--out").ok_or("Expected --out DIRECTORY")?),
             development,
             fragment,
         },
-        previous: previous.map(PathBuf::from),
+        previous: values.get("--previous").map(PathBuf::from),
+        app_source_maps,
         agent_manifest,
+        test_hooks,
         embed,
     })
 }
@@ -171,6 +172,13 @@ mod tests {
 
     fn s(args: &[&str]) -> Vec<String> {
         args.iter().map(|v| (*v).to_owned()).collect()
+    }
+
+    #[test]
+    fn private_maps_require_a_json_build_result() {
+        assert!(flags(&["--map"]).is_err());
+        assert!(flags(&["--json", "--map"]).unwrap().app_source_maps);
+        assert!(flags(&["--json", "--map", "--map"]).is_err());
     }
 
     #[test]
@@ -185,81 +193,64 @@ mod tests {
     }
 
     #[test]
+    fn test_hooks_keep_the_build_record_and_json_measurements() {
+        let temp = tempfile::tempdir().unwrap();
+        let publish = |name: &str, previous: Option<&str>| {
+            let out = temp.path().join(name);
+            let mut args = s(&[
+                "build",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../apps/hello"),
+                "--out",
+                out.to_str().unwrap(),
+                "--dev",
+                "--test-hooks",
+                "--json",
+            ]);
+            if let Some(previous) = previous {
+                args.extend(s(&[
+                    "--previous",
+                    temp.path().join(previous).to_str().unwrap(),
+                ]));
+            }
+            build(&args, true).unwrap()
+        };
+        let refused = publish("refused", Some("missing"));
+        assert_ne!(refused.exit_code, 0);
+        assert!(!temp.path().join("refused").exists());
+        let first = publish("first", None);
+        assert_eq!(first.exit_code, 0);
+        assert!(first.result["files"][0]["brotli"].is_number());
+        assert_eq!(publish("second", Some("first")).exit_code, 0);
+    }
+
+    fn flags(extra: &[&str]) -> Result<Options, String> {
+        parse(&s(&[&["build", "app", "--out", "dist"], extra].concat()))
+    }
+
+    #[test]
     fn embed_history_and_element_cli_flags_validate_cleanly_1212_002() {
-        let mem = parse(&s(&["build", "app", "--out", "dist", "--embed"])).unwrap();
-        assert_eq!(
-            mem.embed,
-            Some(exact_static_web::EmbedBuild {
-                history: exact_static_web::route_embed::HistoryMode::Memory,
-                custom_element: None,
-            })
-        );
-        let hash = parse(&s(&[
-            "build",
-            "app",
-            "--out",
-            "dist",
-            "--embed",
-            "--history",
-            "hash",
-            "--element",
-            "x-notes",
-        ]))
-        .unwrap();
-        assert_eq!(
-            hash.embed,
-            Some(exact_static_web::EmbedBuild {
-                history: exact_static_web::route_embed::HistoryMode::Hash,
-                custom_element: Some("x-notes".into()),
-            })
-        );
-        // W1: --history memory without --embed is refused!
-        assert!(parse(&s(&[
-            "build",
-            "app",
-            "--out",
-            "dist",
-            "--history",
-            "memory"
-        ]))
-        .is_err());
-        // Mutual exclusions:
-        assert!(parse(&s(&[
-            "build",
-            "app",
-            "--out",
-            "dist",
-            "--embed",
-            "--fragment",
-            "root"
-        ]))
-        .is_err());
-        assert!(parse(&s(&[
-            "build",
-            "app",
-            "--out",
-            "dist",
-            "--embed",
-            "--agent-manifest"
-        ]))
-        .is_err());
-        assert!(parse(&s(&[
-            "build",
-            "app",
-            "--out",
-            "dist",
-            "--json",
-            "--closure"
-        ]))
-        .is_ok());
-        assert!(parse(&s(&[
-            "build",
-            "app",
-            "--out",
-            "dist",
-            "--element",
-            "x-notes"
-        ]))
-        .is_err());
+        use web::route_embed::HistoryMode;
+        let embed = |args: &[&str]| flags(args).unwrap().embed.unwrap();
+        let mem = embed(&["--embed"]);
+        assert_eq!(mem.history, HistoryMode::Memory);
+        assert_eq!(mem.custom_element, None);
+        let hash = embed(&["--embed", "--history", "hash", "--element", "x-notes"]);
+        assert_eq!(hash.history, HistoryMode::Hash);
+        assert_eq!(hash.custom_element.as_deref(), Some("x-notes"));
+        assert!(flags(&["--history", "memory"]).is_err());
+        assert!(flags(&["--embed", "--fragment", "root"]).is_err());
+        assert!(flags(&["--embed", "--agent-manifest"]).is_err());
+        assert!(flags(&["--json", "--closure"]).is_ok());
+        assert!(flags(&["--element", "x-notes"]).is_err());
+    }
+
+    #[test]
+    fn test_hooks_require_a_standalone_development_build() {
+        assert!(flags(&["--dev", "--test-hooks"]).is_ok_and(|o| o.test_hooks));
+        assert!(flags(&["--test-hooks"]).is_err());
+        assert!(flags(&["--dev", "--test-hooks", "--fragment", "left"]).is_err());
+        for flag in ["--agent-manifest", "--embed", "--test-hooks"] {
+            assert!(flags(&["--dev", "--test-hooks", flag]).is_err());
+        }
     }
 }

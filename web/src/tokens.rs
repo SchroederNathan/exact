@@ -1,3 +1,4 @@
+use crate::control_emission::pick;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -6,17 +7,17 @@ use std::{
 
 // Covered rows keep their accepted lexical values. Their fixed style is read at the DOM write.
 pub(crate) fn retained(flat: bool) -> String {
-    let (name, site) = if flat {
-        (" retainedRegion", ",site")
-    } else {
-        ("", "")
-    };
+    let (name, site) = pick(flat, (" retainedRegion", ",site"));
     format!(
         "function{name}(id,key,visible,version,compute,members{site}){{\nreturn region(id,key,visible||(typeof hostReading!=='undefined'&&hostReading&&regionCache.has(id+'|'+key)),version,compute,members{site});\n}}"
     )
 }
 
-type StoredScripts = BTreeMap<String, ([String; 5], Option<crate::tab_keys::Script>)>;
+#[derive(Clone, Default)]
+pub(crate) struct StoredScripts {
+    routes: BTreeMap<String, ([Arc<str>; 6], Option<crate::tab_keys::Script>)>,
+    parts: std::collections::BTreeSet<Arc<str>>,
+}
 
 #[derive(Clone)]
 pub(crate) enum EditScripts {
@@ -38,20 +39,32 @@ impl EditScripts {
     pub fn route(
         &mut self,
         file: &str,
-        parts: [&str; 5],
+        parts: [&str; 6],
         tab_keys: Option<crate::tab_keys::Script>,
     ) {
         match self {
             Self::Store(scripts) => {
-                Arc::make_mut(scripts).insert(file.into(), (parts.map(str::to_owned), tab_keys));
+                let scripts = Arc::make_mut(scripts);
+                let parts = parts.map(|part| {
+                    if let Some(stored) = scripts.parts.get(part) {
+                        return stored.clone();
+                    }
+                    let stored = Arc::<str>::from(part);
+                    scripts.parts.insert(stored.clone());
+                    stored
+                });
+                scripts.routes.insert(file.into(), (parts, tab_keys));
             }
             Self::Compare {
                 installed,
                 seen,
                 bytes,
             } => {
-                let same = installed.get(file).is_some_and(|(old, keys)| {
-                    old.iter().zip(parts).all(|(old, part)| old == part) && *keys == tab_keys
+                let same = installed.routes.get(file).is_some_and(|(old, keys)| {
+                    old.iter()
+                        .zip(parts)
+                        .all(|(old, part)| old.as_ref() == part)
+                        && *keys == tab_keys
                 });
                 seen.insert(file.into(), same);
                 *bytes += parts.iter().map(|part| part.len()).sum::<usize>();
@@ -72,7 +85,9 @@ impl EditScripts {
 
     fn matches(&self, candidate: &Self) -> bool {
         match (self, candidate) {
-            (Self::Store(installed), Self::Store(candidate)) => installed == candidate,
+            (Self::Store(installed), Self::Store(candidate)) => {
+                installed.routes == candidate.routes
+            }
             (
                 Self::Store(installed),
                 Self::Compare {
@@ -82,7 +97,7 @@ impl EditScripts {
                 },
             ) => {
                 Arc::ptr_eq(installed, baseline)
-                    && seen.len() == installed.len()
+                    && seen.len() == installed.routes.len()
                     && seen.values().all(|same| *same)
             }
             _ => false,
@@ -93,11 +108,13 @@ impl EditScripts {
         match self {
             Self::Store(scripts) => {
                 let bytes = scripts
+                    .routes
                     .values()
                     .flat_map(|(parts, _)| parts)
-                    .map(String::len)
+                    .map(|part| part.len())
                     .sum();
-                (scripts.len(), bytes, bytes)
+                let stored = scripts.parts.iter().map(|part| part.len()).sum();
+                (scripts.routes.len(), bytes, stored)
             }
             Self::Compare { seen, bytes, .. } => (seen.len(), *bytes, 0),
         }
@@ -290,36 +307,37 @@ impl Design {
             seed: Default::default(),
         }
     }
-    /// Recompile the source and design from the last launch in an isolated publication.
-    pub fn launch_copy(&self) -> Self {
+
+    fn fresh(
+        &self,
+        source: &str,
+        design: &str,
+        imported: &Arc<BTreeMap<PathBuf, String>>,
+        assets: &Option<Arc<crate::assets::Cache>>,
+    ) -> Self {
         Self {
             fragment: self.fragment.clone(),
             selection: self.selection,
-            assets: self.assets.clone(),
+            assets: assets.clone(),
             ..Self::from_sources(
                 self.app.clone(),
-                self.launched.1.clone(),
+                source.to_owned(),
                 self.design_path.clone(),
-                self.launched.0.clone(),
-                self.launched_imported.clone(),
+                design.to_owned(),
+                imported.clone(),
             )
         }
     }
 
+    /// Recompile the source and design from the last launch in an isolated publication.
+    pub fn launch_copy(&self) -> Self {
+        let (design, source) = &self.launched;
+        self.fresh(source, design, &self.launched_imported, &self.assets)
+    }
+
     /// Rebuild a refused document from the edits this session accepted.
     pub fn accepted_copy(&self) -> Self {
-        Self {
-            fragment: self.fragment.clone(),
-            selection: self.selection,
-            assets: self.assets.clone(),
-            ..Self::from_sources(
-                self.app.clone(),
-                self.source.clone(),
-                self.design_path.clone(),
-                self.current.clone(),
-                self.imported.clone(),
-            )
-        }
+        self.fresh(&self.source, &self.current, &self.imported, &self.assets)
     }
 
     /// Prepare a fresh page with the token edit's checked inputs.
@@ -329,18 +347,12 @@ impl Design {
                 "The replacement needs the current checked token edit; prepare it again".into(),
             );
         }
-        Ok(Self {
-            fragment: self.fragment.clone(),
-            selection: self.selection,
-            assets: checked.assets.clone(),
-            ..Self::from_sources(
-                self.app.clone(),
-                self.source.clone(),
-                self.design_path.clone(),
-                checked.design.clone(),
-                self.imported.clone(),
-            )
-        })
+        Ok(self.fresh(
+            &self.source,
+            &checked.design,
+            &self.imported,
+            &checked.assets,
+        ))
     }
     /// The resident browser's development publication admits session selection.
     pub fn read_session(
@@ -389,7 +401,7 @@ impl Design {
             None,
             crate::ColdEntries::Automatic,
             crate::drawing::Transport::Worker,
-            crate::Measure::ExactBrotli,
+            crate::Measure::RawOnly,
             &mut census,
         );
         if result.exit_code == 0 {
@@ -549,14 +561,14 @@ impl Design {
         let original = self.baseline()?;
         let comparing = crate::edit_timing::start();
         let same = original.same_scripts(&shape);
-        if comparing.is_some() {
-            let (routes, bytes, stored) = shape.scripts.work();
-            crate::edit_timing::finish(
-                comparing,
-                "compare script parts and viewport policy",
-                serde_json::json!({"routes":routes,"bytes":bytes,"stored":stored}),
-            );
-        }
+        crate::finish_edit(
+            comparing,
+            "compare script parts and viewport policy",
+            || {
+                let (routes, bytes, stored) = shape.scripts.work();
+                serde_json::json!({"routes":routes,"bytes":bytes,"stored":stored})
+            },
+        );
         let scheme_changed = original.paired_documents != shape.paired_documents;
         let sheet = original.sheet_change(&shape)?;
         if scheme_changed && sheet.is_none() {

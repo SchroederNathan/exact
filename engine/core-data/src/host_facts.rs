@@ -1,8 +1,9 @@
 //! Synchronous host-owned fact resources (`exactTime`, `exactDelivery`, `exactActivities`,
 //! and `exactSurface(name)`). Linked via `SourceLinks::with_host_facts()` so products that
 //! declare none pay zero bytes.
-use super::*;
+use super::{viewport::project_record, *};
 use alloc::borrow::Cow;
+use exact_core_eval::native_props::json_string;
 use exact_plan::{page::Page, Opcode, ResourcesRow, StrId};
 
 const MAX_JSON_DEPTH: usize = 32;
@@ -10,13 +11,15 @@ const MAX_JSON_DEPTH: usize = 32;
 /// Maximum surface record payload accepted on the host boundary (16 MiB, matching `MAX_HOST_WORK_BYTES`).
 pub const MAX_SURFACE_BYTES: usize = 16 * 1024 * 1024;
 
+fn is_surface(plan: &Plan, row: &ResourcesRow, name: &str) -> bool {
+    row.each.len == 0
+        && plan.str(row.source) == "exactSurface"
+        && surface_name(plan, row) == Some(name)
+}
+
 /// Whether `plan` declares at least one `exactSurface(name)` resource reading `name`.
 pub fn plan_reads_surface(plan: &Plan, name: &str) -> bool {
-    plan.resources.iter().any(|row| {
-        row.each.len == 0
-            && plan.str(row.source) == "exactSurface"
-            && surface_name(plan, row) == Some(name)
-    })
+    plan.resources.iter().any(|row| is_surface(plan, row, name))
 }
 
 /// Validate a surface JSON payload against every `exactSurface(name)` resource in `plan`.
@@ -25,25 +28,32 @@ pub fn validate_surface_record(plan: &Plan, name: &str, text: &str) -> bool {
     if text.len() > MAX_SURFACE_BYTES {
         return false;
     }
-    let mut matched = false;
+    let mut last_ty = None;
     for row in &plan.resources {
-        if row.each.len == 0
-            && plan.str(row.source) == "exactSurface"
-            && surface_name(plan, row) == Some(name)
-        {
-            matched = true;
+        if is_surface(plan, row, name) && last_ty != Some(row.ty) {
             if plan.type_(row.ty).kind != TypeKind::Record
                 || JsonReader::run(plan, Some(row.ty), text, None, false).is_none()
             {
                 return false;
             }
+            last_ty = Some(row.ty);
         }
     }
-    matched || JsonReader::run(plan, None, text, None, false).is_some()
+    last_ty.is_some() || JsonReader::run(plan, None, text, None, false).is_some()
 }
 
 /// Wire order for the generated Swift check status and the Contract projection.
 pub const DELIVERY_CHECK_STATES: [&str; 5] = ["idle", "checking", "current", "selected", "failed"];
+
+/// Only the installed binary can supply these fields across bundle updates.
+pub fn reads_bundle_version(plan: &Plan) -> bool {
+    plan.resources.iter().any(|row| {
+        plan.str(row.source) == "exactDelivery"
+            && ["version", "buildNumber"]
+                .iter()
+                .any(|name| plan.field_index(row.ty, name).is_some())
+    })
+}
 
 /// Host-supplied delivery metadata observed by `exactDelivery()`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,12 +134,6 @@ impl Default for HostFacts {
 
 pub type Project = fn(&Plan, &ResourcesRow, &HostFacts) -> Option<Value>;
 
-pub(super) struct Samples {
-    pub rows: Vec<usize>,
-    pub facts: HostFacts,
-    pub project: Project,
-}
-
 /// Whether `source` is a host-owned resource projected by [`project`].
 pub fn is_host_resource(source: &str) -> bool {
     matches!(
@@ -170,26 +174,13 @@ pub fn project(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Option<Val
     }
 }
 
-fn project_record(
-    plan: &Plan,
-    ty: TypesId,
-    mut read: impl FnMut(&str) -> Option<Value>,
-) -> Option<Value> {
-    let record = plan.type_(ty);
-    let members = (record.kind == TypeKind::Record).then_some(record.fields)?;
-    crate::viewport::collect_record::<16>(members, |index| {
-        let field = plan.field(index);
-        read(plan.str(field.name)).filter(|v| v.conforms(plan, field.ty))
-    })
-}
-
 fn project_time(plan: &Plan, ty: TypesId, facts: &HostFacts) -> Option<Value> {
     let format_locale = if facts.format_locale.is_empty() {
-        facts.locale.as_str()
+        &facts.locale
     } else {
-        facts.format_locale.as_str()
+        &facts.format_locale
     };
-    project_record(plan, ty, |name| {
+    project_record::<16>(plan, ty, |name, _| {
         Some(match name {
             "epochAtZero" => Value::Number(facts.epoch_at_zero),
             "utcOffset" => Value::Number(facts.utc_offset),
@@ -201,6 +192,19 @@ fn project_time(plan: &Plan, ty: TypesId, facts: &HostFacts) -> Option<Value> {
             _ => return None,
         })
     })
+}
+
+/// Select only subscriptions that change when a live window goes into the background.
+pub fn reads_window_visibility(plan: &Plan) -> bool {
+    let visible = Page::default();
+    let hidden = Page {
+        hidden: true,
+        has_focus: false,
+        ..visible
+    };
+    plan.resources
+        .iter()
+        .any(|row| reads_window(plan, row, Some((visible, hidden))))
 }
 
 /// At link time select any window field. At delivery refresh only the rows
@@ -241,7 +245,7 @@ pub fn project_page(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Optio
     let window_name = if cfg!(exact_host_appkit) { "main" } else { "" };
     #[cfg(any(exact_host_appkit, not(exact_core_product)))]
     let window_name = facts.window_name.as_deref().unwrap_or(window_name);
-    project_record(plan, row.ty, |name| {
+    project_record::<16>(plan, row.ty, |name, _| {
         Some(match name {
             "name" => Value::str(window_name),
             "canShare" if NATIVE_SHARE => Value::Bool(true),
@@ -259,7 +263,7 @@ pub fn project_page(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Optio
 pub const PRODUCTION: &str = "production";
 
 fn project_delivery(plan: &Plan, ty: TypesId, d: &DeliveryFacts) -> Option<Value> {
-    project_record(plan, ty, |name| {
+    project_record::<16>(plan, ty, |name, _| {
         Some(match name {
             "stream" => Value::str(&d.stream),
             "seq" => Value::Number(d.seq as f64),
@@ -298,6 +302,7 @@ fn project_surface(plan: &Plan, ty: TypesId, text: Option<&str>) -> Option<Value
 
 struct JsonReader<'a> {
     plan: &'a Plan,
+    text: &'a str,
     bytes: &'a [u8],
     at: usize,
     /// Activity records require every field. Only the host supplies root linkage.
@@ -317,6 +322,7 @@ impl<'a> JsonReader<'a> {
     ) -> Option<Value> {
         let mut r = Self {
             plan,
+            text,
             bytes: text.as_bytes(),
             at: 0,
             linked,
@@ -343,25 +349,17 @@ impl<'a> JsonReader<'a> {
         self.bytes.get(self.at).copied()
     }
     fn lit(&mut self, s: &[u8]) -> Option<()> {
-        if !self.bytes[self.at..].starts_with(s) {
-            return None;
-        }
-        self.at += s.len();
-        Some(())
+        self.bytes[self.at..]
+            .starts_with(s)
+            .then(|| self.at += s.len())
     }
     fn more(&mut self, close: u8) -> Option<bool> {
         self.ws();
-        match self.peek()? {
-            b',' => {
-                self.at += 1;
-                Some(true)
-            }
-            b if b == close => {
-                self.at += 1;
-                Some(false)
-            }
-            _ => None,
-        }
+        let b = self.peek()?;
+        (b == b',' || b == close).then(|| {
+            self.at += 1;
+            b == b','
+        })
     }
     fn keep(&self, f: impl FnOnce() -> Value) -> Value {
         if self.build {
@@ -388,21 +386,17 @@ impl<'a> JsonReader<'a> {
                 .map(|v| self.keep(|| Value::some(v))),
             (None | Some(TypeKind::Record), b'{') => self.object(ty, json_depth, type_depth),
             (None | Some(TypeKind::List), b'[') => self.array(ty, json_depth, type_depth),
-            (None | Some(TypeKind::String), b'"') => {
-                let s = self.str_span()?.unwrap_or(self.scratch.as_str());
-                let Some(row) = row else {
-                    return Some(Value::Unit);
-                };
-                if !row.fields.is_empty()
-                    && !row
+            (Some(TypeKind::String), b'"') if self.build || !row?.fields.is_empty() => {
+                let row = row?;
+                let s = self.str_span::<true>()?.unwrap_or(&self.scratch);
+                let ok = row.fields.is_empty()
+                    || row
                         .fields
                         .iter()
-                        .any(|f| self.plan.str(self.plan.field(f).name) == s)
-                {
-                    return None;
-                }
-                Some(self.keep(|| Value::str(s)))
+                        .any(|f| self.plan.str(self.plan.field(f).name) == s);
+                ok.then(|| self.keep(|| Value::str(s)))
             }
+            (None | Some(TypeKind::String), b'"') => self.str_span::<false>().map(|_| Value::Unit),
             (None | Some(TypeKind::Number), b'-' | b'0'..=b'9') => self.number().map(Value::Number),
             (None | Some(TypeKind::Bool), b't') => self.lit(b"true").map(|()| Value::Bool(true)),
             (None | Some(TypeKind::Bool), b'f') => self.lit(b"false").map(|()| Value::Bool(false)),
@@ -485,9 +479,9 @@ impl<'a> JsonReader<'a> {
                 self.items[base + i] = Value::Bool(val);
             }
         }
-        // Most records fit the mask. A tree bounds the cost of out-of-order
-        // keys in wider records and in objects the schema does not read.
+        // Keep up to eight borrowed keys outside the field mask before spilling.
         let mut mask = 0u64;
+        let (mut small, mut small_len) = ([""; 8], 0usize);
         let mut extras = BTreeSet::new();
         let mut seen = usize::from(linked.is_some());
         self.at += 1;
@@ -497,10 +491,7 @@ impl<'a> JsonReader<'a> {
         } else {
             loop {
                 self.ws();
-                if self.peek()? != b'"' {
-                    return None;
-                }
-                let span = self.str_span()?;
+                let span = self.str_span::<true>()?;
                 self.ws();
                 self.lit(b":")?;
                 let matched = find_field(span.unwrap_or(&self.scratch), &mut hint);
@@ -509,10 +500,21 @@ impl<'a> JsonReader<'a> {
                         return None;
                     }
                     mask |= 1u64 << i;
-                } else if !extras
-                    .insert(span.map_or_else(|| Cow::Owned(self.scratch.clone()), Cow::Borrowed))
+                } else if let Some(s) =
+                    span.filter(|_| extras.is_empty() && small_len < small.len())
                 {
-                    return None;
+                    if small[..small_len].contains(&s) {
+                        return None;
+                    }
+                    small[small_len] = s;
+                    small_len += 1;
+                } else {
+                    extras.extend(small[..small_len].iter().copied().map(Cow::Borrowed));
+                    small_len = 0;
+                    let k = span.map_or_else(|| Cow::Owned(self.scratch.clone()), Cow::Borrowed);
+                    if !extras.insert(k) {
+                        return None;
+                    }
                 }
                 if let Some(i) = matched.filter(|&i| linked.is_none_or(|(slot, _)| slot != i)) {
                     seen += 1;
@@ -539,7 +541,8 @@ impl<'a> JsonReader<'a> {
                 let set = if i < 64 {
                     mask & (1u64 << i) != 0
                 } else {
-                    extras.contains(self.plan.str(field.name))
+                    let name = self.plan.str(field.name);
+                    small[..small_len].contains(&name) || extras.contains(name)
                 };
                 if !set {
                     self.items[base + i] = zero(self.plan, field.ty)?;
@@ -550,74 +553,8 @@ impl<'a> JsonReader<'a> {
             self.items.drain(base..),
         )))
     }
-    /// Borrow plain text directly. Escaped text stays in scratch until the next string.
-    fn str_span(&mut self) -> Option<Option<&'a str>> {
-        self.at += 1;
-        let (bytes, start) = (self.bytes, self.at);
-        let at = exact_plan::value::scan_plain_json_bytes(bytes, start);
-        if at < bytes.len() && bytes[at] == b'"' {
-            self.at = at + 1;
-            return Some(Some(core::str::from_utf8(&bytes[start..at]).ok()?));
-        }
-        self.scratch.clear();
-        self.scratch
-            .push_str(core::str::from_utf8(&bytes[start..at]).ok()?);
-        self.at = at;
-        while self.at < bytes.len() {
-            match bytes[self.at] {
-                b'"' => {
-                    self.at += 1;
-                    return Some(None);
-                }
-                b'\\' => {
-                    self.at += 1;
-                    let esc = *bytes.get(self.at)?;
-                    self.at += 1;
-                    let ch = match esc {
-                        b'"' | b'\\' | b'/' => esc as char,
-                        b'b' => '\u{0008}',
-                        b'f' => '\u{000c}',
-                        b'n' => '\n',
-                        b'r' => '\r',
-                        b't' => '\t',
-                        b'u' => {
-                            let cp = self.hex4()?;
-                            if (0xD800..=0xDBFF).contains(&cp) {
-                                self.lit(b"\\u")?;
-                                let lo = self.hex4()?;
-                                if !(0xDC00..=0xDFFF).contains(&lo) {
-                                    return None;
-                                }
-                                char::from_u32(
-                                    0x10000
-                                        + (((cp - 0xD800) as u32) << 10)
-                                        + ((lo - 0xDC00) as u32),
-                                )?
-                            } else {
-                                char::from_u32(cp as u32)?
-                            }
-                        }
-                        _ => return None,
-                    };
-                    self.scratch.push(ch);
-                }
-                0..=0x1f => return None,
-                _ => {
-                    let start = self.at;
-                    self.at = exact_plan::value::scan_plain_json_bytes(bytes, start);
-                    self.scratch
-                        .push_str(core::str::from_utf8(&bytes[start..self.at]).ok()?);
-                }
-            }
-        }
-        None
-    }
-    fn hex4(&mut self) -> Option<u16> {
-        let four = self.bytes.get(self.at..self.at + 4)?;
-        self.at += 4;
-        four.iter().try_fold(0u16, |v, &b| {
-            Some((v << 4) | (b as char).to_digit(16)? as u16)
-        })
+    fn str_span<const COLLECT: bool>(&mut self) -> Option<Option<&'a str>> {
+        json_string::<COLLECT>(self.text, &mut self.at, &mut self.scratch)
     }
     fn digits(&mut self) -> Option<()> {
         let s = self.at;
@@ -631,18 +568,24 @@ impl<'a> JsonReader<'a> {
             1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
             1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
         ];
-        let (bytes, start) = (self.bytes, self.at);
+        let start = self.at;
         let neg = self.peek() == Some(b'-');
         self.at += usize::from(neg);
         let (mut sig, mut digits) = (0u64, 0usize);
+        let mut push = |c, skip_zero: bool| {
+            if skip_zero && digits == 0 && c == b'0' {
+                return;
+            }
+            if digits < 16 {
+                sig = sig * 10 + u64::from(c - b'0');
+            }
+            digits += 1;
+        };
         match self.peek()? {
             b'0' => self.at += 1,
             b'1'..=b'9' => {
                 while let Some(c @ b'0'..=b'9') = self.peek() {
-                    if digits < 16 {
-                        sig = sig * 10 + u64::from(c - b'0');
-                    }
-                    digits += 1;
+                    push(c, false);
                     self.at += 1;
                 }
             }
@@ -652,12 +595,7 @@ impl<'a> JsonReader<'a> {
         if self.peek() == Some(b'.') {
             self.at += 1;
             while let Some(c @ b'0'..=b'9') = self.peek() {
-                if digits != 0 || c != b'0' {
-                    if digits < 16 {
-                        sig = sig * 10 + u64::from(c - b'0');
-                    }
-                    digits += 1;
-                }
+                push(c, true);
                 frac += 1;
                 self.at += 1;
             }
@@ -675,65 +613,10 @@ impl<'a> JsonReader<'a> {
             let v = (sig as f64) / POW10[frac];
             return Some(if neg { -v } else { v });
         }
-        let n = core::str::from_utf8(&bytes[start..self.at])
-            .ok()?
-            .parse::<f64>()
-            .ok()?;
+        let n = self.text[start..self.at].parse::<f64>().ok()?;
         n.is_finite().then_some(n)
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use exact_plan::builder::PlanBuilder;
-
-    #[test]
-    fn surface_validation_and_projection_agree_on_nested_and_ignored_fields() {
-        let mut b = PlanBuilder::new(0, 0);
-        let mode = b.string_enum(&["on".into(), "off".into()]);
-        let row = b.record("Row", &[("mode", mode)]);
-        let rows = b.list_with_maximum(row, core::num::NonZeroU32::new(1));
-        let ty = b.record("Hud", &[("rows", rows)]);
-        let name = b.constant(&Value::str("world"));
-        b.resource("hud", "exactSurface", &[name], ty, None);
-        let plan = b.plan();
-        let valid = r#"{"\u0072ows":[{}],"ignored":[{"a":1,"b":"\uD83D\uDE80"}]}"#;
-        assert!(validate_surface_record(plan, "world", valid));
-        let row = Value::record(vec![Value::str("on")]);
-        assert_eq!(
-            project_surface(plan, ty, Some(valid)),
-            Some(Value::record(vec![Value::list(vec![row])]))
-        );
-        for text in [
-            r#"{"rows":[{},{}]}"#,
-            r#"{"rows":[{"mode":"other"}]}"#,
-            r#"{"rows":[],"\u0072ows":[]}"#,
-            r#"{"ignored":{"b":1,"a":2,"\u0062":3}}"#,
-            r#"{"ignored":"\u+041"}"#,
-        ] {
-            assert!(!validate_surface_record(plan, "world", text), "{text}");
-            assert!(project_surface(plan, ty, Some(text)).is_none(), "{text}");
-        }
-    }
-
-    #[test]
-    fn activities_require_the_declared_fields_and_take_linkage_from_the_host() {
-        let mut b = PlanBuilder::new(0, 0);
-        let flag = b.primitive(TypeKind::Bool);
-        let ty = b.record(
-            "Facts",
-            &[("linked", flag), ("frequentPushesEnabled", flag)],
-        );
-        let mut facts = HostFacts {
-            activities_linked: true,
-            ..HostFacts::default()
-        };
-        let expected = Some(Value::record(vec![Value::Bool(true), Value::Bool(false)]));
-        assert_eq!(project_activities(b.plan(), ty, &facts), expected);
-        facts.activities_json = Some(r#"{"frequentPushesEnabled":false,"linked":false}"#.into());
-        assert_eq!(project_activities(b.plan(), ty, &facts), expected);
-        facts.activities_json = Some("{}".into());
-        assert_eq!(project_activities(b.plan(), ty, &facts), None);
-    }
-}
+mod tests;

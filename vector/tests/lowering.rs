@@ -28,7 +28,6 @@ fn what_is_not_built_is_refused_by_name() {
         "<filter>",
         "<symbol>",
         "<svg> is not drawn",
-        "a dynamic rx",
         "transform-origin",
         "gradients and patterns",
         "has an error after its first 2 segments",
@@ -43,6 +42,7 @@ fn what_is_not_built_is_refused_by_name() {
         assert!(said.iter().any(|w| w.contains(name)), "{name} is refused by name: {said:#?}");
     }
     assert!(refusals.iter().all(|r| !r.fix.is_empty()), "every refusal carries its fix");
+    assert!(!said.iter().any(|w| w.contains("a dynamic rx")));
     assert!(!said.iter().any(|w| w.contains("Fill")), "a state-bound fill is a row, not a refusal");
 }
 
@@ -70,6 +70,27 @@ fn an_empty_conditional_arm_keeps_the_drawing() {
         assert_eq!(drawing.record.view_box, Some([0.0, 0.0, 100.0, 60.0]));
         assert_eq!(drawing.record.label.as_deref(), Some("Daily total"));
     }
+}
+
+#[test]
+fn a_dash_length_takes_px_in_any_case() {
+    for dashes in ["5 2", "5px 2px", "5PX 2Px"] {
+        let source = format!(
+            r##"component App:
+  view:
+    column:
+      svg width=24 height=24 viewBox="0 0 24 24":
+        line x1=2 y1=12 x2=22 y2=12 stroke="#000" stroke-width=2 stroke-dasharray="{dashes}"
+"##
+        );
+        let (records, refusals) = lower_plan(&contract::compile(&source).unwrap(), None);
+        assert!(refusals.is_empty(), "{dashes}: {refusals:?}");
+        let line = records[0].record.nodes[0].shape.as_ref().unwrap();
+        assert_eq!(line.dashes, [5.0, 2.0], "{dashes}");
+    }
+    let doubled = "component App:\n  view:\n    column:\n      svg width=24 height=24 viewBox=\"0 0 24 24\":\n        line x1=2 y1=12 x2=22 y2=12 stroke=\"#000\" stroke-dasharray=`${\"5px\"}px 2`\n";
+    let (_, refusals) = lower_plan(&contract::compile(doubled).unwrap(), None);
+    assert!(!refusals.is_empty(), "a length carries one unit");
 }
 
 #[test]
@@ -296,7 +317,15 @@ fn baking_keeps_the_fixture_and_names_the_bound_path_target() {
 fn paint_only_catalogues_refuse_each_bound_shape_property() {
     for (shape, property) in [
         ("path d=outline", "d"),
+        ("polyline points=outline", "points"),
+        ("polygon points=outline", "points"),
+        ("line x1=2 y1=3 x2=value y2=5", "x2"),
         ("circle r=value", "r"),
+        ("circle cx=value cy=2 r=2", "cx"),
+        ("ellipse cx=2 cy=value rx=3 ry=2", "cy"),
+        ("ellipse rx=value ry=2", "rx"),
+        ("rect x=value y=2 width=20 height=10", "x"),
+        ("rect width=value height=10 rx=3", "width"),
         ("circle r=2 stroke=\"red\" stroke-width=value", "stroke-width"),
         ("circle r=2 stroke=\"red\" stroke-opacity=value", "stroke-opacity"),
     ] {
@@ -576,4 +605,18 @@ component Dot:
         !paged.is_code_materialized(),
         "vector lowering and bound-path inspection must not materialize a paged bytecode pool"
     );
+}
+
+#[test]
+fn line_coordinates_round_like_their_decimal_spelling() {
+    use exact_svg_parse::{PropId, StyleId};
+    let source =
+        "component App:\n  view:\n    svg width=1.0000000596046448 height=24:\n      line x1=1.0000000596046448 x2=2\n";
+    let mut plan = contract::compile(source).unwrap();
+    let expected = exact_vector::bake(&plan).unwrap();
+    // The same value arrives as a numeric constant or a string property.
+    let width = plan.bindings.iter().find(|b| b.id == StyleId::Width as u16).unwrap().expr;
+    let x = plan.bindings.to_mut().iter_mut().find(|b| b.id == PropId::X1 as u16).unwrap();
+    x.expr = width;
+    assert_eq!(exact_vector::bake(&plan).unwrap(), expected);
 }

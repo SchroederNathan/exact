@@ -8,7 +8,7 @@
 //! (LLP 1005 §2).
 
 use crate::{expr, LowerError, Lowerer};
-use contract_syntax::{Expr, Node, Span, Stmt};
+use contract_syntax::{Expr, Node, Span, Stmt, TemplatePart};
 use contract_types::{Ref, Scope, Shapes, Ty};
 use exact_plan::asm::Asm;
 use exact_plan::{ActionsId, Opcode};
@@ -62,7 +62,7 @@ impl Lowerer<'_> {
         stmts: &[Stmt],
         scope: &Scope,
         locals: &mut u16,
-        arguments: usize,
+        param_count: usize,
     ) -> Result<(), LowerError> {
         let mut scope = scope.clone();
         let mut bound = 0;
@@ -70,7 +70,7 @@ impl Lowerer<'_> {
             if let Stmt::Let { name, expr, .. } = stmt {
                 // Expanded calls start with a let for each capture and argument.
                 // Collection write sites address those locals outside the plan.
-                if i < arguments && self.origin.is_none() {
+                if i < param_count && self.origin.is_none() {
                     if let Some((source, ty)) = expr::immutable_binding(self, expr, &scope, *locals)
                     {
                         scope.push(vec![(name.clone(), source, ty.clone())]);
@@ -84,7 +84,18 @@ impl Lowerer<'_> {
                 bound += 1;
                 continue;
             }
-            if let Stmt::Command { args, span, .. } = stmt {
+            if let Stmt::Command { name, args, span } = stmt {
+                if let Some(&index) = self
+                    .action_names
+                    .get(name.as_str())
+                    .filter(|&index| self.components.active_action_prop_types.contains_key(index))
+                {
+                    for arg in args {
+                        expr::compile(self, asm, arg, &scope, locals)?;
+                    }
+                    asm.call_action_prop(self.actions[index], arguments(args.len(), *span)?);
+                    continue;
+                }
                 let shapes = &self.types.shapes;
                 if shapes.named_origin_add(*span) && uses_write_id(&stmts[i + 1..], *span, shapes) {
                     self.origin_write(asm, args, *span, &scope, *locals, true)?;
@@ -251,9 +262,8 @@ impl Lowerer<'_> {
                     asm.op(op, &[exact_plan::asm::Arg::Idx(r.0)]);
                 }
             }
-            // A call (LLP 1089 D8): its callee's statements, its parameters'
-            // `let`s first, as a block of their own, whose locals drop before
-            // the next statement. No call opcode: the plan never sees one.
+            // A statically bound call expands to a block whose locals drop
+            // before the next statement (LLP 1089 D8).
             Stmt::Call { args, body, .. } => {
                 self.block(action, asm, body, scope, locals, args.len())?
             }
@@ -324,9 +334,6 @@ impl Lowerer<'_> {
                         self.push(e);
                     }
                 }
-                if name == "share" {
-                    share_pictures(&self.root.view, args)?;
-                }
                 crate::frames::check_command(&self.root.view, name, args)?;
                 if name.starts_with("@local/") {
                     crate::native::check_command(
@@ -340,6 +347,11 @@ impl Lowerer<'_> {
                 let iframe = name == "postMessage"
                     && !matches!(args.get(1), Some(Expr::Str(target, _)) if self.canvas_targets.contains(target));
                 let args = expr::command_args(name, args);
+                if let ("share", [_, _, _, Some(Expr::List(files, _))]) =
+                    (name.as_str(), args.as_slice())
+                {
+                    share_files(&self.root.view, files, self.sites.as_mut())?;
+                }
                 if name == "scrollIntoView" {
                     crate::collection::check_reveal(self.reveal_view, &args)?;
                 }
@@ -499,27 +511,34 @@ impl Lowerer<'_> {
     }
 }
 
-/// `share(files=["#id"])` (LLP 1125 D12): a literal `#id` that no element of
-/// the whole expanded view carries is refused here. Where some element's id
-/// is computed, or a node is not expanded or draws elements of its own
-/// (Markdown's headings), any id may exist, and the runner refuses a
-/// missing one into the journal when the share runs.
-fn share_pictures(view: &[Node], args: &[Expr]) -> Result<(), LowerError> {
-    let wanted: Vec<(&str, Span)> = args
-        .iter()
-        .filter_map(|a| match a {
-            Expr::NamedArg(n, value, _) if n == "files" => match value.as_ref() {
-                Expr::List(items, _) => Some(items),
-                _ => None,
+/// Check literal picture ids only when the expanded view has a closed set
+/// of ids. Even then, only the host can tell which pictures are mounted.
+fn share_files(
+    view: &[Node],
+    files: &[Expr],
+    mut sites: Option<&mut crate::Sites>,
+) -> Result<(), LowerError> {
+    let mut wanted = Vec::new();
+    for file in files {
+        let value = match file {
+            Expr::Str(s, span) => {
+                if let Some(id) = s.strip_prefix('#') {
+                    wanted.push((id, *span));
+                }
+                s
+            }
+            Expr::Template(parts, _) => match parts.as_slice() {
+                [TemplatePart::Text(s)] => s,
+                _ => continue,
             },
-            _ => None,
-        })
-        .flatten()
-        .filter_map(|item| match item {
-            Expr::Str(s, at) => s.strip_prefix('#').map(|id| (id, *at)),
-            _ => None,
-        })
-        .collect();
+            _ => continue,
+        };
+        if value.starts_with("app:/") {
+            if let Some(sites) = &mut sites {
+                sites.share_paths.insert(file.span());
+            }
+        }
+    }
     if wanted.is_empty() {
         return Ok(());
     }

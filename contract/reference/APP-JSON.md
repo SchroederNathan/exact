@@ -23,7 +23,7 @@ The schema covers more than any one host supports. Run `exact check ios` or `exa
 }
 ```
 
-Rebuild each target after changing the manifest or grants. Run `exact build ios` for iOS or `exact --static-web build . --out dist` for a static site.
+Rebuild each target after changing the manifest or grants. Run `exact build ios --unsigned` for an iOS device or `exact --static-web build . --out dist` for a static site.
 
 ## Identity and install
 
@@ -33,6 +33,20 @@ Keep `app.id` stable. It identifies the app in the compiled plan and gives `web_
 - `host.android.applicationId` sets the package name for APKs and Play. It defaults to `app.id` with each hyphen replaced by an underscore. An explicit value needs at least two dot-separated parts. Start each with an ASCII letter and use only ASCII letters, digits and underscores.
 
 Check both identifiers before updating an existing app. Android keeps persisted state in the installed package's private preferences. iOS keeps it in the app's preferences and includes `app.id` in the key when it differs from the bundle identifier. The iOS account Keychain service uses the bundle identifier. Changing identifiers does not migrate saved state or credentials.
+
+Set `host.ios.minimumOS` to the oldest iOS version the app supports. Use a string with one to three numbers separated by dots, such as `"17.0"`.
+
+| iOS build | Default if you omit the key | Lowest version you can set |
+|---|---|---|
+| Standalone, including an app with `dataActor` | `"16.0"` | `"16.0"` |
+| Stamped onto a prebuilt host | The host's minimum | The host's minimum |
+| Linked with Xcode using a host pack, for example to include local Swift modules | `"16.0"` | The host's minimum |
+
+The current host packs require iOS 17.0 on a device and iOS 16.0 in the Simulator. Without host metadata, `exact build ios --plan` assumes iOS 17.0 for both targets. To check against a local Simulator pack, run `exact build ios --plan --sdk simulator --host-pack <dir>`.
+
+`exact check ios` validates the format. For example, `"15.9"` passes this check for a plain app but fails at build time. For glass buttons that use `-exact-control-size` and native measurements, `exact check ios` also requires `"26.0"` or later.
+
+Set `host.android.minSdkVersion` to the oldest Android API level the app supports. Use an integer from 29 through 36 supported by the installed NDK. Write `30` without a decimal point. The default is 29. Embedded worlds require exactly 33. Without NDK metadata, `exact check` enforces the declared bounds alone. The target stays at 36. Every selected AAR must support the app's minimum.
 
 To publish a web app manifest with a static site, set `start_url` to a path such as `/` and list at least one icon in `icons`. The build includes `id`, `name`, `short_name`, `display`, `start_url`, `theme_color`, `background_color`, `launch_handler.client_mode`, `share_target` and `icons` when supplied.
 
@@ -74,7 +88,7 @@ How the app appears outside its own window: the system's menus, share sheets, li
 | `intents` | `{ entities, tools }` | Describes Contract tools for Apple App Intents, Android AppFunctions and WebMCP. The prebuilt iOS host cannot run these tools through Siri or Shortcuts. |
 | `widgets` | list of widget entries | Home Screen and Lock Screen widgets: each a `kind`, the `component` that draws it, its `props`, `refresh`, `families` and `preview`. |
 | `live_activities` | list of Live Activity entries | Live Activities: each a `kind`, the `component` that draws it, its `state` and `preview`, with `push` for updates by push. |
-| `watch` | `{ source, component }` | The app's Apple Watch screen: a Contract file beside `app.contract` and its root component, compiled to its own live plan. |
+| `watch` | `{ source, component }` | A separate Contract entry for the [watchOS simulator trial](#watchos-simulator-trial). |
 | `purchases` | `{ catalog }` | In-app purchases: `catalog` is a JSON file of products, relative to `app.json`, whose ids are the products set up in App Store Connect and Play Console. |
 | `audio_session` | `ambient`, `playback` or `playback-mix` | The audio session the app's sounds share. `ambient` (default) mixes with other apps and obeys the silent switch, `playback` ignores the switch and interrupts other audio, and `playback-mix` ignores the switch and mixes with other audio. |
 | `background_tasks` | list of `{ id, kind, handler, constraints }` | Background sync tasks. `kind` is `refresh` or `processing`. `handler` names an app source that takes no arguments. `constraints` sets network requirements (`any`, `connected`, `unmetered`) and power flags (`ios.requiresExternalPower`, `android.charging`). iOS derives `UIBackgroundModes` and `BGTaskSchedulerPermittedIdentifiers` from this list and registers the tasks before the first scene connects. See [`@exact/background`](../../modules/PACKAGES.md#exactbackground). |
@@ -82,6 +96,29 @@ How the app appears outside its own window: the system's menus, share sheets, li
 On iOS, background tasks require a standalone app. Handlers run only bundled bytecode, so the build refuses tasks in an app with `delivery.json`. Declare each handler in Contract with a return type of `unit`, `bool` or `string` and export it from `app.ts`. Return `null`, `true` or `"done"`, respectively, to complete the task. Returning `false` or any other string requests a retry.
 
 An iOS background handler can await an `async` operation from a `local/*` package. Background calls carry no user activation, so Exact refuses `present` operations. If the task expires, Exact cancels pending calls.
+
+### watchOS simulator trial
+
+Keep `app.ts` on the phone. In `app.json`, set `"watch": {"source": "watch.contract", "component": "Workout"}`.
+Put `watch.contract` beside `app.contract` and declare `Workout` first. Use plain text, a column
+and buttons with one text child each. The watch owns its state while the session is open.
+
+The [workout example](../../host/trials/watchos/workout/) reads the same `routine.json` at
+build time in both entries. The phone computes the total in TypeScript. The watch advances
+through the rep targets on each Done press. A watch call to an app source in a TypeScript
+project fails the build with the source name. The trial has no runtime sync, timers or haptics.
+
+From the checkout root on an Apple silicon Mac with Xcode, Python 3 and the
+[TypeScript tools](../../docs/site/pages/start.md#typescript-tools), build the simulator pair with
+
+```sh
+rustup target add aarch64-apple-watchos-sim
+make -f host/trials/watchos/Makefile companion project=host/trials/watchos/workout
+```
+
+Replace the example directory with your app directory. Install `target/watch-trial/Phone.app`
+on the iPhone simulator and its `Watch/WatchTrial.app` on the watch simulator. The trial
+signs both bundles ad hoc. Device builds and archives do not include the watch app.
 
 ### Tool metadata on iOS
 
@@ -119,14 +156,16 @@ Which packages and native modules the app links, and how each is configured.
 | `data` | list of words | The app's `data-*` attribute words, without `data-`. A `data-*` attribute in the Contract that this key lacks is refused (`bake-undeclared-data`). |
 | `permissions` | object | Permission names and usage text, shared by platforms. Standard packages with Android permissions require each permission here (for example, `"android.permission.CAMERA": "Take a photo."`). |
 | `android` | `{ permissions }` | List of Android permissions the app approves for `AndroidManifest.xml` fragments from the local modules it selects. |
-| `apple` | object | Apple build switches: `permissions` (usage text by permission name), `haptics` (a haptic cue to an AHAP file under `haptics/`), `twoFingerWorlds` and `launchLink`. |
+| `apple` | object | Apple build switches: `permissions` (usage text by permission name), `haptics` ([a haptic cue to an AHAP file](../../docs/site/pages/ios-haptics.md) under `haptics/`), `twoFingerWorlds` and `launchLink`. |
 | `worlds` | object | 3D game world surfaces on iOS, macOS, Android, Linux and the web: each Contract canvas surface name to its Rust world crate. Android supports a single `"world"` surface key. |
 
 ## Module capabilities
 
-List the capabilities your operations require in `app.json`. Run `exact check` with a target, such as `exact check ios`, to catch a missing capability (`manifest-grant-missing`). A check without a target can pass with a missing grant.
+List the capabilities your operations require in `grants`. For `app.contract`, `exact check` reports missing grants (`manifest-grant-missing`) for each of `web`, `ios`, `macos`, `android` and `linux` configured under `host` in `app.json`. Even an empty object such as `"ios": {}` selects that host.
 
-Check [which standard package calls run on each host](../../modules/PACKAGES.md#where-packages-run) before adding grants. The web supports selected operations. On iOS, Android, macOS and Linux, only the `writeText` statement from `@exact/clipboard` runs from Contract. The table below lists declared capabilities, including ones a host refuses.
+If the entry file has another name or none of those hosts is configured, a check without a target can pass with a missing grant. Name a target to check it alone, as in `exact check ios`. With no target, `exact check --strict` also checks the preview used by `exact open` and `exact test`. The [security philosophy](../../security-philosophy.md) describes what grants enforce today.
+
+Check [which standard package calls run on each host](../../modules/PACKAGES.md#where-packages-run) before adding grants. The web supports selected operations. On iOS, Android, macOS and Linux, Contract can call `writeText` from `@exact/clipboard` as a statement. Standalone iOS apps without collections, Canvas drawers or `worlds` can also record audio with [`@exact/media`](../../modules/PACKAGES.md#exactmedia) and call `scheduleLocal`, `subscribePush` and `unsubscribePush` from [`@exact/notifications`](../../modules/PACKAGES.md#exactnotifications). Standalone macOS apps without collections can also call `scheduleLocal`. The table below lists declared capabilities, including ones a host refuses.
 
 - For `manifest-usage-description-missing`, add the Apple usage text in `apple.permissions`.
 - For `manifest-android-permission-missing`, add the Android permission and its purpose in top-level `permissions`.
@@ -152,7 +191,7 @@ Contract refuses imports of standard package streams (`contract-module-stream-un
 | `ipc.listen` | `@exact/local-server` | `bindUnixSocket` |
 | `local-auth` | `@exact/local-auth` | `authenticate` and `canAuthenticate` |
 | `media.camera` | `@exact/media` | `takePhoto` and the `Viewfinder` view |
-| `media.microphone` | `@exact/media` | `startAudioRecording`, `stopAudioRecording` and the `pcmTap` stream |
+| `media.microphone` | `@exact/media` | `startAudioRecording` and `stopAudioRecording`. The schema also lists `pcmTap`, but Contract cannot import that live PCM stream on any beta target (`contract-module-stream-unsupported`). |
 | `net.listen.loopback` | `@exact/local-server` | `bindLoopback`, `closeListener` and the `requests` stream |
 | `notifications.deliver` | `@exact/notifications` | `scheduleLocal` and the `actions` stream |
 | `notifications.push` | `@exact/notifications` | `subscribePush`, `unsubscribePush` and the `silentPush` stream |
@@ -162,7 +201,9 @@ Contract refuses imports of standard package streams (`contract-module-stream-un
 | `webview.partition.admin` | `@exact/webview` | `listPartitions` and `deletePartition` (also requires `webview.partition.attach`) |
 | `webview.partition.attach` | `@exact/webview` | A `WebView` in a storage partition, `listPartitions` and `deletePartition` |
 
-For a [web provider that reads recordings](../../modules/PACKAGES.md#exactmedia), declare `requires fs.read` in the local module and list `"fs.read app:/tmp"` in `app.json` grants. To delete a clip, declare `requires fs.write` and grant `"fs.write app:/tmp"`.
+For an [iOS or web provider that reads recordings](../../modules/PACKAGES.md#exactmedia), declare `requires fs.read` in the local module and list `"fs.read app:/tmp"` in `app.json` grants. To delete a clip, declare `requires fs.write` and grant `"fs.write app:/tmp"`.
+
+To [export text with `saveFile`](../../docs/site/pages/platforms/macos.md#export-a-text-file) from a standalone macOS app, add `"fs.write doc:/"` to `grants` in `app.json`. `exact check macos` refuses the call if you grant only a narrower path such as `"fs.write doc:/nested"`.
 
 The manifest cannot scope a standard package grant to a URL origin or path prefix. Both `@exact/oauth` operations fail with `manifest-grant-scope-owed`. The same applies to `enqueueTransfer` on iOS, macOS and Linux. Android and the web refuse that operation with `contract-module-target-unsupported`.
 
@@ -170,14 +211,18 @@ The manifest cannot scope a standard package grant to a URL origin or path prefi
 
 ### Named TypeScript sources
 
-Each named `app.ts` call in the native TypeScript runtime starts with fresh module state. Grant `clock` for `Date` and `crypto.random` for `crypto.getRandomValues`, `crypto.randomUUID` and `crypto.subtle.digest`. Put the lines in one string literal or a template without interpolation.
+[`dataActor`](#data-build-and-run) is available only in development builds until verification on a physical iPhone and approval of the beta waiver. Use the CLI built from source on a Mac with Xcode. Run `exact build ios --sdk simulator` or `exact build macos`. For a device, `exact build ios --sdk device --unsigned` produces a bundle for separate signing. Shared hosts and `exact test` refuse the declaration.
+
+By default, each native `app.ts` call starts with fresh module state. Grant `clock` for `Date` and `crypto.random` for `crypto.getRandomValues`, `crypto.randomUUID` and `crypto.subtle.digest`. Put the lines in one string literal or a template without interpolation.
 
 ```ts
 export const grants = `clock
 crypto.random`;
 ```
 
-For an app that calls a named TypeScript source, `exact check ios`, `exact check android` and `exact check --strict` flag a computed grant string, `timers` or `sqlite.open` with `contract-ts-grants`. Use `after(ms, action)` in a Contract task for a delay. For SQLite on iOS, expose the operations through an [app-owned module](../../modules/AUTHORING.md). A `net.fetch` line cannot add a `fetch` global. Declare HTTP requests as [Contract sources](../../web/DATA.md#data-layers-and-appts).
+For an app that calls a named TypeScript source, `exact check ios`, `exact check android` and `exact check --strict` flag a computed grant string, `timers` or `sqlite.open` with `contract-ts-grants`. Use `after(ms, action)` in a Contract task for a delay. For SQLite on iOS, expose the operations through an [app-owned module](../../modules/AUTHORING.md).
+
+A `net.fetch` grant does not add a global `fetch`. For HTTP reads, declare a [Contract source](../../web/DATA.md#data-layers-and-appts). In a standalone iOS or macOS app with neither a collection nor `dataActor`, you can [import `fetch` from `exact:http`](../../docs/site/pages/typescript.md#what-a-function-can-use). Declare a matching `net.fetch` grant in `app.ts`. Only a non-durable mutation that a Contract action issues with `send` can use this import to make a request.
 
 ### Data module grants
 
@@ -216,7 +261,9 @@ If the app uses a Rust data crate instead, return the literal from `grants()` in
 | `browser.automation` | None | Driving a partitioned web view for a module interface that requests it. |
 | `payment.apple-pay merchant.com.example.shop`, `payment.google-pay` | A merchant ID for Apple Pay, no target for Google Pay | Platform payment sheets for a module interface that requests them. |
 
-`exact check` warns when the app reaches a runner-gated device (`device.midi` through `exactMIDI()`, `requestMIDIAccess` or `sendMIDI`) without its line or with a purpose key missing from the strings table (`grant-device-missing`). It also warns when the app starts a program through `@exact/child-process` without a `process.spawn` line, or calls a native module that asks permission without the line its interface names (`grant-missing`). Each warning gives the line to add. A passing check does not validate every grant line.
+No beta target supports MIDI in Contract. For `exactMIDI()`, `requestMIDIAccess` or `sendMIDI`, `exact check` still warns if the `device.midi` grant or its purpose string is missing. Supplying both clears `grant-device-missing`. The target still refuses the app.
+
+`exact check` also warns when the app starts a program through `@exact/child-process` without a `process.spawn` line, or calls a native module that asks permission without the line its interface names (`grant-missing`). Each warning gives the line to add. A passing check does not validate every grant line.
 
 ### Require user presence
 
@@ -285,8 +332,9 @@ How the app's TypeScript and Rust run, what the build reads and which commands t
 
 | Key | Value | What it does |
 |---|---|---|
-| `env` | list of names or `{ name, launch }` entries | Public settings read as `import.meta.env.NAME` or as the whole base of a Contract `api` group with `url "{env:NAME}"`. The process environment takes precedence over `.env.local`, then `.env` beside `app.json`. API bases require a build value and cannot use `launch: true`. The trusted web source build checks undeclared and unused names across both kinds of reads. Values ship with the app. Keep secrets out of them. |
+| `env` | list of names or `{ name, launch }` entries | Public settings read as `import.meta.env.NAME` or as the whole base of a Contract `api` group with `url "{env:NAME}"`. The process environment takes precedence over `.env.local`, then `.env` beside `app.json`. API bases require a build value and cannot use `launch: true`. Native TypeScript builds and the trusted web source build check undeclared and unused names across both kinds of reads. Values ship with the app. Keep secrets out of them. |
 | `strings` | `{ base }` | The string tables in `strings/<locale>.json` beside `app.contract`, read by `t("key")`. `base` (default `en`) is the locale every `t` is checked against and the others fall back to. |
+| `dataActor` | `{ "scope": "session-reset", "sources": ["countCalls"] }` | Development only until verification on a physical iPhone and approval of the beta waiver. One `app.ts` source retains state per window until a navigation reset, session close or code replacement. Reset on every account change. Changing app state alone keeps the client. Unguarded resets are local to the window. Guarded sign-out resets reach sibling windows. Use a separate background handler. |
 | `typescript` | `{ placement, sources, platforms }` | Where `app.ts` runs: `placement` is `main` (default) or `worker`, globally or per platform. `sources` names directories outside the app that its TypeScript imports, as `{ "core": "../../src/core" }`. |
 | `rust` | `true`, `false`, a mode or an object | On the web, `module.package` names the Rust logic crate. Rebuild and relaunch after editing app Rust code. The schema still accepts replacement modes, but Exact 3 does not replace a running app's Rust crate. |
 | `server` | `{ database }` | Server configuration for tests and verification. `database: false` declares a server that keeps no database. |
@@ -294,26 +342,57 @@ How the app's TypeScript and Rust run, what the build reads and which commands t
 | `before_build` | argument list | A command that Exact 2's `exact.mjs` ran before each build to prepare files the repository does not hold, such as `["bun", "scripts/fetch.mjs"]`. Exact 3 does not ship `exact.mjs`, so nothing runs it. |
 | `preload` | object | Named requests sent at process start, by hosts that support them: `url`, `method`, `headers`, `body`, `timeoutMs` and `when` (`start` or `foreground`). Strings may use `{secret:NAME}` for a `secret.keep` grant and `{env:NAME}` for a declared setting. |
 | `event_streams` | object | Declared event streams, each with an `on_event` handler and optional `on_open`, `on_end` and `idle_ms`. A publication target must support them. |
-| `auth` | object | System browser sign-in. `{ "scope": ... }` names the scope; `kind: "oauth2-pkce"` sets `issuer`, `authorizationEndpoint`, `tokenEndpoint`, `clientId`, `scopes`, `callback` and the kept `secret`, with `web` for a [same-origin cookie session](#web-cookie-sessions). |
+| `ndjson_posts` | object | One [Windows loopback POST](../../host/windows/README.md#stream-a-post-response) keyed by source name. Set `gate` and `when_body` to matching boolean state and request parameter names. Provide `on_open`, `on_record` and `idle_ms` (100 to 3,600,000). A true parameter requests ordered JSON lines. |
+| `auth` | object | System browser sign-in. `{ "scope": ... }` names the scope. For [OAuth clients](#oauth-clients), set `kind` to `"oauth2-pkce"`. On the web, configure `auth.web` for a [cookie session](#web-cookie-sessions) or a [public browser client](../../docs/site/pages/sign-in.md#sign-in-from-a-static-site). |
 | `forma` | path | The app's design: a `.forma` file relative to `app.json`. Default: `app.forma` beside `app.contract`, when there is one. |
-| `frame_health` | `{ mode }` | Frame timing preference. `core` requests counters from launch and `off` disables them. |
+| `frame_health` | `{ mode }` | [Count late UI updates on iOS](#count-late-ui-updates-on-ios) with `core`. Omit the setting or use `off` to leave the observer out. |
 | `regions` | object | Linked region requests and their transport and artifact limits. |
 | `brand` | `{ logo, wordmark }` | The app's logo and wordmark (`image`, `text`, `font` and `weight`). |
 | `verify` | `{ accept }` | Findings of `verify`'s check that are the app's design, such as a brand palette's contrast, so the check accepts them. |
 | `dev` | `{ rebuild }` | Rebuild preferences for `rust` and `typescript`, each `"save"` (default) or `"manual"`. |
 
+### Count late UI updates on iOS
+
+To measure a run without drawing a card over the app, include these settings in `app.json` and rebuild the standalone iOS app. Keep a higher minimum if your app already requires one.
+
+```json
+{
+  "host": { "ios": { "minimumOS": "18.0" } },
+  "frame_health": { "mode": "core" }
+}
+```
+
+Use the direct profile and run `exact check ios`. The preview host, host packs, distribution profiles and apps with a collection cannot run the observer. Set `frame_health.mode` to `"off"` for those builds.
+
+On a Mac with Xcode, the source CLI can build a development app with `exact build ios --sdk simulator` or `exact build ios --sdk device --unsigned` for separate signing. For a release measurement, build the per-app device binary with `cargo run -p exact-apple-tool -- build device core --app /path/to/app.contract` from the repository and sign it for your phone.
+
+1. Open the screen you want to measure. Tap with four fingers and choose **Clear**.
+2. Exercise the app. Each window counts its own UIKit updates without requesting a refresh.
+3. Tap with four fingers again. Counting pauses only while the report is open and resumes when it closes. **Copy Report** copies JSON. **Resume** closes the report without copying.
+
+An update is late if its final Core Animation commit finishes past UIKit’s deadline. The `ui-update` report gives `updates`, `lateUpdates` and `observer_us` (total microseconds spent inside the counting callbacks). Input used to open the report can contribute updates. These counts cannot tell you when the GPU finished or when a frame reached the display.
+
+### OAuth clients
+
+In `auth`, set `issuer`, `authorizationEndpoint`, `tokenEndpoint`, `clientId`, `scopes`, `callback` and the name of the kept `secret`. See [Configure sign-in](../../docs/site/pages/sign-in.md#configure-sign-in).
+
+Public clients on iOS, macOS, Android and the web can also set `resource`, `authorizationParameters` and `userInfoEndpoint`. Android and public browser clients require `userInfoEndpoint`. A Linux account collection refuses `userInfoEndpoint`, `resource` and non-empty `authorizationParameters`.
+
+- On the web, set `auth.web.kind` to `"oauth2-pkce"` to [request more resources from the same issuer](../../docs/site/pages/sign-in.md#request-two-resources-from-one-issuer). Each `auth.web.additionalClients` entry takes only a public `clientId`, an absolute `resource` URL and an API `origin`. Give every client a distinct origin, including the first client at `auth.web.origin`. Use HTTPS for both URLs. HTTP works on loopback.
+- On iOS and macOS, to [sign in to two APIs](../../docs/site/pages/sign-in.md#sign-in-to-two-apis-on-apple-hosts), set `auth.userInfoEndpoint` and add exactly one `{ clientId, resource }` entry to `auth.apple.additionalClients`. Its `clientId` must differ from `auth.clientId`. The two resource URLs, `auth.resource` and the entry's `resource`, must use HTTPS and have different origins.
+
 ### Web cookie sessions
 
-Set `auth.web.kind` to `"cookie-session"`, provide a valid `auth.issuer` and set `session`, `signIn` and `signOut` to paths on the page's origin. Use an account operation such as `exactAccount()` in Contract. The manifest alone leaves API requests anonymous. The backend holds tokens and sets an `HttpOnly`, `Secure`, `SameSite=Lax` cookie.
+Set `auth.web.kind` to `"cookie-session"`, provide a valid `auth.issuer` and set `session`, `signIn` and `signOut` to paths on one account origin. It defaults to the page origin. To serve a static site with a separate backend, set `auth.web.origin` to an HTTPS origin without a path or query. HTTP works on loopback. Enable [credentialed CORS](../../docs/site/pages/sign-in.md#sign-in-on-the-web) for the site and use absolute URLs on the backend for private sources. Use an account operation such as `exactAccount()` in Contract. The manifest alone leaves API requests anonymous. The backend holds tokens and sets an `HttpOnly`, `Secure`, `SameSite=Lax` cookie.
 
 Every backend must implement the following checks, including backends for pages without routes.
 
 1. Mint a new login generation at each sign-in, even for the same subject. Encode at least 128 random bits as unpadded base64url. Keep the generation through token refresh. Signed out uses the literal `none`.
 2. Return `Exact-Login: <generation>` and `Cache-Control: no-store` on the session GET. Its JSON body keeps three string fields. Set `state` to `signed-in` with a nonempty `subject`. Any other `state` counts as signed out and takes an empty `subject`. `error` may describe a failure. The session request carries no generation.
-3. Before running any handler for a declared same-origin source or either account POST, compare the request's `Exact-Login` with the generation derived from the cookie. If absent, malformed or different, return an empty `409` with `Exact-Login: changed` and `Cache-Control: no-store`. Reveal neither the login nor the subject. Perform no application read, write, upstream call or cookie change.
+3. Before running any handler for a declared source on the account origin or either account POST, compare the request's `Exact-Login` with the generation derived from the cookie. If absent, malformed or different, return an empty `409` with `Exact-Login: changed` and `Cache-Control: no-store`. Reveal neither the login nor the subject. Perform no application read, write, upstream call or cookie change.
 4. For every accepted request, return the generation derived from the incoming cookie in `Exact-Login`, even on an application conflict or a POST that changes the cookie. The browser cannot detect a backend that applies a mismatched write and falsely confirms it. See the [reference middleware](https://github.com/expo/exact/blob/main/web/tests/auth-cookie/login.mjs).
 
-Exact reserves the header and sends it only to the page's origin. The generation stays in memory and out of app code, storage, URLs, cross-tab messages and logs. Exclude this header from server logs too. A session answer without the generation blocks all source traffic. A source answer that does not confirm it cancels pending work, clears private answers and drafts, and triggers a session check. Queued writes fail with `login-changed`. A failed check or a repeated rejected generation leaves the account in `error`, and the console says what was missing. When a document opens under another subject, the other tabs clear their work at once. When it opens under the same subject, they read the session again and clear their work only if the generation changed. The page needs [Web Locks](https://developer.mozilla.org/en-US/docs/Web/API/Web_Locks_API) and reports `error` without them.
+Exact reserves the header and sends it only to the account origin. The generation stays in memory and out of app code, storage, URLs, cross-tab messages and logs. Exclude this header from server logs too. A session answer without the generation blocks all source traffic. A source answer that does not confirm it cancels pending work, clears private answers and drafts, and triggers a session check. Queued writes fail with `login-changed`. A failed check or a repeated rejected generation leaves the account in `error`, and the console says what was missing. When a document opens under another subject, the other tabs clear their work at once. When it opens under the same subject, they read the session again and clear their work only if the generation changed. The page needs [Web Locks](https://developer.mozilla.org/en-US/docs/Web/API/Web_Locks_API) and reports `error` without them.
 
 Use a live, whole document. The publisher refuses snapshots, split regions, embedding, fragments and `keep`. It refuses `event_streams`, whose answers cannot confirm the header, and a source that declares `Exact-Login` itself. Contract has no source form for EventSource, WebSocket, beacon or navigation requests. Routed account pages also refuse `persist`.
 
@@ -344,13 +423,13 @@ Each dimension must be positive. The minimum width and height cannot exceed the 
 
 ## Static web build
 
-Switches for `exact --static-web build`. See the [web reference](../../web/README.md) for the build itself.
+Switches for `exact --static-web build`. See the [web reference](../../web/REFERENCE.md) for the build itself.
 
 | Key | Value | What it does |
 |---|---|---|
-| `web` | `{ url_states, snapshots }` | The finite URL states a static build publishes and their snapshots; see [URL snapshots](../../web/README.md#url-snapshots). |
+| `web` | `{ url_states, snapshots }` | The finite URL states a static build publishes and their snapshots; see [URL snapshots](../../web/REFERENCE.md#url-snapshots). |
 | `web_host` | `patterns` or `exact-path` | Whether the host that serves the build routes by pattern (`patterns`, default) or only by exact path (`exact-path`). A single client shell needs `patterns`. |
-| `web_routes` | object | `client_shell` publishes one document for all client routes. With `reserved_literals`, a literal path wins over a later capture, including in tabs. This option excludes typed parameters, redirects and static pages. `preserve_query_order` keeps query keys in order. `numbered_queries` lists keys that also accept a suffix such as `-1`. |
+| `web_routes` | object | `client_shell` publishes one document for all client routes. For another site on this origin, list non-root prefixes in `external_paths` and individual paths in `external_exact`. Matching root-relative links use browser navigation and stay out of static publication. See [paths another site serves](#paths-another-site-serves). With `reserved_literals`, an earlier literal path reserves that URL. Two capture patterns can overlap if all literals in the table use only ASCII letters, digits, `-`, `.`, `_` or `~`. At the first literal opposite a capture, the earlier row must hold the literal. It owns every shared URL, including in tabs. This option excludes typed parameters and redirects. Static pages require disjoint capture patterns. `preserve_query_order` keeps query keys in order. `numbered_queries` lists keys that also accept a suffix such as `-1`. |
 | `web_entries` | list of paths | Paths to pre-render beyond `/`. |
 | `web_closure_limit` | integer from 1 to 4096 | The most URLs the build pre-renders as cold documents. Default: 512. |
 | `web_drawers` | object | Canvas 2D drawers by name, each `{ wasm, memory_pages }`: a WebAssembly file inside the app and its fixed memory, 1 to 65536 pages. |
@@ -363,3 +442,27 @@ Switches for `exact --static-web build`. See the [web reference](../../web/READM
 | `web_styled_markdown` | boolean | Draw inserted Markdown fields as styled text with source offsets and local undo. |
 | `web_tooltips` | object | How manual tooltips show: `placement` (`above` or `below`), delays, `viewport_inset` and dismissal. |
 | `web_worlds` | object | Built game directories inside the app, by Contract canvas surface name. |
+
+### Paths another site serves
+
+When several sites share an origin, list the paths that another site serves. Send those requests to that site before this app's fallback. The browser loads a matching link as a document and keeps its query and fragment. The publisher leaves these links out of static publication and prefetch. The [website guide](../../web/AUTHORING.md) shows which links match.
+
+```json
+{
+  "web_routes": {
+    "external_paths": ["/docs"],
+    "external_exact": ["/", "/de", "/domain-extensions/statistics"]
+  }
+}
+```
+
+- `external_paths` lists prefixes. `/docs` matches `/docs` and `/docs/intro` but not `/docstore`. A prefix cannot be `/`.
+- `external_exact` lists individual paths. `/de` matches `/de?from=app#top` but neither `/de/` nor `/de/whois-lookup`.
+
+Write each entry with one leading slash, no query or fragment and no trailing slash except in `/` itself. Use nonempty segments of ASCII letters, digits and `-._~`, excluding `.` and `..`. Exact compares paths as written, case-sensitively. It refuses a repeated entry, a prefix inside another prefix and an exact path under a listed prefix.
+
+Beside this app's routes and redirects, `exact check web` and the web build refuse an entry if and only if the static host answers a path the entry claims. An exact entry claims its own path. A prefix claims every path at or under it. Published files are the one exception, described last.
+
+- **Routes.** A literal route serves its own path. List `/` only if this app does not serve the root. A capture serves every value unless the route lists its pages. With `pages=["com", "org"]`, `/domain-extensions/:tld` leaves `/domain-extensions/statistics` to the other site, as an exact path or as a prefix. Listing `statistics` there, or removing the page list, makes the entry a conflict.
+- **Redirects.** The host resolves `.` and `..` segments and drops a fragment before matching. `redirect "/old/../de" -> lookup` therefore answers `/de` and conflicts with the exact path `/de` and with the prefix `/de`. The host answers a redirect without a capture only at that path as spelled, so `redirect "/d%65" -> lookup` answers `/d%65` and leaves `/de` free. In a redirect with a capture, the host decodes each literal segment, so `/d%65/:id` answers `/de/one`.
+- **Published files.** An entry cannot name a published file, a directory that holds a published `index.html`, or a path the publisher reserves, such as `/assets` and `/routes.json`. An exact entry is compared with file names in any letter case, because the files of both sites may share a case-insensitive filesystem. `/de` therefore conflicts with a route `/DE`, although the host serves that route only at `/DE`.

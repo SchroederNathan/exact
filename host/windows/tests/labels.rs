@@ -54,6 +54,48 @@ fn seeded_physical_clicks_hit_the_painted_cell() {
     }
 }
 
+#[test]
+fn seeded_intrinsic_minimum_uses_the_whole_word_across_runs_except_for_anywhere() {
+    use exact_scene::text::{
+        AxisOffer::*, Measurement, Paragraph, ResolvedStyle, StyledPlatform, TextRun, WhiteSpace,
+    };
+    use exact_schema::OverflowWrap::*;
+
+    #[cfg(all(windows, feature = "directwrite"))]
+    let platform = exact_windows::LabelMeasurer::new().unwrap();
+    #[cfg(not(all(windows, feature = "directwrite")))]
+    let platform = display::font::Measurer;
+    let style = ResolvedStyle::initial();
+    let bold = ResolvedStyle {
+        font_weight: 700,
+        ..style
+    };
+    let runs = [TextRun::new("WW", style), TextRun::new("WW", bold)];
+    let measure = |overflow_wrap, width| {
+        platform.measure(&Measurement {
+            runs: &runs,
+            paragraph: Paragraph {
+                overflow_wrap,
+                white_space: WhiteSpace::PreWrap,
+                ..Paragraph::initial(style)
+            },
+            width,
+            height: MaxContent,
+            exclusions: &[],
+            atoms: Default::default(),
+        })
+    };
+    let word = measure(Normal, MaxContent);
+    for policy in [Normal, BreakWord] {
+        let min = measure(policy, MinContent);
+        assert_eq!((min.width, min.height), (word.width, word.height));
+    }
+    let min = measure(Anywhere, MinContent);
+    assert!(min.width > 0. && min.width < word.width && min.height > word.height);
+    #[cfg(all(windows, feature = "directwrite"))]
+    platform.check().unwrap();
+}
+
 #[cfg(all(windows, feature = "directwrite"))]
 mod native {
     use super::{compile, program, BLOCKS};
@@ -75,6 +117,115 @@ mod native {
             let [_, r, g, b] = pixel.to_be_bytes();
             r != g || g != b
         })
+    }
+
+    #[cfg(exact_markdown_labels)]
+    #[test]
+    fn seeded_markdown_styles_follow_the_displayed_utf16_ranges() {
+        for marked in ["**Ticket**", "*Ticket*", "`Ticket`", "~~Ticket~~"] {
+            let program = compile(&format!(r##"component App:
+  state rich = false
+  action toggle:
+    rich = !rich
+  view:
+    column width=380 background-color="#ffffff":
+      button "Switch" width=72 height=32 press=toggle
+      text (rich ? "🌊 {marked} for two" : "🌊 Ticket for two") testId="words" markup="markdown" width=360 height=48 font-size=22 white-space="pre-wrap"
+"##)).with_directwrite();
+            let mut view = Display::open(&program, (380, 120), 96, || {}).unwrap();
+            let ink = |display: &mut Display| {
+                let frame = show(display, Expose).frame.clone();
+                assert_eq!(
+                    display.host.text("words").as_deref(),
+                    Some("🌊 Ticket for two")
+                );
+                frame.pixels[32 * 380..80 * 380].to_vec()
+            };
+            let plain = ink(&mut view);
+            click(&mut view, 30, 18);
+            let styled = ink(&mut view);
+            assert!(plain != styled, "missing style in {marked}");
+            assert!(
+                plain
+                    .chunks(380)
+                    .zip(styled.chunks(380))
+                    .all(|(a, b)| a[..24] == b[..24]),
+                "emoji changed in {marked}"
+            );
+            click(&mut view, 30, 18);
+            assert!(ink(&mut view) == plain, "kept {marked}");
+        }
+    }
+
+    #[cfg(exact_markdown_labels)]
+    #[test]
+    fn seeded_markdown_measurement_tracks_headings_and_wrapping() {
+        let app = compile(
+            r##"component App:
+  view:
+    column width=200 background-color="#ffffff":
+      head title="Arrivals"
+      text "Next train" testId="plain" markup="markdown" font-size=20
+      text "# Next train" testId="heading" markup="markdown" font-size=20
+      text "File iiiiiiii" testId="body" markup="markdown" font-size=20 width=98
+      text "File `iiiiiiii`" testId="code" markup="markdown" font-size=20 width=98
+"##,
+        )
+        .with_directwrite();
+        let mut view = Display::open(&app, (200, 200), 96, || {}).unwrap();
+        show(&mut view, Expose);
+        assert_eq!(view.host.title(), Some("Arrivals"));
+        let height = |id| {
+            let node = view.host.find(id).unwrap();
+            view.host.snapshot().window_frame(node).unwrap().3
+        };
+        for (before, after) in [("plain", "heading"), ("body", "code")] {
+            assert_eq!(view.host.text(before), view.host.text(after));
+            assert!(height(after) > height(before), "{after}");
+        }
+    }
+
+    #[test]
+    fn seeded_focus_outlines_preserve_the_label_and_fill() {
+        let app = compile(r##"component App:
+  view:
+    column background-color="#814097" width="100%" height="100%":
+      box tabindex=0 display="flex" align-items="center" justify-content="center" width=100 height=32 border-radius=8 background-color="light-dark(#dee8fc,#283447)":
+        text "B2" color="light-dark(#244996,#b3d1ff)" font-size=16
+      button "Next" tabindex=0 appearance="none" width=100 height=32 background-color="#158970"
+"##).with_directwrite();
+        for (dpi, w, h) in [
+            (96, 100, 32),
+            (120, 125, 40),
+            (144, 150, 48),
+            (192, 200, 64),
+        ] {
+            for dark in [false, true] {
+                let mut display = Display::open(&app, (w * 2, h * 3), dpi, || {}).unwrap();
+                display.host.set_dark(dark);
+                let before = show(&mut display, Expose).frame.clone();
+                let tab = Stroke("Tab", Default::default(), false);
+                let after = &show(&mut display, tab).frame;
+                let (outer, inner) = if dark {
+                    (0xffffffff, 0xff000000)
+                } else {
+                    (0xff000000, 0xffffffff)
+                };
+                let (x, y) = (w as i32 / 2, h as i32 / 2);
+                let edge = (dpi as f32 / 48.).round() as i32;
+                assert_eq!(after.pixel(x, 0), Some(outer));
+                assert_eq!(after.pixel(x, edge), Some(inner));
+                assert_eq!(after.pixel(0, 0), before.pixel(0, 0));
+                for row in y / 2..3 * y / 2 {
+                    for col in 10..2 * x - 10 {
+                        assert_eq!(after.pixel(col, row), before.pixel(col, row));
+                    }
+                }
+                let moved = &show(&mut display, tab).frame;
+                assert_eq!(moved.pixel(x, 0), before.pixel(x, 0));
+                assert_eq!(moved.pixel(x, 2 * y), Some(outer));
+            }
+        }
     }
 
     #[test]
@@ -121,6 +272,124 @@ mod native {
             )
             .unwrap();
         shown.unwrap()
+    }
+
+    #[cfg(feature = "quads")]
+    #[test]
+    fn seeded_an_animated_window_measures_with_directwrite() {
+        let source = r#"component App:
+  view:
+    column width=200 height=80 align-items="flex-start":
+      text "iiii" testId="word" font-size=20
+"#;
+        let width = |host: &display::Host| {
+            let node = host.find("word").unwrap();
+            host.snapshot().window_frame(node).unwrap().2.to_string()
+        };
+        let program = compile(source).with_directwrite();
+        let still = Display::open(&program, (200, 80), 96, || {}).unwrap();
+        // The error of its first sample ends the window.
+        let animation = exact_windows::Animation::new(move |host, _, _| Err(width(host)));
+        let plan = contract::compile(source).unwrap();
+        let animated = exact_windows::run_animated(plan, animation);
+        assert_eq!(animated, Err(width(&still.host)));
+    }
+
+    #[test]
+    fn seeded_emergency_break_moves_the_next_row_and_paints_the_suffix() {
+        let lines = |space, wrap| {
+            let frame = render(&format!(
+                r##"component App:
+  view:
+    column width=200 height=300 background-color="#ffffff":
+      text "WWWWWWWWWWWW" width=64 font-size=20 white-space="{space}" overflow-wrap="{wrap}"
+      box width=64 height=4 background-color="#0000ff"
+"##
+            ));
+            let rows = frame.pixels.chunks_exact(frame.width as usize);
+            let next = rows
+                .clone()
+                .position(|row| row.contains(&0xff0000ff))
+                .unwrap();
+            let ink = rows
+                .take(next)
+                .rposition(|row| row[..64].iter().any(|&px| px != 0xffffffff))
+                .unwrap();
+            (next, ink)
+        };
+        let single = lines("normal", "normal");
+        for (space, wrap) in [("normal", "break-word"), ("pre-wrap", "anywhere")] {
+            let (next, ink) = lines(space, wrap);
+            assert!(next > single.0 && ink > single.0, "{space} {wrap}");
+        }
+        assert_eq!(lines("nowrap", "break-word"), single);
+        assert_eq!(lines("pre", "anywhere"), single);
+    }
+
+    #[test]
+    fn seeded_fractional_boxes_paint_the_lines_layout_measured() {
+        // One of these widths rounds up to fit a letter that its snapped edges do not.
+        for width in (56..96).map(|w| w as f32 + 0.5) {
+            let frame = render(&format!(
+                r##"component App:
+  view:
+    column width=200 height=300 box-sizing="border-box" padding="0px 0px 0px 0.5px" background-color="#ffffff":
+      text "WWWWWWWWWWWW" width={width} font-size=20 overflow-wrap="break-word"
+      box width=64 height=4 background-color="#0000ff"
+"##
+            ));
+            let rows = frame.pixels.chunks_exact(frame.width as usize).take(300);
+            let bar = rows.clone().filter(|row| row[32] == 0xff0000ff).count();
+            assert_eq!(bar, 4, "text covers the next row at {width}");
+            let mut below = rows.skip_while(|row| row[32] != 0xff0000ff).skip(4);
+            assert!(
+                below.all(|row| row[..200].iter().all(|&px| px == 0xffffffff)),
+                "a line of {width} was painted below the box layout gave it"
+            );
+        }
+    }
+
+    #[test]
+    fn seeded_ellipsis_is_distinct_from_clipping_in_the_same_cache() {
+        let source = r##"component App:
+  view:
+    column width=240 height=120 background-color="#ffffff":
+      text "WWWWWWWWWWWWWWWWWWWWWWWW" width=150 height=40 font-size=21 white-space="nowrap" overflow="hidden"
+      text "WWWWWWWWWWWWWWWWWWWWWWWW" width=150 height=40 font-size=21 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+      text "WWWWWWWWWWWWWWWWWWWWWWWW" width=150 height=40 font-size=21 white-space="nowrap" overflow="hidden"
+"##;
+        for scale in [1, 2] {
+            let frame = render_at(source, (240 * scale, 120 * scale), 96 * scale);
+            let strip = (frame.width * 40 * scale) as usize;
+            let (clip, rest) = frame.pixels.split_at(strip);
+            let (short, again) = rest.split_at(strip);
+            assert!(clip == again);
+            let different = clip
+                .iter()
+                .zip(short)
+                .enumerate()
+                .filter_map(|(i, (a, b))| (a != b).then_some(i as u32 % frame.width))
+                .collect::<Vec<_>>();
+            assert!(!different.is_empty(), "missing ellipsis at scale {scale}");
+            let extent = |pixels: &[u32]| {
+                pixels
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| **p != 0xffffffff)
+                    .map(|(i, _)| i as u32 % frame.width)
+                    .max()
+            };
+            assert!(
+                different
+                    .iter()
+                    .all(|x| (80 * scale..150 * scale).contains(x)),
+                "scale {scale}, differing {:?} to {:?}, last ink {:?} vs {:?}",
+                different.iter().min(),
+                different.iter().max(),
+                extent(clip),
+                extent(short)
+            );
+        }
     }
 
     #[test]
@@ -187,7 +456,7 @@ mod native {
 "#;
         let mut labels = Labels::new().unwrap();
         let plan = contract::compile(source).unwrap();
-        let host: Host = Host::boot(plan, "/", (), (), (120, 94)).unwrap();
+        let host: Host = Host::boot(plan, "/", (), Default::default(), (120, 94)).unwrap();
         let frame = paint_native(&host.view(), Surface::default(), &mut labels).frame;
         labels.check().unwrap();
         let first_ink = |y| {
@@ -207,8 +476,16 @@ mod native {
         let plan = contract::compile(BLOCKS).unwrap();
         let size = (372, 320);
         let links = exact_core_link::dynamic_images(exact_core_plan::StyleColumn::Neutral);
-        let host: Host =
-            Host::boot_measured(plan, "/", (), (), size, links, labels.platform()).unwrap();
+        let host: Host = Host::boot_measured(
+            plan,
+            "/",
+            (),
+            Default::default(),
+            size,
+            links,
+            labels.platform(),
+        )
+        .unwrap();
         let surface = Surface {
             backdrop: Some(host.find("base").unwrap()),
             dark: false,
@@ -378,4 +655,41 @@ mod native {
         }
         assert_eq!(frame.pixel(270, 72), Some(0xffffffff));
     }
+}
+
+#[test]
+fn seeded_hidden_text_clips_its_own_ink() {
+    use display::{
+        frame::Frame,
+        paint::{Label, Native, Quad, View},
+    };
+    struct Capture(Vec<(i32, i32)>);
+    impl Native for Capture {
+        fn label(
+            &mut self,
+            _: &View<'_>,
+            _: &mut Frame,
+            label: Label<'_>,
+            _: &mut Option<&mut Vec<Quad>>,
+        ) -> bool {
+            self.0.push((label.rect.w, label.clip.rect.w));
+            true
+        }
+    }
+    let source = r#"component App:
+  view:
+    column width=240 height=120:
+      text "WWWWWWWWWWWWWWWWWWWWWWWW" width=150 height=40 font-size=21 white-space="nowrap" overflow="hidden" testId="clipped"
+      text "WWWWWWWWWWWWWWWWWWWWWWWW" width=150 height=40 font-size=21 white-space="nowrap" testId="visible"
+"#;
+    let mut display =
+        exact_windows::Display::open(&compile(source), (240, 120), 96, || {}).unwrap();
+    display
+        .dispatch(exact_windows::Input::Expose, |f, _| Ok(f))
+        .unwrap();
+    let mut capture = Capture(Vec::new());
+    display
+        .host
+        .stage_native(Vec::new(), &mut capture, |_| Default::default());
+    assert_eq!(capture.0, [(150, 150), (150, 240)]);
 }

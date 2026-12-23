@@ -12,7 +12,7 @@ fn admission_work(components: usize, calls: usize, repetitions: usize) -> Admiss
     }
     for i in 0..components {
         source += &format!(
-            "component Badge{i}\n  props\n    gap: number\n  view\n    text \"Badge\" margin-top=gap\n"
+            "component Badge{i}\n  props\n    gap: number\n  view\n    text \"Badge\" margin-top=gap margin-bottom=(gap + 1)\n"
         );
     }
     let file = contract_syntax::parse(&source).unwrap();
@@ -102,6 +102,32 @@ fn a_component_choosing_its_designs_tokens_and_modes_stays_compiled_once() {
 }
 
 #[test]
+fn optional_tints_can_choose_literal_colors_but_the_payload_needs_the_caller() {
+    let source = r##"type Viewport = { width: number }
+component App:
+  view:
+    column:
+      Label(tint=some("#123456"))
+      Label(tint=none)
+component Label(tint: string?, t: number = 1):
+  resource vp = exactViewport() as shape Viewport
+  derive fill = match tint { case some(t) => t, case none => "#abcdef" }
+  view:
+    column:
+      text `${vp.width}` color=fill
+"##;
+    let retained = |src: &str| kept(&contract_syntax::parse(src).unwrap()).0;
+    assert!(retained(source).is_empty());
+    let literal = source.replace("=> t,", "=> \"#123456\",");
+    assert_eq!(retained(&literal), ["Label"]);
+    let arm = literal.replace(
+        "      text `${vp.width}` color=fill",
+        "      match tint:\n        some(t):\n          text \"Label\" color=t\n        case none",
+    );
+    assert_eq!(retained(&arm), ["Label"]);
+}
+
+#[test]
 fn admission_reads_no_measures_an_earlier_design_left() {
     let source = "component App\n  view\n    column\n      Badge(on=true)\n      Badge(on=false)\ncomponent Badge\n  props\n    on: bool\n  view\n    text \"Badge\" margin-top=(on ? \"gap.big\" : \"4px\")\n";
     let file = designed(source, None);
@@ -129,6 +155,54 @@ fn admission_folds_the_design_only_for_a_shared_component() {
     let shared = once.replace("      Other()\n", "      Badge(weight=700)\n");
     let (_, work) = kept(&designed(&shared, Some(CHOOSING_DESIGN)));
     assert_eq!(work.foldings, 1);
+}
+
+#[test]
+fn admission_checks_each_distinct_expanded_style_value_once() {
+    let checks = |values: &[&str]| {
+        let mut source =
+            String::from("enum Size = Small | Large\ncomponent App\n  view\n    column\n");
+        for value in values {
+            source += &format!("      Badge(gap={value})\n");
+        }
+        source += "component Badge\n  props\n    gap: number\n  view\n    text \"Badge\" margin-top=gap\n";
+        let (names, work) = kept(&contract_syntax::parse(&source).unwrap());
+        assert_eq!(names, ["Badge"]);
+        work.style_checks
+    };
+    assert_eq!(checks(&["4"; 64]), 1);
+    assert_eq!(checks(&["4", "8", "4", "8", "12"]), 3);
+    // The same operands with different match patterns must not share a check.
+    let small = "(match Size.Small { case Small => 4, case Large => 8 })";
+    let large = "(match Size.Small { case Large => 4, case Small => 8 })";
+    assert_eq!(checks(&[small, small, large]), 2);
+}
+
+#[test]
+fn admission_indexes_distinct_style_values() {
+    let work = admission_work(1, 64, 1);
+    assert_eq!(work.style_checks, 128);
+    assert!(work.style_probes <= 64, "{work:?}");
+}
+
+#[test]
+fn admission_checks_a_later_invalid_value_for_each_attribute() {
+    let source = r#"component App
+  view
+    column
+      Badge(n=2)
+      Badge(n=2)
+      Badge(n=0)
+component Badge
+  props
+    n: number
+  view
+    text "Badge" margin-top=n widows=n
+"#;
+    // Zero is a valid margin. The minimum for widows is one.
+    let (names, work) = kept(&contract_syntax::parse(source).unwrap());
+    assert_eq!(work.style_checks, 4);
+    assert!(names.is_empty());
 }
 
 #[test]
@@ -189,6 +263,181 @@ component Badge(label: string = "New")
         .replace("Badge()", r#"Badge(label="New")"#)
         .replace(r#" = "New""#, "");
     assert_eq!(plan, lower(&explicit));
+}
+
+#[test]
+fn a_shared_body_admits_an_own_role_and_an_element_command() {
+    let source = r#"component App
+  view
+    column
+      Field(id="a")
+      Field(id="b")
+
+component Field(id: string)
+  action go
+    focus(id)
+  view
+    row role="region" aria-label=id
+      input id=id aria-label=id
+      button press=go appearance="none"
+        text id
+"#;
+    let reason = |src: &str| {
+        let (plan, census) = lower_with_census(src, None, crate::ComponentTier::Frames, true);
+        let reason = census.unwrap().components[0].rejection_reason.clone();
+        assert_eq!(
+            plan.component_defs.len(),
+            usize::from(reason.is_none()),
+            "{src}"
+        );
+        reason
+    };
+    for role in [
+        "img",
+        "log",
+        "none",
+        "presentation",
+        "progressbar",
+        "region",
+        "separator",
+    ] {
+        assert_eq!(reason(&source.replace("region", role)), None, "{role}");
+    }
+    for command in [
+        "blur(id)",
+        "selectText(id)",
+        "setSelectionRange(id, 0, 1)",
+        r#"setSelectionRange(id, 0, 1, "forward")"#,
+    ] {
+        assert_eq!(
+            reason(&source.replace("focus(id)", command)),
+            None,
+            "{command}"
+        );
+    }
+    for command in ["focus()", "blur()", "openURL(id)"] {
+        assert_eq!(
+            reason(&source.replace("focus(id)", command)).as_deref(),
+            Some("incomplete-types-or-impure-action"),
+            "{command}"
+        );
+    }
+    assert_eq!(
+        reason(&source.replace("region", "tab")).as_deref(),
+        Some("placed-or-ambient-attr")
+    );
+}
+
+#[test]
+fn an_untyped_action_prop_called_with_no_arguments_is_shared() {
+    let source = r#"component App
+  state taps = 0
+  action add(step: number)
+    taps = taps + step
+  view
+    column
+      text `${taps}`
+      Retry(label="A", retry=add(2))
+      Retry(label="B", retry=add(5))
+
+component Retry(label: string, retry: action)
+  view
+    button press=retry appearance="none"
+      text label
+"#;
+    let unbound = |src: &str| src.replace("add(2)", "add").replace("add(5)", "add");
+    let direct = unbound(source)
+        .replace("add(step: number)", "add")
+        .replace("taps + step", "taps + 1");
+    let local = source.replace(
+        "  view\n    button press=retry",
+        "  action tap\n    retry()\n  view\n    button press=tap",
+    );
+    let lower = |src: &str| lower_with_census(src, None, crate::ComponentTier::Frames, false).0;
+    for src in [source, &direct, &local] {
+        let plan = lower(src);
+        assert_eq!(plan.component_defs.len(), 1);
+        assert_eq!(plan.component_uses.len(), 2);
+        assert_eq!(
+            plan,
+            lower(&src.replace("retry: action", "retry: action()"))
+        );
+    }
+
+    // A press can supply a MouseEvent even when the handler binds no arguments.
+    let mixed = source
+        .replace(
+            "  action add",
+            "  action click(e: MouseEvent)\n    taps = taps + e.detail\n  action add",
+        )
+        .replace(
+            "    column",
+            r#"    column
+      Retry(label="C", retry=click)"#,
+        );
+    let plan = lower(&mixed);
+    assert!(plan.takes_mouse_record());
+    assert_eq!(plan.component_uses.len(), 2);
+    assert!(plan
+        .component_use_actions
+        .iter()
+        .all(|a| a.curried.len == plan.action(a.target).params.len));
+
+    for src in [
+        source.replace(
+            "    button press=retry",
+            r#"    column
+      Child(label=label, retry=retry)
+component Child(label: string, retry: action)
+  view
+    button press=retry"#,
+        ),
+        unbound(source).replace("press=retry", "press=retry(2)"),
+        unbound(&local).replace("retry()", "retry(2)"),
+        unbound(source)
+            .replace("press=retry", "hover=retry")
+            .replace("step: number", "step: bool")
+            .replace("taps + step", "step ? 1 : 0"),
+    ] {
+        let (_, census) = lower_with_census(&src, None, crate::ComponentTier::Frames, true);
+        assert_eq!(
+            census.unwrap().components[0].rejection_reason.as_deref(),
+            Some("incomplete-types-or-impure-action"),
+            "{src}"
+        );
+    }
+}
+
+// A shared body's width query read `@exact_rm` through the `Ref::Resource(u32::MAX)`
+// placeholder and panicked when the root's own `exactViewport()` answered the query.
+#[test]
+fn a_shared_body_reads_the_root_viewport_behind_a_width_query() {
+    let source = r#"type Viewport = { width: number }
+component App
+  resource viewport = exactViewport() as shape Viewport
+  view
+    column
+      Badge(label="A")
+      Badge(label="B")
+
+style Wide
+  opacity=1
+  @media (max-width: 744.9px)
+    opacity=0.5
+
+component Badge(label: string)
+  view
+    row
+      text(label, class=Wide)
+"#;
+    let lower = |src| lower_with_census(src, None, crate::ComponentTier::Frames, false).0;
+    assert_eq!(lower(source).component_defs.len(), 1);
+    // Without an authored viewport the queries read a synthetic one on the root.
+    let synthetic = source.replace(
+        "  resource viewport = exactViewport() as shape Viewport\n",
+        "",
+    );
+    assert_eq!(lower(&synthetic).component_defs.len(), 1);
 }
 
 #[test]

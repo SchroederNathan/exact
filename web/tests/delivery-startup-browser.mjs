@@ -4,166 +4,19 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {cdpBrowser, suiteBrowser} from '../../tools/browser/launch.mjs';
 import {fixtureReady, stableScroll} from './support/browser.mjs';
+import {observe} from './support/delivery-startup-observer.mjs';
 import {withoutStartupRefusal} from './support/reply-script.mjs';
-import {routeScripts} from './support/route-scripts.mjs';
+import {inlineDevelopment, routeScripts} from './support/route-scripts.mjs';
 import {once} from './support/differential.mjs';
 import {firstCaptureTests} from './delivery-first-capture.mjs';
 import './delivery-cold-scroll-browser.test.mjs';
 
 const modes = ['release', 'development'];
 const read = id => `document.querySelector('[data-testid="${id}"]:not([inert] *)')`;
-function observe({hold, preAdopt, dropTap, throwPath, journal, historyGap, fakeClock, dropKeys, countScroll, countHold}) {
-  const stats = self.startup = {order: [], boundaries: [], requests: [], replies: [], aborts: [], clicks: [], errors: [],
-    decodes:0, tasks:0, scheduled:0, identity:crypto.randomUUID(), shown:[]};
-  addEventListener('pageshow', event => stats.shown.push(event.persisted));
-  addEventListener('pagehide', event => stats.exited = event.persisted);
-  const find = id => document.querySelector(`[data-testid="${id}"]`);
-  if (countScroll) {
-    stats.offsets = 0;
-    for (const property of ['scrollLeft', 'scrollTop']) {
-      const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, property);
-      Object.defineProperty(Element.prototype, property, {...descriptor, get() {
-        if (this.dataset?.testid?.startsWith('count-scroll-')) stats.offsets++;
-        return descriptor.get.call(this);
-      }});
-    }
-  }
-  const nativeTimer = setTimeout.bind(self);
-  if (fakeClock) {
-    Object.assign(stats, {clockNow:100, wakes:new Set(), peakWakes:0});
-    self.exactClock = {
-      now: () => stats.clockNow,
-      clear: wake => stats.wakes.delete(wake),
-      set(run, delay) {
-        const wake = {run, delay};
-        stats.wakes.add(wake);
-        stats.peakWakes = Math.max(stats.peakWakes, stats.wakes.size);
-        return wake;
-      },
-    };
-  }
-  if (dropKeys) addEventListener('keydown', event => {
-    if (event.key === 'ArrowRight') event.stopImmediatePropagation();
-  }, true);
-  self.beforeActivation = deferred => {
-    // Wake the deferred script with a press while the launch reply is held.
-    if (deferred && hold && !preAdopt) addEventListener('DOMContentLoaded', () => {
-      find('mark').dispatchEvent(new PointerEvent('pointerdown', {bubbles:true}));
-    });
-    const saved = sessionStorage.getItem('startup-record');
-    if (saved) navigation.updateCurrentEntry({state:JSON.parse(saved)});
-    if (historyGap) {
-      history.replaceState(null, '', '/other');
-      history.pushState(null, '', '/');
-    }
-    if (journal) {
-      const stringify = JSON.stringify;
-      JSON.stringify = (value, ...args) => {
-        if (value?.url === 'https://delivery.example/inventory' && stats.inside === undefined) {
-          const mark = find('mark');
-          if (mark?.onclick) {
-            stats.inside = null;
-            mark.dispatchEvent(new MouseEvent('click', {bubbles:true}));
-            stats.inside = find('marked').textContent;
-          } else if (!stats.journalQueued) {
-            stats.journalQueued = true;
-            queueMicrotask(() => mark.click());
-          }
-        }
-        return stringify(value, ...args);
-      };
-    }
-    stats.cold = [find('marked')?.textContent, !!find('mark')?.onclick, !!find('row-0')];
-    stats.coldPending = find('load-state')?.textContent;
-    stats.activationState = [document.visibilityState, document.prerendering];
-    stats.activationAt = performance.now();
-    nativeTimer(() => stats.order.push(['between', !!find('mark')?.onclick]), 0);
-    if (countHold) {
-      const work = stats.holdWork = {timers:0, cleared:0, added:0, removed:0};
-      const clear = self.clearTimeout;
-      self.clearTimeout = id => {
-        if (id !== undefined && id === work.timer) {
-          work.cleared++;
-          work.elapsed = performance.now() - work.started;
-        }
-        clear(id);
-      };
-      const add = self.addEventListener;
-      self.addEventListener = function (type, listener, options) {
-        if (listener.name === 'open' && (type === 'pointerdown' || type === 'keydown')) {
-          work.added++;
-          options.signal.addEventListener('abort', () => work.removed++, {once:true});
-        }
-        return add.call(this, type, listener, options);
-      };
-    }
-    self.setTimeout = (run, delay, ...args) => {
-      if (countHold && run.name === 'open' && delay > 0) {
-        stats.holdWork.timers++;
-        stats.holdWork.delay = delay;
-        stats.holdWork.started ??= performance.now();
-        return stats.holdWork.timer = nativeTimer(run, delay, ...args);
-      }
-      if (typeof run !== 'function') return nativeTimer(run, delay, ...args);
-      if (delay === undefined || delay === 0) stats.scheduled++;
-      const invoke = () => {
-        if (run.name === 'open') stats.boundaries.push(!!find('mark')?.onclick);
-        run(...args);
-      };
-      const transport = deferred ? 1 : 2;
-      if (run.name === 'open' && !delay && (preAdopt && stats.scheduled === 1 || hold && stats.scheduled === transport)) {
-        stats.resume = () => nativeTimer(() => {
-          stats.tasks++;
-          invoke();
-        }, 0);
-        return;
-      }
-      return nativeTimer(invoke, delay);
-    };
-  };
-  const parse = JSON.parse;
-  JSON.parse = function (source, reviver) {
-    const value = parse(source, reviver);
-    if (Array.isArray(value?.rows) && value.rows[0]?.label === 'Item 0') stats.decodes++;
-    return value;
-  };
-  addEventListener('click', event => {
-    const id = event.target.closest('[data-testid]')?.dataset.testid;
-    stats.clicks.push([id, event.isTrusted]);
-    if (dropTap && id === 'mark') event.stopImmediatePropagation();
-  }, true);
-  addEventListener('error', event => stats.errors.push(event.message));
-  addEventListener('unhandledrejection', event => stats.errors.push(String(event.reason)));
-  const send = fetch;
-  self.fetch = (url, options) => {
-    if (new URL(url, location.href).hostname !== 'delivery.example') return send(url, options);
-    const path = new URL(url).pathname;
-    if (journal) stats.markAtDispatch = find('marked').textContent;
-    const early = !!document.currentScript?.hasAttribute('data-exact-route-requests');
-    stats.requests.push([path, early]);
-    stats.order.push(['transport', !!find('mark')?.onclick]);
-    options.signal.addEventListener('abort', () => stats.aborts.push(path), {once: true});
-    if (path === throwPath) {
-      throwPath = undefined;
-      new Request('http://[');
-    }
-    return send('/reply' + path, options).then(response => {
-      // The launch task can read a stream or leave it untouched until adoption.
-      if (early) response.clone().arrayBuffer().then(() => stats.replies.push(path), () => stats.networkError = path);
-      return response;
-    }, error => {
-      stats.networkError = path;
-      throw error;
-    });
-  };
-}
 function checkOrSeed(check, seed, failure) {
-  if (seed) {
-    expect(check).toThrow(failure);
-    console.log('COLD_SHELL_SEED ' + failure);
-  } else {
-    check();
-  }
+  if (!seed) return check();
+  expect(check).toThrow(failure);
+  console.log('COLD_SHELL_SEED ' + failure);
 }
 const pause = 'cold=startupBoundary();';
 const current = "if(!startupAccepts(entry))return;";
@@ -186,8 +39,9 @@ const seeds = {
     'cold.then(()=>{', 'new Promise(done=>setTimeout(done)).then(()=>{'),
   http: html => once(html, badStatus, 'if(reply.status<200||reply.status>=600)'),
   retireEarly: html => once(html, 'launchScript.remove();', 'launchScript.remove();launch.retire();'),
-  activationThrow: html => once(html, 'adopt(r,view());adoption=undefined;',
-    'adopt(r,(()=>{throw Error("view preparation failed")})());adoption=false;'),
+  // Both positional adoption and the first cold patch prepare their rows here.
+  activationThrow: html => once(html, 'const view=()=>{',
+    'const view=()=>{throw Error("view preparation failed");'),
   interceptEarly: html => once(html, 'if(adoption||publishing||!r.isConnected',
     'if(publishing||!r.isConnected'),
   staleEntry: html => {
@@ -231,11 +85,12 @@ function refuseFirst(html) {
   return once(html, /function turn\(body(?:,retry)?\)\{/,
     '$&const change=body;body=()=>{change();if(startup.refuse)throw Error("first turn refused");};');
 }
+// The early press recorder also starts with a block. Only the loader declares open.
+const activationTag = /<script>(?=\(|\{[^;]*,open=|if\(!document\.currentScript)/;
 function gapPublication(html) {
   // Let the browser parse and operate on the trunk document before its inline script runs.
-  const start = '<script>(()=>{';
-  expect(html.split(start).length - 1).toBe(1);
-  const at = html.indexOf(start);
+  expect(html.split(activationTag)).toHaveLength(2);
+  const at = html.search(activationTag);
   const end = html.indexOf('</script>', at);
   const script = JSON.stringify(html.slice(at + '<script>'.length, end)).replaceAll('<', '\\u003c');
   return html.slice(0, at) + '<script>beforeActivation();startup.resume=()=>{' +
@@ -244,8 +99,8 @@ function gapPublication(html) {
 }
 function startupSite(dir, path, seed, countAdoption, {trunk, countHold} = {}) {
   const scripts = routeScripts();
-  const read = file => readFileSync(join(dir, file), 'utf8');
-  const observe = html => once(html, /<script>(?=[({])/, `<script>beforeActivation(${html.includes('<script defer src=')});`);
+  const read = file => inlineDevelopment(dir, readFileSync(join(dir, file), 'utf8'));
+  const observe = html => once(html, activationTag, `<script>beforeActivation(${html.includes('<script defer src=')});`);
   let html = read(path.startsWith('/arrivals/') ? 'routes/1.html' : 'index.html');
   if (['refuseFirst', 'silentFirst'].includes(seed)) html = scripts.edit(dir, html, refuseFirst);
   if (countHold) {
@@ -455,6 +310,40 @@ describe('cold shell', () => {
   }
 
   const engines = ['chromium', 'firefox', ...(process.platform === 'darwin' ? ['webkit'] : [])];
+  for (const engine of engines) {
+    test(engine + ' release cold patch enables session navigation before reading restored input', async () => {
+      const observeSnapshot = html => once(html, 'function controlSnapshot(e){',
+        '$&(startup.snapshots??=[]).push([e?.type??"restore",!!adoption]);');
+      await platformJourney(engine, 'release', {variant:'cold-input', seed:observeSnapshot}, async ({page, address, wait}) => {
+        const field = page.getByTestId('key');
+        await field.fill('from history');
+        await page.goto(new URL('/outside', address).href);
+        await page.goBack();
+        await wait('recreated document', 'startup.shown.length === 1 && !!startup.resume');
+        expect(await field.inputValue()).toBe('from history');
+        await page.evaluate('startup.resume()');
+        await wait('live field', `!!${read('key')}?.oninput`);
+        expect(await page.evaluate('startup.snapshots')).toEqual([['pageshow', true], ['restore', false]]);
+        expect(await field.inputValue()).toBe('from history');
+      });
+    }, 25000);
+
+    test(engine + ' release cold patch keeps links in the session after an early press', async () => {
+      await platformJourney(engine, 'release', {variant:'cold-press'}, async ({page, wait}) => {
+        const identity = await page.evaluate('startup.identity');
+        await page.getByTestId('mark').click();
+        await page.evaluate('startup.resume()');
+        await wait('live button', `!!${read('mark')}?.onclick`);
+        await page.getByTestId('mark').click();
+        expect(await page.getByTestId('marked').textContent()).toBe('2');
+        await page.getByTestId('away').click();
+        await page.waitForURL('**/other');
+        expect(await page.evaluate('startup.identity')).toBe(identity);
+        expect(await page.getByTestId('other-pane').count()).toBe(1);
+      });
+    }, 25000);
+  }
+
   for (const engine of engines) for (const mode of modes) {
     const gap = (options, run) => platformJourney(engine, mode, {gap:true, variant:'gap', ...options}, run);
     const gapSeeds = (...seeds) => process.env.EXACT_STARTUP_BASELINE ? [undefined] : [undefined, ...seeds];
@@ -1083,10 +972,13 @@ describe('cold shell', () => {
       }
     }, 25000);
 
-    test(`${mode} queues first transport after a page task with live shell controls`, async () => {
-      for (const [seed, size] of [[undefined, 3], [undefined, 24], ['inline', 3]]) {
-        await journey(mode, {seed}, async ({page, receipt, wait, received}) => {
+    const markers = ['marker-state', 'marker-id', 'marker-comparison', 'marker-caption'];
+    const cases = [{size:3}, {size:24}, {seed:'inline'}, ...markers.map(variant => ({variant}))];
+    for (const {seed, size = 3, variant} of cases) {
+      test(`${mode} queues first transport after a page task with live shell controls (${variant || seed || size})`, async () => {
+        await journey(mode, {seed, variant}, async ({page, receipt, wait, received}) => {
           const request = await receipt(0);
+          expect(request.path).toBe('/reply/inventory');
           await wait('page task', "startup.order.some(([kind])=>kind==='between')");
           const order = await page.evaluate('startup.order');
           expect(await page.evaluate('startup.cold')).toEqual(['0', false, false]);
@@ -1099,11 +991,11 @@ describe('cold shell', () => {
           expect(await page.evaluate('document.querySelectorAll(\'[data-testid^="row-"]\').length')).toBe(size);
           expect(await page.evaluate('startup.decodes')).toBe(1);
           expect(received).toHaveLength(1);
-          if (!seed) console.log(`COLD_SHELL_LAW ${mode} entries=1 timers=2 starts=1 decodes=1 rows=${size} ms=${
+          if (!seed && !variant) console.log(`COLD_SHELL_LAW ${mode} entries=1 timers=2 starts=1 decodes=1 rows=${size} ms=${
             (await page.evaluate('performance.now()-startup.activationAt')).toFixed(1)}`);
         });
-      }
-    }, 25000);
+      }, 25000);
+    }
 
     test(`${mode} answers a trusted press once while the transport task is held`, async () => {
       for (const seed of [undefined, 'tap']) {
@@ -1248,14 +1140,15 @@ describe('cold shell', () => {
     }, 25000);
 
     test(`${mode} starts in the activation turn in a real prerender`, async () => {
-      let html = readFileSync(join(output, mode, 'index.html'), 'utf8');
-      html = once(html, '<script>(()=>{',
-        `<script>(${observe})({hold:true})</script><script>(()=>{beforeActivation();`);
+      let html = inlineDevelopment(join(output, mode), readFileSync(join(output, mode, 'index.html'), 'utf8'));
+      html = once(html, activationTag,
+        `<script>(${observe})({hold:true})</script><script>beforeActivation();`);
       html += '<script>fetch("/witness",{method:"POST",body:JSON.stringify(startup)})</script>';
       const attempts = [];
       let witness;
       const server = Bun.serve({hostname:'127.0.0.1', port:0, async fetch(request) {
         const path = new URL(request.url).pathname;
+        if (path.startsWith('/regions/')) return routeScripts().region(join(output, mode), path);
         if (path === '/witness') {
           witness = await request.json();
           return new Response();
@@ -1264,17 +1157,17 @@ describe('cold shell', () => {
           attempts.push(path);
           return Response.json({rows:[{id:0, label:'Item 0'}]});
         }
-        const body = path === '/trigger'
+        return new Response(path === '/trigger'
           ? '<script type="speculationrules">{"prerender":[{"source":"list","urls":["/"]}]}</script>'
-          : html;
-        return new Response(body, {headers:{'content-type':'text/html'}});
+          : html, {headers:{'content-type':'text/html'}});
       }});
       // Attaching a page debugger causes Chromium to refuse prerendering.
       const {targetId} = await browser.cdp.send('Target.createTarget', {
         url:new URL('/trigger', server.url).href, browserContextId:browser.browserContextId,
       });
       try {
-        await fixtureReady({evaluate:() => !!witness}, 'prerendered document witness', '');
+        // The inventory request and the witness can reach the server in either order.
+        await fixtureReady({evaluate:() => !!witness && attempts.length > 0}, 'prerender witness and inventory request', '');
         expect(witness.activationState).toEqual(['hidden', true]);
         expect(witness.requests, 'prerender sends during activation').toEqual([['/inventory', false]]);
         expect(witness.scheduled).toBe(0);
@@ -1446,11 +1339,12 @@ describe('cold shell', () => {
     }, 25000);
 
     test(`${mode} claims the request from the first script and applies an early reply once`, async () => {
-      for (const seed of [undefined, 'unclaimed', 'swallowed', 'doubled']) {
-        await journey(mode, {hold:true, path:'/arrivals/7', seed},
+      const pages = [{path:'/arrivals/7', read:'/arrival/7'}, {path:'/', variant:'early', read:'/inventory'}];
+      for (const {read:sent, ...at} of pages) for (const seed of [undefined, 'unclaimed', 'swallowed', 'doubled']) {
+        await journey(mode, {hold:true, ...at, seed},
           async ({page, received, receipt, wait, settle}) => {
             const first = await receipt(0);
-            expect(await page.evaluate('startup.requests')).toEqual([['/arrival/7', true]]);
+            expect(await page.evaluate('startup.requests')).toEqual([[sent, true]]);
             const aborts = await page.evaluate('startup.aborts');
             checkOrSeed(() => expect(aborts, 'first request was claimed').toEqual([]),
               seed === 'unclaimed', 'first request was claimed');
@@ -1478,9 +1372,9 @@ describe('cold shell', () => {
     }, 25000);
 
     test(`${mode} mounts retry on HTTP refusal and commits the retry once`, async () => {
-      for (const seed of [undefined, 'http']) {
-        await journey(mode, {seed}, async ({page, received, click, receipt, wait, settle}) => {
-          (await receipt(0)).reply(503);
+      for (const [seed, variant] of [[], ['http'], [undefined, 'marker-failure']]) {
+        await journey(mode, {seed, variant}, async ({page, received, click, receipt, wait, settle}) => {
+          (await receipt(0)).reply(variant ? 404 : 503);
           await wait('HTTP refusal settled', `!!${read('retry')} || !!${read('row-0')}`);
           const refused = await page.evaluate(`[!!${read('retry')}, !!${read('row-0')}]`);
           checkOrSeed(() => expect(refused, 'HTTP refusal shows retry').toEqual([true, false]),

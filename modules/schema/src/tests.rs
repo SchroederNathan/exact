@@ -11,7 +11,7 @@ use crate::support::{DeclaredSupportStatus, HostSupportTable};
 use crate::*;
 use std::collections::{BTreeMap, BTreeSet};
 
-fn all_targets(supported: &[Target]) -> Vec<TargetSupport> {
+pub(crate) fn all_targets(supported: &[Target]) -> Vec<TargetSupport> {
     Target::ALL
         .into_iter()
         .map(|t| {
@@ -415,6 +415,15 @@ fn host_support_table_is_pure_source_derived_and_distinguishes_declared_refusals
     let t1 = HostSupportTable::generate(&[&media]).unwrap();
     let t2 = HostSupportTable::generate(&[&media]).unwrap();
     assert_eq!(t1, t2);
+    for row in &t1.rows {
+        assert_eq!(
+            t1.lookup_sorted(&row.package_id, &row.provider, &row.slice, row.target),
+            Some(row)
+        );
+    }
+    let mut duplicate = sample_maps_schema();
+    duplicate.package_id.clone_from(&media.package_id);
+    assert!(HostSupportTable::generate(&[&duplicate, &media]).is_err());
     let ios = t1
         .lookup("@exact/media", "default", "audio", Target::Ios)
         .unwrap();
@@ -834,6 +843,16 @@ fn seeded_unreached_and_foreign_types_in_a_slice_file_are_refused() {
         ]
     );
     println!("seed refused: {refused:?}");
+}
+
+#[test]
+fn swift_initializers_default_only_fields_the_schema_allows_callers_to_omit() {
+    let schema = two_slice_schema();
+    let swift =
+        codegen::generate_swift6_package(&schema, &["left", "right"], "ExactModules").unwrap();
+    let types = &swift[0].content;
+    assert!(types.contains("public init(items: [Inner], tag: LeftOnly? = nil)"));
+    assert!(types.contains("public init(mode: Shared?)"));
 }
 
 #[test]

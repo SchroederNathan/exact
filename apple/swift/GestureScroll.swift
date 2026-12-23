@@ -1,11 +1,22 @@
 import UIKit
 
+extension UIScrollView {
+  fileprivate var panTolerance: CGFloat { 0.5 / max(1, traitCollection.displayScale) }
+
+  var panTop: (offset: CGFloat, reached: Bool) {
+    let top = -adjustedContentInset.top
+    return (top, contentOffset.y <= top + panTolerance)
+  }
+}
+
 @MainActor
 func gestureScrollAxes(_ scroll: UIScrollView) -> UInt32 {
   guard scroll.isScrollEnabled else { return 0 }
   let inset = scroll.adjustedContentInset
-  let horizontal = scroll.contentSize.width + inset.left + inset.right > scroll.bounds.width + 0.5
-  let vertical = scroll.contentSize.height + inset.top + inset.bottom > scroll.bounds.height + 0.5
+  let tolerance = scroll.panTolerance
+  let size = scroll.contentSize
+  let horizontal = size.width + inset.left + inset.right > scroll.bounds.width + tolerance
+  let vertical = size.height + inset.top + inset.bottom > scroll.bounds.height + tolerance
   let h: UInt32 = horizontal || (scroll.bounces && scroll.alwaysBounceHorizontal) ? 1 : 0
   let v: UInt32 = vertical || (scroll.bounces && scroll.alwaysBounceVertical) ? 2 : 0
   return h | v
@@ -22,22 +33,19 @@ func sheetScroll(
     if let scroll = view as? UIScrollView, gestureScrollAxes(scroll) & axis != 0, ownsPan(scroll) {
       return scroll
     }
-    if view === root { break }
-    current = view.superview
+    current = view === root ? nil : view.superview
   }
   return nil
 }
 
 @MainActor
-func layoutPanCanBegin(_ direction: CGPoint, at touched: UIView?, within handle: UIView?) -> Bool {
-  guard let touched, let handle, touched.isDescendant(of: handle), direction != .zero else {
-    return false
-  }
-  if abs(direction.x) >= abs(direction.y) {
-    return sheetScroll(at: touched, within: handle, axis: 1) == nil
-  }
-  return sheetScroll(at: touched, within: handle) { scroll in
-    direction.y < 0 || scroll.contentOffset.y > -scroll.adjustedContentInset.top + 0.5
+func layoutPanCanBegin(
+  _ delta: CGPoint, at hit: UIView?, within handle: UIView?, includingHandle: Bool = true
+) -> Bool {
+  guard let hit, let handle, hit.isDescendant(of: handle), delta != .zero else { return false }
+  let horizontal = abs(delta.x) >= abs(delta.y)
+  return sheetScroll(at: hit, within: handle, axis: horizontal ? 1 : 2) {
+    (includingHandle || $0 !== handle) && (horizontal || delta.y < 0 || !$0.panTop.reached)
   } == nil
 }
 

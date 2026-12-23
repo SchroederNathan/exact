@@ -275,6 +275,15 @@ pub enum Step {
         /// Where.
         span: Span,
     },
+    /// A JSON reply delivered to a named source or module operation in this test.
+    AnswerCall {
+        /// Name exported by the provider.
+        source: String,
+        /// The JSON value, checked at the ordinary delivery boundary.
+        body: String,
+        /// Where.
+        span: Span,
+    },
     /// Fail the next calls to a declared app source at the delivery door.
     FailCall {
         /// The declared app source's name.
@@ -510,6 +519,27 @@ pub enum Step {
         /// Where.
         span: Span,
     },
+    /// Answer the live browser invocation with a dismissal.
+    DismissBrowser {
+        /// Source extent.
+        span: Span,
+    },
+    /// Reveal a mounted test ID through its enclosing scroll views.
+    Scroll {
+        /// The test ID.
+        target: String,
+        /// Source extent.
+        span: Span,
+    },
+    /// Count committed sends or read a path in the most recent arguments.
+    ExpectSent {
+        /// Source name with an optional argument index and field path.
+        path: String,
+        /// Expected count or argument literal.
+        value: Expr,
+        /// Source extent.
+        span: Span,
+    },
     /// `expect name "testId" == "value"` reads a control's accessible name.
     ExpectName {
         /// The control's test ID.
@@ -563,7 +593,7 @@ pub enum Step {
         name: String,
         /// The comparison.
         comparison: StateComparison,
-        /// The literal, or a list of alternatives for `in`.
+        /// A literal, alternatives for `in`, or an identifier holding the other state path.
         value: Expr,
         /// Where.
         span: Span,

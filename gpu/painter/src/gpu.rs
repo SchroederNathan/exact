@@ -1,11 +1,12 @@
+#[cfg(test)]
+use crate::encode::encode;
 use crate::{
     blur::{BLUR_SAMPLES, blur_samples},
-    encode::{BatchQueue, EncodeState, encode},
+    encode::{BatchQueue, EncodeScratch, EncodeState, encode_with_scratch},
     glyph::{
-        ClippedGlyph, GlyphAtlasCache, GlyphKey, GlyphRasterizer, PreparedGlyph,
-        clip_glyph_to_mask, prepare_doc,
+        GlyphAtlasCache, GlyphKey, GlyphRasterizer, PreparedGlyph, clip_glyph_to_mask, prepare_doc,
     },
-    gpu_blur::{BlurOp, BlurTile, plan_tiles, premul_color},
+    gpu_blur::{BlurOp, BlurTile, plan_tiles},
     resources::{ADD_COLOUR, BLENDS, DIMINISH, HANDLE_STRIDE, MIB, Resources},
     shaders::STRIDE,
     *,
@@ -30,11 +31,14 @@ pub(crate) const SOLID: u32 = u32::MAX;
 /// integer coordinates.
 pub trait Shade: std::fmt::Debug + Send + Sync {
     fn sample(&self, x: u32, y: u32) -> [f32; 4];
+
+    #[cfg(test)]
+    fn record_clone(&self) {}
 }
 
 /// A draw's premultiplied colour: one for every pixel, or one sampled per
 /// covered pixel, which costs one instance a pixel.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub enum Ink {
     Solid([f32; 4]),
     Shaded(std::sync::Arc<dyn Shade>),
@@ -45,16 +49,24 @@ pub enum Ink {
     /// adds the colour. Any other operator draws it as [`Ink::Solid`].
     Floored([u8; 4]),
 }
-impl Ink {
-    fn solid(color: Color, alpha: f32) -> Self {
-        let a = color.a as f32 / 255. * alpha.clamp(0., 1.);
-        Self::Solid([
-            color.r as f32 / 255. * a,
-            color.g as f32 / 255. * a,
-            color.b as f32 / 255. * a,
-            a,
-        ])
+
+// Counting live references after planning misses temporary clones.
+impl Clone for Ink {
+    #[inline]
+    fn clone(&self) -> Self {
+        match self {
+            Self::Solid(c) => Self::Solid(*c),
+            Self::Floored(c) => Self::Floored(*c),
+            Self::Shaded(shade) => {
+                #[cfg(test)]
+                shade.record_clone();
+                Self::Shaded(shade.clone())
+            }
+        }
     }
+}
+
+impl Ink {
     pub(crate) fn sample(&self, x: u32, y: u32) -> [f32; 4] {
         match self {
             Self::Solid(color) => *color,
@@ -73,6 +85,9 @@ impl Ink {
 
 pub(crate) struct Batch {
     pub spans: std::vec::IntoIter<RowSpan>,
+    /// Solid axis-aligned rectangles (`[x, y, width, height]`) that emit one
+    /// instance each instead of one span per row.
+    pub rects: std::vec::IntoIter<([f32; 4], [f32; 4])>,
     pub leading: u32,
     pub ink: Ink,
     pub pipeline: u32,
@@ -91,10 +106,35 @@ pub(crate) struct Batch {
 }
 
 impl Batch {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.spans.as_slice().is_empty()
-            && self.glyphs.as_ref().is_none_or(BatchQueue::is_empty)
-            && self.blur_tiles.as_ref().is_none_or(BatchQueue::is_empty)
+    pub(crate) fn empty(pipeline: u32, scissor: d::Rect) -> Self {
+        Self {
+            spans: Vec::new().into_iter(),
+            rects: Vec::new().into_iter(),
+            leading: 0,
+            ink: Ink::Solid([0.; 4]),
+            pipeline,
+            scissor,
+            constant: None,
+            copies: vec![],
+            group: None,
+            glyphs: None,
+            blur_tiles: None,
+        }
+    }
+
+    pub(crate) fn spans(
+        spans: Vec<RowSpan>,
+        ink: Ink,
+        pipeline: u32,
+        scissor: d::Rect,
+        constant: Option<[f32; 4]>,
+    ) -> Self {
+        Self {
+            spans: spans.into_iter(),
+            ink,
+            constant,
+            ..Self::empty(pipeline, scissor)
+        }
     }
 }
 
@@ -104,16 +144,15 @@ pub(crate) fn fits(instances: u32, atlas: u32) -> bool {
     instances + STRIDE <= MIB / 2 && atlas <= atlas_capacity(instances + STRIDE)
 }
 
-/// The coverage bytes a submission's staging holds beside `used` instance and glyph upload bytes.
+/// The viewport occupies the first 16 bytes of the submission budget.
+pub(crate) const STAGING_BYTES: u32 = MIB - 16;
+pub(crate) const STAGING_BLOCK: u32 = 16_384;
+
+/// Reserving whole blocks for coverage leaves room for the last row's
+/// 256-byte padding. Each block contains an integral number of atlas rows.
 pub(crate) fn atlas_capacity(used: u32) -> u32 {
-    let dim = ATLAS_DIM;
-    let Some(reserved) = used
-        .checked_add(16)
-        .and_then(|v| v.checked_next_multiple_of(16384))
-    else {
-        return 0;
-    };
-    (MIB.saturating_sub(reserved) / dim.max(256) * dim.max(256)).min(dim * dim / 2)
+    let free = STAGING_BYTES.saturating_sub(used);
+    (free / STAGING_BLOCK * STAGING_BLOCK).min(ATLAS_DIM * ATLAS_DIM / 2)
 }
 
 /// `spans` split into the runs of full coverage, which carry no bytes, and
@@ -123,6 +162,10 @@ fn by_coverage(spans: Vec<RowSpan>) -> (Vec<RowSpan>, Vec<RowSpan>) {
     for s in spans {
         if s.bytes.is_empty() {
             full.push(s);
+            continue;
+        }
+        if !s.bytes.contains(&255) {
+            part.push(s);
             continue;
         }
         let mut i = 0;
@@ -224,13 +267,13 @@ impl OverlayReadback {
         let Some(replay) = &mut self.pending else {
             return Ok(false);
         };
-        match painter.encode_step(generation, replay, out)?.0 {
-            Progress::Submitted => Ok(true),
-            Progress::Complete => {
+        match painter.encode_step(generation, replay, out) {
+            Ok((Progress::Submitted, _)) => Ok(true),
+            Ok((Progress::Pending, _)) => Err("missing painter completion".into()),
+            finished => {
                 self.pending = None;
-                Ok(false)
+                finished.map(|_| false)
             }
-            Progress::Pending => Err("missing painter completion".into()),
         }
     }
 }
@@ -312,6 +355,17 @@ impl Replay {
         };
         let mut raster_cache =
             std::collections::HashMap::<GlyphKey, Option<Arc<GlyphBitmap>>>::new();
+        let mut arena = crate::raster::RasterArena::default();
+        type PendingRects = Option<(u32, d::Rect, Vec<([f32; 4], [f32; 4])>)>;
+        let mut pending_rects: PendingRects = None;
+        let flush_rects = |pending: &mut PendingRects, batches: &mut VecDeque<Batch>| {
+            if let Some((pipeline, scissor, rects)) = pending.take() {
+                batches.push_back(Batch {
+                    rects: rects.into_iter(),
+                    ..Batch::empty(pipeline, scissor)
+                });
+            }
+        };
 
         for cmd in &list.0 {
             let clip = if OVERLAY {
@@ -333,16 +387,6 @@ impl Replay {
                     clips.restore();
                     continue;
                 }
-                PainterCommand::Draw {
-                    path,
-                    rule,
-                    ink,
-                    op,
-                } if !OVERLAY => (
-                    rasterize(path, *rule, Transform::identity(), width, height),
-                    ink.clone(),
-                    *op,
-                ),
                 PainterCommand::Clip {
                     path,
                     rule,
@@ -370,23 +414,6 @@ impl Replay {
                     let blurred = crate::blur::blur(path, *rule, *sigma, width, height);
                     (blurred, ink.clone(), CompositeOp::SourceOver)
                 }
-                PainterCommand::Fill {
-                    path,
-                    rule,
-                    transform,
-                    color,
-                    alpha,
-                    op,
-                } if !OVERLAY || *op == CompositeOp::SourceOver => {
-                    if path.verbs().is_empty() {
-                        continue;
-                    }
-                    (
-                        rasterize(path, *rule, *transform, width, height),
-                        Ink::solid(*color, *alpha),
-                        *op,
-                    )
-                }
                 PainterCommand::Stroke {
                     path,
                     style,
@@ -400,7 +427,7 @@ impl Replay {
                     }
                     (
                         stroke(path, *style, *transform, width, height),
-                        Ink::solid(*color, *alpha),
+                        Ink::Solid(color.premultiplied(*alpha)),
                         *op,
                     )
                 }
@@ -409,6 +436,7 @@ impl Replay {
                     doc,
                     default_color,
                 } => {
+                    flush_rects(&mut pending_rects, &mut batches);
                     plan.close();
                     if scissor.width == 0 || scissor.height == 0 {
                         continue;
@@ -426,51 +454,24 @@ impl Replay {
                     if !prepared.is_empty() {
                         if let ClipState::Mask(clip_mask) = clip {
                             for g in &prepared {
-                                match clip_glyph_to_mask(g, clip_mask, width, height) {
-                                    Some(ClippedGlyph::Alpha { mask, color }) => {
-                                        batches.push_back(Batch {
-                                            spans: mask.spans.into_iter(),
-                                            leading: 0,
-                                            ink: Ink::Solid(color),
-                                            pipeline: CompositeOp::SourceOver as u32,
-                                            scissor: scissor.clone(),
-                                            constant: None,
-                                            copies: vec![],
-                                            group: None,
-                                            glyphs: None,
-                                            blur_tiles: None,
-                                        });
-                                    }
-                                    Some(ClippedGlyph::Color { mask, shade }) => {
-                                        batches.push_back(Batch {
-                                            spans: mask.spans.into_iter(),
-                                            leading: 0,
-                                            ink: Ink::Shaded(shade),
-                                            pipeline: CompositeOp::SourceOver as u32,
-                                            scissor: scissor.clone(),
-                                            constant: None,
-                                            copies: vec![],
-                                            group: None,
-                                            glyphs: None,
-                                            blur_tiles: None,
-                                        });
-                                    }
-                                    None => {}
+                                if let Some((mask, ink)) =
+                                    clip_glyph_to_mask(g, clip_mask, width, height)
+                                {
+                                    batches.push_back(Batch::spans(
+                                        mask.spans,
+                                        ink,
+                                        CompositeOp::SourceOver as u32,
+                                        scissor.clone(),
+                                        None,
+                                    ));
                                 }
                             }
                         } else {
                             uses_glyphs = true;
                             batches.push_back(Batch {
-                                spans: Vec::new().into_iter(),
-                                leading: 0,
                                 ink: Ink::Solid([1.0; 4]),
-                                pipeline: 0,
-                                scissor: scissor.clone(),
-                                constant: None,
-                                copies: vec![],
-                                group: None,
                                 glyphs: Some(BatchQueue::new(prepared)),
-                                blur_tiles: None,
+                                ..Batch::empty(0, scissor.clone())
                             });
                         }
                     }
@@ -484,18 +485,13 @@ impl Replay {
                             height,
                         ));
                         if !mask.spans.is_empty() {
-                            batches.push_back(Batch {
-                                spans: mask.spans.into_iter(),
-                                leading: 0,
-                                ink: Ink::Solid(deco.color),
-                                pipeline: CompositeOp::SourceOver as u32,
-                                scissor: scissor.clone(),
-                                constant: None,
-                                copies: vec![],
-                                group: None,
-                                glyphs: None,
-                                blur_tiles: None,
-                            });
+                            batches.push_back(Batch::spans(
+                                mask.spans,
+                                Ink::Solid(deco.color),
+                                CompositeOp::SourceOver as u32,
+                                scissor.clone(),
+                                None,
+                            ));
                         }
                     }
                     continue;
@@ -508,6 +504,7 @@ impl Replay {
                     sigma,
                     tint,
                 } => {
+                    flush_rects(&mut pending_rects, &mut batches);
                     plan.close();
                     if !sigma.is_finite() || *sigma < 0.0 {
                         refused = Some("BlurRect sigma must be finite and non-negative".into());
@@ -525,7 +522,7 @@ impl Replay {
                             height: *bh,
                         },
                         sigma: *sigma,
-                        tint: tint.map(premul_color),
+                        tint: tint.map(|c| c.premultiplied(1.)),
                         scissor: scissor.clone(),
                         clip_mask,
                     };
@@ -533,34 +530,88 @@ impl Replay {
                     if !tiles.is_empty() {
                         uses_blur = true;
                         batches.push_back(Batch {
-                            spans: Vec::new().into_iter(),
-                            leading: 0,
                             ink: Ink::Solid([1.0; 4]),
-                            pipeline: 0,
-                            scissor,
-                            constant: None,
-                            copies: vec![],
-                            group: None,
-                            glyphs: None,
                             blur_tiles: Some(BatchQueue::new(tiles)),
+                            ..Batch::empty(0, scissor)
                         });
                     }
                     continue;
                 }
-                PainterCommand::Save
-                | PainterCommand::Restore
-                | PainterCommand::Draw { .. }
-                | PainterCommand::Clip { .. }
-                | PainterCommand::Blurred { .. }
-                | PainterCommand::Fill { .. }
-                | PainterCommand::Stroke { .. } => {
-                    refused = Some(
-                        "Overlays accept source-over fills and strokes, glyphs and blur rectangles. \
-                         Use Replay::new_with_rasterizer for other commands".into(),
-                    );
-                    break;
+                _ => {
+                    let (path, rule, transform, ink, op) = match cmd {
+                        PainterCommand::Draw {
+                            path,
+                            rule,
+                            ink,
+                            op,
+                        } if !OVERLAY => (
+                            path.as_ref(),
+                            *rule,
+                            Transform::identity(),
+                            ink.clone(),
+                            *op,
+                        ),
+                        PainterCommand::Fill {
+                            path,
+                            rule,
+                            transform,
+                            color,
+                            alpha,
+                            op,
+                        } if !OVERLAY || *op == CompositeOp::SourceOver => {
+                            if path.verbs().is_empty() {
+                                continue;
+                            }
+                            (
+                                path,
+                                *rule,
+                                *transform,
+                                Ink::Solid(color.premultiplied(*alpha)),
+                                *op,
+                            )
+                        }
+                        _ => {
+                            refused = Some(
+                                "Overlays accept source-over fills and strokes, glyphs and blur rectangles. \
+                                 Use Replay::new_with_rasterizer for other commands".into(),
+                            );
+                            break;
+                        }
+                    };
+                    let rect = raster::axis_rect(path, transform);
+                    if let Some(bounds) = rect
+                        && let Ink::Solid(color) = ink
+                        && !matches!(clip, ClipState::Mask(_))
+                        && !op.reads_destination()
+                        && !op.unbounded()
+                        && let Some(vis) = clip::clipped_integer_rect(bounds, &scissor)
+                    {
+                        plan.close();
+                        if !ink.transparent() && vis.width > 0 && vis.height > 0 {
+                            let r = [vis.x, vis.y, vis.width, vis.height].map(|v| v as f32);
+                            let pipeline = op as u32;
+                            match &mut pending_rects {
+                                Some((p, sc, list)) if *p == pipeline && *sc == scissor => {
+                                    list.push((r, color))
+                                }
+                                _ => {
+                                    flush_rects(&mut pending_rects, &mut batches);
+                                    pending_rects =
+                                        Some((pipeline, scissor.clone(), vec![(r, color)]));
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    let shape = match rect {
+                        Some(r) => raster::raster_axis_rect(r, width, height),
+                        None => arena.rasterize_general(path, rule, transform, width, height),
+                    };
+                    (shape, ink, op)
                 }
             };
+
+            flush_rects(&mut pending_rects, &mut batches);
 
             // The overlay match above admits only source-over. Specialize the
             // shared blend planner so the other operators can be discarded.
@@ -591,18 +642,13 @@ impl Replay {
             plan.close();
             let mut push_with = |m: SparseStripMask, ink, pipeline, constant| {
                 if !m.spans.is_empty() {
-                    batches.push_back(Batch {
-                        scissor: scissor.clone(),
-                        spans: m.spans.into_iter(),
-                        leading: 0,
+                    batches.push_back(Batch::spans(
+                        m.spans,
                         ink,
                         pipeline,
+                        scissor.clone(),
                         constant,
-                        copies: vec![],
-                        group: None,
-                        glyphs: None,
-                        blur_tiles: None,
-                    })
+                    ))
                 }
             };
             let mut push = |m, ink, pipeline| push_with(m, ink, pipeline, None);
@@ -649,6 +695,7 @@ impl Replay {
                 _ => {}
             }
         }
+        flush_rects(&mut pending_rects, &mut batches);
         // A list reads the destination only if a batch it emits does.
         let reads = batches.iter().any(|b| {
             b.glyphs.is_none() && b.blur_tiles.is_none() && b.pipeline >= BLENDS.len() as u32
@@ -720,6 +767,15 @@ pub struct Painter {
     retiring: Option<SubmissionId>,
     fatal: bool,
     fault: Option<String>,
+    encode_scratch: EncodeScratch,
+    step_frame: Frame,
+}
+
+fn empty_frame() -> Frame {
+    Frame {
+        bytes: vec![],
+        commands: vec![],
+    }
 }
 
 impl Painter {
@@ -747,6 +803,8 @@ impl Painter {
             retiring: None,
             fatal: false,
             fault: None,
+            encode_scratch: EncodeScratch::default(),
+            step_frame: empty_frame(),
         }
     }
 
@@ -791,10 +849,6 @@ impl Painter {
         self
     }
 
-    pub fn glyph_cache(&self) -> &GlyphAtlasCache {
-        &self.glyph_cache
-    }
-
     pub fn charged_bytes(&self) -> u64 {
         if self.resources.is_none() {
             return 0;
@@ -820,7 +874,7 @@ impl Painter {
         SubmissionId(id)
     }
 
-    fn on_device_lost(&mut self) {
+    fn clear_runtime_state(&mut self) {
         self.resources = None;
         self.pipelines = 0;
         self.scratch = false;
@@ -832,6 +886,16 @@ impl Painter {
         self.trimming = false;
         self.creating = None;
         self.retiring = None;
+        self.release_buffers();
+    }
+
+    fn release_buffers(&mut self) {
+        self.encode_scratch = EncodeScratch::default();
+        self.step_frame = empty_frame();
+    }
+
+    fn on_device_lost(&mut self) {
+        self.clear_runtime_state();
         self.fatal = true;
         self.fault = Some("device lost; rebuild the painter".into());
     }
@@ -964,6 +1028,9 @@ impl Painter {
         if self.trimming || self.creating.is_some() {
             return Ok((Progress::Pending, None));
         }
+        if replay.view.generation != generation {
+            return Err("stale canvas generation".into());
+        }
         if replay.batches.is_empty() {
             return Ok((
                 if replay.last.is_some() && self.slots.contains(&replay.last) {
@@ -974,16 +1041,19 @@ impl Painter {
                 None,
             ));
         }
-        if replay.view.generation != generation {
-            return Err("stale canvas generation".into());
-        }
         let Some(slot) = self.slots.iter().position(Option::is_none) else {
             return Ok((Progress::Pending, None));
         };
         if self.resources.is_none() && self.base > u32::MAX - HANDLE_STRIDE {
             return Err("painter handle range exhausted".into());
         }
-        let in_flight: Vec<u64> = self.slots.iter().filter_map(|s| s.map(|id| id.0)).collect();
+        let mut in_flight_buf = [0u64; 2];
+        let mut in_flight_len = 0usize;
+        for id in self.slots.iter().flatten() {
+            in_flight_buf[in_flight_len] = id.0;
+            in_flight_len += 1;
+        }
+        let in_flight = &in_flight_buf[..in_flight_len];
         let next_id = SubmissionId(self.next);
         let start_cmds = out.commands.len();
         let start_bytes = out.bytes.len();
@@ -1043,14 +1113,14 @@ impl Painter {
             dim: ATLAS_DIM,
             slot: slot as u32,
             submission: next_id.0,
-            in_flight: &in_flight,
+            in_flight,
             target_format: self.target_format,
             pipelines: &mut pipelines,
             scratch,
             glyph_ready,
             glyph_cache: &mut self.glyph_cache,
         };
-        let encoded = encode(&mut enc_state, replay);
+        let encoded = encode_with_scratch(&mut enc_state, replay, &mut self.encode_scratch);
         if !encoded {
             // Nothing could be encoded. Either every remaining glyph was dropped as TooLarge
             // (so batches is now empty -> complete/pending cleanly), or glyph atlas shelves
@@ -1231,18 +1301,8 @@ impl Painter {
 
     /// Reset internal GPU resource tracking after device recovery into a fresh generation.
     pub fn reset_for_generation(&mut self) {
-        self.resources = None;
-        self.pipelines = 0;
-        self.scratch = false;
-        self.glyph_ready = false;
-        self.blur_ready = false;
-        self.glyph_cache.clear();
-        self.making.clear();
-        self.slots = [None; 2];
+        self.clear_runtime_state();
         self.other.clear();
-        self.trimming = false;
-        self.creating = None;
-        self.retiring = None;
         self.fatal = false;
         self.fault = None;
     }
@@ -1266,6 +1326,7 @@ impl Painter {
         {
             return Err(fault.clone());
         }
+        self.release_buffers();
         let Some(r) = self.resources else {
             self.fault = None;
             self.trimming = false;
@@ -1294,15 +1355,15 @@ impl Painter {
         replay: &mut Replay,
     ) -> Result<Progress, String> {
         self.poll(device)?;
-        let mut frame = Frame {
-            bytes: vec![],
-            commands: vec![],
-        };
-        let (progress, id) = self.encode_step(device.generation(), replay, &mut frame)?;
-        if let Some(id) = id {
+        let mut frame = std::mem::replace(&mut self.step_frame, empty_frame());
+        frame.bytes.clear();
+        frame.commands.clear();
+        let result = self.encode_step(device.generation(), replay, &mut frame);
+        if let Ok((_, Some(id))) = result {
             device.submit(id, &frame);
         }
-        Ok(progress)
+        self.step_frame = frame;
+        result.map(|(progress, _)| progress)
     }
 
     /// Replay `list` whole, waiting on this thread for its completion. A
@@ -1351,10 +1412,7 @@ impl Painter {
         if self.fatal {
             result?;
         }
-        let mut frame = Frame {
-            bytes: vec![],
-            commands: vec![],
-        };
+        let mut frame = empty_frame();
         let (progress, id) = self.encode_trim_step(&mut frame)?;
         if let Some(id) = id {
             d.submit(id, &frame);

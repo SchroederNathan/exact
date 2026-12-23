@@ -1,6 +1,7 @@
 package exact.android
 
 import android.view.Choreographer
+import android.view.accessibility.AccessibilityNodeProvider
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
@@ -19,35 +20,6 @@ private fun requireClose(expected: Float, actual: Float, tol: Float, label: Stri
     if (abs(expected - actual) > tol) {
         throw AssertionError("$label: expected $expected +/- $tol, got $actual")
     }
-}
-
-private fun addNode(
-    scene: SceneState,
-    id: Int,
-    parentId: Int = 0,
-    kind: Int = KIND_BOX,
-    x: Float = 0f,
-    y: Float = 0f,
-    w: Float = 100f,
-    h: Float = 100f,
-    opacity: Float = 1f,
-    flags: Int = 0,
-    inert: Boolean = false,
-    children: IntArray = SceneNode.EMPTY_INTS,
-): SceneNode {
-    val n = SceneNode(id)
-    n.parentId = parentId
-    n.kind = kind
-    n.x = x
-    n.y = y
-    n.width = w
-    n.height = h
-    n.opacity = opacity
-    n.flags = flags
-    n.inert = inert
-    n.children = children
-    scene.nodes[id] = n
-    return n
 }
 
 private fun encodeExnv(
@@ -97,6 +69,35 @@ private fun encodeExnvStrings(
  *    `CanvasAccessibility.isExposableNode`, and privacy-safe error logs.
  */
 object NativeViewHostTest {
+    internal fun addNode(
+        scene: SceneState,
+        id: Int,
+        parentId: Int = 0,
+        kind: Int = KIND_BOX,
+        x: Float = 0f,
+        y: Float = 0f,
+        w: Float = 100f,
+        h: Float = 100f,
+        opacity: Float = 1f,
+        flags: Int = 0,
+        inert: Boolean = false,
+        children: IntArray = SceneNode.EMPTY_INTS,
+    ): SceneNode {
+        val n = SceneNode(id)
+        n.parentId = parentId
+        n.kind = kind
+        n.x = x
+        n.y = y
+        n.width = w
+        n.height = h
+        n.opacity = opacity
+        n.flags = flags
+        n.inert = inert
+        n.children = children
+        scene.nodes[id] = n
+        return n
+    }
+
     @JvmStatic
     fun main(args: Array<String>) {
         require(args.size == 10) { "Expected ten NativeEvent ordinals from Rust" }
@@ -106,12 +107,28 @@ object NativeViewHostTest {
         testNativeEventsWireOrdinals(expectedOrdinals)
         testModuleContextLifecycleReentrantSchedulingAndIsolation()
         testGeometryInertDisabledHiddenTransformsAndSheetOverride()
+        testTextBeforeButton()
         testDeepNestingGrowablePaintOrderAccessibilityAndPrivacyLogs()
         testTicketCaptureOnFailurePartialOverlayHitTestAndLayoutSeq()
         NativeViewOcclusionAndLifecycleTest.runAll()
         NativeViewHostLifecycleTest.runAll()
         NativeViewHardeningTest.runAll()
-        println("NativeViewHostTest: all 10 suites passed")
+        println("NativeViewHostTest: all suites passed")
+    }
+
+    private fun testTextBeforeButton() {
+        val context = android.content.Context().apply { resources.displayMetrics.density = 1f }
+        val view = ExactCanvasView(context).apply { setSizeForTest(200, 200) }
+        val scene = SceneState().apply { roots = intArrayOf(1, 2) }
+        addNode(scene, 1, kind = KIND_TEXT).text = "Level 3"
+        addNode(scene, 2, kind = KIND_BUTTON, y = 100f, flags = FLAG_PRESSABLE).label = "Set seven"
+        val ax = CanvasAccessibility(view, scene, GestureController(), { _, _, _ -> }, { _, _ -> })
+        fun host() = requireNotNull(ax.createAccessibilityNodeInfo(AccessibilityNodeProvider.HOST_VIEW_ID))
+        val container = host()
+        requireEquals(false, container.isFocusable, "TalkBack must reach text inside the keyboard focus owner")
+        requireEquals(listOf(1, 2), container.childrenForTest, "Level precedes Set seven")
+        view.isAnnouncementSurfaceActive = { false }
+        requireTrue(host().childrenForTest.isEmpty()) { "Inactive canvas still exposes children" }
     }
 
     private fun testExnvTailParsingAndFailureGuards() {
@@ -868,6 +885,8 @@ object NativeViewHostTest {
         scrollArb.roots = intArrayOf(1)
         val axes = scrollableAncestorAxes(scrollArb, 2)
         requireEquals(SCROLL_MASK_Y, axes, "vertical scrollable ancestor detected")
+        requireTrue(!shouldHandoffToAncestorScroll(SCROLL_MASK_X, 30f, -30f, 24f, false)) { "diagonal skips the shelf" }
+        requireTrue(shouldHandoffToAncestorScroll(SCROLL_MASK_Y, 30f, -30f, 24f, false)) { "diagonal belongs to the list" }
         requireTrue(!shouldHandoffToAncestorScroll(axes, 2f, 6f, 24f, false)) { "small tap stays in native child" }
         requireTrue(shouldHandoffToAncestorScroll(axes, 4f, 32f, 24f, false)) { "vertical drag past slop hands off to canvas" }
         requireTrue(!shouldHandoffToAncestorScroll(axes, 32f, 4f, 24f, false)) { "horizontal drag does not steal Y-only scroll" }

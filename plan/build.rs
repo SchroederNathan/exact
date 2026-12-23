@@ -43,6 +43,8 @@ struct Schema {
 
 #[derive(Deserialize)]
 struct Table {
+    #[serde(skip)]
+    wire_id: usize,
     name: String,
     #[serde(default)]
     omit_empty_tail: bool,
@@ -56,6 +58,8 @@ struct Table {
     paginated_extension: bool,
     #[serde(default)]
     failure_extension: bool,
+    #[serde(default)]
+    refusal_extension: bool,
     #[serde(default)]
     timer_extension: bool,
     fields: Vec<Field>,
@@ -173,8 +177,8 @@ fn rust_type(c: &Codec) -> String {
 /// The `icons` row's `path` uses the `str` wire codec and the Rust type
 /// `IconPathId`, so nothing reads it as a string (LLP 1121 stage 14 C2).
 /// An even-odd icon's path carries its rule's `evenodd:` marker, which only
-/// `exact_kernel::Icon` strips; `IconPathId`'s one method is the way out,
-/// which `exact_runner::icon_of` alone calls (a guard test holds that).
+/// `exact_schema::Icon` strips; `IconPathId`'s one method is the way out,
+/// which `exact_core_plan::icons::icon_of` alone calls (a guard test holds that).
 fn icon_path(table: &str, field: &str) -> bool {
     table == "icons" && field == "path"
 }
@@ -291,6 +295,7 @@ fn validate(schema: &Schema) {
             usize::from(t.component_extension)
                 + usize::from(t.paginated_extension)
                 + usize::from(t.failure_extension)
+                + usize::from(t.refusal_extension)
                 + usize::from(t.timer_extension),
             usize::from(i > base_len),
             "list_maxima is the only extension in the base decoder"
@@ -448,30 +453,38 @@ fn validate(schema: &Schema) {
 #[path = "src/code_links.rs"]
 mod code_links;
 
-fn flat_code() -> bool {
+fn code_selection() -> (bool, bool) {
     println!("cargo:rerun-if-env-changed=EXACT_ORIGIN_CODE");
     println!("cargo:rerun-if-env-changed=EXACT_CORE_LINKS");
     println!("cargo:rerun-if-changed=src/code_links.rs");
     if let Ok(storage) = std::env::var("EXACT_ORIGIN_CODE") {
-        return match storage.as_str() {
-            "flat" => true,
-            "paged" => false,
-            _ => panic!("regenerate the origin archive with flat or paged code"),
-        };
+        return (
+            match storage.as_str() {
+                "flat" => true,
+                "paged" => false,
+                _ => panic!("regenerate the origin archive with flat or paged code"),
+            },
+            true,
+        );
     }
     let Some(path) = std::env::var_os("EXACT_CORE_LINKS") else {
-        return false;
+        return (false, true);
     };
     let path = Path::new(&path);
     println!("cargo:rerun-if-changed={}", path.display());
     let links = std::fs::read_to_string(path).expect("read the generated core links");
-    links.starts_with(code_links::header(false))
+    (
+        links.starts_with(code_links::header(false)),
+        !links.ends_with(code_links::NO_URL),
+    )
 }
 
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_literal_timers)");
     println!("cargo:rustc-check-cfg=cfg(exact_flat_code)");
-    if flat_code() {
+    println!("cargo:rustc-check-cfg=cfg(exact_text_root)");
+    let (flat, url) = code_selection();
+    if flat {
         println!("cargo:rustc-cfg=exact_flat_code");
     }
     println!("cargo:rerun-if-changed={SCHEMA_PATH}");
@@ -480,13 +493,15 @@ fn main() {
     println!("cargo:rerun-if-changed=build/digest.rs");
     println!("cargo:rerun-if-changed=build/rows.rs");
     let text = std::fs::read_to_string(SCHEMA_PATH).expect("read tables/format.json");
-    let mut value: serde_json::Value = serde_json::from_str(&text).expect("format.json parses");
-    if std::env::var_os("CARGO_CFG_EXACT_LITERAL_TIMERS").is_some() {
-        // Only a trailing extension can be omitted without renumbering other wire IDs.
-        let last = value["tables"].as_array_mut().unwrap().pop().unwrap();
-        assert_eq!(last["timer_extension"], true);
+    let value: serde_json::Value = serde_json::from_str(&text).expect("format.json parses");
+    let mut schema: Schema = serde_json::from_value(value.clone()).expect("format.json shape");
+    // Pruning a decoder must leave every later table at its original wire ID.
+    for (i, t) in schema.tables.iter_mut().enumerate() {
+        t.wire_id = i;
     }
-    let schema: Schema = serde_json::from_value(value.clone()).expect("format.json shape");
+    if std::env::var_os("CARGO_CFG_EXACT_LITERAL_TIMERS").is_some() {
+        schema.tables.retain(|t| !t.timer_extension);
+    }
     validate(&schema);
     collection::generate(&schema);
     // Only format declarations define compatibility: discard keys beginning
@@ -988,6 +1003,14 @@ fn main() {
     let table_names: Vec<&str> = schema.tables.iter().map(|t| t.name.as_str()).collect();
     check_code::write_check_code(&mut w, &all_enums, &table_names);
     let _ = writeln!(w, "}}");
+    let body = if url { "$($item)*" } else { "" };
+    writeln!(
+        w,
+        "/// Link the native URL binding for a program that can use it.
+        #[macro_export]
+        macro_rules! link_ibex_url {{ ($($item:tt)*) => {{ {body} }} }}"
+    )
+    .unwrap();
     let out = Path::new(&std::env::var("OUT_DIR").unwrap()).join("format.rs");
     std::fs::write(out, w).unwrap();
 }

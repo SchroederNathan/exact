@@ -30,13 +30,21 @@ from it. In an app with a timer, the session clock is the device's monotonic clo
 leeway is the timers' declared tolerance or a tenth of the wait. The development host keeps
 a seek clock that only `clock` moves, and carries the wake unarmed.
 
-A before-waiting observer acknowledges each revision after layout. During a
-noninteractive push the destination can show new data and run field commands
-while its bar moves. The observer acknowledges Back once the outgoing bar items
-disappear, which can happen after UIKit calls `didShow`. Other visible bars must also
-settle. `barsMoving()` skips refresh controls and live session views hosted
-in the bar, even during finite fades. For other layers, an animation that
-repeats forever exempts only that layer. The observer still checks its children.
+A run loop observer normally acknowledges each revision after layout, just
+before the loop waits. UIKit can commit the first frame of a push earlier.
+During a noninteractive push, if the destination reports a changed allocation
+as the page and bar are installed, run the acknowledgement immediately and
+apply the measured layout to that frame. The destination can show new data
+and run field commands while its bar moves.
+For a noninteractive sheet presentation UIKit targets the navigation
+controller. Apply its top page’s measured layout on the same path. The
+presenting bar can move with that sheet during the update.
+
+The observer acknowledges Back once the outgoing bar items disappear, which
+can happen after UIKit calls `didShow`. Other visible bars must also settle.
+`barsMoving()` skips refresh controls and live session views hosted in the bar,
+even during finite fades. For other layers, an animation that repeats forever
+exempts only that layer. The observer still checks its children.
 The next revision is taken only after that acknowledgement. Entries supply the
 navigation controllers in visit order. Covered controllers remain alive and
 have input/accessibility disabled. For an animated Back tap, `willShow` posts Back
@@ -129,7 +137,7 @@ the development feature.
 ```sh
 cargo test -p exact-apple-tool --test product_paths hello_on_the_core -- --ignored
 cargo test -p exact-apple-tool --test simulator core_hello:: -- --ignored
-env RUSTFLAGS='--cfg exact_core_product' \
+env RUSTFLAGS='--cfg exact_core_product --cfg exact_android_placement' \
   EXACT_CORE_LINKS="$PWD/target/skelios/device-hello-core-release/core-links.rs" \
   cargo test -p exact-apple-session --test core_product --target-dir target/core-product
 ```
@@ -143,12 +151,16 @@ the first frame, a text size change and ten cold launches. The third compares th
 styled Apple sessions on the Mac with the links a core build wrote. `core` and
 `core-seed` each refuse `reference`, which builds an app with no engine.
 
-To run the session checks with dynamic links, use the following command from
-the repository root. It also checks the opening revisions of Hello, Notes and
-both tab apps, and the initial Notes request.
+Run the dynamic-core session checks from the repository root. They cover resize,
+scene agreement, text measurement and the opening revisions of Hello, Notes
+and both tab apps. The test checks that Notes queues its HTTPS request.
+It does not send the request on a device.
+
+Both `core_product` test commands compile the Contract CLI, whose target checks
+need `AndroidHybrid`. Keep `exact_android_placement` local to those commands.
 
 ```sh
-RUSTFLAGS='--cfg exact_core_product --cfg exact_core_dynamic' \
+RUSTFLAGS='--cfg exact_core_product --cfg exact_core_dynamic --cfg exact_android_placement' \
   cargo test --locked -p exact-apple-session --features ibex-carrier --test core_product
 ```
 

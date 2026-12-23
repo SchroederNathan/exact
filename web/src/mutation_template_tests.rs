@@ -1,31 +1,16 @@
 use super::*;
 
 fn transaction_template(source: &str, local: bool) -> Checked<String> {
-    test_transaction(source, local, true)
+    reference_transaction(source, local, true)
 }
 
 pub(crate) fn plan_transaction(plan: &Plan) -> String {
-    test_transaction(
+    reference_transaction(
         include_str!("mutation.js"),
         false,
         !crate::resource::sources::read_only(plan),
     )
     .unwrap()
-}
-
-fn test_transaction(source: &str, local: bool, writes: bool) -> Checked<String> {
-    transaction_with_requests(
-        &reply_recovery(&request_template(source, writes, true), true, false)?,
-        local,
-        false,
-        crate::routes::requests::Transport {
-            mutations: writes,
-            ..Default::default()
-        },
-        false,
-        false,
-        None,
-    )
 }
 
 pub(crate) fn full_transaction() -> String {
@@ -392,6 +377,41 @@ fn seeded_window_turn_requires_the_draft_and_acceptance_points() {
             let seed = runtime.replacen(anchor, &replacement, 1);
             let reason = wire(seed).unwrap_err();
             assert!(reason.contains(anchor), "{reason}");
+        }
+    }
+}
+
+mod admission {
+    use crate::regressions_tests::{fixture, refused};
+
+    #[test]
+    fn mutation_assignments_only_conflict_with_sends_to_the_same_slot() {
+        let source = r#"source save(id: string) -> string:
+  url "https://requests.example/save/{id}"
+  method "POST"
+component App:
+  state id = "draft"
+  mutation first as shape string
+  mutation second as shape string
+  action submit:
+    first = none
+    send second = save(id)
+  view:
+    button "Submit" press=submit
+"#;
+        let conflict = source.replace("first = none", "second = none");
+        for development in [false, true] {
+            let (_app, mut request) = fixture(source);
+            request.development = development;
+            let result = crate::build(&request);
+            assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+
+            let (_app, mut request) = fixture(&conflict);
+            request.development = development;
+            refused(
+                &request,
+                "cannot send and assign the same mutation (`second`)",
+            );
         }
     }
 }

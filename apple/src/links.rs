@@ -176,30 +176,16 @@ pub unsafe extern "C" fn exact_links_create_deferred() -> *mut c_void {
 
 #[cfg(not(exact_core_product))]
 macro_rules! exports {
-    (@one request requests => requests) => {
-        #[cfg(test)]
-        pub mod requests {
-            use super::*;
-            pub unsafe fn select(raw: *mut c_void) {
-                (*raw.cast::<FixedRegistry>()).select_requests();
-            }
-        }
-    };
-    (@one request requests_account => requests) => {
-        #[cfg(test)]
-        pub mod requests_account {
-            use super::*;
-            pub unsafe fn select(raw: *mut c_void) {
-                (*raw.cast::<FixedRegistry>()).select_account_requests();
-            }
-        }
-    };
+    (@request requests $links:ident) => { $links.select_requests() };
+    (@request requests_account $links:ident) => { $links.select_account_requests() };
+    (@request transport $links:ident) => { $links.transport = true };
     (@one request $name:ident => $field:ident) => {
         #[cfg(test)]
         pub mod $name {
             use super::*;
             pub unsafe fn select(raw: *mut c_void) {
-                (*raw.cast::<FixedRegistry>()).transport = true;
+                let links = &mut *raw.cast::<FixedRegistry>();
+                exports!(@request $name links);
             }
         }
     };
@@ -245,41 +231,5 @@ macro_rules! exports {
 apple_links!(exports);
 
 #[cfg(all(test, not(any(exact_apple_canvas, exact_core_product))))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_c_constructor_opens_root_by_default() {
-        let create: unsafe extern "C" fn() -> *mut c_void = exact_links_create;
-        let links = unsafe { FixedRegistry::take(create()) };
-        assert!(links.open_at_creation);
-    }
-
-    #[cfg(not(target_os = "android"))]
-    #[test]
-    fn border_grid_belongs_only_to_its_selected_session() {
-        unsafe {
-            let selected = exact_links_create_deferred();
-            let plain = exact_links_create();
-            exact_links_border_grid(selected, 3.);
-            let links = FixedRegistry::take(selected);
-            assert!(!links.open_at_creation);
-            assert!(links.border_grid.is_some());
-            assert!(FixedRegistry::take(plain).border_grid.is_none());
-        }
-    }
-
-    #[test]
-    fn list_and_request_rows_record_selection_flags() {
-        let raw = FixedRegistry::core().into_raw();
-        unsafe {
-            lists::select(raw);
-            list_seek::select(raw);
-            requests::select(raw);
-            let registry = FixedRegistry::take(raw);
-            assert!(registry.lists);
-            assert!(registry.list_seek);
-            assert!(registry.requests);
-        }
-    }
-}
+#[path = "links_tests.rs"]
+mod tests;

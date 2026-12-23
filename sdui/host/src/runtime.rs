@@ -12,8 +12,9 @@ use exact_core::sub_arena::{
 use exact_core::{CoreFault, CoreSession, SlotId};
 use exact_engine_wire::DecodeBudget;
 use exact_sdui_wire::{
-    decode_x3wd, encode_widget_event_json, Frame, NodeAction, NodeAttr, NumFmt, ScalarValue,
-    StylePresetTable, WidgetCellGraph, WireError, WireNode, MAX_STRING_BYTES,
+    decode_x3wd, encode_widget_event_json, FormulaExpr, Frame, NodeAction, NodeAttr, NumFmt,
+    ScalarValue, StylePresetTable, WidgetCellGraph, WidgetGraphUndo, WireError, WireNode,
+    MAX_STRING_BYTES,
 };
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -529,25 +530,35 @@ impl WidgetRegion {
         cell_idx: u16,
         value: ScalarValue,
     ) -> Result<WidgetStepOutcome, WireError> {
+        match self.set_cell_if_changed(host, cell_idx, value)? {
+            Some(outcome) => Ok(outcome),
+            None => Ok(WidgetStepOutcome {
+                rendered_texts: self.projected.visible_texts(),
+                projected: self.projected.clone(),
+                emitted_event: None,
+            }),
+        }
+    }
+
+    pub(crate) fn set_cell_if_changed(
+        &mut self,
+        host: &mut WidgetHost,
+        cell_idx: u16,
+        value: ScalarValue,
+    ) -> Result<Option<WidgetStepOutcome>, WireError> {
         if let ScalarValue::Str(s) = &value {
             if s.len() > MAX_STRING_BYTES {
                 return Err(WireError::BudgetExceeded);
             }
         }
         let graph = self.graph.as_mut().ok_or(WireError::InvalidTag)?;
-        let prev_graph_state = graph.snapshot_mutable_state();
-        let changed = graph.set_cell(cell_idx, value)?;
-        if !changed {
-            return Ok(WidgetStepOutcome {
-                rendered_texts: self.projected.visible_texts(),
-                projected: self.projected.clone(),
-                emitted_event: None,
-            });
-        }
+        let Some(turn) = graph.stage_cell(cell_idx, value)? else {
+            return Ok(None);
+        };
         let projected_nodes = match build_widget_nodes(&self.nodes, graph, &self.style_presets) {
             Ok(n) => n,
             Err(e) => {
-                graph.restore_mutable_state(prev_graph_state);
+                graph.undo(turn);
                 return Err(e);
             }
         };
@@ -566,18 +577,18 @@ impl WidgetRegion {
         ) {
             Ok(ok) => ok,
             Err(e) => {
-                graph.restore_mutable_state(prev_graph_state);
+                graph.undo(turn);
                 return Err(e);
             }
         };
         self.revision = next_rev;
         self.mounted_slots = slots;
         self.projected = projected.clone();
-        Ok(WidgetStepOutcome {
+        Ok(Some(WidgetStepOutcome {
             rendered_texts: projected.visible_texts(),
             projected,
             emitted_event: None,
-        })
+        }))
     }
 
     /// Update a boolean control cell (native `switch`).
@@ -623,50 +634,36 @@ impl WidgetRegion {
             }
         }
         let graph = self.graph.as_mut().ok_or(WireError::InvalidTag)?;
-        let prev_graph_state = graph.snapshot_mutable_state();
+        let mut turn = None;
         let mut emitted = None;
         if let NodeAction::Local { assignments, emit } = action {
             if !assignments.is_empty() {
-                if let Err(e) = graph.apply_assignments(&assignments) {
-                    graph.restore_mutable_state(prev_graph_state);
-                    return Err(e);
-                }
+                turn = Some(graph.stage_assignments(&assignments)?);
             }
             if let Some((action_name, fields)) = emit {
-                let mut evaluated: Vec<(String, ScalarValue)> = Vec::with_capacity(fields.len());
-                for (k, expr) in fields {
-                    match graph.eval(&expr) {
-                        Ok(v) => evaluated.push((k, v)),
-                        Err(e) => {
-                            graph.restore_mutable_state(prev_graph_state);
-                            return Err(e);
-                        }
-                    }
-                }
-                let refs: Vec<(&str, &ScalarValue)> =
-                    evaluated.iter().map(|(k, v)| (k.as_str(), v)).collect();
-                let payload = match encode_widget_event_json(&refs) {
-                    Ok(p) => p,
+                match encode_event(graph, &fields) {
+                    Ok(payload) => emitted = Some((action_name, payload)),
                     Err(e) => {
-                        graph.restore_mutable_state(prev_graph_state);
+                        if let Some(turn) = turn {
+                            graph.undo(turn);
+                        }
                         return Err(e);
                     }
-                };
-                emitted = Some((action_name, payload));
+                }
             }
         }
         // Event-only or no-op button presses emit zero revision and zero CoreSession turn (`P1`).
-        if graph.cell_values() == prev_graph_state.cell_values() {
+        let Some(turn) = turn.filter(WidgetGraphUndo::changed_a_cell) else {
             return Ok(WidgetStepOutcome {
                 rendered_texts: self.projected.visible_texts(),
                 projected: self.projected.clone(),
                 emitted_event: emitted,
             });
-        }
+        };
         let projected_nodes = match build_widget_nodes(&self.nodes, graph, &self.style_presets) {
             Ok(n) => n,
             Err(e) => {
-                graph.restore_mutable_state(prev_graph_state);
+                graph.undo(turn);
                 return Err(e);
             }
         };
@@ -685,7 +682,7 @@ impl WidgetRegion {
         ) {
             Ok(ok) => ok,
             Err(e) => {
-                graph.restore_mutable_state(prev_graph_state);
+                graph.undo(turn);
                 return Err(e);
             }
         };
@@ -709,15 +706,25 @@ impl WidgetRegion {
     ) -> Result<Vec<ChartVectorLowering>, WireError> {
         let graph = self.graph.as_ref().ok_or(WireError::InvalidTag)?;
         let mut out = Vec::new();
-        let mut visible_flags = Vec::with_capacity(self.nodes.len());
-        for node in &self.nodes {
+        let mut stack_vis = [false; 512];
+        let use_heap_vis = self.nodes.len() > stack_vis.len();
+        let mut heap_vis = if use_heap_vis {
+            Vec::with_capacity(self.nodes.len())
+        } else {
+            Vec::new()
+        };
+        for (idx, node) in self.nodes.iter().enumerate() {
             let parent_visible = if node.parent == u16::MAX {
                 true
             } else {
-                visible_flags
-                    .get(usize::from(node.parent))
-                    .copied()
-                    .unwrap_or(false)
+                let p = usize::from(node.parent);
+                if use_heap_vis {
+                    heap_vis.get(p).copied().unwrap_or(false)
+                } else if p < idx {
+                    stack_vis[p]
+                } else {
+                    false
+                }
             };
             let mut own_visible = true;
             let mut spec = None;
@@ -735,7 +742,11 @@ impl WidgetRegion {
                 }
             }
             let visible = parent_visible && own_visible;
-            visible_flags.push(visible);
+            if use_heap_vis {
+                heap_vis.push(visible);
+            } else {
+                stack_vis[idx] = visible;
+            }
             if !visible {
                 continue;
             }
@@ -796,4 +807,16 @@ impl WidgetRegion {
             emitted_event: None,
         })
     }
+}
+
+fn encode_event(
+    graph: &WidgetCellGraph,
+    fields: &[(String, FormulaExpr)],
+) -> Result<String, WireError> {
+    let mut evaluated = Vec::with_capacity(fields.len());
+    for (name, expr) in fields {
+        evaluated.push((name.as_str(), graph.eval(expr)?));
+    }
+    let refs: Vec<(&str, &ScalarValue)> = evaluated.iter().map(|(name, v)| (*name, v)).collect();
+    encode_widget_event_json(&refs)
 }

@@ -6,19 +6,17 @@
 //! - Typed `:param` conformance (`route-pages-param-type`)
 //! - Duplicate detection after canonical encoding and NFD case-folding (`route-pages-duplicate`)
 //! - Output path collision detection (`route-pages-collision`)
-//! - Per-route (`4_096`) and per-app (`16_384`) static page caps (`route-pages-limit`)
+//! - A shared static page limit across routes (`route-pages-limit`)
 
 use crate::vnext::PureAssertScope;
 use crate::CompileError;
-use contract_syntax::{File, RouteParamKindAst, Span};
+use contract_syntax::Span;
 use contract_types::Checked;
 use exact_plan::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Maximum statically enumerated pages for a single route (`LLP 1235` D1).
-pub(crate) const MAX_STATIC_PAGES_PER_ROUTE: usize = 4_096;
-/// Maximum total statically enumerated pages across an entire app (`LLP 1235` D1).
-pub(crate) const MAX_STATIC_PAGES_TOTAL: usize = 16_384;
+/// One route can use the full app budget (LLP 1235 D1).
+const MAX_STATIC_PAGES_TOTAL: usize = 32_768;
 
 /// Evaluate and validate every pure `pages=<expr>` route in `checked`, returning
 /// `Ok(None)` when no route declares a pure `pages=` expression or `Ok(Some(map))`
@@ -103,29 +101,26 @@ pub(crate) fn eval_route_pages(
             ));
             continue;
         };
-        if list.len() > MAX_STATIC_PAGES_PER_ROUTE {
-            errors.push(pages_err(
-                "route-pages-limit",
-                format!(
-                    "`pages=` on route `{}` produced {} pages, exceeding the per-route limit of {MAX_STATIC_PAGES_PER_ROUTE}",
-                    item.route_name,
-                    list.len()
-                ),
-                item.span,
-            ));
-            continue;
-        }
+        let previous = total_pages;
         total_pages = total_pages.saturating_add(list.len());
-        if total_pages > MAX_STATIC_PAGES_TOTAL {
+        if previous <= MAX_STATIC_PAGES_TOTAL && total_pages > MAX_STATIC_PAGES_TOTAL {
             errors.push(pages_err(
                 "route-pages-limit",
                 format!(
-                    "static `pages=` routes exceed the app total limit of {MAX_STATIC_PAGES_TOTAL} pages (reached at route `{}`)",
+                    "`pages=` on route `{}` brings the app total to {total_pages} pages. \
+                     Reduce the combined `pages=` lists to {MAX_STATIC_PAGES_TOTAL} entries or fewer",
                     item.route_name
                 ),
                 item.span,
             ));
-            continue;
+        }
+        if total_pages > MAX_STATIC_PAGES_TOTAL {
+            // Keep checking individual lists without retaining more than
+            // one list of paths after the app exceeds its budget.
+            page_owners.clear();
+            if list.len() > MAX_STATIC_PAGES_TOTAL {
+                continue;
+            }
         }
 
         let row = routes.rows.iter().find(|r| r.name == item.route_name);
@@ -156,7 +151,7 @@ pub(crate) fn eval_route_pages(
                 continue;
             }
             if let Some(kind) = param_kind {
-                if let Err(msg) = validate_typed_param(raw, kind, file) {
+                if let Err(msg) = contract_types::routes::validate_typed_param(raw, kind, file) {
                     errors.push(pages_err(
                         "route-pages-param-type",
                         format!(
@@ -221,7 +216,9 @@ pub(crate) fn eval_route_pages(
             page_owners.insert(folded_url, item.route_name.as_str());
             slugs.push(raw.to_owned());
         }
-        out.insert(item.route_name.clone(), slugs);
+        if errors.is_empty() {
+            out.insert(item.route_name.clone(), slugs);
+        }
     }
 
     if errors.is_empty() {
@@ -229,7 +226,7 @@ pub(crate) fn eval_route_pages(
         for route in &mut table.routes {
             route.allowed_values = out.get(&route.name).cloned();
         }
-        contract_types::routes::check_table(routes, &table)
+        contract_types::routes::check_table(file, &table)
             .map_err(|e| vec![CompileError::from(e)])?;
         Ok(Some(out))
     } else {
@@ -260,69 +257,6 @@ fn validate_segment(raw: &str) -> Result<(), &'static str> {
         return Err("path segment cannot be a dot segment");
     }
     Ok(())
-}
-
-fn validate_typed_param(raw: &str, kind: &RouteParamKindAst, file: &File) -> Result<(), String> {
-    match kind {
-        RouteParamKindAst::Text => Ok(()),
-        RouteParamKindAst::SafeUint => {
-            if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
-                return Err("expected non-negative safe integer (`uint`)".into());
-            }
-            if raw.len() > 1 && raw.starts_with('0') {
-                return Err("`uint` parameter cannot have leading zeroes".into());
-            }
-            let n: u64 = raw
-                .parse()
-                .map_err(|_| "expected non-negative safe integer (`uint`)".to_string())?;
-            if n > 9_007_199_254_740_991 {
-                return Err("exceeds JavaScript safe integer maximum (`2^53 - 1`)".into());
-            }
-            Ok(())
-        }
-        RouteParamKindAst::SafeInt => {
-            let digits = raw.strip_prefix('-').unwrap_or(raw);
-            if digits.is_empty()
-                || !digits.bytes().all(|b| b.is_ascii_digit())
-                || raw == "-0"
-                || (digits.len() > 1 && digits.starts_with('0'))
-            {
-                return Err("expected canonical safe integer (`int`)".into());
-            }
-            let n: i64 = raw
-                .parse()
-                .map_err(|_| "expected canonical safe integer (`int`)".to_string())?;
-            if !(-9_007_199_254_740_991..=9_007_199_254_740_991).contains(&n) {
-                return Err(
-                    "exceeds JavaScript safe integer range (`-(2^53-1)..=(2^53-1)`)".into(),
-                );
-            }
-            Ok(())
-        }
-        RouteParamKindAst::Bool => {
-            if matches!(raw, "true" | "false") {
-                Ok(())
-            } else {
-                Err("expected `true` or `false` (`bool`)".into())
-            }
-        }
-        RouteParamKindAst::Enum(ename) => {
-            let allowed: Vec<&str> = file
-                .enums
-                .iter()
-                .find(|e| e.name == *ename)
-                .map(|e| e.variants.iter().map(|v| v.name.as_str()).collect())
-                .unwrap_or_default();
-            if allowed.contains(&raw) {
-                Ok(())
-            } else {
-                Err(format!(
-                    "not a variant of enum `{ename}` (expected one of: {})",
-                    allowed.join(", ")
-                ))
-            }
-        }
-    }
 }
 
 fn substitute_single_param(pattern: &str, encoded: &str) -> String {

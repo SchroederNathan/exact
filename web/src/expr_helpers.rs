@@ -1,5 +1,5 @@
 //! JavaScript helpers selected by the expressions that reach them.
-use super::{Checked, Plan, Stdlib};
+use super::{function, Checked, Disposition, Plan, Stdlib, Value};
 
 macro_rules! range_source {
     ($args:literal, $limit:literal, $body:literal) => {
@@ -78,6 +78,14 @@ helpers! {
         "const $group=Intl.NumberFormat('en-US').format;",
         "const $decimal=n=>Number.isFinite(n)?$group(n):'';",
     ),
+    // Style and currency or digit count are literals, so each page bounds its own cache.
+    Styled => concat!(
+        "const $formats=Object.create(null);",
+        "const $styled=(n,s,c)=>Number.isFinite(n)?($formats[s+c]??=Intl.NumberFormat('en-US',",
+        "s==='compact'?{notation:s,roundingMode:'trunc',signDisplay:'negative'}:",
+        "s==='decimal'?{minimumFractionDigits:c,maximumFractionDigits:c}:",
+        "{style:s,currency:c||undefined}).format)(n):'';",
+    ),
     Range => range_source(false, false),
     RangeLimit => range_source(false, true),
     // Adding a day to a positive remainder can round a fractional offset up to the next minute.
@@ -106,6 +114,11 @@ helpers! {
         measure_value!(),
         "measure(value,0);return value};"
     ),
+    InvalidLength => concat!(
+        "function $invalidLength(p){const e=Error('Invalid '+p+'. Bind a number or choose literal lengths');",
+        "let handled=false;e.handleLength=()=>{handled=true};",
+        "queueMicrotask(()=>{if(!handled)reportError(e)});throw e;}"
+    ),
     Finite => include_str!("finite.js"),
     Data => include_str!("dataset.js"),
     Date => include_str!("format-date.js"),
@@ -128,20 +141,34 @@ impl Helper {
     }
 }
 
-pub(crate) fn function_helper(f: Stdlib) -> Option<Helper> {
-    match f {
-        Stdlib::Slice => Some(Helper::Slice),
-        Stdlib::ParseNumber => Some(Helper::Number),
-        Stdlib::ToFixed => Some(Helper::Fixed),
-        Stdlib::FormatNumber => Some(Helper::Decimal),
-        Stdlib::Range => Some(Helper::Range),
-        Stdlib::FormatTime => Some(Helper::Time),
-        Stdlib::FormatDate => Some(Helper::Date),
-        Stdlib::FormatDay => Some(Helper::Day),
-        Stdlib::SortBy => Some(Helper::Sort),
-        Stdlib::EscapeHtml => Some(Helper::EscapeHtml),
-        _ => None,
+/// The printed form of a call, given the arguments the build knows.
+pub(crate) fn call_form(
+    f: Stdlib,
+    known: impl Fn(usize) -> Option<Value>,
+) -> (Disposition, Option<Helper>) {
+    use Helper::*;
+    let is_text = |i: usize, text: &str| known(i).is_some_and(|v| v.as_str() == Some(text));
+    if f == Stdlib::FormatNumber && !(is_text(1, "decimal") && is_text(2, "")) {
+        return (Disposition::Lowered("$styled({0},{1},{2})"), Some(Styled));
     }
+    // The compiler fills in the largest double for an end the call omits.
+    if f == Stdlib::Slice && known(2) == Some(Value::Number(f64::MAX)) {
+        return (Disposition::Lowered("$slice({0},{1})"), Some(Slice));
+    }
+    let helper = match f {
+        Stdlib::Slice => Some(Slice),
+        Stdlib::ParseNumber => Some(Number),
+        Stdlib::ToFixed => Some(Fixed),
+        Stdlib::FormatNumber => Some(Decimal),
+        Stdlib::Range => Some(Range),
+        Stdlib::FormatTime => Some(Time),
+        Stdlib::FormatDate => Some(Date),
+        Stdlib::FormatDay => Some(Day),
+        Stdlib::SortBy => Some(Sort),
+        Stdlib::EscapeHtml => Some(EscapeHtml),
+        _ => None,
+    };
+    (function(f), helper)
 }
 
 #[derive(Clone, Copy, Default)]

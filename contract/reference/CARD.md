@@ -69,7 +69,7 @@ functions: call -> result
   x.toString() -> string
   text.toUpperCase() -> string
   text.trim() -> string
-  pending(subject)  current(resourceOrCollection)  failed(subject)  failure(subject)  path("route", args…)  empty(field=value, …)  some(expr)  DeclaredShape(field=value, …)
+  pending(subject)  current(resourceOrCollection)  failed(subject)  failure(subject)  path("route", args…)  empty(field=value, …)  some(expr)  DeclaredShape(field=value, …)  pendingMore(feed)  failedMore(feed)  failureMore(feed)  hasMore(feed)  capped(feed)
 
 tags: attributes; on events. Every tag also takes CSS style attributes and colour roles (`contract vocab <style>`)
   view box row column main nav article aside section header footer hr table caption thead tbody tfoot tr th td dl dt dd: id testId role title tabindex; on press hover keydown keyup focus blur contextmenu dblclick
@@ -98,7 +98,7 @@ parts: use X from "exact:content"; an option is none or some(…)
   RoundButton(label="Start", tint=some("-exact-system-green"), press=toggle, disabled=false, testId="start")
   AnswerTile(label="Paris", status="idle", press=pick("Paris"), testId="answer-paris")
 
-test steps (app.test.contract; every other form: contract/reference/docs/contract-grammar.md)
+test steps (app.test.contract, see contract/reference/docs/contract-grammar.md)
   expect refusal "saved"
   tap "id" (… contextmenu)
   type "id" "text", type "id" key "Enter"
@@ -113,11 +113,12 @@ test steps (app.test.contract; every other form: contract/reference/docs/contrac
   request POST "/items" {…} as grace expect 409
   at "/item/7#moves", epoch, time-zone, locale, seed, before data
 
-ops: exact <verb> [web|ios] drives the app's session; a target is a test id
+ops: exact <verb> [web|ios] (target = test ID)
   open <url> · press <target> · type <target> --text <text> · back · scroll <target> --to end
   show [<target>] · requests · answer <ticket> --body <file>|--failed <why> · clock +<ms>|settle
   wait [<target>] --shows <text> --within <ms> · why <subject> · inspect [<target>] · reopen <checkpoint> · close
-  no host: record · checkpoint · test · verify [--depth <n>] [--states <n>]
+  test [web] [<file>] (hostless by default)
+  no host: record · checkpoint · verify [--depth <n>] [--states <n>]
 
 how (snippets compile)
 a second screen, a sheet: Use routes. Sheets use `navigationPresentation="modal"`. Match Cancel to `navigationBack` (`pattern list-detail`).
@@ -162,7 +163,7 @@ a timer: `every(ms, act)` repeats. `after(ms, act)` runs once. See `vocab timers
   text(`${now}`)
 keeping a value: Root `state` ≤16 KB (number/string/bool or option/list thereof). Store records in a source (`files-and-grants`).
   state units = "C" persist
-colour: Keep default accents and controls. Use roles like `label`, `secondary-label`, `secondary-background`, `secondary-fill`, `system-red`. Avoid hex.
+colour: Keep default accents and controls. Prefer `label`, `secondary-label`, `secondary-background`, `secondary-fill`, `system-red` over hex.
   main:
     text("Total", color="-exact-secondary-label")
     view(padding=12, background-color="-exact-secondary-background"):
@@ -208,7 +209,7 @@ composing a screen: One focal point. Emphasis is `buttonStyle="filled"`, not pai
 
 rules
 - Event payload follows captured args: text (field/`select`/date), bool (checkbox/switch), number (range), none (`press`/`submit`). `change=set(i.id)` calls `set(id, payload)`.
-- For text fields, `input` and `change` handlers may take an `InputEvent` after the new text.
+- Text `input`/`change` handlers may take an `InputEvent` after the text.
 
 ```contract
 component App:
@@ -225,7 +226,7 @@ component App:
 ```
 - `select(value=v, change=set)` holds `option("Label", value="x")`. Tabs: `row(role="tablist")` + `button(role="tab", aria-controls="panel-x", aria-selected=…, press=…)`, panel `column(role="tabpanel", id="panel-x")`; `routes nav:`, `tab`, `select(nav, name)`.
 - Numeric `min`/`max`/`step`. A negative `min` adds ± to `inputmode="decimal"`.
-- Slate v1: `type T = { ... }`, `enum E = A | B`, `x with { f: v }`, `T?`, `x?.f`, `x ?? d`, `.find`/`.some`/`.every`, `&&`/`||`/`!`, `elif`, `tag#id`, view `let`, `style=[...]`, `api`, `data x: T from "./f"`, `pages=…`, `assert`, `preview`.
+- `type T = { ... }`, `enum E = A | B`, `x with { f: v }`, `T?`, `x?.f`, `x ?? d`, `.find`/`.some`/`.every`, `&&`/`||`/`!`, `elif`, `tag#id`, view `let`, `style=[...]`, `api`, `data x: T from "./f"`, `pages=…`, `assert`, `preview`.
 - Use `"symbol:<role>"`, or `symbol:sf/<name>` on Apple.
 - Not in Contract (`vocab <name>`): abs pow sqrt sort reduce contains padStart parseInt.
 idioms with code (vocab <name>): scroll loading plural choice select screen notfound modal confirm date persist swipe task mutation resource source match for if let fn shape props derive action stepper gradients menu search menubar ::placeholder glass bar-buttons haptics status-bar toast titlebar share use members svg env safe-area var media css cache rtl data pages

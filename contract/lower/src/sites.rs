@@ -65,6 +65,9 @@ pub struct Sites {
     pub selections: Vec<crate::Selection>,
     /// The development evaluator's plan, absent when no choice needs it.
     pub selection_program: Option<exact_plan::Plan>,
+    /// Target checks need the original plan and locations when a literal
+    /// argument excludes an arm from the published plan.
+    pub unpruned: Option<Box<(exact_plan::Plan, Sites)>>,
     pub(crate) pending: Vec<crate::selection::Pending>,
     #[cfg(test)]
     pub(crate) authored_attribute_entries: usize,
@@ -85,6 +88,8 @@ pub struct Sites {
     region_tags: std::collections::BTreeMap<u32, u32>,
     /// One per plan node, in the `nodes` table's order.
     pub nodes: Vec<NodeSite>,
+    /// Ordinary views that request scrolling on every branch, in plan order.
+    pub scroll_boxes: Vec<exact_plan::NodesId>,
     /// The plan's slots: the declaring `state` or `mutation`.
     pub slots: Vec<Declared>,
     /// The plan's settled derives and executable instance expressions.
@@ -99,8 +104,14 @@ pub struct Sites {
     pub binding_spans: Option<BindingSpans>,
     /// Names of root tool declarations, in plan order, for host admission.
     pub tool_names: Box<[Span]>,
+    /// Selected sheet height fields on modal routes, for host admission.
+    pub modal_detents: Box<[Span]>,
     /// First read of the click count, for hosts that cannot supply it.
     pub mouse_detail: Option<Span>,
+    /// Literal file paths in share requests, once per authored entry.
+    pub share_paths: std::collections::BTreeSet<Span>,
+    /// First applied dialog backdrop declaration.
+    pub backdrop: Option<Span>,
     /// Authored translation calls that contribute keys to the locale tables.
     pub translations: Option<std::collections::BTreeSet<Span>>,
     /// Authored commands and sends keyed by action and instruction offset.
@@ -340,6 +351,7 @@ impl Sites {
         file: &contract_syntax::File,
         ex: &Expanded,
         capture: CaptureSites,
+        android_target: bool,
     ) -> Sites {
         let root = &ex.root;
         let declared = |name: &str, span: Span, instance: u32| Declared {
@@ -383,7 +395,25 @@ impl Sites {
             } else {
                 Box::default()
             },
+            modal_detents: if capture == CaptureSites::Admission {
+                file.routes
+                    .iter()
+                    .flat_map(|routes| &routes.rows)
+                    .filter(|row| {
+                        matches!(
+                            row.presentation.as_deref(),
+                            Some("modal" | "modal-on-compact")
+                        )
+                    })
+                    .filter_map(|row| crate::routes::detents(row, android_target))
+                    .map(|(_, span)| span)
+                    .collect()
+            } else {
+                Box::default()
+            },
             mouse_detail: None,
+            share_paths: Default::default(),
+            backdrop: None,
             translations: (capture == CaptureSites::Admission).then(Default::default),
             commands: matches!(
                 capture,
@@ -392,6 +422,7 @@ impl Sites {
             .then(Default::default),
             selections: Vec::new(),
             selection_program: None,
+            unpruned: None,
             attribute_arms: Vec::new(),
             arm_program: Vec::new(),
             pending: Vec::new(),
@@ -404,6 +435,7 @@ impl Sites {
             region_spans: Vec::new(),
             region_tags: ex.region_instances.clone(),
             nodes: Vec::new(),
+            scroll_boxes: Vec::new(),
             writes: Vec::new(),
             timers: root.tasks.iter().map(|task| task.span).collect(),
             sequences: root

@@ -178,7 +178,7 @@ component App
     assert_eq!(node_text(&mut engine, &scene, "answer"), "absent");
     let mut cursor = 0;
     let (first, fields) = engine.next_scroll_geometry(&mut cursor).unwrap();
-    assert_eq!(fields, 31);
+    assert_eq!(fields, 127);
     assert_eq!((first.node, first.generation), (port.node, port.generation));
     assert!(engine.next_scroll_geometry(&mut cursor).is_none());
     use exact_engine_api::{ScrollMeasurement, SegmentRect};
@@ -255,8 +255,12 @@ component App
         sync_snapshot(&mut engine, &mut scene);
         assert_eq!(node_text(&mut engine, &scene, "answer"), answer);
         assert_eq!(
+            engine.next_acknowledged_scroll_geometry(&mut 0),
+            Some((port, 127, value))
+        );
+        assert_eq!(
             engine.next_projected_scroll_geometry(&mut 0),
-            Some((port, 31, value))
+            Some((port, 127, value))
         );
         assert_eq!(node_text(&mut engine, &scene, "frame"), frame);
         assert_eq!(node_text(&mut engine, &scene, "extent"), extent);
@@ -318,6 +322,8 @@ component App
     sync_snapshot(&mut engine, &mut scene);
     assert_eq!(node_text(&mut engine, &scene, "answer"), "100,324.25");
     sample.frame.y = 70.;
+    sample.content.x = -2.5;
+    sample.content.y = 7.;
     sample.adjusted.top = 58.;
     let pass = engine.viewport_layout_pass();
     assert_eq!(
@@ -648,6 +654,7 @@ fn geometry_resource_rejects_unguarded_or_unknown_measurements() {
     for fields in [
         "frame: Rect",
         "size: number?",
+        "ownerSize: number?",
         "other: number?",
         "keyboard: Rect?",
         "scroll: Rect?",
@@ -678,7 +685,7 @@ component App
     }
 }
 
-const CHAIN: &str = r#"
+pub(super) const CHAIN: &str = r#"
 type Insets = { top: number, right: number, bottom: number, left: number }
 type Rect = { x: number, y: number, width: number, height: number }
 type ChainEntry = { number: number?, relation: string?, kinds: string[], frame: Rect?, insets: Insets? }
@@ -884,7 +891,6 @@ fn native_chain_tracks_raw_parents_without_reusing_layout_clearance() {
 
 #[test]
 fn native_chain_reads_the_window_even_without_styles_and_follows_a_move() {
-    use exact_engine_api::WindowFrames;
     let plan = compile(
         r#"
 type Rect = { x: number, y: number, width: number, height: number }
@@ -907,11 +913,13 @@ component App
     let mut scene = Snapshot::default();
     sync_snapshot(&mut engine, &mut scene);
     let rect = SegmentRect::new(0., 0., 720., 620.);
-    let mut frames = WindowFrames {
+    let mut frames = exact_engine_api::WindowFrames {
         session: rect,
         content: rect,
         display: SegmentRect::new(-100., 0., 1440., 900.),
         content_safe: insets(51.),
+        page_zoom: 1.,
+        ..Default::default()
     };
     for (x, screen, expected) in [
         (-100., Some(0.), "88 51 44 0 -100"),
@@ -1212,7 +1220,6 @@ component App
 
 #[test]
 fn mounted_view_distinguishes_readable_region_guide_and_controller_margins() {
-    use exact_engine_api::LayoutRegions;
     let plan = compile(
         r#"
 type Insets = { top: number, right: number, bottom: number, left: number }
@@ -1247,7 +1254,7 @@ component App
     sync_snapshot(&mut engine, &mut scene);
     let id = mounted(&mut engine, &scene, "mounted");
     let mut cursor = 0;
-    assert_eq!(engine.next_view_geometry(&mut cursor), Some((id, 3)));
+    assert_eq!(engine.next_view_geometry(&mut cursor), Some((id, 0b110111)));
     assert_eq!(engine.next_view_geometry(&mut cursor), None);
     let projected = node_text(&mut engine, &scene, "regions");
     assert_eq!(projected, "20 20 20");
@@ -1444,4 +1451,50 @@ component App:
         );
         assert!(engine.take_revision().unwrap().is_none());
     }
+}
+
+#[test]
+fn geometry_owner_size_precedes_sheet_clearance_and_window_scaling() {
+    let plan = compile(
+        r#"
+type Size = { width: number, height: number }
+type Box = { ownerSize: Size? }
+component App
+  resource box = exactGeometry("target") as shape Box
+  view
+    main width="100%" height="100%"
+      column position="absolute" inset=0 testId="owner" navigationKey="sheet"
+        column id="target" height=12 width=20
+        text (match box.ownerSize { case some(s) => `${s.width} ${s.height}`, case none => "absent" }) testId="answer"
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(402., 874.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let owner = mounted(&mut engine, &scene, "owner");
+    let geometry = exact_engine_api::SheetGeometry {
+        pane: exact_engine_api::SegmentRect::new(12., 28., 288., 360.),
+        ..Default::default()
+    };
+    for width in [320., 351.5] {
+        let sample = OwnerSample {
+            width,
+            height: 400.,
+            cover: 0,
+            safe_area: insets(31.),
+        };
+        assert_eq!(
+            engine.update_sheet(owner, sample, geometry),
+            Verdict::Accepted
+        );
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(
+            node_text(&mut engine, &scene, "answer"),
+            format!("{width} 400")
+        );
+    }
+    assert_eq!(engine.update_owner(owner, None), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_text(&mut engine, &scene, "answer"), "402 874");
 }

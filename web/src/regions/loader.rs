@@ -1,5 +1,7 @@
 //! The region loaders a cold document opens its continuation by.
 use super::*;
+use crate::control_emission::choose;
+use crate::events::Template;
 
 pub(super) const LOADER: &str = include_str!("../region-loader.js");
 pub(super) const PRESS_LOADER: &str = include_str!("../region-press.js");
@@ -31,18 +33,18 @@ pub(super) fn loader_from(
         ("/*region.redirects*/", hints),
         (
             "/*region.hints*/",
-            if hints.is_empty() {
-                ""
-            } else {
-                ",regionHints:hints"
-            },
+            choose(hints.is_empty(), "", ",regionHints:hints"),
         ),
     ];
-    for (slot, value) in std::iter::once(("/*region.data*/", data))
-        .chain(entry.filter(|_| redirects))
-        .chain(std::iter::once(("/*region.kernel*/", kernel)))
-        .chain(entry.filter(|_| !redirects))
-        .chain(redirects.then_some(redirect_slots).into_iter().flatten())
+    for (slot, value) in [
+        ("/*region.data*/", data),
+        ("/*region.native*/", crate::routes::NATIVE_LINK),
+    ]
+    .into_iter()
+    .chain(entry.filter(|_| redirects))
+    .chain(std::iter::once(("/*region.kernel*/", kernel)))
+    .chain(entry.filter(|_| !redirects))
+    .chain(redirects.then_some(redirect_slots).into_iter().flatten())
     {
         let (head, tail) = rest
             .split_once(slot)
@@ -57,6 +59,7 @@ pub(super) fn loader_from(
 }
 
 pub(super) fn loader(
+    plan: &Plan,
     kernel: &str,
     full_manifest: &str,
     hints: &str,
@@ -79,6 +82,7 @@ pub(super) fn loader(
     };
     let source = loader_template(template, fallback, aliases, single, redirects, integrity);
     let source = crate::routes::select_template(&source, "literal", literal_build);
+    let source = source.replace("/*external*/", &crate::routes::external_guard(plan, "a"));
     let source: String = source.lines().map(str::trim).collect();
     // The press loader is one module an app's documents share: each passes its root, its state
     // and its route's row. It, and the shared URL module that holds the verifying loader, open
@@ -91,10 +95,8 @@ pub(super) fn loader(
         true => CONTINUATION.to_owned(),
         false => resource::quote(kernel),
     };
-    if integrity {
-        js.push_str("if(!document.createElement('link').relList.supports('modulepreload'))return;const loadRegion=regionState.loadTemplate;");
-    }
-    js.extend(include_str!("../literal-door.js").lines().map(str::trim));
+    js.push_if(integrity, "if(!document.createElement('link').relList.supports('modulepreload'))return;const loadRegion=regionState.loadTemplate;");
+    js.push_script(include_str!("../literal-door.js"));
     js.push_str(capture);
     js.push_str(&loader_from(
         &source, &kernel, manifest, hints, source_row, redirects,

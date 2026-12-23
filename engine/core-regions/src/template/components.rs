@@ -9,6 +9,15 @@ pub struct ComponentScope {
 }
 
 impl ComponentScope {
+    fn lazy(self, call: &exact_plan::ComponentUsesRow) -> bool {
+        !self.captured && !call.args.is_empty()
+    }
+
+    /// Slot lookup can cross a call only while its arguments or fill retain the caller.
+    pub fn links_caller(self, call: &exact_plan::ComponentUsesRow) -> bool {
+        self.lazy(call) || self.slot_arm.is_some()
+    }
+
     // The low bit marks a captured frame. Zero in the upper bits means no fill.
     pub(super) fn pack(self) -> u32 {
         self.slot_arm.map_or(0, |a| (a.0 + 1) << 1) | u32::from(self.captured)
@@ -239,27 +248,25 @@ impl Forest {
         let can_split =
             !scope.captured || (call.args.is_empty() && self.arm_slots(def.arm.0).is_empty());
         // Handlers and fills retain the props captured before slot initialization.
-        let captured = if !scope.captured {
-            None
-        } else if call.args.len() <= 4 {
-            let mut stack = [const { Value::Unit }; 4];
-            for (dst, body) in stack.iter_mut().zip(call.args.iter()) {
-                *dst = body.run_with(&mut run.scratch, p, caller.base)?;
-            }
-            let mut take = |i| core::mem::take(&mut stack[i]);
-            Some(match call.args.len() {
-                0 => Rc::from([]),
-                1 => Rc::from([take(0)]),
-                2 => Rc::from([take(0), take(1)]),
-                3 => Rc::from([take(0), take(1), take(2)]),
-                _ => Rc::from(stack),
+        let captured: Option<Rc<[Value]>> = if scope.captured {
+            let mut eval = |arg: &ExecBody| arg.run_with(&mut run.scratch, p, caller.base);
+            Some(match &*call.args {
+                [] => Rc::from([]),
+                [a] => Rc::from([eval(a)?]),
+                [a, b] => Rc::from([eval(a)?, eval(b)?]),
+                [a, b, c] => Rc::from([eval(a)?, eval(b)?, eval(c)?]),
+                [a, b, c, d] => Rc::from([eval(a)?, eval(b)?, eval(c)?, eval(d)?]),
+                args => {
+                    for arg in args {
+                        run.args.push(eval(arg)?);
+                    }
+                    let values = run.args.drain(..).collect();
+                    run.args.shrink_to(16);
+                    values
+                }
             })
         } else {
-            for body in call.args.iter() {
-                run.args
-                    .push(body.run_with(&mut run.scratch, p, caller.base)?);
-            }
-            Some(run.args.drain(..).collect::<Rc<[Value]>>())
+            None
         };
         let mut frame = call.frame(
             p.arm(def.arm).region.0,
@@ -288,7 +295,7 @@ impl Forest {
                 },
             )?;
         }
-        let lazy = !scope.captured && !call.args.is_empty();
+        let lazy = scope.lazy(u);
         let link = ComponentLink {
             frame: Link {
                 frame: Enclosing {
@@ -300,7 +307,7 @@ impl Forest {
                 },
                 up: slots.chain,
             },
-            call: (lazy || scope.slot_arm.is_some()).then_some(SlotLink {
+            call: scope.links_caller(u).then_some(SlotLink {
                 def: u.def.0,
                 use_id,
                 slot_arm: scope.slot_arm.map(|a| a.0),

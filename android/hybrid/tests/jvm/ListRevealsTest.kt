@@ -11,33 +11,85 @@ internal fun testListReveals(emptyScene: () -> ByteBuffer) {
     }
     val focus = intArrayOf(7, 3, 0, 0, 0, 0)
     val blur = intArrayOf(0, 4, 0, 0, 0, 0)
+    val namedBlur = intArrayOf(7, 4, 0, 0, 0, 0)
     val margin = intArrayOf(2, 0, 64, 0, 0, 0)
     val reveal = intArrayOf(2, 1, 0, 3, 1, 0)
-    val mixed = commands(blur, margin, reveal, focus, reveal, blur)
-    check(mixed.blursSurface(0, 0)) { "dismiss must not restore a blurred page field" }
-    check(!mixed.blursSurface(0, 7)) { "a dialog blur must leave the page restoration intact" }
-    check(commands(reveal, blur, focus).blursSurface(7, 7)) { "a blur may follow a reveal" }
-    check(!commands(reveal, focus).blursSurface(7, 7)) { "focus alone must not cancel restoration" }
-    val order = mutableListOf<Int>()
+    val mixed = commands(blur, margin, reveal, focus, reveal, namedBlur)
+    check(mixed.blursField(0, 0, 7)) { "dismiss must not restore a blurred page field" }
+    check(!mixed.blursField(0, 7, 7)) { "a dialog blur must leave the page restoration intact" }
+    check(commands(reveal, blur, focus).blursField(7, 7, 7)) { "a blur may follow a reveal" }
+    check(!commands(reveal, focus).blursField(7, 7, 7)) { "focus alone must not cancel restoration" }
+    val order = mutableListOf<String>()
     val finalBatches = mutableListOf<Boolean>()
     mixed.applyFieldCommands({ batch, finalBatch ->
         finalBatches.add(finalBatch)
         while (batch.hasRemaining()) {
-            order.add(batch.int)
+            order.add("reveal ${batch.int}")
             batch.position(batch.position() + 20)
         }
-    }, { order.add(it) })
-    requireHybridEquals(listOf(0, 2, 2, 7, 2, 0), order, "field commands around list reveals")
+    }, { id, isBlur -> order.add(if (isBlur) "blur $id" else "focus $id") })
+    requireHybridEquals(listOf("blur 0", "reveal 2", "reveal 2", "focus 7", "reveal 2", "blur 7"), order, "command order")
     requireHybridEquals(listOf(false, true), finalBatches, "only the last reveal can glide")
     check(!mixed.hasRemaining())
     requireThrows("missing editor") { commands(focus, intArrayOf(0, 3, 0, 0, 0, 0)) }
-    requireThrows("targeted blur") { commands(intArrayOf(7, 4, 0, 0, 0, 0)) }
+    val named = commands(namedBlur)
+    check(named.blursField(0, 0, 7)) { "dismissing would restore the blurred field" }
+    check(!named.blursField(0, 0, 8)) { "another field must still restore" }
     requireThrows("invalid field command padding") { commands(intArrayOf(7, 3, 1, 0, 0, 0)) }
     testListRevealMoves { commands(*it) }
+    testInertScrollOffset { commands(*it) }
     testSheetRevealMoves { commands(*it) }
     requireThrows("truncated reveal") { commands(intArrayOf(2, 1, 0)) }
     requireThrows("invalid offset") { commands(intArrayOf(2, 2, Float.NaN.toBits(), 0, 0, 0)) }
     testListRevealScrollWrites()
+    testSmoothRevealStart()
+}
+
+private fun testInertScrollOffset(commands: (Array<out IntArray>) -> ByteBuffer) {
+    val scene = SceneState()
+    fun scroller(id: Int) = SceneNode(id).apply {
+        flags = FLAG_SCROLLS
+        parentId = id - 1
+        width = 300f
+        height = 350f
+        contentWidth = 1000f
+        contentHeight = 1500f
+        children = intArrayOf(id + 1)
+        scene.nodes[id] = this
+    }
+    val page = scroller(1)
+    scene.roots = intArrayOf(page.id)
+    val wrapper = scroller(2).apply {
+        inert = true
+        x = 200f
+        scrollX = 40f
+        scrollY = 120f
+    }
+    val modal = scroller(3).apply { y = 500f }
+    val entry = SceneEntry(1, modal.id, 1, 0f, 0f, 0, 1, 0, 0, true, false, false)
+    scene.entries.add(entry)
+    scene.entryByNode[modal.id] = entry
+    scene.nodes[4] = SceneNode(4).apply {
+        parentId = modal.id
+        y = 1000f
+        width = 100f
+        height = 40f
+    }
+    val owners = mutableListOf<Int>()
+    var landing: ListLanding? = null
+    scene.revealRows(commands(arrayOf(intArrayOf(4, 1, 0, 0, 1, 0))), false, 0, {}, 0, {}) { node, x, y, end ->
+        owners.add(node.id)
+        node.scrollX = x
+        node.scrollY = y
+        landing = end
+    }
+    check(owners == listOf(modal.id, page.id) && modal.scrollY == 1000f && wrapper.scrollY == 120f)
+    check(page.scrollX == 160f && page.scrollY == 380f) {
+        "modal reveal lost the wrapper offset: ${page.scrollX}, ${page.scrollY}"
+    }
+    wrapper.scrollX = 60f
+    wrapper.scrollY = 130f
+    requireHybridEquals(140f to 370f, checkNotNull(landing)(), "remeasure the stationary wrapper on landing")
 }
 
 private fun testListRevealMoves(commands: (Array<out IntArray>) -> ByteBuffer) {
@@ -135,6 +187,34 @@ private fun testListRevealMoves(commands: (Array<out IntArray>) -> ByteBuffer) {
     run(align(0, 1))
     outer.opacity = 1f
     requireHybridEquals(count, moves.size, "an unavailable ancestor prevents even the inner move")
+    outer.inert = true
+    for ((group, presentation) in listOf(1 to 0, 0 to PRESENTATION_SHEET)) {
+        val entry = SceneEntry(1, list.id, 1, 0f, 0f, 0, group, 0, presentation, true, false, false)
+        scene.entries.add(entry)
+        scene.entryByNode[list.id] = entry
+        check(scene.canReplayScroll(list, 0)) { "active inline modal lost its scroller" }
+        check(!scene.canReplayScroll(outer, 0))
+        outer.opacity = 0f
+        check(!scene.canReplayScroll(list, 0))
+        outer.opacity = 1f
+        outer.flags = FLAG_SCROLLS or FLAG_COVERED
+        check(!scene.canReplayScroll(list, 0))
+        outer.flags = FLAG_SCROLLS
+        list.inert = true
+        check(!scene.canReplayScroll(list, 0))
+        list.inert = false
+        run(align(0))
+        check(moves.size == count + 1 && owners.last() == list.id && outer.scrollY == 0f) {
+            "a modal reveal must move only the live inner owner"
+        }
+        list.scrollY = 0f
+        moves.removeAt(count)
+        owners.removeAt(owners.lastIndex)
+        scene.entries.clear()
+        scene.entryByNode.clear()
+        check(!scene.canReplayScroll(list, 0))
+    }
+    outer.inert = false
     run(align(0, 1), finger = true, drag = 1)
     requireHybridEquals(listOf(1), reports, "drag restores its own virtual window")
     requireHybridEquals(count, moves.size, "no reveal fights the drag")
@@ -153,13 +233,13 @@ private fun testListRevealMoves(commands: (Array<out IntArray>) -> ByteBuffer) {
     // A vertical row can also reveal its list inside a horizontal strip.
     list.x = 450f
     outer.contentWidth = 1200f
-    outer.reportsScrollX = true
+    outer.scrollFlags = 2
     val offsets = mutableListOf<Float>()
     scene.revealRows(commands(arrayOf(align(0))), false, 0, {}, 0, {}) { owner, x, y, _ ->
         if (owner.moveScroll(x, y)) offsets.add(owner.reportOffset)
     }
     requireHybridEquals(listOf(1015f, 450f), offsets, "each owner reports its own axis")
-    outer.reportsScrollX = false
+    outer.scrollFlags = 0
     outer.flags = FLAG_SCROLLS or FLAG_COVERED
     check(end() == null)
     outer.flags = FLAG_SCROLLS
@@ -172,8 +252,8 @@ private fun testListRevealMoves(commands: (Array<out IntArray>) -> ByteBuffer) {
     row.generation++
     check(end() == null)
     val pending = linkedMapOf(
-        4 to (0 to false), 2 to (row.generation to false),
-        1 to (list.generation to false), 3 to (outer.generation to false),
+        4 to ScrollOwner(SceneNode(4)), 2 to ScrollOwner(row),
+        1 to ScrollOwner(list), 3 to ScrollOwner(outer),
     )
     check(scene.takePendingScroll(pending, 0) === list)
     check(scene.takePendingScroll(pending, 0) === outer)
@@ -184,21 +264,78 @@ private fun testListRevealMoves(commands: (Array<out IntArray>) -> ByteBuffer) {
     outer.generation++
     check(scene.glideOwner(hit, outer.id, 0) == null)
     outer.generation--
-    pending[3] = outer.generation to false
-    val deferred = pending.nextDeferred(1, list.generation, false, 3, defer = false)
-    requireHybridEquals(1, deferred, "an immediate report preserves the other owner's quiet drag")
+    pending[3] = ScrollOwner(outer)
+    val deferred = pending.nextDeferred(ScrollOwner(list), ScrollOwner(outer), defer = false)
+    requireHybridEquals(1, deferred?.id, "an immediate report preserves the other owner's quiet drag")
     check(pending.isEmpty())
-    requireHybridEquals(0, pending.nextDeferred(deferred, list.generation, false, 1, defer = false), "settle clears its own drag")
-    requireHybridEquals(3, pending.nextDeferred(1, list.generation, false, 3, defer = true), "another deferred report queues the old owner")
+    requireHybridEquals(null, pending.nextDeferred(deferred, ScrollOwner(list), defer = false), "settle clears its own drag")
+    requireHybridEquals(3, pending.nextDeferred(ScrollOwner(list), ScrollOwner(outer), defer = true)?.id, "another deferred report queues the old owner")
     check(scene.takePendingScroll(pending, 0) === list)
-    outer.reportsScrollX = true
-    pending.nextDeferred(3, outer.generation, true, 1, defer = true)
+    outer.scrollFlags = 2
+    pending.nextDeferred(ScrollOwner(outer), ScrollOwner(list), defer = true)
     check(scene.takePendingScroll(pending, 0) === outer)
-    pending.nextDeferred(3, outer.generation, true, 1, defer = true)
-    outer.reportsScrollX = false
+    pending.nextDeferred(ScrollOwner(outer), ScrollOwner(list), defer = true)
+    outer.scrollFlags = 0
     check(scene.takePendingScroll(pending, 0) == null && pending.isEmpty())
+    // The inner offset waits between an outer report in flight and its final sample.
+    fun checkRetiredInner(retire: () -> Unit) {
+        val sent = mutableListOf<Int>()
+        val queue = CanvasScrollReports(scene) { id, _ -> sent.add(id) }
+        queue.offer(outer, force = true)
+        queue.offer(list, force = true)
+        outer.scrollY += 1f
+        queue.offer(outer, force = true)
+        retire()
+        queue.discardAuthored()
+        list.flags = FLAG_SCROLLS
+        list.inert = false
+        list.opacity = 1f
+        queue.discardAuthored()
+        queue.complete(outer.id, false, 0f, 1000f)
+        queue.sendPending(0)
+        queue.flush(0)
+        check(sent == listOf(outer.id, outer.id)) { "a retired inner offset displaced the outer settlement $sent" }
+    }
+    checkRetiredInner { list.flags = 0 }
+    checkRetiredInner { list.flags = FLAG_SCROLLS or FLAG_COVERED }
+    checkRetiredInner { list.inert = true }
+    checkRetiredInner { list.opacity = 0f }
+    checkRetiredInner { list.inputToken = null }
+
+    // The contact has already ended. The new mount reuses the same ID, generation and offset.
+    run {
+        val sent = mutableListOf<Int>()
+        val queue = CanvasScrollReports(scene) { id, _ -> sent.add(id) }
+        queue.offer(list, force = true)
+        queue.offer(list, force = true)
+        list.inputToken = null
+        list.inputIdentity()
+        queue.complete(list.id, false, 0f, 2000f)
+        queue.flush(0)
+        check(list.quietLo > list.quietHi) { "a renewed list inherited a quiet interval" }
+        check(sent == listOf(list.id)) { "a deferred offset crossed a renewal" }
+        queue.offer(list, force = false)
+        check(sent == listOf(list.id, list.id)) { "a fresh mount lost its first equal offset" }
+    }
+
+    // Cover and restore the ancestor while the inner report and its next sample are outstanding.
+    val sent = mutableListOf<Int>()
+    val queue = CanvasScrollReports(scene) { id, _ -> sent.add(id) }
+    queue.offer(list, force = true)
+    queue.offer(list, force = true)
+    outer.flags = FLAG_SCROLLS or FLAG_COVERED
+    queue.discardAuthored()
+    outer.flags = FLAG_SCROLLS
+    queue.discardAuthored()
+    queue.complete(list.id, false, 0f, 2000f)
+    queue.flush(0)
+    check(sent == listOf(list.id)) { "a restored list replayed its deferred sample $sent" }
+    check(list.quietLo > list.quietHi) { "the retired reply silenced the restored list" }
+    queue.offer(list, force = false)
+    check(sent == listOf(list.id, list.id)) { "the restored list suppressed a fresh sample" }
+
     fun checkHiddenOwner() {
-        pending[1] = list.generation to false
+        pending[1] = ScrollOwner(list)
         check(!scene.canReplayScroll(list, 0))
         check(scene.takePendingScroll(pending, 0) == null && pending.isEmpty())
     }
@@ -218,7 +355,7 @@ private fun testListRevealMoves(commands: (Array<out IntArray>) -> ByteBuffer) {
     checkHiddenOwner()
     scene.roots = intArrayOf(3)
     check(scene.canReplayScroll(list, 0))
-    pending[1] = list.generation to false
+    pending[1] = ScrollOwner(list)
     list.generation++
     check(scene.takePendingScroll(pending, 0) == null && pending.isEmpty())
 }
@@ -282,8 +419,9 @@ private fun testSheetRevealMoves(commands: (Array<out IntArray>) -> ByteBuffer) 
     requireHybridEquals(2, moves.size, "a reveal from another canvas leaves the sheet alone")
 }
 
-private fun testListRevealScrollWrites() {
+internal class ScrollFrames {
     val scene = SceneState()
+
     fun publish(
         revision: Long, geometry: Int, left: Float? = null, top: Float? = null,
         whole: Boolean = revision == 1L, generation: Int = 1,
@@ -297,11 +435,15 @@ private fun testListRevealScrollWrites() {
         buf.putFloat(0f).putFloat(0f).putFloat(240f).putFloat(120f).put(geometry.toByte())
         if (left != null) buf.putFloat(left)
         if (top != null) buf.putFloat(top)
+        // Both axes can move. The action receives just the authored axis.
         buf.putFloat(720f).putFloat(600f).putFloat(Float.POSITIVE_INFINITY).putFloat(Float.NEGATIVE_INFINITY)
         repeat(4) { buf.putInt(0) }
         scene.applyDelta(buf.array().copyOf(buf.position()))
         return checkNotNull(scene.nodes[1])
     }
+}
+
+private fun testListRevealScrollWrites() = with(ScrollFrames()) {
     fun takeWrite(root: Int = 0): Float? {
         val pending = scene.queueScrollWrites(null, root) ?: return null
         return scene.takePendingScroll(pending, root)?.reportOffset
@@ -362,4 +504,17 @@ private fun testListRevealScrollWrites() {
     publish(11, 8, top = 120f)
     publish(12, 10, top = 120f)
     check(takeWrite() == null) { "a pending top must not report the untouched left" }
+}
+
+private fun testSmoothRevealStart() = with(ScrollFrames()) {
+    val scroller = android.widget.OverScroller(null)
+    fun start(revision: Long, geometry: Int): Pair<Float, Float> {
+        val port = publish(revision, geometry)
+        port.moveScroll(40f, 440f)
+        startListScroll(scroller, port, 400f, 20f, 2f)
+        requireHybridEquals(800 to 40, scroller.finalX to scroller.finalY, "same landing in device pixels")
+        return port.scrollX to port.scrollY
+    }
+    requireHybridEquals(340f to 50f, start(1, 128), "approach within the new row window")
+    requireHybridEquals(40f to 440f, start(2, 0), "plain scroller starts where the reader left it")
 }

@@ -220,15 +220,14 @@ impl Parser<'_> {
         }
     }
 
-    /// Parse shorthand string-vocabulary enum `enum Sort = *"featured" | "price-asc" | ...`.
-    /// Called when `=` follows `enum Name`.
+    /// Parse a string enum such as `enum Sort = *"featured" | "price-asc"`.
     pub(super) fn parse_enum_vocab(&mut self, name: String, span: Span) -> R<()> {
-        self.expect_punct("=")?;
         let mut values = Vec::new();
         let mut default = None;
-        loop {
-            let is_default = self.eat_punct("*");
-            let tok = self.next();
+        self.enum_members(|p| {
+            p.eat_punct("|");
+            let is_default = p.eat_punct("*");
+            let tok = p.next();
             let TokenKind::Str(val) = tok.kind else {
                 return Err(SyntaxError {
                     id: "syntax-enum",
@@ -247,19 +246,15 @@ impl Parser<'_> {
                 if default.is_some() {
                     return Err(SyntaxError {
                         id: "syntax-enum",
-                        message: "a shorthand `enum` may mark at most one `*` default member"
-                            .into(),
+                        message: "a shorthand `enum` may mark at most one `*` default member".into(),
                         span: tok.span,
                     });
                 }
                 default = Some(val.clone());
             }
             values.push(val);
-            if !self.eat_punct("|") {
-                break;
-            }
-        }
-        self.newline()?;
+            Ok(())
+        })?;
         self.names.vnext_mut().enum_vocabs.insert(
             name,
             EnumVocab {
@@ -271,7 +266,7 @@ impl Parser<'_> {
         Ok(())
     }
 
-    /// Lower `lhs ?? rhs` to `match lhs { case some(__opt_N) => __opt_N, case none => rhs }`.
+    /// Lower `lhs ?? rhs` to `match lhs { case some(v) => v, case none => rhs }`.
     pub(super) fn build_nullish_coalesce(&mut self, lhs: Expr, rhs: Expr, span: Span) -> Expr {
         let var = self.fresh_opt_var();
         Expr::Match {
@@ -283,8 +278,9 @@ impl Parser<'_> {
         }
     }
 
-    /// Lower `lhs?.field` to `match lhs { case some(__opt_N) => some(__opt_N.field), case none => none }`.
+    /// Lower `lhs?.field` to `match lhs { case some(v) => some(v.field), case none => none }`.
     /// When `lhs` is already a `?.` chain returning `option<T>`, flattens into one `option` layer.
+    /// A field that is itself an option is not wrapped again ([`Expr::in_optional_chain`]).
     pub(super) fn build_optional_member(&mut self, lhs: Expr, field: String, span: Span) -> Expr {
         fn chain_into(p: &mut Parser<'_>, expr: Expr, field: String, span: Span) -> Expr {
             match expr {
@@ -294,7 +290,7 @@ impl Parser<'_> {
                     some,
                     none,
                     span: mspan,
-                } if var.starts_with("__opt_") && matches!(*none, Expr::None(_)) => {
+                } if var.starts_with(Expr::OPT_BINDER) && matches!(*none, Expr::None(_)) => {
                     let inner = match *some {
                         Expr::Some(inner_val, _) => {
                             Expr::Some(Box::new(Expr::Member(inner_val, field, span)), span)
@@ -325,6 +321,22 @@ impl Parser<'_> {
             }
         }
         chain_into(self, lhs, field, span)
+    }
+
+    /// `x?.map(…)`: `?.` reads a field, so a call after it is refused at the name.
+    pub(super) fn refuse_optional_call(&self, field: &str, span: Span) -> R<()> {
+        let next = self.peek().span;
+        if self.at_punct("(") && (next.line, next.col) == (span.line, span.end_col) {
+            return Err(SyntaxError {
+                id: "syntax-refused-idiom",
+                message: format!(
+                    "`?.` reads a field, and `{field}(…)` is a call{}",
+                    crate::idioms::optional_call_fix(field)
+                ),
+                span,
+            });
+        }
+        Ok(())
     }
 
     /// Lower `.find(pred)`, `.some(pred)`, `.every(pred)`, `.isSome()`, `.isNone()`,
@@ -984,16 +996,13 @@ impl Parser<'_> {
             // Optional `@slot?: view` named slot declaration inside inline header.
             if self.eat_punct("@") {
                 let (slot_name, _) = self.ident()?;
-                self.eat_punct("?");
+                let required = !self.eat_punct("?");
                 if self.eat_punct(":") {
                     let _ = self.ident()?;
                 }
                 self.names
                     .vnext_mut()
-                    .named_slots
-                    .entry(comp_name.to_string())
-                    .or_default()
-                    .push(slot_name);
+                    .declare_slot(comp_name, slot_name, required);
                 if !self.eat_punct(",") {
                     break;
                 }

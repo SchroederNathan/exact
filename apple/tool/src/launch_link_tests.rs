@@ -1,6 +1,83 @@
 use super::*;
 use serde_json::json;
 
+pub(super) fn plist(identifier: &str, images: bool) -> String {
+    plist_for_world(identifier, images, false)
+}
+fn plist_for_world(identifier: &str, images: bool, high_refresh: bool) -> String {
+    plist_with_network(identifier, "Hello", images, high_refresh, false)
+}
+fn plist_with_network(
+    identifier: &str,
+    name: &str,
+    images: bool,
+    high_refresh: bool,
+    multiple_scenes: bool,
+) -> String {
+    let opts = publication::plist_options(
+        identifier,
+        name,
+        images,
+        high_refresh,
+        multiple_scenes,
+        Vec::new(),
+        &contract::Manifest::default(),
+    )
+    .unwrap();
+    exact_apple_stamp::plist::render_info_plist(&opts)
+}
+
+#[test]
+fn host_floor_comes_from_minos_not_the_sdk() {
+    use dev_host::linked_minimum;
+    for version in ["16.0", "17.0", "18.2.1"] {
+        let build = format!("  cmd LC_BUILD_VERSION\n    minos {version}\n      sdk 27.3");
+        assert_eq!(linked_minimum(&build).unwrap(), version);
+    }
+    for invalid in ["sdk 27.3", "minos unknown", "minos 16.0\nminos 17.0"] {
+        assert!(linked_minimum(invalid).is_err());
+    }
+}
+
+#[test]
+fn only_the_stamped_simulator_links_live_transport_and_gestures() {
+    use prebuilt::Recipe;
+    use ResidentKind::*;
+    let template = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
+    let notes = contract::compile_path(&root().join("apps/notes/app.contract")).unwrap();
+    assert!(transport::should_link(true, false, &notes));
+    assert!(!transport::should_link(false, false, &notes));
+    let pack = Recipe::SIMULATOR_PACK;
+    assert_ne!(pack.cache_recipe(), Recipe::new(Core).cache_recipe());
+    assert!(pack.cache_recipe().contains(pack.rust_features().unwrap()));
+    assert!(!transport::should_link(true, false, &template));
+    for (recipe, live) in [
+        (pack, true),
+        (Recipe::new(Core), false),
+        (Recipe::new(Calls), false),
+        (Recipe::new(Canvas), false),
+        (Recipe::new(CanvasCalls), false),
+    ] {
+        assert_eq!(
+            transport::should_link(recipe.stampable, true, &template),
+            live
+        );
+        assert_eq!(
+            recipe.rust_features() == Some("exact-apple-session/gestures"),
+            live
+        );
+        let flags: Vec<_> = recipe.swift_defines().collect();
+        assert_eq!(flags.windows(2).any(|w| w == ["-D", "TRANSPORT"]), live);
+    }
+    let mut links = String::new();
+    swift_hooks::SwiftHooks {
+        resident: true,
+        ..Default::default()
+    }
+    .emit(&mut links);
+    assert!(links.contains("if argument(\"--host-socket\") != nil { return false }"));
+}
+
 #[test]
 fn manifest_launch_link_defaults_and_refuses_wrong_values() {
     for (manifest, expected) in [
@@ -176,6 +253,41 @@ component Share:
 }
 
 #[test]
+fn two_finger_input_requires_a_declared_world_before_prebuild() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("app.contract");
+    let entry = "component App:\n  view:\n    text \"Ready\"\n";
+    fs::write(&source, entry).unwrap();
+    let plan = contract::compile(entry).unwrap();
+    let mut app = json!({
+        "app": {"id": "org.exact.game", "name": "Game"},
+        "worlds": {},
+        "apple": {"twoFingerWorlds": ["world"]}
+    });
+    let path = dir.path().join("app.json");
+    fs::write(&path, app.to_string()).unwrap();
+    let errors = crate::admit_ios_plan(&plan, dir.path(), false).unwrap_err();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].key.as_deref(), Some("apple.twoFingerWorlds"));
+    let build = prepare_simulator(&source).outcome();
+    let [finding] = build.findings.as_slice() else {
+        panic!("{:?}", build.findings);
+    };
+    assert_eq!(finding.id, "check.finding");
+    assert_eq!(finding.actual, errors[0].key);
+    assert_eq!(finding.range, errors[0].range);
+    assert_eq!(finding.message, errors[0].message);
+    let range = finding.range.as_ref().unwrap();
+    assert_eq!(range.file, "app.json");
+    assert_eq!(&app.to_string()[range.start..range.end], r#""world""#);
+
+    app["worlds"]["world"] = json!("exact-game-plant-life");
+    fs::write(path, app.to_string()).unwrap();
+    crate::admit_ios_plan(&plan, dir.path(), false).unwrap();
+    assert_eq!(check_worlds(dir.path(), &app).unwrap().1, ["world"]);
+}
+
+#[test]
 fn worlds_manifest_plist_and_swift_hooks_add_zero_cost_to_hello() {
     // Missing or empty worlds map succeeds with empty map.
     assert!(worlds(&json!({})).unwrap().is_empty());
@@ -241,8 +353,7 @@ fn worlds_manifest_plist_and_swift_hooks_add_zero_cost_to_hello() {
 
     // LLP 1212.003 D2 / P9: UIApplicationSupportsMultipleScenes flips true ONLY on multi-window plans.
     assert!(hello_plist.contains("<key>UIApplicationSupportsMultipleScenes</key><false/>"));
-    let multi_plist =
-        publication::plist_with_network("org.exact.notes", "Hello", false, false, true);
+    let multi_plist = plist_with_network("org.exact.notes", "Hello", false, false, true);
     assert!(multi_plist.contains("<key>UIApplicationSupportsMultipleScenes</key><true/>"));
 
     let hello_plan = contract::compile("component App\n  view\n    text \"Hello\"\n").unwrap();
@@ -261,6 +372,82 @@ fn worlds_manifest_plist_and_swift_hooks_add_zero_cost_to_hello() {
     assert!(!hello_hooks.contains("exact_app_create"));
     assert!(!hello_hooks.contains("ensureSplitHost"));
     assert!(!hello_hooks.contains("ensureWindowHost"));
+}
+
+#[test]
+fn only_a_plan_that_can_request_a_uikit_scene_supports_several() {
+    let supports = |routed: bool, main: &str, child: &str| {
+        let routes = if routed {
+            "routes nav\n  home \"/\"\n    note \"/note\"\n"
+        } else {
+            ""
+        };
+        let source = format!(
+            "{routes}component App\n  state place = \"_blank\"\n  action open()\n    {}\n  action follow(url: string)\n    place = url\n  view\n    main {main}\n      {child}\n",
+            if child.starts_with("button") { "openWindow(\"/note\")" } else { "place = \"\"" },
+        );
+        let plan = contract::compile(&source).unwrap_or_else(|e| panic!("{source}\n{e:?}"));
+        publication::supports_multiple_scenes(&plan)
+    };
+    for (child, expected) in [
+        // The text of a call is not a call.
+        (r#"text "openWindow""#, false),
+        (r#"button "Open" press=open"#, true),
+        (r#"link "Note" href="/note""#, false),
+        (r#"link "Note" href="/note" target="""#, false),
+        (r#"link "Note" href="/note" target="_self""#, false),
+        (r#"link "Note" href="/note" target="_TOP""#, false),
+        // UIKit opens a named target in place.
+        (r#"link "Note" href="/note" target="editor""#, false),
+        (r#"link "Note" href="/note" target="_BLANK""#, true),
+        (r#"link "Note" href="/note" window="reuse""#, true),
+        (r#"link "Note" href="/note" target=place"#, true),
+        (r#"link "Note" href=place target="_blank""#, true),
+        // UIKit hands an external link to the system.
+        (
+            r#"link "Site" href="https://example.org/" target="_blank""#,
+            false,
+        ),
+        (
+            r#"link "Site" href="//example.org/" target="_blank""#,
+            false,
+        ),
+    ] {
+        assert_eq!(supports(true, "", child), expected, "{child}");
+    }
+    let blank = r#"link "Note" href="/note" target="_blank""#;
+    assert!(!supports(
+        true,
+        "navigationKey=`${top(nav).id}` navigate=follow",
+        blank
+    ));
+    // An app without routes has no second screen to open.
+    assert!(!supports(false, "", blank));
+}
+
+#[test]
+fn the_navigation_root_handles_links_in_shared_components() {
+    for (handler, opens) in [("navigate=follow", false), ("", true)] {
+        let source = format!(
+            r#"routes nav
+  home "/"
+  note "/note"
+component App
+  action follow(url: string)
+    nav = push(nav, url)
+  view
+    main navigationKey=`${{top(nav).id}}` {handler}
+      ReadNote()
+      ReadNote()
+component ReadNote
+  view
+    link "Read" href="/note" target="_blank"
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        assert_eq!(plan.component_uses.len(), 2);
+        assert_eq!(publication::supports_multiple_scenes(&plan), opens);
+    }
 }
 
 #[test]
@@ -302,4 +489,63 @@ fn declared_ios_url_schemes_open_the_app_after_its_own() {
         "{declared}"
     );
     assert_eq!(declared.matches("CFBundleURLTypes").count(), 1);
+}
+
+/// Compare the record with the evaluator's actual match arms or membership index.
+pub(super) fn check_expression_record(links: &str, bodies: &[Vec<u8>]) {
+    let (source, admits) = links.split_once("fn admits_body").unwrap();
+    if let Some(line) = admits.lines().find(|s| s.contains("bodies::contains")) {
+        let keys = bodies.iter().map(Vec::as_slice).collect();
+        let index = exact_core::vm::bodies::encode(&keys).unwrap();
+        let lookup = format!(
+            "exact_core::vm::bodies::contains::<{}>(&{:?}, b\"{}\", wire)",
+            index.hashed,
+            index.directory,
+            index.data.escape_ascii()
+        );
+        assert_eq!(line.trim(), lookup);
+        return;
+    }
+    assert!(admits.contains("linked(wire).is_some()"));
+    let indexed = source.contains("static BODIES:");
+    let mut arms = source
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.ends_with("&[") && !line.starts_with("static "));
+    for key in bodies {
+        let arm = if indexed {
+            format!("(b\"{}\", &[", key.escape_ascii())
+        } else if key.len() > 256 {
+            format!("_ if wire == b\"{}\" => Some(&[", key.escape_ascii())
+        } else {
+            format!("{key:?} => Some(&[")
+        };
+        assert_eq!(arms.next(), Some(arm.as_str()));
+    }
+    assert_eq!(arms.next(), None);
+}
+
+#[test]
+fn expression_record_matches_generated_links() {
+    use exact_plan::{builder::PlanBuilder, TypeKind, Value};
+    let check = |plan: &exact_plan::Plan| {
+        let links = exact_core_link::emit_uikit(plan, false, false, false, false).unwrap();
+        let keys = delivery::linked_bodies(plan, false).unwrap();
+        check_expression_record(&links, &keys);
+        keys.len()
+    };
+    let text = contract::compile("component App:\n  view:\n    text \"hi\"\n").unwrap();
+    assert_eq!(check(&text), 0);
+    let mut builder = PlanBuilder::from_plan(text);
+    let number = builder.primitive(TypeKind::Number);
+    for i in 0..4097 {
+        let value = builder.constant(&Value::Number(i as f64));
+        builder.derive(&format!("n{i}"), number, value);
+    }
+    let mut plan = builder.finish().unwrap();
+    assert_eq!(check(&plan), 4098);
+    plan.derives.truncate(300);
+    assert_eq!(check(&plan), 301);
+    plan.derives.truncate(2);
+    assert_eq!(check(&plan), 3);
 }

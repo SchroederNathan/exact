@@ -18,23 +18,26 @@ pub mod native_tables;
 #[cfg(not(exact_core_no_std))]
 pub mod presentation;
 pub mod remote;
+#[cfg(not(exact_core_no_std))]
+pub mod stream;
+pub use catalog::AdmissionHost;
 /// Whether the selected scene catalogue publishes image nodes.
 pub use catalog::IMAGE_NODES;
-/// The suffix of the census and ledger recorded for the selected admission catalogue.
-pub use catalog::{AdmissionHost, CATALOGUE};
 pub mod baked;
 pub use code::{
     admit_clipboard, clipboard_command, clipboard_module, clipboard_writer_required,
     deferred_evaluation_order, derive_evaluation_order, native_action_entries,
-    resource_evaluation_order, wheel_consumption, ClipboardSite,
+    resource_evaluation_order, text_export_required, wheel_consumption, ClipboardSite,
 };
 mod code;
 #[cfg(any(exact_host_appkit, exact_key_routes))]
 pub use code::bubbling_keys;
+#[cfg(not(exact_core_no_std))]
+pub use code::declares_text_export;
 pub use code::{
     active_press_cue, binding_closed_values, binding_closed_values_with, binding_literal_value,
     closed_string_words, closed_values, closed_words, display_toggles, fixed_template,
-    has_press_action, literal_numbers, optional_displays,
+    has_press_action, literal_numbers, optional_displays, plain_list_border,
 };
 mod computed;
 pub mod paint;
@@ -42,9 +45,10 @@ mod paint_field;
 pub use computed::{
     bind_border, bind_guarded_border, bind_guarded_style, bind_painted_style, bind_scalar_style,
     bind_selected_style, bind_style, display_forms, flex_columns, forms, guard_calls,
-    guarded_forms, literal_value, math_px, may_return_unit, open_line_height, open_style_supported,
-    parse_scalar_open, parse_scalar_open_with, solvers, themed_line_height, BoundStyle,
-    Declaration, GridLink, LineHeights, StyleLink, StyleUnit, SCALAR_STYLES,
+    guarded_forms, literal_value, math_px, may_return_unit, needs_guard_calls, open_line_height,
+    open_style_supported, parse_scalar_open, parse_scalar_open_with,
+    parse_scalar_open_with_numbers, solvers, themed_line_height, BoundStyle, Declaration, GridLink,
+    LineHeights, StyleLink, StyleUnit, StyleWrite, SCALAR_STYLES,
 };
 pub use exact_core::style_ir::{Direction, StyleValue};
 pub use exact_core_data::{
@@ -53,6 +57,7 @@ pub use exact_core_data::{
 };
 pub use exact_core_eval::{untyped, ReadSite, Trap};
 mod field;
+pub mod icons;
 pub use field::style_refusal;
 pub mod live_time;
 mod panels;
@@ -85,6 +90,8 @@ pub fn appkit_command(name: &str) -> bool {
 #[cfg(not(exact_core_no_std))]
 mod queries;
 
+const MAC_TEXT_EXPORT: bool = cfg!(any(not(exact_core_product), exact_mac_text_export));
+
 /// The hybrid builder selects the same bridge for the emitter and the Android library.
 pub const ANDROID_URL_BRIDGE: bool = cfg!(exact_android_open_url);
 #[cfg(not(exact_core_no_std))]
@@ -94,17 +101,21 @@ pub use queries::{
     needs_dialogs, never_wakes, open_url_required, root_font_command_required,
     surface_resource_reads, uses_range_frame,
 };
+mod mounts;
 mod regions;
 mod sites;
 mod state;
 pub use exact_core::layout_seam::read_border;
 pub use exact_core::style_ir::named::NAMED_STYLES;
+pub use mounts::{ancestor_nodes, ComponentCache, Mounts};
 pub use sites::{
-    ancestor_nodes, bound_overflow, bound_overflows, button_box, clock_minutes, file_inputs,
-    needs_clips, needs_date_picker, needs_switch, Site,
+    bound_overflow, bound_overflows, button_box, clock_minutes, enclosing_row, file_inputs,
+    handles, mount_parents, needs_clips, needs_date_picker, needs_slider_text, needs_switch,
+    node_bindings, range_input, range_inputs, BindingKey, Site,
 };
 pub use sites::{
-    button_size, button_size_binding, button_sizes, implicit_control_size, measured_button_style,
+    button, button_metrics_eligible_nodes, button_size, button_size_binding, button_sizes,
+    button_symbol, implicit_control_size, measured_button_style, needs_button_face,
     needs_button_metrics,
 };
 pub mod visibility;
@@ -116,11 +127,12 @@ pub use state::hooks::{geometry_record, ActionHook, CanonicalPlanOptions, RootSe
 #[cfg(exact_host_appkit)]
 pub use state::HistoryStep;
 pub use state::{
-    boot_linked, boot_product, boot_selected, direct, geometry_bar, geometry_chrome,
-    geometry_keyboard, geometry_keyboard_guide, geometry_keyboard_tracking, geometry_view,
-    is_carryable_root_slot, mouse_record, needs_session, plain_text_root, types_compatible,
-    ActionError, Admitted, CarryReport, NativeBand, OwnerBlock, Session, TabGuardVerdict,
-    TerminalCarry, WindowFeedback, MAX_CLOCK,
+    boot_linked, boot_product, boot_selected, direct, geometry_auxiliary, geometry_bar,
+    geometry_chrome, geometry_hierarchy, geometry_insets, geometry_keyboard,
+    geometry_keyboard_guide, geometry_keyboard_tracking, geometry_view, is_carryable_root_slot,
+    mouse_record, needs_session, plain_text_root, reads_resource, types_compatible, ActionError,
+    Admitted, CarryReport, GeometryInsets, NativeBand, NativeReport, NativeSnapshot, OwnerBlock,
+    ReservedRegion, Session, TabGuardVerdict, TerminalCarry, WindowFeedback, MAX_CLOCK,
 };
 pub use state::{PLACEMENT_PIXEL, PLACES};
 pub use vocab::Column as StyleColumn;
@@ -193,15 +205,16 @@ pub use links::{
     COMPONENTS, CONTROLS, DECODE_COMPONENTS, DISPLAY_TOGGLE, DYNAMIC_SOURCES, GUARD_CALLS,
     HIDDEN_TEXT, HOST_COMMANDS, HTTP_SENDS, IMAGES, IMAGE_ERRORS, KEYED_REGIONS, LAUNCH_ROOTED,
     LISTS, LITERAL_COLOURS, MOUNTED_STYLE, NATIVE_BAR, OPTIONAL_DISPLAY, ORIENTATIONLOCK,
-    PAGINATED, PAINT_ORDER, PROPERTY_WORDS, READS, REGIONS, ROOT_FONT, ROUTES, SCHEDULED,
-    SCHEDULED_HTTP_SENDS, SCROLL_ACTIONS, SOURCES, STATEFUL, STYLED, TABS, TEXT_ROOT, THEME,
-    TIMERS, UNREAD_ROWS, VIEWPORT_MINIMA, WAKELOCK, WINDOWS,
+    PAGINATED, PAINT_ORDER, POSITION_CHOICES, PROPERTY_WORDS, READS, REGIONS, ROOT_FONT, ROUTES,
+    SCHEDULED, SCHEDULED_HTTP_SENDS, SCROLL_ACTIONS, SOURCES, STATEFUL, STYLED, STYLE_MASK, TABS,
+    TEXT_ROOT, THEME, TIMERS, UNREAD_ROWS, VIEWPORT_MINIMA, WAKELOCK, WINDOWS,
 };
 pub(crate) use links::{forest, held};
 pub use regions::{DescriptionMargins, RegionLinks, RegionTree};
 pub use theme::{
-    family as theme_family, fixed_literal as theme_fixed_literal,
-    fixed_scalar as theme_fixed_scalar, FULL_THEME,
+    fixed_literal as theme_fixed_literal, fixed_number as theme_fixed_number,
+    fixed_scalar as theme_fixed_scalar, fixed_value as theme_fixed_value, generic_font_stack,
+    paint_value as theme_paint_value, takes_number as theme_takes_number, FULL_THEME,
 };
 mod theme;
 use columns::rule_of;
@@ -219,25 +232,11 @@ pub struct Bodies {
 #[derive(Clone, Copy)]
 pub struct Decoder {
     validate: exact_plan::input::Validator,
+    tables: exact_plan::input::Tables,
     paged: bool,
-    #[cfg(not(exact_literal_timers))]
-    timer_delays: bool,
 }
 
 impl Decoder {
-    const fn tables(
-        properties: u32,
-        failures: bool,
-        timer_delays: bool,
-    ) -> exact_plan::input::Tables {
-        exact_plan::input::Tables {
-            components: properties & DECODE_COMPONENTS != 0,
-            paginated: properties & PAGINATED != 0,
-            failures,
-            timer_delays,
-        }
-    }
-
     pub const fn new(properties: u32, paged: bool) -> Self {
         Self::select(properties, paged, false, false)
     }
@@ -251,23 +250,24 @@ impl Decoder {
     }
 
     const fn select(properties: u32, paged: bool, failures: bool, timer_delays: bool) -> Self {
+        let tables = exact_plan::input::Tables {
+            components: properties & DECODE_COMPONENTS != 0,
+            paginated: properties & PAGINATED != 0,
+            failures,
+            timer_delays: timer_delays && !cfg!(exact_literal_timers),
+            refusals: false,
+        };
         Self {
-            validate: Self::tables(properties, failures, timer_delays).validator(),
+            validate: tables.validator(),
+            tables,
             paged,
-            #[cfg(not(exact_literal_timers))]
-            timer_delays,
         }
     }
 
-    const fn reads_timer_delays(&self) -> bool {
-        #[cfg(exact_literal_timers)]
-        {
-            false
-        }
-        #[cfg(not(exact_literal_timers))]
-        {
-            self.timer_delays
-        }
+    pub const fn with_refusals(mut self) -> Self {
+        self.tables.refusals = true;
+        self.validate = self.tables.validator();
+        self
     }
 }
 
@@ -283,9 +283,10 @@ pub struct Links {
     pub uikit_row_inset: Option<i32>,
     /// The plan sets a property whose words select layout, publication or secure input, has a
     /// list, a region at a delivered list's places ([`delivers`]) or a row of the admission
-    /// table with no unit, makes a call in a guard, toggles display or matches an option, sets a
+    /// table with no unit, makes a call in a guard, toggles display, matches an option, computes position, sets a
     /// native bar, or declares a tab. The bits are [`PROPERTY_WORDS`], [`LISTS`], [`WINDOWS`],
-    /// [`DELIVERED`], [`UNREAD_ROWS`], [`GUARD_CALLS`], [`DISPLAY_TOGGLE`], [`OPTIONAL_DISPLAY`], [`NATIVE_BAR`], [`TABS`] and [`HIDDEN_TEXT`].
+    /// [`DELIVERED`], [`UNREAD_ROWS`], [`GUARD_CALLS`], [`DISPLAY_TOGGLE`], [`OPTIONAL_DISPLAY`],
+    /// [`POSITION_CHOICES`], [`NATIVE_BAR`], [`TABS`] and [`HIDDEN_TEXT`].
     pub property_mask: u32,
     pub body: Bodies,
     /// The opcode names admission accepts: the evaluator's own table where admission is
@@ -315,16 +316,24 @@ pub struct Links {
     pub native: Option<&'static native_tables::NativeTables>,
 }
 
-fn word_property(b: &exact_plan::BindingsRow) -> bool {
-    use crate::vocab::PropId;
-    b.kind == BindingKind::Prop
-        && (b.id == PropId::AccessibilityRole as u16
-            || b.id == PropId::SemanticTag as u16
-            || b.id == PropId::Type as u16
-            || cfg!(exact_native) && b.id == PropId::NavigationBar as u16)
+fn word_binding(b: &exact_plan::BindingsRow, native: bool) -> bool {
+    use crate::{sites::BindingKey, vocab::PropId::*};
+    button_size_binding(b)
+        || b.is_style(vocab::StyleId::PressHaptic)
+        || b.is_prop(Type)
+        || b.is_prop(SemanticTag)
+        || b.is_prop(AccessibilityRole)
+        || (native && b.is_prop(NavigationBar))
+        || (!native && (b.is_prop(NavigationDetent) || b.is_prop(NavigationGrabber)))
 }
+
 pub fn needs_property_words(p: &Plan) -> bool {
-    p.bindings.iter().any(|b| word_property(&b))
+    needs_property_words_for(p, cfg!(exact_native))
+}
+
+/// Native archives validate sheet words through their dialog table.
+pub fn needs_property_words_for(p: &Plan, native: bool) -> bool {
+    p.bindings.iter().any(|b| word_binding(&b, native))
 }
 
 fn binds_property(plan: &Plan, prop: crate::vocab::PropId) -> bool {
@@ -347,8 +356,8 @@ pub fn sets_root_font(used: &Counts) -> bool {
 }
 
 #[inline]
-fn android_opener(host: AdmissionHost) -> bool {
-    support::URL_ROWS && host == AdmissionHost::AndroidCanvas
+fn url_opener(host: AdmissionHost, apple: bool, preview: bool) -> bool {
+    preview || apple || (support::URL_ROWS && host == AdmissionHost::AndroidCanvas)
 }
 
 impl Links {
@@ -387,11 +396,13 @@ impl Links {
     /// whenever `DECODE_COMPONENTS` is set on `property_mask` (typed routes OR
     /// compiled components), independently of `COMPONENTS` execution linking.
     pub const fn admitted_tables_mask(&self) -> u128 {
-        Decoder::tables(
-            self.property_mask,
-            matches!(self.data, Some(d) if d.failures),
-            self.property_mask & TIMERS != 0 && self.decoder.reads_timer_delays(),
-        )
+        exact_plan::input::Tables {
+            components: self.property_mask & DECODE_COMPONENTS != 0,
+            paginated: self.property_mask & PAGINATED != 0,
+            failures: matches!(self.data, Some(d) if d.failures),
+            timer_delays: self.property_mask & TIMERS != 0 && self.decoder.tables.timer_delays,
+            ..self.decoder.tables
+        }
         .mask()
     }
 
@@ -399,21 +410,22 @@ impl Links {
         (match self.styles {
             None => 0,
             Some(s) => {
-                STYLED
-                    | (if s.bind.is_some() || matches!(s.paint, Some(p) if p.bind.is_some()) {
-                        BOUND_STYLE
-                    } else {
-                        0
-                    })
-                    | (if s.baked.is_some()
-                        || s.paint.is_some()
-                        || matches!(self.native, Some(n) if n.sheet_headers.is_some())
-                    {
-                        MOUNTED_STYLE
-                    } else {
-                        0
-                    })
-                    | (if s.borders.is_some() { BORDERS } else { 0 })
+                (if s.bind.is_some()
+                    && (self.product.is_none() || self.property_mask & POSITION_CHOICES != 0)
+                {
+                    BOUND_STYLE
+                } else if s.bind.is_some() || matches!(s.paint, Some(p) if p.bind.is_some()) {
+                    STYLE_MASK
+                } else {
+                    STYLED
+                }) | (if s.baked.is_some()
+                    || s.paint.is_some()
+                    || matches!(self.native, Some(n) if n.sheet_headers.is_some())
+                {
+                    MOUNTED_STYLE
+                } else {
+                    0
+                }) | (if s.borders.is_some() { BORDERS } else { 0 })
             }
         }) | (if self.run.is_some() { STATEFUL } else { 0 })
             | (if self.columns.is_some() { CARRIED } else { 0 })
@@ -481,28 +493,40 @@ impl Links {
         self.target_lookup::<SELECT>(self.admission_host())
     }
 
+    fn preview(&self, host: AdmissionHost) -> bool {
+        cfg!(not(exact_core_product))
+            && host == AdmissionHost::Portable
+            && self.native.is_some_and(|tables| tables.preview)
+    }
+
     fn target_lookup<const SELECT: u32>(
         self,
         host: AdmissionHost,
     ) -> impl Fn(&str) -> Option<Lower> {
         let host = host.presenter();
+        let preview = self.preview(host);
         let appkit = host == AdmissionHost::AppKit;
         let uikit = native_tables::uikit_scene(host, self.style_column);
+        let apple = appkit || uikit;
+        let canvas_styles = apple || preview || host == AdmissionHost::AndroidCanvas;
+        let clipboard_writer = self.property_mask & CLIPBOARD_WRITER != 0
+            && (host.supports_clipboard()
+                || host == AdmissionHost::Portable && self.clipboard.is_some());
         let routes = appkit || (uikit && cfg!(any(not(exact_native), exact_key_routes)));
-        let image_errors = uikit
-            || appkit
+        let image_errors = apple
             || host == AdmissionHost::Gtk
             || (host == AdmissionHost::AndroidCanvas
                 && (IMAGE_NODES || SELECT & self.property_mask & IMAGES != 0))
             || (host == AdmissionHost::Portable && self.property_mask & IMAGE_ERRORS != 0);
+        #[cfg(all(exact_native, exact_core_product))]
+        let authored = false;
+        #[cfg(any(not(exact_native), not(exact_core_product)))]
+        let authored = host == AdmissionHost::UIKit
+            && self.native.and_then(|t| t.host) == Some(AdmissionHost::UIKit);
         move |key| {
-            // Only the authored runner installs UIKIT_TEST. A native presenter
-            // still needs its own source of resize events.
-            #[cfg(any(not(exact_native), not(exact_core_product)))]
-            if host == AdmissionHost::UIKit
-                && key == "handlers.event.resize"
-                && self.native.and_then(|t| t.host) == Some(AdmissionHost::UIKit)
-            {
+            // UIKIT_TEST drives resize and pointer handlers directly. A native presenter
+            // still has to implement each capability.
+            if authored && matches!(key, "handlers.event.resize" | "value.style.user_select") {
                 return Some(Lower::Metadata);
             }
             #[cfg(any(not(exact_core_product), exact_delivery_check))]
@@ -518,45 +542,46 @@ impl Links {
             }
             let selected = SELECT & self.property_mask;
             let metadata = |enabled: bool| enabled.then_some(Lower::Metadata);
+            if host == AdmissionHost::Portable
+                && self
+                    .native
+                    .is_some_and(|tables| tables.portable_metadata(key))
+            {
+                return Some(Lower::Metadata);
+            }
             let terminal = self.style_column == Some(StyleColumn::Terminal);
             if appkit && !cfg!(exact_core_no_std) && support::APPKIT_SELECTION.contains(&key) {
                 return metadata(!key.starts_with("command.") || selected & HOST_COMMANDS != 0);
             }
             support::lookup_for(key, uikit, host)
                 .filter(|rule| {
-                    (host == AdmissionHost::UIKit || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::Filter as u16))
+                    (canvas_styles || !matches!(key, "style.rotate" | "style.rotate_axis" | "style.background_image" | "style.layout_transition"))
+                        && (host == AdmissionHost::UIKit || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::Filter as u16))
                         && (host != AdmissionHost::Portable || uikit || !matches!(rule, Lower::Style(p) if p.scroll_spacing()))
-                        && (appkit || host == AdmissionHost::Gtk || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::CaretColor as u16))
+                        && (appkit || matches!(host, AdmissionHost::Gtk | AdmissionHost::AndroidCanvas) || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::CaretColor as u16))
                 })
-                .or_else(|| {
-                    (host.supports_clipboard()
-                        && key == "command.copyText"
-                        && self.property_mask & CLIPBOARD_WRITER != 0)
-                        .then_some(Lower::Metadata)
-                })
-                .or_else(|| ((uikit || appkit) && matches!(key, "handlers.event.pan" | "handlers.event.pancancel")).then_some(Lower::Metadata))
+                .or_else(|| metadata(clipboard_writer && key == "command.copyText"))
+                .or_else(|| metadata((apple || host == AdmissionHost::AndroidCanvas) && matches!(key, "handlers.event.pan" | "handlers.event.pancancel")))
                 .or_else(|| metadata(host == AdmissionHost::Gtk && key.strip_prefix("command.").and_then(text_method).is_some()))
                 .or_else(|| (SELECT & CARRIED != 0).then(|| support::screen(host, key, self.property_mask)).flatten())
                 .or_else(|| metadata(uikit && matches!(key, "handlers.event.scrolldragstart" | "handlers.event.selectionchange")))
                 .or_else(|| metadata(image_errors && key == "handlers.event.error"))
                 .or_else(|| (routes && key == "command.stopPropagation").then_some(Lower::Metadata))
-                .or_else(|| {
-                    (appkit && (matches!(key,
-                        "handlers.event.pointerdown" | "handlers.event.pointermove" | "handlers.event.pointerup"
-                        | "timers.wait.2")
-                        || (support::WHEEL_ROWS && support::APPKIT_WHEEL_EVENTS.contains(&key))))
-                        .then_some(Lower::Metadata)
-                })
-                .or_else(|| {
-                    (selected & HOST_COMMANDS != 0
-                        && ((matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit) && key == "command.share")
-                            || ((appkit || uikit) && matches!(key, "command.scrollIntoView" | "command.scrollBy" | "command.openURL" | "command.selectText" | "command.setRangeText"))
-                            || (android_opener(host) && key == "command.openURL")
-                            || (appkit && key.strip_prefix("command.").is_some_and(appkit_command))))
-                    .then_some(Lower::Metadata)
-                })
+                .or_else(|| metadata((appkit || authored) && matches!(key,
+                    "handlers.event.pointerdown" | "handlers.event.pointermove" | "handlers.event.pointerup")))
+                .or_else(|| metadata(appkit && (matches!(key, "handlers.event.paste" | "timers.wait.2")
+                    || (support::WHEEL_ROWS && support::APPKIT_WHEEL_EVENTS.contains(&key)))))
+                .or_else(|| metadata(selected & HOST_COMMANDS != 0 && match key {
+                    "command.saveFile.text" => appkit && MAC_TEXT_EXPORT,
+                    "command.share" => matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit),
+                    "command.scrollIntoView" => apple || host == AdmissionHost::AndroidCanvas,
+                    "command.scrollBy" | "command.selectText" | "command.setRangeText" | "command.setSelectionRange" => apple,
+                    "command.openURL" => url_opener(host, apple, preview),
+                    _ => appkit && key.strip_prefix("command.").is_some_and(appkit_command),
+                }))
                 .or_else(|| metadata(selected & ROOT_FONT != 0 && key == support::ROOT_FONT_KEY))
-                .or_else(|| metadata(self.decoder.reads_timer_delays() && selected & TIMERS != 0 && key == "table.timer_delays"))
+                .or_else(|| metadata(self.decoder.tables.timer_delays && selected & TIMERS != 0 && key == "table.timer_delays"))
+                .or_else(|| metadata(key == "table.refusals" && self.decoder.tables.refusals))
                 .or_else(|| metadata(key == "table.mutation_failures" && self.data.is_some_and(|d| d.failures)))
                 .or_else(|| metadata(self.admits_pages::<SELECT>() && catalog::PAGE_TABLES.contains(&key)))
                 .or_else(|| terminal.then(|| terminal::lookup(key)).flatten())
@@ -676,7 +701,7 @@ mod terminal;
 mod translate;
 use rows::Sources;
 pub use tags::needs_conditional_descriptions;
-pub use translate::mount_order;
+pub use translate::{href, mount_order, valid_href_scheme};
 
 use exact_core::layout_seam::Constraints;
 use exact_plan::{BindingKind, Opcode, Plan, SlotsId, Stdlib, Value};
@@ -685,21 +710,22 @@ use support::Lower;
 pub use exact_core::vm::{Admission, Counts};
 
 pub use style_selection::{
-    grid_column_count, grid_guard_in_scope, grid_style_links, grid_template_id, grid_templates,
-    measures_typography, needs_offset_bases, needs_paint_order, selectable_group, selectable_text,
-    selection_binding, style_operand, suppress_focus_ring, unread_rows, unread_style,
-    unsupported_blocks, uses_focus_ring_override, uses_selectable_paragraph, uses_selection_group,
-    uses_text_selection, OffsetLink, StyleOptOuts, OFFSET_BASES, POSITIONED_VIEWPORT_GEOMETRY,
+    binds_focus_or_link, grid_column_count, grid_guard_in_scope, grid_style_links,
+    grid_template_id, grid_templates, measures_typography, needs_offset_bases, needs_paint_order,
+    position_choices, selectable_group, selectable_text, selection_binding, style_operand,
+    suppress_focus_ring, unread_rows, unread_style, unsupported_blocks, uses_focus_ring_override,
+    uses_selectable_paragraph, uses_selection_group, uses_text_selection, OffsetLink, StyleOptOuts,
+    OFFSET_BASES, POSITIONED_VIEWPORT_GEOMETRY,
 };
 pub use translate::{
-    linked_declaration, linked_literal, names_text_style, paired_string_choices, role_token,
+    linked_declaration, linked_literal, names_text_style, plan_uses_hrefs, plan_uses_link_role,
 };
 mod style_selection;
 use style_selection::{binding_name, ordinal};
 pub(crate) use terminal::style as terminal_style;
 
 mod display_scope;
-pub use display_scope::{display_in_scope, DisplayScope};
+pub use display_scope::{display_in_scope, inputs_in_scope, style_in_scope, DisplayScope};
 mod inspection;
 pub use native_tables::{is_refresh_owner, node_binds_refreshing};
 mod admission_support;

@@ -1,15 +1,14 @@
-#[cfg(any(unix, test))]
-fn rust_archive_args(target: &str, catalogue: &str, package: &str) -> Vec<String> {
-    rust_archive_in(target, &format!("target/skelios/{catalogue}"), package)
-}
-
 // Both flavors use Cargo's release profile. Only development hosts select this fact.
 const IOS_DEVELOPMENT: &str = "exact_ios_development";
 
 fn rust_archive_in(target: &str, directory: &str, package: &str) -> Vec<String> {
+    let mut args = strings(&["rustc", "--locked"]);
+    args.extend(staticlib_args(target, directory, package));
+    args
+}
+
+fn staticlib_args(target: &str, directory: &str, package: &str) -> Vec<String> {
     strings(&[
-        "rustc",
-        "--locked",
         "-p",
         package,
         "--release",
@@ -25,50 +24,45 @@ fn rust_archive_in(target: &str, directory: &str, package: &str) -> Vec<String> 
     ])
 }
 
+fn cfgs<const N: usize>(flags: [(bool, &str); N]) -> impl Iterator<Item = &str> {
+    selected(flags).flat_map(|flag| ["--cfg", flag])
+}
+
 fn catalogue_flags(flags: &mut Vec<&str>, catalogue: &str, images: bool) {
-    let base_catalogue = catalogue.strip_suffix("-images").unwrap_or(catalogue);
-    let is_vectors = base_catalogue.starts_with("rust-vectors");
-    if is_vectors {
-        flags.extend(["--cfg", "exact_vectors"]);
-    }
-    match base_catalogue {
-        "rust-admission" | "rust-vectors-admission" => flags.extend([
-            "--cfg",
-            "exact_typography",
-            "--cfg",
-            "exact_native",
-            "--cfg",
-            "exact_scene_admission",
-        ]),
-        "rust-native" | "rust-vectors-native" => {
-            flags.extend(["--cfg", "exact_typography", "--cfg", "exact_native"])
-        }
-        "rust-typography" | "rust-vectors-typography" => {
-            flags.extend(["--cfg", "exact_typography"])
-        }
-        _ if images => flags.extend(["--cfg", "exact_typography"]),
-        _ => {}
-    }
-    if images {
-        flags.extend(["--cfg", "exact_canvas_images"]);
-        if is_vectors {
-            flags.extend(["--cfg", "exact_vector_images"]);
-        }
+    let base = catalogue.strip_suffix("-images").unwrap_or(catalogue);
+    let vectors = base.starts_with("rust-vectors");
+    let admission = matches!(base, "rust-admission" | "rust-vectors-admission");
+    let native = admission || matches!(base, "rust-native" | "rust-vectors-native");
+    let typography =
+        native || images || matches!(base, "rust-typography" | "rust-vectors-typography");
+    flags.extend(cfgs([
+        (vectors, "exact_vectors"),
+        (typography, "exact_typography"),
+        (native, "exact_native"),
+        (admission, "exact_scene_admission"),
+        (images, "exact_canvas_images"),
+        (images && vectors, "exact_vector_images"),
+    ]));
+}
+
+// Both flavors use Cargo's release profile. Only shipping archives trade
+// extra code generation time for a smaller executable (LLP 1258.002 D3).
+fn release_size_flags(target: &str, development: bool) -> &'static [&'static str] {
+    const FLAGS: &[&str] = &["-Cpasses=mergefunc", "-Cllvm-args=-mergefunc-use-aliases"];
+    if !development && (target == "aarch64-apple-ios" || target.ends_with("-apple-darwin")) {
+        FLAGS
+    } else {
+        &[]
     }
 }
 
 fn push_rustflags(args: &mut Vec<String>, flags: &[&str]) {
     if !flags.is_empty() {
-        args.push("--config".into());
-        args.push(format!("build.rustflags=['{}']", flags.join("','")));
+        args.extend([
+            "--config".into(),
+            format!("build.rustflags=['{}']", flags.join("','")),
+        ]);
     }
-}
-
-#[cfg(test)]
-#[test]
-fn both_sdk_catalogues_declare_fifty_archives() {
-    assert_eq!(archive_recipes(true).len(), 50, "simulator");
-    assert_eq!(archive_recipes(false).len(), 50, "device");
 }
 
 #[cfg(any(unix, test))]
@@ -81,10 +75,22 @@ fn archive_recipes(simulator: bool) -> Vec<Vec<String>> {
         if catalogue.ends_with("-images") {
             flags.extend(["--cfg", "exact_vector_images"]);
         }
-        for package in packages {
-            let mut args = rust_archive_args(target, catalogue, &format!("exact-apple-{package}"));
-            push_rustflags(&mut args, &flags);
+        let directory = format!("target/skelios/{catalogue}");
+        for &package in packages {
+            let mut args = rust_archive_in(target, &directory, &format!("exact-apple-{package}"));
+            if catalogue == "rust" && package == "session" {
+                let fixed: Vec<_> = cfgs([
+                    (true, "exact_core_product"),
+                    (true, "exact_core_no_std"),
+                    (true, "exact_text_root"),
+                ])
+                .collect();
+                push_rustflags(&mut args, &fixed);
+            } else {
+                push_rustflags(&mut args, &flags);
+            }
             push_rustflags(&mut args, &["--cfg", "exact_literal_timers"]);
+            push_rustflags(&mut args, release_size_flags(target, false));
             recipes.push(args);
         }
     };
@@ -96,36 +102,16 @@ fn archive_recipes(simulator: bool) -> Vec<Vec<String>> {
     }
     let native = [
         "transport",
+        "inputs",
         "session",
         "images",
-        "inputs",
         "image-reports",
         "shown",
         "images-shown",
     ];
     add("rust-native", &native);
     add("rust-admission", &native);
-    add(
-        "rust-typography",
-        &[
-            "session",
-            "images",
-            "image-reports",
-            "shown",
-            "images-shown",
-        ],
-    );
-    add(
-        "rust",
-        &[
-            "images",
-            "inputs",
-            "transport",
-            "session",
-            "image-reports",
-            "shown",
-            "images-shown",
-        ],
-    );
+    add("rust-typography", &native[2..]);
+    add("rust", &native);
     recipes
 }

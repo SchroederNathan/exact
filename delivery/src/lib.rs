@@ -12,18 +12,26 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Write};
 
 mod evolution;
-mod faults;
 pub use evolution::{
-    check_beta_ota_evolution, check_ga_ota_evolution, check_plan_format_contract,
-    CollectionEvolutionEntry, EvolutionManifest, EvolutionRefusal, OtaEvolutionVerdict,
-    PlanFormatContract, PlanTableRequirements, RollbackEvent, RollbackReason, SafeModeRefusal,
-    VersionRange,
+    check_beta_ota_evolution, check_plan_format_contract, CollectionEvolutionEntry,
+    EvolutionManifest, EvolutionRefusal, OtaEvolutionVerdict, PlanFormatContract,
+    PlanTableRequirements, VersionRange,
 };
+
+// Only the desktop tools prepare releases and symbolicate faults. Even
+// stripped functions can change the layout of the app's delivery archive.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub use evolution::check_ga_ota_evolution;
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+mod faults;
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub use faults::{
     symbolicate, validate_telemetry_tag_key, FaultKind, FaultRecord, FaultSinkQueue,
-    ReleaseIdentity, SymbolArchive, SymbolLocation, SymbolicatedFault, SymbolicationError,
-    TelemetryRing, TelemetrySample,
+    ReleaseIdentity, RollbackEvent, RollbackReason, SafeModeRefusal, SymbolArchive, SymbolLocation,
+    SymbolicatedFault, SymbolicationError, TelemetryRing, TelemetrySample,
 };
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub mod prepare;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod boot;
@@ -31,8 +39,6 @@ mod boot;
 mod directory;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod host;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod prepare;
 #[cfg(not(target_arch = "wasm32"))]
 mod record;
 #[cfg(not(target_arch = "wasm32"))]
@@ -305,6 +311,7 @@ pub fn validate_origin_url(origin: &str) -> bool {
 impl DeliveryBootstrap {
     /// Parses `delivery.json` and verifies its origin URL, root self-signature,
     /// expiry/clock bounds at `now_secs`, and domain/channel/version alignment.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     pub fn parse_and_validate_at(
         bytes: &[u8],
         now_secs: u64,
@@ -312,10 +319,10 @@ impl DeliveryBootstrap {
         Self::parse_checked(bytes, Some(now_secs))
     }
 
-    /// Parses `delivery.json` for a launch: every check of [`Self::parse_and_validate_at`]
-    /// except the device clock. A launch never refuses an embedded root for having expired,
-    /// or for a device clock behind its `issued_at`: the embedded release runs offline, and
-    /// an online read rotates past an expired root (LLP 1172.014 E5; LLP 1193 D1).
+    /// Applies every check of `parse_and_validate_at` except the device clock.
+    /// The embedded release must launch offline even if its root has expired
+    /// or the clock predates issuance. An online update can rotate an expired
+    /// root only with a valid successor (LLP 1172.014 E5, LLP 1193 D1).
     pub fn parse_for_launch(bytes: &[u8]) -> Result<(Self, exact_trust::RootMetadata)> {
         Self::parse_checked(bytes, None)
     }
@@ -336,23 +343,18 @@ impl DeliveryBootstrap {
                 "origin must be an HTTPS URL (or literal loopback HTTP for local testing) without credentials, query, or fragment".into(),
             ));
         }
-        // Without a device clock the root is judged at its own issue time: that checks the
-        // self-signature threshold and that the root was issued before it expires.
-        let at = match now_secs {
-            Some(now) => (now > 0).then_some(now),
-            None => Some(
-                exact_trust::parse_root(cfg.root_text.as_bytes())
-                    .map_err(Error::Trust)?
-                    .1
-                    .issued_at,
+        let text = cfg.root_text.as_bytes();
+        let verifier = &exact_trust::RingEd25519Verifier;
+        let policy = exact_trust::VerifierPolicy::default();
+        let root = match now_secs {
+            Some(now) => exact_trust::verify_root_self_signature(
+                text,
+                (now > 0).then_some(now),
+                verifier,
+                policy,
             ),
-        };
-        let root = exact_trust::verify_root_self_signature(
-            cfg.root_text.as_bytes(),
-            at,
-            &exact_trust::RingEd25519Verifier,
-            exact_trust::VerifierPolicy::default(),
-        )
+            None => exact_trust::verify_embedded_root(text, verifier, policy),
+        }
         .map_err(Error::Trust)?;
         if root.domain != cfg.domain
             || root.channel != cfg.channel
@@ -366,6 +368,7 @@ impl DeliveryBootstrap {
     }
 
     /// Parses and validates `delivery.json` against the current wall clock.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     pub fn parse_and_validate(bytes: &[u8]) -> Result<(Self, exact_trust::RootMetadata)> {
         let now_secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -395,7 +398,7 @@ impl DeliveryBootstrap {
                 embedded_bundle_id: self
                     .embedded_bundle_id
                     .clone()
-                    .unwrap_or_else(|| format!("{}:{}", self.domain, self.channel)),
+                    .unwrap_or_else(|| [&*self.domain, ":", &self.channel].concat()),
                 plan_format_contract: None,
             },
             embedded_schema,
@@ -434,7 +437,7 @@ pub fn verify_head(
         )));
     }
     check_envelope(&manifest, envelope)?;
-    blob_index(manifest.assets.entries())?;
+    validated_blobs(&manifest.assets)?;
     Ok((
         ReleaseId {
             sequence: targets.sequence,
@@ -445,6 +448,7 @@ pub fn verify_head(
 }
 
 fn check_envelope(manifest: &BundleManifest, envelope: &BinaryEnvelope) -> Result<()> {
+    let mac = envelope.linked_capabilities.get(MAC_HOST);
     if manifest.target != envelope.target {
         return Err(Error::Envelope(format!(
             "manifest target {:?}",
@@ -469,7 +473,8 @@ fn check_envelope(manifest: &BundleManifest, envelope: &BinaryEnvelope) -> Resul
     if let Some(cap) = manifest
         .linked_capabilities
         .difference(&envelope.linked_capabilities)
-        .next()
+        .find(|cap| mac.is_none() || !cap.starts_with(MAC_PLAN))
+        .or(mac.filter(|host| !manifest.linked_capabilities.contains(*host)))
     {
         return Err(Error::Envelope(format!("capability {cap}")));
     }
@@ -556,3 +561,24 @@ pub(crate) fn transfer_blob(
     }
     Ok(())
 }
+
+fn validated_blobs(assets: &BTreeMap<String, Blob>) -> Result<Vec<&Blob>> {
+    // An earlier length conflict takes precedence over a later invalid path.
+    let mut seen = Vec::with_capacity(assets.len());
+    let paths: Result<()> = assets.iter().try_for_each(|(name, blob)| {
+        check_asset_path(name)?;
+        seen.push(blob);
+        Ok(())
+    });
+    seen.sort_unstable_by(|a, b| a.sha256.cmp(&b.sha256));
+    seen.dedup();
+    if seen.windows(2).any(|w| w[0].sha256 == w[1].sha256) {
+        return Err(Error::ConflictingBlobLength);
+    }
+    paths?;
+    Ok(seen)
+}
+
+/// Mac host features a build linked. Its updates carry the list; the signer checks the plan entry.
+pub const MAC_HOST: &str = "host.macos.v1";
+pub const MAC_PLAN: &str = "host.macos.v1.plan:";

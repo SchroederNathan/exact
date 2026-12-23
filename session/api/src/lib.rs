@@ -42,6 +42,8 @@ pub enum TestValue {
 #[serde(rename_all = "snake_case")]
 pub enum TestComparison {
     Equal(TestValue),
+    SameAs(String),
+    Sent(TestValue),
     In(Vec<TestValue>),
     AtLeast(f64),
     AtMost(f64),
@@ -61,6 +63,27 @@ pub struct TestFailure {
 pub enum DragFormat {
     Value(String, String),
     File(String, String),
+}
+
+/// A square test viewport has no long axis. Turn its split with the safe edges.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestOrientation {
+    Portrait = 0,
+    #[default]
+    LandscapeLeft = 1,
+    PortraitUpsideDown = 2,
+    LandscapeRight = 3,
+}
+
+impl TestOrientation {
+    pub fn landscape(self) -> bool {
+        matches!(self, Self::LandscapeLeft | Self::LandscapeRight)
+    }
+
+    pub fn columns(self, size: Viewport) -> bool {
+        size.width > size.height || (size.width == size.height && self.landscape())
+    }
 }
 
 /// The engine's methods (LLP 1172.005), one each, then what the session adds.
@@ -92,6 +115,8 @@ pub enum Op {
     State(exact_session_host::StateRead),
     /// Only available in an authored test session.
     TestValue(String),
+    TestDismissBrowser,
+    TestPointerMount(u32),
     TestPreference {
         name: String,
         value: String,
@@ -134,8 +159,15 @@ pub enum Op {
     TakeRevision,
     Resize(Viewport),
     /// Set the authored size and optional top, right, bottom and left insets.
-    /// The host preference supplies the font size.
-    TestViewport(Viewport, Option<[f32; 4]>),
+    /// A fold may supply the hinge start and gap along the long axis.
+    /// Older calls without orientation split square windows into columns.
+    TestViewport(
+        Viewport,
+        Option<[f32; 4]>,
+        #[serde(default)] bool,
+        #[serde(default)] Option<[f32; 2]>,
+        #[serde(default)] TestOrientation,
+    ),
     Acknowledge(Acknowledgement),
     Refuse(Acknowledgement),
     Open(String),
@@ -154,6 +186,14 @@ pub enum Op {
     StartVerify(VerifyRequest),
     Url,
     Turns(u64),
+    /// Read the engine position without transferring turn records.
+    Progress,
+    /// Report the effects of turns from this index. The delivery report already
+    /// accounts for a refused commit on the named reply.
+    Effects {
+        from: u64,
+        reply: Option<Ticket>,
+    },
     /// Post one input and run it, before the session takes another request: the posted
     /// verdict when it is not `Queued`, else the turn's.
     Input(Event),
@@ -284,6 +324,23 @@ pub struct DeliveryReport {
     pub refusal: Option<String>,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Progress {
+    /// Selections can advance a checkpoint without advancing this index.
+    pub next_turn: u64,
+    pub now_ms: f64,
+    /// The clamped position if the last turn scrolled.
+    pub position: Option<exact_engine_api::ScrollPosition>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Effects {
+    pub progress: Progress,
+    pub url: String,
+    pub released: Vec<Work<CapabilityInfo>>,
+    pub cancelled: Vec<Ticket>,
+}
+
 /// One answer per op; a sync's refusal and a posted verdict are both `Verdict`.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -306,6 +363,7 @@ pub enum Answer {
     Named(Result<Vec<u32>, String>),
     TestName(Result<String, String>),
     TestFocus(Result<bool, String>),
+    TestPointerMount(Option<u32>),
     DragOffer(Result<Vec<DragFormat>, String>),
     Shown(Result<Option<(Vec<String>, selection::Selection)>, String>),
     Handle(WorkHandle),
@@ -327,6 +385,8 @@ pub enum Answer {
         text_verified: bool,
     },
     Turns(Vec<Turn>),
+    Progress(Progress),
+    Effects(Result<Effects, (u64, Verdict, Commit)>),
     /// What satisfied a wait: the texts shown, or how the work settled.
     Held(String),
     /// A host's answer to `Op::Host`, as `exact-session-host` writes it.
@@ -473,6 +533,8 @@ pub enum Code {
     NoHost,
     /// A host is opening, or the handle does not belong to this session.
     Busy,
+    /// The hostless engine could not start for this operation.
+    Engine,
     /// A checked edit could not identify its declaration.
     EditRefused,
 }

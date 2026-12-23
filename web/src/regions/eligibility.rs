@@ -41,25 +41,11 @@ pub(crate) fn guarded_frames(plan: &Plan) -> bool {
         if !crate::routes::entry_frame(plan, &node) {
             return false;
         }
-        let (mut parent, mut arm) = (node.parent, node.arm);
-        loop {
-            if let Some(id) = arm {
-                let region = plan.arm(id).region;
-                if !plan.baked_arm(id)
-                    || guards.indexed.contains(&region.0)
-                    || guards.other.contains(&region.0)
-                {
-                    return true;
-                }
-                arm = plan.region(region).arm;
-                continue;
-            }
-            let Some(id) = parent else {
-                return false;
-            };
-            let node = plan.node(id);
-            (parent, arm) = (node.parent, node.arm);
-        }
+        plan.arm_path(node.arm).any(|(id, region)| {
+            !plan.baked_arm(id)
+                || guards.indexed.contains(&region.0)
+                || guards.other.contains(&region.0)
+        })
     })
 }
 
@@ -77,11 +63,13 @@ pub(crate) fn share_url(shells: usize, documents: usize, routes: usize) -> bool 
 // The continuation uses the existing route session unchanged. Owned visits,
 // stored values and asynchronous sources retain their existing lowering.
 pub(crate) fn eligible(plan: &Plan) -> bool {
-    supports_deferred_regions(plan)
-        && plan
-            .routes
-            .iter()
-            .any(|r| r.render == exact_plan::RenderPolicy::Request)
+    supports_deferred_regions(plan) && request_render(plan)
+}
+
+fn request_render(plan: &Plan) -> bool {
+    plan.routes
+        .iter()
+        .any(|row| row.render == exact_plan::RenderPolicy::Request)
 }
 
 /// Mutating routes share their commit machinery. Route-addressed requests and
@@ -95,10 +83,7 @@ pub(crate) fn data_eligible(plan: &Plan) -> bool {
     if plan.facts.publication_work.exclude_data_regions {
         return supports_deferred_regions(plan) && plan.router.is_some();
     }
-    let has_request_render = plan
-        .routes
-        .iter()
-        .any(|route| route.render == exact_plan::RenderPolicy::Request);
+    let has_request_render = request_render(plan);
     // Admit zero-resource local-state apps only when they either have statically enumerated
     // `pages="@static"` routes (Curve E2) or scale past 8 routes (Curve B1/C), so small
     // 2-3 route local-state apps keep their existing inline HTML/JS layout (`route_tests`,
@@ -108,7 +93,9 @@ pub(crate) fn data_eligible(plan: &Plan) -> bool {
         && !has_request_render
         && (authored_routes >= 8 || crate::static_pages::has_static_pages(plan));
     plan.router.is_some()
-        && (!plan.mutations.is_empty() || route_addressed(plan) || local_state_share)
+        && (!plan.mutations.is_empty()
+            || route_addressed(plan, has_request_render)
+            || local_state_share)
         && !crate::commands::requires_sync_activation(plan)
         && !crate::window_mode::enabled(plan)
         && !crate::height_drag::releases(plan)
@@ -116,7 +103,7 @@ pub(crate) fn data_eligible(plan: &Plan) -> bool {
 
 /// Whether a resource's request or gate reads the router, through any derive, and every route
 /// renders as its documents do.
-fn route_addressed(plan: &Plan) -> bool {
+fn route_addressed(plan: &Plan, has_request_render: bool) -> bool {
     #[cfg(test)]
     if plan.facts.publication_work.admit_local_reads {
         return !plan.resources.is_empty();
@@ -124,7 +111,7 @@ fn route_addressed(plan: &Plan) -> bool {
     let Some(router) = plan.router else {
         return false;
     };
-    if (plan.routes.iter()).any(|route| route.render == exact_plan::RenderPolicy::Request) {
+    if has_request_render {
         return false;
     }
     let inputs = plan
@@ -168,24 +155,31 @@ pub(crate) fn stack_views(plan: &Plan) -> BTreeSet<usize> {
 }
 
 pub(crate) fn admit_stack_entry(plan: &mut Plan) -> Result<(), Box<exact_diag::Diagnostic>> {
+    if !crate::routes::session_state(plan) {
+        admit_baked_stack(plan)?;
+    }
+    if crate::routes::stateful(plan) {
+        let mut inputs = codes(plan);
+        inputs.extend(plan.all_timer_codes());
+        plan.facts.route_options.stack_hash = reads_entry_fragment(plan, inputs);
+    }
+    Ok(())
+}
+
+fn admit_baked_stack(plan: &Plan) -> Result<(), Box<exact_diag::Diagnostic>> {
     let views = stack_views(plan);
     if views.is_empty() {
         return Ok(());
     }
     let codes = node_codes(plan, true, &views);
     let (why, fix) = if reads_entry_fragment(plan, codes.clone()) {
-        if crate::routes::stateful(plan) {
-            plan.facts.route_options.stack_hash = true;
-            return Ok(());
-        }
         (
             "A keyed stack view needs fragment-aware route sessions",
             "Remove the fragment read or use a literal fragment link",
         )
-    } else if !crate::routes::stateful(plan)
-        && codes
-            .iter()
-            .any(|&code| crate::url_inputs::reads(plan, code, false).is_some())
+    } else if codes
+        .iter()
+        .any(|&code| crate::url_inputs::reads(plan, code, false).is_some())
     {
         (
             "A keyed stack view that reads the opening URL needs a route session",
@@ -198,15 +192,12 @@ pub(crate) fn admit_stack_entry(plan: &mut Plan) -> Result<(), Box<exact_diag::D
 }
 
 pub(super) fn reads_entry_fragment(plan: &Plan, codes: Vec<Code>) -> bool {
-    let Some((entry, ty)) = plan
-        .types
-        .iter()
-        .enumerate()
-        .find(|(_, ty)| plan.str(ty.name) == "Entry")
-    else {
+    let Some(ty) = plan.route_entry_type() else {
         return false;
     };
-    let Some(fragment) = ty
+    let entry = ty.0 as usize;
+    let Some(fragment) = plan
+        .type_(ty)
         .fields
         .iter()
         .position(|id| plan.str(plan.fields[id.0 as usize].name) == "fragment")
@@ -280,24 +271,18 @@ pub(super) fn uses_router_value(plan: &Plan, ops: &[exact_plan::bytecode::Instru
 }
 
 fn router_operation(plan: &Plan, op: &exact_plan::bytecode::Instruction) -> bool {
-    changes_router(plan, op) || op.op == Opcode::Call && op.args[0] == Stdlib::Stack as u64
+    changes_router(plan, op)
+        || op.op == Opcode::Call
+            && matches!(
+                Stdlib::from_wire(op.args[0] as u8),
+                Some(Stdlib::Stack | Stdlib::Depth)
+            )
 }
 
 pub(crate) fn changes_router(plan: &Plan, op: &exact_plan::bytecode::Instruction) -> bool {
     writes_router(plan, op)
         || op.op == Opcode::Call
-            && matches!(
-                Stdlib::from_wire(op.args[0] as u8),
-                Some(
-                    Stdlib::Push
-                        | Stdlib::Replace
-                        | Stdlib::Go
-                        | Stdlib::Open
-                        | Stdlib::Select
-                        | Stdlib::Back
-                        | Stdlib::Reset
-                )
-            )
+            && Stdlib::from_wire(op.args[0] as u8).is_some_and(crate::routes::moves_router)
 }
 
 pub(super) fn writes_router(plan: &Plan, op: &exact_plan::bytecode::Instruction) -> bool {

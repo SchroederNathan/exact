@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 #[test]
 fn fold_round_trip_preserves_both_rows_of_segments() {
-    use exact_engine_api::{SegmentRect, ViewportFold};
+    use exact_engine_api::{SegmentRect, ViewportFold, ViewportSample};
 
     let fold = ViewportFold {
         cols: 2,
@@ -22,10 +22,16 @@ fn fold_round_trip_preserves_both_rows_of_segments() {
         ],
         ..ViewportFold::continuous()
     };
-    let core = super::to_core_fold(fold);
-    let last = core.segment(1, 1).unwrap();
-    assert_eq!((last.x, last.y), (120.5, 80.25));
-    assert_eq!(super::from_core_fold(core), fold);
+    let sample = ViewportSample {
+        width: 220.5,
+        height: 140.25,
+        fold,
+        ..ViewportSample::default()
+    };
+    let env = super::to_core_env(&sample);
+    let segments = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(x, y)| env.fold.segment(x, y).unwrap());
+    assert_eq!(segments, fold.segments);
+    assert_eq!(super::from_core_env(&env, sample.font), sample);
 }
 
 #[derive(Default)]
@@ -181,31 +187,101 @@ fn page_zoom_drains_in_order_and_repeated_geometry_is_idle() {
 
 #[test]
 fn page_zoom_keeps_native_chain_edges_in_window_points() {
-    use exact_core::layout_seam::LayoutEnv;
-    use exact_engine_api::{SafeAreaInsets, SegmentRect, WindowFrames};
-
-    for zoom in [0.25, 0.5, 1., 1.25, 2., 5.] {
-        let session = SegmentRect::new(0., 0., 800., 600.);
-        let mut frames = WindowFrames {
+    use super::{NativeBand, NativeReport};
+    use crate::failure_tests::grid_engine;
+    use exact_engine_api::{
+        Engine, InsetViewport, SafeAreaInsets, SegmentRect, Verdict, WindowFrames, WindowInsets,
+    };
+    let plan = contract::compile("component App\n  view\n    text \"Zoom\"\n").unwrap();
+    let mut host = grid_engine(&plan, 1, 600.);
+    host.open("/").unwrap();
+    let inset = |top| SafeAreaInsets {
+        top,
+        ..Default::default()
+    };
+    let session = SegmentRect::new(0., 0., 800., 600.);
+    let viewport = host.viewport_sample().viewport();
+    let sample = |page_zoom, root| WindowInsets {
+        frames: Some(WindowFrames {
             session,
             content: session,
-            content_safe: SafeAreaInsets {
-                top: 48.,
-                ..Default::default()
-            },
+            content_safe: inset(root),
+            page_zoom,
             ..Default::default()
-        };
-        let env = LayoutEnv {
-            viewport: [800. / zoom, 600. / zoom],
-            safe_area: [48. / zoom, 0., 0., 0.],
-            window_content: Some([32. / zoom, 0., 0., 0.]),
-            screen: Some([24. / zoom, 0., 0., 0.]),
-            ..Default::default()
-        };
+        }),
+        content: Some(inset(32.)),
+        screen: Some(inset(24.)),
+        ..Default::default()
+    };
+    for zoom in [0.25, 0.5, 1., 1.1, 1.25, 1.5, 2., 5.] {
         for root in [48., 64.] {
-            frames.content_safe.top = root;
-            let bands = super::window::appkit_bands(frames, &env);
-            assert_eq!(bands.map(|b| b.insets[0]), [48., 48., root, root, 32., 24.]);
+            let result = host.resize_with_window_insets(viewport, inset(48.), sample(zoom, root));
+            assert!(matches!(result, Verdict::Accepted | Verdict::Idle));
+            let (env, chain, _) = host.window.geometry();
+            let bands = chain.unwrap().bands;
+            let actual: Vec<_> = bands.iter().map(|b| b.insets[0]).collect();
+            assert_eq!(actual, [48., 48., root, root, 32., 24.]);
+            assert_eq!(env.safe_area[0], (48. / zoom) as f32);
+            assert_eq!(env.window_content.unwrap()[0], (32. / zoom) as f32);
+            assert_eq!(env.screen.unwrap()[0], (24. / zoom) as f32);
         }
+    }
+    for top in [-161., -20., 0., 39.] {
+        let mixed = SafeAreaInsets {
+            bottom: 8.,
+            left: -3.,
+            right: 5.,
+            ..inset(top)
+        };
+        let result = host.resize_with_window_insets(viewport, mixed, sample(2., -7.));
+        assert!(
+            matches!(result, Verdict::Accepted | Verdict::Idle),
+            "{result:?}"
+        );
+        let (env, chain, _) = host.window.geometry();
+        let bands = chain.unwrap().bands;
+        assert_eq!(bands[0].insets, [top, 5., 8., -3.]);
+        assert_eq!(bands[2].insets[0], -7.);
+        assert_eq!(env.safe_area, [top.max(0.) / 2., 2.5, 4., 0.]);
+        assert_eq!(env.window_content.unwrap()[0], 16.);
+        assert_eq!(env.screen.unwrap()[0], 12.);
+    }
+    let before = host.window.geometry();
+    for bad in [f32::NEG_INFINITY, f32::NAN, f32::INFINITY] {
+        assert_eq!(
+            host.resize_with_window_insets(viewport, inset(bad), sample(1., 81.)),
+            Verdict::AppRefused
+        );
+        assert!(host.window.geometry() == before);
+    }
+    for (content, screen) in [(-1., 24.), (32., -1.)] {
+        let invalid = WindowInsets {
+            content: Some(inset(content)),
+            screen: Some(inset(screen)),
+            ..sample(1., 81.)
+        };
+        assert_eq!(
+            host.resize_with_window_insets(viewport, inset(29.), invalid),
+            Verdict::AppRefused
+        );
+        assert!(host.window.geometry() == before);
+    }
+    let signed = NativeBand {
+        available: 1,
+        insets: [-17., 0., 0., 0.],
+        ..Default::default()
+    };
+    assert!(!NativeReport::chain(&[signed]).valid());
+    let unavailable = NativeBand {
+        available: 0,
+        ..signed
+    };
+    assert!(!NativeReport::chain(&[unavailable]).valid_appkit());
+    for invalid in [0., -1., f64::NAN, f64::INFINITY] {
+        assert_eq!(
+            host.resize_with_window_insets(viewport, inset(29.), sample(invalid, 81.)),
+            Verdict::AppRefused
+        );
+        assert!(host.window.geometry() == before);
     }
 }

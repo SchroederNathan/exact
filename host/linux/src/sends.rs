@@ -271,14 +271,6 @@ impl Writer {
 }
 
 impl Sends {
-    pub(crate) fn open(
-        path: &Path,
-        plan: &Plan,
-        notices: UnboundedSender<Notice>,
-    ) -> Result<Self, String> {
-        Service::open(path, plan)?.window(1, notices, Arc::default(), || {})
-    }
-
     fn notice(&self, leaving: bool) {
         let Ok(mut writer) = self.service.writer.lock() else {
             return;
@@ -447,7 +439,7 @@ impl Http for Sends {
             } else if !write && work.method == "POST" && work.cacheable {
                 self.service
                     .reads
-                    .query(request.work.url, request.work.body, request.answer);
+                    .post_json(request.work.url, request.work.body, request.answer);
             } else if !write || !matches!(work.method.as_str(), "POST" | "PATCH") || work.cacheable
             {
                 request

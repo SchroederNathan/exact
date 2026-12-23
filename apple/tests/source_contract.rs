@@ -51,24 +51,21 @@ fn applier_and_swift_stay_within_their_ceilings() {
     let limits: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
     let applier = limits["applier_lines"].as_integer().unwrap() as usize;
     let swift = limits["swift_lines"].as_integer().unwrap() as usize;
-    let files: Vec<_> = fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("swift"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|e| e == "swift"))
-        .collect();
-    let applier_lines: usize = files
-        .iter()
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_none_or(|name| !NON_APPLIER.contains(&name))
-        })
-        .map(|p| fs::read_to_string(p).unwrap().lines().count())
-        .sum();
-    let swift_lines: usize = files
-        .iter()
-        .map(|p| fs::read_to_string(p).unwrap().lines().count())
-        .sum();
+    let host = Path::new(env!("CARGO_MANIFEST_DIR")).join("swift");
+    let mut swift_lines = 0;
+    let mut applier_lines = 0;
+    for file in fs::read_dir(host).unwrap() {
+        let path = file.unwrap().path();
+        if !path.extension().is_some_and(|ext| ext == "swift") {
+            continue;
+        }
+        let lines = fs::read_to_string(&path).unwrap().lines().count();
+        swift_lines += lines;
+        let name = path.file_name().and_then(|n| n.to_str());
+        if name.is_none_or(|n| !NON_APPLIER.contains(&n)) {
+            applier_lines += lines;
+        }
+    }
     assert!(
         applier_lines <= applier,
         "applier has {applier_lines} lines, ceiling {applier}"
@@ -179,6 +176,7 @@ fn swift_files_are_formatted() {
         "list-placement",
         "tabs",
         "fonts",
+        "frame-health",
         "worker",
     ]
     .into_iter()
@@ -350,7 +348,7 @@ fn production_seeded_faults_do_not_grow() {
 fn retired_swift_seeds_have_full_out_of_band_parity() {
     use std::collections::{BTreeMap, BTreeSet};
 
-    const EXPECTED_RETIRED_SEED_COUNT: usize = 241;
+    const EXPECTED_RETIRED_SEED_COUNT: usize = 243;
 
     fn verify_parity(table: &serde_json::Value, swift_dir: &Path) -> Result<usize, String> {
         let retired: Vec<String> = table["retired_seeds"]
@@ -476,10 +474,12 @@ fn swift_observers_count_toward_the_host_and_presenters_count_toward_both_limits
         "DeleteDismissal.swift",
         "LinkOffer.swift",
         "FieldKeys.swift",
+        "TextMeasureTypography.swift",
         "MarkdownMenu.swift",
         "SessionChain.swift",
         "NativeChain.swift",
         "ViewGeometry.swift",
+        "ScrollGeometry.swift",
     ] {
         assert!(
             host.join(reader).is_file(),
@@ -489,15 +489,20 @@ fn swift_observers_count_toward_the_host_and_presenters_count_toward_both_limits
     }
     for presenter in [
         "Chrome.swift",
+        "Viewport.swift",
         "Style.swift",
         "Button.swift",
         "Href.swift",
         "DragLinks.swift",
         "TextArea.swift",
+        "Typography.swift",
+        "InlineParagraph.swift",
+        "TextMeasurement.swift",
         "Field.swift",
         "HeaderSearch.swift",
         "SearchResults.swift",
         "Inspector.swift",
+        "SheetReturn.swift",
     ] {
         assert!(
             host.join(presenter).is_file(),
@@ -584,6 +589,14 @@ fn chat_list_recycling_ime_keyboard_and_live_region_guards_hold() {
 }
 
 #[test]
+fn bundled_plan_requests_safe_mapping() {
+    let applier = include_str!("../swift/Applier.swift");
+    let (_, loader) = applier.split_once("func loadBundledPlan()").unwrap();
+    let (body, _) = loader.split_once("\n}").unwrap();
+    assert!(body.contains("Data(contentsOf: url, options: .mappedIfSafe)"));
+}
+
+#[test]
 fn apple_multi_window_and_split_host_w1_invariants_hold_1212_003() {
     let nav = include_str!("../swift/Navigation.swift");
     let split = include_str!("../swift/SplitHost.swift");
@@ -649,16 +662,11 @@ fn apple_image_pipeline_concurrent_priority_lru_and_exic_invariants_hold_1240_00
     assert!(view.contains("func setImagePriority("));
 
     // D2: true LRU touch-on-hit, memory warning purge, RowRasterHost coordination, self-describing .exic disk cache.
-    let lookup = loader
-        .split_once("func lookupDecoded(")
-        .unwrap()
-        .1
-        .split_once("\n  }")
-        .unwrap()
-        .0;
-    assert!(lookup.contains("touch(key)"));
-    let hits = loader.matches("if let cached = lookupDecoded(cacheKey)");
-    assert_eq!(hits.count(), 2);
+    let lookup = part(loader, "func lookupDecoded(", "\n  }");
+    assert!(lookup.contains("decodedOrder.remove(at: idx)\n      decodedOrder.append(key)"));
+    assert_eq!(loader.matches("lookupDecoded(cacheKey)").count(), 2);
+    assert!(loader.contains("if let cached = lookupDecoded(cacheKey)"));
+    assert!(loader.contains("if !appFile, let cached = lookupDecoded(cacheKey)"));
     assert!(loader.contains("didReceiveMemoryWarningNotification"));
     assert!(loader.contains("func setDecodedLimit("));
     assert!(loader.contains("func trimDecodedCache("));
@@ -750,12 +758,11 @@ fn apple_off_main_lookup_scroll_priority_backoff_and_transport_invariants_hold_1
             .and_then(|rest| rest.split("    private static func decodeExls(").next())
             .expect("Carrier.swift must define isAllowedExlsURL before decodeExls");
         let exls_src = format!("import Foundation\nfunc isAllowedExlsURL({exls_helper}");
-        // Keep only the platform-agnostic parts of ImageDiskCache (above decodeImage which imports UIKit)
-        // and ImageDecodeScheduler (above extension ImageLoader.Flight) so it compiles cleanly on macOS.
+        // Stop before the UIKit extensions so the cache and scheduler run on macOS.
         let disk_core = disk
             .replace("import UIKit\n", "")
             .replace("private static func encodeExic", "static func encodeExic")
-            .split("  static func decodeImage(")
+            .split("  static func decodeAsset(")
             .next()
             .unwrap()
             .to_owned()
@@ -845,7 +852,7 @@ for blocked in ["//cdn.example/next.jpg", "https://other.example/next.jpg",
   precondition(nearbyImageURL(blocked, from: url) == nil, blocked)
 }
 let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Cache-Control": "max-age=60"])
-cache.storeSync(url, response: resp, data: Data("img-bytes".utf8))
+cache.store(url, response: resp, data: Data("img-bytes".utf8))
 
 let group = DispatchGroup()
 let lock = NSLock()
@@ -904,7 +911,7 @@ cache.withPausedWrites {
 precondition(group.wait(timeout: .now() + 5) == .success, "lookup did not resume after write")
 let small = ImageDiskCache(partition: "small", maxBytes: 1024, baseDirectory: base)
 for i in 0..<2 {
-  small.storeSync(url.appendingPathComponent("\(i)"), response: resp, data: Data(count: 480))
+  small.store(url.appendingPathComponent("\(i)"), response: resp, data: Data(count: 480))
 }
 precondition((480...1024).contains(small.currentDiskUsage()), "second image breached the disk budget")
 try? FileManager.default.removeItem(at: base)
@@ -1014,12 +1021,11 @@ print("OK_1240_005")
         fs::write(out_dir.join("Exls.swift"), exls_src).unwrap();
         fs::write(&harness, main_src).unwrap();
         let compile = Command::new("xcrun")
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
             .args([
                 "swiftc",
-                concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/image-pipeline/ImagePixels.swift"
-                ),
+                "image-pipeline/ExactAppFiles.swift",
+                "image-pipeline/ImagePixels.swift",
                 out_dir.join("Disk.swift").to_str().unwrap(),
                 out_dir.join("Sched.swift").to_str().unwrap(),
                 out_dir.join("Exls.swift").to_str().unwrap(),
@@ -1145,10 +1151,14 @@ fn worker_coretext_measurer_whitespace_enum_matches_kernel_schema() {
     assert!(!swift.contains("paragraph.whitespace == 1 ? 1"));
 }
 
+fn part<'a>(source: &'a str, from: &str, to: &str) -> &'a str {
+    let tail = &source[source.find(from).unwrap()..];
+    &tail[..tail.find(to).unwrap()]
+}
+
 #[test]
 fn apple_ios_host_lifecycle_safety_and_parity_contracts_hold() {
-    // 1. RowRasterHost: idle trait refresh, full trait signature, draft key separation,
-    // pending removedSet check, clip painting, overflow guard, and explicit RTL left align.
+    // 1. RowRasterHost checks traits, draft keys, pending removals and painting.
     let raster = include_str!("../row-raster/RowRasterHost.swift");
     let painter = include_str!("../row-raster/RowRasterPainter.swift");
     let applier = include_str!("../swift/Applier.swift");
@@ -1169,18 +1179,21 @@ fn apple_ios_host_lifecycle_safety_and_parity_contracts_hold() {
     assert!(painter.contains("case 4: dx = 0"));
     assert!(painter.contains("case 4: ctAlign = .left"));
 
-    // 2. GlassHost: solidDirect corners, recycle reparenting, button configuration clear before buttonFace.
+    // 2. GlassHost & Button: solidDirect corners, recycle reparenting, unified ButtonFace config.
     let style = include_str!("../swift/Style.swift");
     let glass = include_str!("../glass/GlassHost.swift");
-    let apply = include_str!("../swift/ApplierApply.swift");
+    let button = include_str!("../swift/Button.swift");
+    let button_cfg = include_str!("../glass/ButtonConfiguration.swift");
     assert!(style.contains("clipMaterialCornersHook(self, id, r > 0 ? view.layer : nil)"));
     assert!(glass.contains("func resetRecycledMaterialView(_ id: UInt32, _ view: UIView)"));
     assert!(glass.contains("retire(id, restoringTo: view, on: self, removingNode: false)"));
-    assert!(glass.contains("func prepareButtonMaterial(_ id: UInt32)"));
-    assert!(apply.contains("prepareButtonMaterialHook(self, id)\n    controlFace(id)"));
+    assert!(!glass.contains("SceneButton"));
+    assert!(
+        button.contains("applyButtonFaceOverrides(&config, on: button, face: face, isRtl: isRtl)")
+    );
+    assert!(button_cfg.contains("func applyButtonFaceOverrides("));
 
-    // 3. TabBarHost: detach nav on rebuild, selectedTabIndex fallback, iOS 18.0-18.3 disabled,
-    // unique UISearchTab guard, releaseAccessory cleanup, and multi-column contentSafeRect.
+    // 3. TabBarHost handles rebuilds, selection, disabled tabs and multi-column insets.
     let tabs = include_str!("../tabs/TabBarHost.swift");
     assert!(tabs.contains("var searchAssigned = false"));
     assert!(tabs.contains("if spec.isSearch && !searchAssigned"));
@@ -1193,29 +1206,29 @@ fn apple_ios_host_lifecycle_safety_and_parity_contracts_hold() {
     assert!(tabs.contains("view.autoresizingMask = []"));
     assert!(tabs.contains("layer.removeFromSuperlayer()"));
     assert!(tabs.contains("multiColumn = session.splitColumnCount(outletNode) > 1"));
-    let fallback = tabs
-        .split_once("private func activeContainerController(")
-        .unwrap()
-        .1
-        .split_once("\n  }")
-        .unwrap()
-        .0;
+    let fallback = part(tabs, "private func activeContainerController(", "\n  }").trim_end();
     assert!(fallback.contains("if slotControllers.indices.contains(selectedTabIndex)"));
     assert!(fallback.contains("return slotControllers[selectedTabIndex]"));
-    assert!(fallback
-        .trim_end()
-        .ends_with("return slotControllers.first"));
+    assert!(fallback.ends_with("return slotControllers.first"));
 
     // 4. SceneTextArea: FieldCompletion + FieldKeys support, UIScrollView exclusions, recycle reset.
     let area = include_str!("../swift/TextArea.swift");
-    let keys = include_str!("../swift/FieldKeys.swift");
     let comp = include_str!("../swift/FieldCompletion.swift");
+    let apply = include_str!("../swift/ApplierApply.swift");
     let viewport = include_str!("../swift/Viewport.swift");
     assert!(area.contains("func textInputResetRecycled()"));
     assert!(area.contains("contentOffset = .zero"));
-    assert!(keys.contains("any TextInputView"));
+    assert!(include_str!("../swift/FieldKeys.swift").contains("any TextInputView"));
     assert!(comp.contains("func fieldCompletion(_ field: any TextInputView"));
-    assert!(apply.contains("view is UIScrollView && !(view is UITextView)"));
+    let port = part(apply, "func scrollPort(", "\n      }");
+    assert!(port.contains(
+        "guard let scroll = view as? UIScrollView, !(scroll is UITextView) else { return nil }"
+    ));
+    for view in ["views[UInt32(at)]", "previousParent", "mountedTarget"] {
+        let cast = format!("{view} as? UIScrollView");
+        assert!(!apply.contains(&cast), "{cast}");
+        assert!(apply.contains(&format!("scrollPort({view})")), "{view}");
+    }
     assert!(viewport.contains(
         "guard let scroll = views[id] as? UIScrollView, !(scroll is UITextView) else { return }"
     ));
@@ -1228,32 +1241,27 @@ fn apple_ios_host_lifecycle_safety_and_parity_contracts_hold() {
 
     // 6. AccountOriginHost & Hooks: main queue observers and no baseAddress! force-unwrap.
     let apple_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let acct_host =
-        fs::read_to_string(apple_dir.join("account-origin/swift/AccountOriginHost.swift")).unwrap();
-    let acct_hooks =
-        fs::read_to_string(apple_dir.join("account-origin/swift/Hooks.swift")).unwrap();
-    assert!(!acct_host.contains("queue: nil"));
-    assert!(!acct_hooks.contains("baseAddress!"));
+    let read = |path: &str| fs::read_to_string(apple_dir.join(path)).unwrap();
+    assert!(!read("account-origin/swift/AccountOriginHost.swift").contains("queue: nil"));
+    assert!(!read("account-origin/swift/Hooks.swift").contains("baseAddress!"));
 
     // 7. WorldAudio: no DispatchQueue.main.async in RT callback; lock-serialized configure & release.
-    let audio = fs::read_to_string(apple_dir.join("world/swift/WorldAudio.swift")).unwrap();
+    let audio = read("world/swift/WorldAudio.swift");
     assert!(!audio.contains("DispatchQueue.main.async"));
     assert!(audio.contains("final class AudioMismatchSignal"));
     assert!(audio.contains("func configureAndReplaceEngine("));
 
     // 8. DeliveryHost: locked FileHandle close & close() cancellation propagation.
-    let delivery = fs::read_to_string(apple_dir.join("delivery/swift/DeliveryHost.swift")).unwrap();
+    let delivery = read("delivery/swift/DeliveryHost.swift");
     assert!(delivery.contains("final class DeliveryCancelGate"));
     assert!(delivery.contains("private func closeSinkLocked()"));
     assert!(delivery.contains("cancelGate.cancelAll()"));
 
-    // 9. Recycle & Vectors: GlyphTextView resets wireString, SceneVectorView interactive scrubbing,
-    // no wire.hashValue cache key, RowRecycle resets UILabel/maskedCorners/ScopedPaintLayer/slop.
+    // 9. Check vector scrubbing, cache keys and state reset on reuse.
     let glyph = include_str!("../swift/GlyphTextView.swift");
-    let vec_host = fs::read_to_string(apple_dir.join("vectors/Host.swift")).unwrap();
-    let vec_view = fs::read_to_string(apple_dir.join("vectors/swift/VectorView.swift")).unwrap();
+    let vec_host = read("vectors/Host.swift");
+    let vec_view = read("vectors/swift/VectorView.swift");
     let recycle = include_str!("../swift/RowRecycle.swift");
-    let button = include_str!("../swift/Button.swift");
     let scopes = include_str!("../swift/ColourScopes.swift");
     assert!(glyph.contains("wireString = \"\""));
     assert!(!vec_host.contains("wire.hashValue"));
@@ -1274,11 +1282,10 @@ fn apple_ios_host_lifecycle_safety_and_parity_contracts_hold() {
     let disk = include_str!("../image-pipeline/ImageDiskCache.swift");
     let video = include_str!("../video/VideoView.swift");
     let wake = include_str!("../swift/Wake.swift");
-    assert!(loader.contains("scheduler.updatePriority(jobId, to: nextPriority)"));
+    assert!(sched.contains("scheduler.updatePriority(jobId, to: nextPriority)"));
     assert!(loader.contains("let traits = UITraitCollection.current"));
     assert!(loader.contains("compatibleWith: traits"));
     assert!(img_view.contains("if Thread.isMainThread { cancel() }"));
-    assert!(sched.contains("if flights[url] != nil || prefetching.contains(url)"));
     assert!(!disk.contains("pixels.width / scale"));
     assert!(disk.contains("let safeScale = (scale.isFinite && scale > 0) ? scale : 1.0"));
     assert!(video.contains("hasClipRect: Bool = false"));
@@ -1299,8 +1306,26 @@ fn apple_ios_host_lifecycle_safety_and_parity_contracts_hold() {
     assert!(!carrier.contains("exact_carrier_response(UInt16(response.statusCode))"));
     assert!(!dialogs.contains("UIAlertAction.Style(rawValue: Int(part.style))!"));
     assert!(dialogs.contains("UIAlertAction.Style(rawValue: Int(part.style)) ?? .default"));
-    assert!(dialogs.contains(
-        "alongsideTransition: nil, completion: { _ in DispatchQueue.main.async { finishOnce() } }"
+    let dismiss = part(dialogs, "private func dismiss(", "let visibleView =");
+    let (_, body) = dismiss
+        .split_once("|| dismissing != nil")
+        .expect("LLP 1172.007 E6 requires waiting for UIKit to finish dismissal");
+    assert!(body.contains("dismissing?.transitionCoordinator"));
+    let defers = |s: &str| {
+        let code = s.lines().map(|line| line.split("//").next().unwrap());
+        let mut words = code.flat_map(str::split_whitespace);
+        words.any(|word| word == "return")
+            && words.collect::<String>().replace(",)", ")") == "waitAndRetry(coordinator)}"
+    };
+    assert!(defers(body));
+    assert!(defers("return waitAndRetry(\n  coordinator,\n)\n\n}"));
+    assert!(!defers("waitAndRetry(coordinator)\n}"));
+    assert!(!defers("// return waitAndRetry(coordinator)\n}"));
+    assert!(!defers(
+        "waitAndRetry(coordinator)  // return waitAndRetry(coordinator)\n}"
+    ));
+    assert!(applier.contains(
+        "alongsideTransition: nil, completion: { _ in DispatchQueue.main.async { retry() } }"
     ));
 }
 
@@ -1308,24 +1333,15 @@ fn apple_ios_host_lifecycle_safety_and_parity_contracts_hold() {
 #[test]
 fn scene_activity_preserves_url_components_and_window_precedence() {
     let delegate = include_str!("../swift/App.swift");
-    let start = delegate.find("private func activityLocation(").unwrap();
-    let end = start + delegate[start..].find("\n  }\n").unwrap() + "\n  }".len();
-    let method = &delegate[start..end];
-    let fields = &delegate[delegate.find("private var nextSessionId").unwrap()
-        ..delegate.find("func sharedExactApp(").unwrap()];
-    let connect = &delegate[delegate
-        .find("let activity = options.userActivities.first")
-        .unwrap()
-        ..delegate.find("prepareAppTransport(controller)").unwrap()];
-    let start = delegate
-        .find("private func supportsWindowRestoration")
-        .unwrap();
-    let end = start + delegate[start..].find("\n}").unwrap() + "\n}".len();
-    let fallback = &delegate[start..end];
-    let support = include_str!("../swift/WindowHost.swift")
-        .lines()
-        .find(|line| line.contains("func supportsWindowRestoration("))
-        .unwrap();
+    let window = include_str!("../swift/WindowHost.swift");
+    let app = |from, to| part(delegate, from, to);
+    let method = |source, from| part(source, from, "\n  }").to_owned() + "\n  }";
+    let fields = app("private var nextSessionId", "func sharedExactApp");
+    let scene = app("willConnectTo session:", "prepareAppTransport(");
+    let connect = scene.split_once('{').unwrap().1;
+    let fallback = app("private func supportsWindowRestoration", "\n");
+    let support = part(window, "func supportsWindowRestoration", "\n");
+    let export = method(window, "func exportRestorationActivity");
     let probe = r#"
 import Foundation
 var cli: String?
@@ -1353,17 +1369,30 @@ final class ScreenController: UIViewController {
   var isPrimaryScene = false
   var restorationActivity: NSUserActivity?
 }
+struct Window { let rootViewController: UIViewController? }
+struct SessionView { let window: Window?; let session: UnsafePointer<UInt8>? }
+struct WindowHost {
+  let committedTargetId: String? = nil
+  func exact_session_export_nav(_ ptr: UnsafePointer<UInt8>, _ count: inout Int) -> UnsafePointer<UInt8>? {
+    count = 1
+    return ptr
+  }
+  EXPORT
+}
 struct Scene {
   func sceneLocation(_ controller: ScreenController, _ raw: String, _ count: Int) -> String? {
     count > 1 || raw.hasPrefix("callback:") ? nil : raw
   }
-  func connect(_ urls: [String] = [], _ activity: NSUserActivity? = nil, saved: Bool = true) {
+  func connect(_ urls: [String] = [], _ activity: NSUserActivity? = nil,
+               saved: NSUserActivity? = NSUserActivity(activityType: "saved"),
+               check: (ScreenController) -> Void = { _ in }) {
     let scene: Any = UIWindowScene()
-    let session = Session(stateRestorationActivity: saved ? NSUserActivity(activityType: "saved") : nil)
+    let session = Session(stateRestorationActivity: saved)
     let options = Options(userActivities: [activity].compactMap { $0 },
                           urlContexts: urls.map { Context(url: URL(string: $0)!) })
     CONNECT
-    print(controller.location, saved && controller.restorationActivity === session.stateRestorationActivity)
+    print(controller.location, saved != nil && controller.restorationActivity === saved)
+    check(controller)
   }
   METHOD
   func check() {
@@ -1383,8 +1412,18 @@ struct Scene {
     cli = "exact3:///cli"
     UIApplication.shared.delegate = AppDelegate()
     connect(["exact3:///context"], activity)
-    connect()
-    connect([], activity)
+    func roundTrip(_ screen: ScreenController) {
+      let saved = withUnsafePointer(to: UInt8(7)) {
+        let view = SessionView(window: Window(rootViewController: screen), session: $0)
+        return WindowHost().exportRestorationActivity(view)!
+      }
+      connect(saved: saved) {
+        print($0.rootedLaunch, $0.isPrimaryScene, saved.requiredUserInfoKeys == ["nav", "rooted"])
+      }
+      if screen.rootedLaunch { connect(["exact3:///"], saved: saved) { print($0.rootedLaunch) } }
+    }
+    connect(check: roundTrip)
+    connect([], activity, check: roundTrip)
     activity.userInfo = nil
     connect([], activity)
     connect(["callback:///done"])
@@ -1399,18 +1438,19 @@ struct Scene {
     cli = ""
     UIApplication.shared.delegate = AppDelegate()
     connect()
-    connect(saved: false)
-    connect(["exact3:///"], saved: false)
-    connect(["callback:///done"], saved: false)
+    connect(saved: nil)
+    connect(["exact3:///"], saved: nil)
+    connect(["callback:///done"], saved: nil)
   }
 }
 Scene().check()
 print(supportsWindowRestoration(UIViewController()))
 "#;
     let probe = probe
-        .replace("METHOD", method)
+        .replace("METHOD", &method(delegate, "private func activityLocation"))
         .replace("FIELDS", fields)
         .replace("SUPPORT", support)
+        .replace("EXPORT", &export)
         .replace("FALLBACK", fallback)
         .replace("CONNECT", connect);
     let result = std::process::Command::new("xcrun")
@@ -1422,11 +1462,9 @@ print(supportsWindowRestoration(UIViewController()))
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
+    let output = String::from_utf8(result.stdout).unwrap();
     assert_eq!(
-        String::from_utf8(result.stdout)
-            .unwrap()
-            .lines()
-            .collect::<Vec<_>>(),
+        output.lines().collect::<Vec<_>>(),
         [
             "none",
             "/workflows/r#job-j",
@@ -1436,7 +1474,13 @@ print(supportsWindowRestoration(UIViewController()))
             "/window?x=2#state",
             "exact3:///context false",
             "exact3:/// true",
+            "exact3:/// true",
+            "false true true",
             "/window?x=2#state false",
+            "exact3:/// true",
+            "true false true",
+            "exact3:/// false",
+            "false",
             "/ false",
             "exact3:/// true",
             "exact3:/// true",

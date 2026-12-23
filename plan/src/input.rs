@@ -45,6 +45,7 @@ pub trait IntoPlan {
 
 /// A decoded plan keeps its validation mask only while the plan is immutable.
 /// Extracting a bare PlanRef loses the proof, even if the caller shares it again.
+#[derive(Clone)]
 pub struct PlanInput(PlanRef, Option<u128>);
 
 impl PlanInput {
@@ -140,8 +141,15 @@ impl<'p> PlanView<'p> {
     }
 }
 
+/// The fixed text session admits only font and type metadata, the leaf and its binding.
+pub const TEXT_ROOT_TABLES: u128 = {
+    use crate::table_id::*;
+    (1 << TYPES) | (1 << STACKS) | (1 << STACK_MEMBERS) | (1 << NODES) | (1 << BINDINGS)
+};
+
 /// The Format 7 table groups a product can decode. The wire reader and the
 /// validation pass must select the same groups for a given plan.
+#[derive(Clone, Copy)]
 pub struct Tables {
     /// Component and frame records for typed routes or compiled components.
     pub components: bool,
@@ -149,6 +157,8 @@ pub struct Tables {
     pub paginated: bool,
     /// Private failure actions for mutations.
     pub failures: bool,
+    /// Fallback JSON members for failed HTTP requests.
+    pub refusals: bool,
     /// Expressions read when gated or keyed one-shots arm.
     pub timer_delays: bool,
 }
@@ -159,7 +169,11 @@ pub type Validator = for<'a> fn(PlanView<'a>, bool) -> Result<&'a Plan, PlanErro
 impl Tables {
     const fn base(components: bool, paginated: bool) -> u128 {
         use crate::table_id::*;
-        let mut mask = BASE_MASK;
+        let mut mask = if cfg!(exact_text_root) {
+            TEXT_ROOT_TABLES
+        } else {
+            BASE_MASK
+        };
         if components {
             mask |= COMPONENT_MASK | FRAMES_MASK;
         }
@@ -175,6 +189,9 @@ impl Tables {
         if self.failures {
             mask |= crate::table_id::FAILURE_MASK;
         }
+        if self.refusals {
+            mask |= crate::table_id::REFUSAL_MASK;
+        }
         if self.timer_delays {
             mask |= crate::table_id::TIMER_MASK;
         }
@@ -183,7 +200,7 @@ impl Tables {
 
     /// Choose a specialized entry so unused tables have no validation code.
     pub const fn validator(&self) -> Validator {
-        use crate::table_id::{FAILURE_MASK, TIMER_MASK};
+        use crate::table_id::{FAILURE_MASK, REFUSAL_MASK, TIMER_MASK};
         macro_rules! select {
             ($extra:expr) => {{
                 const BASE: u128 = Tables::base(false, false) | $extra;
@@ -198,11 +215,20 @@ impl Tables {
                 }
             }};
         }
+        macro_rules! failures {
+            ($extra:expr) => {{
+                if self.refusals {
+                    select!($extra | REFUSAL_MASK)
+                } else {
+                    select!($extra)
+                }
+            }};
+        }
         match (self.timer_delays && TIMER_MASK != 0, self.failures) {
-            (false, false) => select!(0),
-            (true, false) => select!(TIMER_MASK),
-            (false, true) => select!(FAILURE_MASK),
-            (true, true) => select!(TIMER_MASK | FAILURE_MASK),
+            (false, false) => failures!(0),
+            (true, false) => failures!(TIMER_MASK),
+            (false, true) => failures!(FAILURE_MASK),
+            (true, true) => failures!(TIMER_MASK | FAILURE_MASK),
         }
     }
 

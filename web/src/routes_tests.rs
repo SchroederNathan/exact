@@ -1,4 +1,9 @@
 use super::*;
+use std::fmt::Write as _;
+
+#[allow(dead_code)]
+#[path = "../tests/support/activation.rs"]
+mod activation;
 
 #[test]
 fn seeded_scroller_mount_template_rejects_an_absent_or_duplicate_part() {
@@ -16,30 +21,25 @@ fn seeded_scroller_mount_template_rejects_an_absent_or_duplicate_part() {
 #[test]
 fn seeded_only_a_single_permanent_scroller_can_stop_at_the_first_match() {
     let source = include_str!("../tests/workloads/routes.contract");
-    let scroll = "      scroll height=80\n        text \"Title\"\n";
+    let clipped = r#"      box overflow="hidden"
+      box overflow-x="clip" overflow-y="visible"
+"#;
     for (extra, single) in [
-        (scroll.to_owned(), true),
-        (scroll.repeat(2), false),
-        (
-            "      for n in range(8) key=n\n        scroll height=80\n          text `${n}`\n"
-                .into(),
-            false,
-        ),
-        (
-            "      if count == 0\n        scroll height=80\n          text \"Child\"\n".into(),
-            false,
-        ),
+        ("scroll height=80", true),
+        ("scroll height=80\n      scroll height=80", false),
+        ("for n in range(8) key=n\n        scroll height=80", false),
+        ("if count == 0\n        scroll height=80", false),
     ] {
-        let page = crate::expr_tests::build(&format!("{source}{extra}")).unwrap();
-        assert!(
-            !page.contains("old.focusVisit===fields.focusVisit"),
-            "{extra}"
-        );
+        let app = format!("{source}{clipped}      {extra}\n");
+        let page = crate::expr_tests::build(&app).unwrap();
+        let check =
+            |step: &str, expected| assert_eq!(page.contains(step), expected, "{extra}: {step}");
+        check("old.focusVisit===fields.focusVisit", false);
+        check("r.querySelectorAll(routeScrollQuery)", !single);
         if single {
-            assert!(!page.contains("node.scrollLeft=0;node.scrollTop=0;"));
+            check("node.scrollLeft=0;node.scrollTop=0;", false);
         }
-        // A recorded visible owner receives its saved pair without first
-        // scrolling to the origin. Missing records still reset the sole owner.
+        // Restore the saved pair directly. Reset only an owner without a record.
         for step in [
             "recentPush?.visit===id",
             "routeScrollRestore(true,true);",
@@ -49,13 +49,8 @@ fn seeded_only_a_single_permanent_scroller_can_stop_at_the_first_match() {
             "if(routeShown(node)){if(owner===node)owner=null;place(node,x,y);",
             "if(owner)place(owner,0,0);",
         ] {
-            assert_eq!(page.contains(step), single, "{extra}: {step}");
+            check(step, single);
         }
-        assert_eq!(
-            page.contains("r.querySelectorAll(routeScrollQuery)"),
-            !single,
-            "{extra}"
-        );
     }
 }
 
@@ -65,6 +60,10 @@ fn seeded_navigation_hooks_refuse_missing_and_duplicate_anchors() {
     for anchor in [
         "/*action*/",
         "/*owner*/",
+        "/*native-link*/",
+        "/*external*/",
+        "/*raw-hash*/",
+        "/*stack-hash*/",
         "/*listener*/",
         "/*startup*/",
         "/*fragment*/\n",
@@ -108,6 +107,40 @@ fn seeded_plain_heading_hooks_refuse_missing_and_duplicate_anchors() {
     }
     assert_route_hook_seeds(&source, HEADING_CHILD, &[(HEADING_CHILD, "")]);
 }
+
+#[test]
+fn a_box_in_the_slot_of_a_shared_component_is_found_by_its_use() {
+    let lines = "      text \"Line\"\n".repeat(80);
+    let source = format!(
+        r#"routes nav:
+  home "/"
+component App:
+  view:
+    column:
+      Pane()
+      Pane()
+component Pane:
+  view:
+    column:
+      Card():
+        column overflow-y="auto":
+          text "Top"
+{lines}component Card:
+  slot
+  view:
+    column:
+      children
+"#
+    );
+    let plan = contract::compile(&source).unwrap();
+    let plan = Plan::new(&plan);
+    let boxes = scroll_kinds(&plan);
+    assert!(boxes[0] * 10 < plan.nodes.len(), "{boxes:?}");
+    let selector = crate::route_scroll::scroll_selector(&plan, &boxes, false);
+    let uses = format!(r#"[data-k^="n{}:"]"#, boxes[0]);
+    assert!(selector.contains(&uses), "{selector}");
+}
+
 #[test]
 fn route_source_stays_within_its_ceiling() {
     crate::recorded::assert_route_source(&crate::recorded::ratchets());
@@ -116,36 +149,35 @@ fn route_source_stays_within_its_ceiling() {
 #[test]
 fn routed_helpers_hold_their_raw_and_brotli_ceilings() {
     use std::io::Write;
-    let links = contract::compile(include_str!(
-        "../../apps/web-fixture/routes/links/app.contract"
-    ))
-    .unwrap();
+    let source = include_str!("../../apps/web-fixture/routes/links/app.contract");
+    let links = contract::compile(source).unwrap();
     let navigate = contract::compile(include_str!(
         "../../apps/web-fixture/routes/navigate/app.contract"
     ))
     .unwrap();
     let (links, navigate) = (Plan::new(&links), Plan::new(&navigate));
-    let view = crate::resource::children(&links, None, None, &mut Census::default()).unwrap();
-    let ink = view
-        .split_once("((v)=>{if(v==='inherit')")
-        .map(|(_, tail)| {
-            [
-                "((v)=>{if(v==='inherit')",
-                tail.split_once("})(").unwrap().0,
-                "})",
-            ]
-            .concat()
-        })
-        .unwrap_or_default();
+    // A path() is never empty. Exercise the default tint with a removable destination.
+    let dynamic = contract::compile(&source.replace(
+        r#"href="/about""#,
+        r#"href=(choice == "a" ? "/about" : "")"#,
+    ))
+    .unwrap();
+    let view = crate::resource::children(&Plan::new(&dynamic), None, None, &mut Census::default())
+        .unwrap();
+    let start = view
+        .find("((v)=>{if(v==='inherit')")
+        .expect("live default link tint");
+    let ink = &view[start..];
+    let end = ink.find("})(").unwrap() + 2;
     let links_script = navigation_helpers(&links, false, false, false, false, false).unwrap();
     let navigate_script = navigation_helpers(&navigate, false, false, false, false, false).unwrap();
     let helpers = [
-        ("routed_link_ink", ink),
+        ("routed_link_ink", ink[..end].to_owned()),
         ("routed_link_input", links_script),
         ("navigate_input", navigate_script),
         (
             "navigate_attachment",
-            crate::active::events::runtime(&navigate, false),
+            crate::active::events::runtime_for_plan(&navigate, navigate.multiple_handlers(), false),
         ),
         ("routed_href", include_str!("route-href.js").into()),
         (
@@ -251,11 +283,13 @@ fn seeded_fragment_href_hook_refuses_missing_and_duplicate_names() {
 }
 
 #[test]
-fn seeded_route_frame_requires_one_node() {
-    let source = "key:'n7'+k,attrs:{";
-    assert!(route_frame(source.into(), 7).is_ok());
-    assert!(route_frame(String::new(), 7).is_err());
-    assert!(route_frame(source.repeat(2), 7).is_err());
+fn visit_mount_emits_one_route_frame() {
+    let source = include_str!("../tests/routes/history.contract");
+    let (_temp, request) = crate::regressions_tests::fixture(source);
+    let site = crate::prepare(&request).unwrap();
+    let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+    let html = activation::expand(html, |f| String::from_utf8(site.files[f].clone()).unwrap());
+    assert_eq!(html.matches("'data-route-frame':k").count(), 1);
 }
 
 #[test]
@@ -345,6 +379,119 @@ fn a_live_single_stack_uses_the_open_branch_only_for_open() {
         assert_eq!(source.contains("op==='open'||!stack.length"), development);
         assert_eq!(source.contains("op==='reset'"), development);
     }
+}
+
+fn project_viewport_on_workers(derives: &str, view: &str) -> String {
+    let mut source = String::from(
+        r#"type View = { width: number }
+routes nav:
+  home "/":
+"#,
+    );
+    for n in 0..16 {
+        writeln!(source, "    item{n} \"/p{n}\"").unwrap();
+    }
+    source.push_str(
+        "  notfound render=build
+component App:
+  resource screen = exactViewport() as shape View
+  state d0 = 0
+",
+    );
+    source.push_str(derives);
+    source.push_str(
+        r#"  action follow(url: string):
+    nav = go(nav, url)
+  action inc:
+    d0 = d0 + 1
+  view:
+    main(navigationKey=`${top(nav).id}`, navigate=follow):
+      for e in stack(nav) key=e.id:
+        column(navigationKey=`${e.id}`):
+          button("Add", press=inc)
+"#,
+    );
+    source.push_str(view);
+    let publish = || {
+        let (_dir, mut request) = crate::regressions_tests::fixture(&source);
+        request.development = false;
+        let mut census = Census::default();
+        std::rc::Rc::get_mut(&mut census.publication_work)
+            .unwrap()
+            .available_threads = Some(4);
+        let mut site = crate::prepare_recorded(&request, &mut census).unwrap();
+        assert_eq!(census.publication_work.projection_threads.borrow().len(), 4);
+        String::from_utf8(site.files.remove("p15/index.html").unwrap()).unwrap()
+    };
+    // Publish on Rust's default 2 MiB thread stack, which a session worker has,
+    // whatever `RUST_MIN_STACK` gives the test's own thread.
+    let caller = std::thread::Builder::new().stack_size(2 << 20);
+    std::thread::scope(|scope| caller.spawn_scoped(scope, publish).unwrap().join().unwrap())
+}
+
+#[test]
+fn route_projection_lowers_a_viewport_derive_chain_on_workers() {
+    let mut derives = String::new();
+    for n in 1..=32 {
+        writeln!(derives, "  derive d{n} = d{} + screen.width", n - 1).unwrap();
+    }
+    let page = project_viewport_on_workers(&derives, "          text(`${d32}`)\n");
+    for id in 0..32 {
+        let declaration = format!("function d{id}(");
+        assert_eq!(page.matches(&declaration).count(), 1, "{declaration}");
+    }
+}
+
+fn check_conditional_columns(depth: usize, leaf: &str) {
+    let mut view = String::new();
+    let mut indent = "          ".to_owned();
+    for n in 1..=depth {
+        writeln!(view, "{indent}if d0 < {n}:\n{indent}  column:").unwrap();
+        indent.push_str("    ");
+    }
+    writeln!(view, "{indent}{leaf}").unwrap();
+    let page = project_viewport_on_workers("", &view);
+    let (markup, script) = page.split_once("</main>").unwrap();
+    assert!(markup.contains(">390</div>"));
+    assert!(script.contains(&format!("s0<{depth}")));
+    assert!(script.contains("s0+resources[0].value[0]"));
+}
+
+/// The longest chain a view may inline: 32 components that each pass `value` on.
+fn forwarding_components() -> String {
+    let mut view = String::from("C0(value=d0 + screen.width)\n");
+    for n in 0..32 {
+        writeln!(view, "component C{n}(value: number):").unwrap();
+        writeln!(view, "  view:\n    if value > {n}:").unwrap();
+        if n == 31 {
+            view.push_str("      text(`${value}`)\n");
+        } else {
+            writeln!(view, "      C{}(value=value)", n + 1).unwrap();
+        }
+    }
+    view
+}
+
+#[test]
+fn route_projection_lowers_conditional_columns_on_workers() {
+    check_conditional_columns(80, "text(`${d0 + screen.width}`)");
+}
+
+#[test]
+fn route_projection_forwards_props_on_workers() {
+    check_conditional_columns(1, &forwarding_components());
+}
+
+#[test]
+#[ignore = "hourly: 126 conditional columns publish on workers"]
+fn route_projection_lowers_nested_conditionals_on_workers() {
+    check_conditional_columns(126, "text(`${d0 + screen.width}`)");
+}
+
+#[test]
+#[ignore = "hourly: the forwarding components publish under 110 conditional columns"]
+fn route_projection_forwards_props_through_conditional_components() {
+    check_conditional_columns(110, &forwarding_components());
 }
 
 #[test]
@@ -456,6 +603,35 @@ fn seeded_route_source_contract_forbids_precommit_and_legacy_routers() {
 }
 
 #[test]
+fn a_path_capture_supersedes_a_shared_query_only_on_its_route() {
+    let compiled = contract::compile(
+        r#"routes nav:
+  home "/"
+  extension "/extensions/:tld"
+component App:
+  view:
+    column:
+      text searchParam(top(nav), "tld")
+      text searchParam(top(nav), "sort")
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    for url in [
+        "/",
+        "/?tld=org",
+        "/extensions/com",
+        "/extensions/com?sort=name",
+    ] {
+        assert_eq!(address(&plan, url).unwrap(), url);
+    }
+    let duplicate = "/extensions/com?tld=org";
+    let refusal = exact_core_route::canonical_url(&compiled, Some(duplicate)).unwrap_err();
+    assert_eq!(refusal.reason, exact_location::Reason::Duplicate);
+    assert_eq!(address(&plan, duplicate).unwrap_err(), refusal.to_string());
+}
+
+#[test]
 fn search_param_lowering_preserves_embedded_question_and_equals() {
     let source = "routes nav\n  home \"/\"\ncomponent App\n  view\n    text searchParam(top(nav), \"next\")\n";
     let compiled = contract::compile(source).unwrap();
@@ -491,8 +667,10 @@ fn route_ancestor_and_modal_arrival_guards_are_present_in_templates() {
     );
     let modules_rs = include_str!("modules.rs");
     assert!(
-        modules_rs.contains("$modReady.then(h=>h?.command(ext,op,args),()=>{{}})"),
-        "moduleCommand must attach a rejection handler to $modReady"
+        modules_rs.contains("$modReady.then(h=>h?.command(ext,op,args),()=>{})")
+            && modules_rs
+                .contains("$modReady.then(h=>gen===accountGen&&h?.command(ext,op,args),()=>{})"),
+        "both moduleCommand paths must handle a rejected $modReady"
     );
     let routes_rs = include_str!("routes.rs");
     assert!(
@@ -500,3 +678,14 @@ fn route_ancestor_and_modal_arrival_guards_are_present_in_templates() {
         "embedded routeArrive must check host top-layer dialog:modal before focusing background pane"
     );
 }
+
+#[test]
+fn seeded_workspace_tables_agree_on_canonical_paths() {
+    codec::tests::check_workspace_tables(false);
+}
+
+#[path = "publication_work_tests.rs"]
+mod publication_work;
+
+#[path = "router_read_tests.rs"]
+mod router_reads;

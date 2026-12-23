@@ -1,5 +1,6 @@
 package exact.android
 
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.text.Layout
 import android.text.StaticLayout
@@ -22,9 +23,6 @@ object Native {
             }
         }
     }
-
-    @JvmStatic external fun launchUrls(planBytes: ByteArray, url: String): Array<String>
-    @JvmStatic external fun launchRequests(planBytes: ByteArray, url: String): ByteArray?
 
     @JvmStatic external fun createWithKept(
         planBytes: ByteArray,
@@ -63,6 +61,8 @@ object Native {
         message: String,
         nowMs: Long,
     ): Boolean
+    /** Keep the calling thread on the cores in this bit mask. */
+    @JvmStatic external fun runOnCores(mask: Long)
     @JvmStatic external fun press(handle: Long, revision: Long, node: Int, generation: Int, nowMs: Long): Boolean
     @JvmStatic external fun text(handle: Long, revision: Long, node: Int, generation: Int, value: String, secure: Boolean, nowMs: Long): Boolean
     @JvmStatic external fun submit(handle: Long, revision: Long, node: Int, generation: Int, nowMs: Long): Boolean
@@ -227,7 +227,7 @@ open class TextMeasurer(
 ) {
     // Separate caches per thread: owner thread calls measure()/paintFor(); UI thread calls drawPaintFor().
     private val typefaces = HashMap<Long, Typeface>(16)
-    private class MeasuredPaint(val key: Long, val paint: TextPaint) {
+    private class MeasuredPaint(val key: Long, val spacing: Float, val paint: TextPaint) {
         val metrics = paint.fontMetrics
     }
 
@@ -246,13 +246,25 @@ open class TextMeasurer(
         }
     }
 
-    private fun paintKey(size: Float, weight: Int, fontFamily: Int, italic: Boolean, tabularNums: Boolean): Long {
+    // Size, family, weight and flags fill the key. Check spacing and draw colour on a hash hit.
+    private fun paintKey(
+        size: Float, weight: Int, fontFamily: Int, italic: Boolean, tabularNums: Boolean, spacing: Float,
+    ): Long {
         return (size.toRawBits().toLong() shl 32) xor
             ((fontFamily.toLong() and 0xFFFFL) shl 16) xor
             ((weight and 0x3FFF).toLong() shl 2) xor
             (if (italic) 2L else 0L) xor
-            (if (tabularNums) 1L else 0L)
+            (if (tabularNums) 1L else 0L) xor
+            spacing.toRawBits().toLong()
     }
+
+    private fun newPaint(size: Float, face: Typeface, tabularNums: Boolean, spacing: Float) =
+        TextPaint(TextPaint.ANTI_ALIAS_FLAG).also {
+            it.textSize = size * density
+            it.typeface = face
+            if (tabularNums) it.fontFeatureSettings = "tnum"
+            if (spacing != 0f) it.letterSpacing = spacing
+        }
 
     fun paintFor(
         fontSizeDp: Float,
@@ -260,7 +272,8 @@ open class TextMeasurer(
         fontFamily: Int,
         italic: Boolean,
         tabularNums: Boolean,
-    ): TextPaint = measuredPaint(fontSizeDp, fontWeight, fontFamily, italic, tabularNums).paint
+        spacingDp: Float,
+    ): TextPaint = measuredPaint(fontSizeDp, fontWeight, fontFamily, italic, tabularNums, spacingDp).paint
 
     private fun measuredPaint(
         fontSizeDp: Float,
@@ -268,45 +281,38 @@ open class TextMeasurer(
         fontFamily: Int,
         italic: Boolean,
         tabularNums: Boolean,
+        spacingDp: Float,
     ): MeasuredPaint {
         val size = if (fontSizeDp > 0f) fontSizeDp else 14f
         val weight = if (fontWeight > 0) fontWeight else 400
-        val scale = this.density
-        val key = paintKey(size, weight, fontFamily, italic, tabularNums)
-        lastPaint?.let { if (it.key == key) return it }
-        val entry = paints.getOrPut(key) {
-            val paint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
-                textSize = size * scale
-                typeface = typefaceFor(typefaces, fontFamily, weight, italic)
-                if (tabularNums) fontFeatureSettings = "tnum"
-            }
-            MeasuredPaint(key, paint)
+        val spacing = spacingDp / size
+        val key = paintKey(size, weight, fontFamily, italic, tabularNums, spacing)
+        lastPaint?.let { if (it.key == key && it.spacing == spacing) return it }
+        val entry = paints[key]?.takeIf { it.spacing == spacing } ?: run {
+            val face = typefaceFor(typefaces, fontFamily, weight, italic)
+            val paint = newPaint(size, face, tabularNums, spacing)
+            MeasuredPaint(key, spacing, paint).also { paints[key] = it }
         }
         lastPaint = entry
         return entry
     }
 
-    fun drawPaintFor(
-        fontSizeDp: Float,
-        fontWeight: Int,
-        fontFamily: Int,
-        italic: Boolean,
-        tabularNums: Boolean,
-        argb: Int,
-    ): TextPaint {
-        val size = if (fontSizeDp > 0f) fontSizeDp else 14f
-        val weight = if (fontWeight > 0) fontWeight else 400
-        val scale = this.density
-        val baseKey = paintKey(size, weight, fontFamily, italic, tabularNums)
+    fun drawPaintFor(node: SceneNode, argb: Int): TextPaint {
+        val size = if (node.fontSize > 0f) node.fontSize else 14f
+        val weight = if (node.fontWeight > 0) node.fontWeight else 400
+        val spacing = node.letterSpacing / size
+        var baseKey = paintKey(size, weight, node.fontFamily, node.italic, node.tabularNums, spacing)
+        // Bits 14 and 15 are free above the ten-bit weight and the two font flags.
+        if (TEXT_DECORATION) baseKey = baseKey xor ((node.textFlags and 12).toLong() shl 12)
         val fullKey = baseKey xor (argb.toLong() * 0x9E3779B97F4A7C15UL.toLong())
-        // The fields of `baseKey` do not overlap, so the same colour under the same key is the same style.
-        drawPaints[fullKey]?.let { if (it.color == argb) return it }
-        val created = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
-            textSize = size * scale
-            typeface = typefaceFor(drawTypefaces, fontFamily, weight, italic)
-            if (tabularNums) fontFeatureSettings = "tnum"
-            color = argb
+        drawPaints[fullKey]?.let { if (it.color == argb && it.letterSpacing == spacing) return it }
+        val face = typefaceFor(drawTypefaces, node.fontFamily, weight, node.italic)
+        val created = newPaint(size, face, node.tabularNums, spacing)
+        if (TEXT_DECORATION) {
+            created.isUnderlineText = node.textFlags and 4 != 0
+            created.isStrikeThruText = node.textFlags and 8 != 0
         }
+        created.color = argb
         drawPaints[fullKey] = created
         return created
     }
@@ -319,12 +325,13 @@ open class TextMeasurer(
         fontFamily: Int,
         italic: Boolean,
         lineHeight: Float,
+        spacingDp: Float,
         tabularNums: Boolean,
         maxWidth: Float,
         maxLines: Int,
         out: FloatArray,
     ) {
-        val entry = measuredPaint(fontSize, fontWeight, fontFamily, italic, tabularNums)
+        val entry = measuredPaint(fontSize, fontWeight, fontFamily, italic, tabularNums, spacingDp)
         val paint = entry.paint
         val width = if (maxWidth.isFinite() && maxWidth <= 1e6f) ceil(maxWidth.coerceAtLeast(0f) * density).toInt() else Int.MAX_VALUE
         if (text.indexOf('\n') < 0) {
@@ -334,6 +341,10 @@ open class TextMeasurer(
             if (natural <= width) {
                 val fm = entry.metrics
                 singleLineMetrics(natural, fm.ascent, fm.descent, lineHeight, density, out)
+                if (TEXT_BOX && maxLines < 0) {
+                    out[1] = (-fm.ascent + lineLeadingShiftPx(fm.ascent, fm.descent, lineHeight * density)) / density
+                    out[2] = out[1]
+                }
                 return
             }
         }
@@ -352,9 +363,8 @@ open class TextMeasurer(
             if (ellipsize) builder.setEllipsize(TextUtils.TruncateAt.END)
         }
         if (lineHeight.isFinite() && lineHeight > 0f) {
-            // StaticLayout advances in whole pixels. Round the target before subtracting the face's advance.
-            val natural = paint.getFontMetricsInt(null)
             val pitch = (lineHeight * density).roundToInt()
+            val natural = paint.layoutAdvancePx(pitch)
             if (natural > 0) builder.setLineSpacing((pitch - natural).toFloat(), 1f)
         }
         return builder.build()
@@ -364,7 +374,8 @@ open class TextMeasurer(
         content: CharSequence, paint: TextPaint, widthPx: Int, lineHeight: Float, maxLines: Int, out: FloatArray,
     ) {
         val fm = paint.fontMetrics
-        val layout = layout(content, paint, widthPx, lineHeight, maxLines)
+        // JNI uses the sign bit of the line limit to request an alphabetic end edge.
+        val layout = layout(content, paint, widthPx, lineHeight, if (TEXT_BOX) maxLines and Int.MAX_VALUE else maxLines)
         var widest = 0f
         for (i in 0 until layout.lineCount) {
             val lw = layout.getLineWidth(i)
@@ -374,6 +385,7 @@ open class TextMeasurer(
         multilineMetrics(
             widest,
             layout.height,
+            layout.spacingAdd,
             layout.lineCount,
             firstBaseline,
             fm.ascent,
@@ -383,7 +395,20 @@ open class TextMeasurer(
             density,
             out,
         )
+        if (TEXT_BOX && maxLines < 0 && layout.lineCount > 0) {
+            val shift = lineLeadingShiftPx(fm.ascent, fm.descent, lineHeight * density)
+            out[1] = (layout.getLineBaseline(layout.lineCount - 1) + shift) / density
+            out[2] = clampBaseline((firstBaseline + shift) / density, out[1])
+        }
     }
+}
+
+internal fun TextPaint.layoutAdvancePx(pitch: Int): Int {
+    val metrics = Paint.FontMetricsInt()
+    val withGap = getFontMetricsInt(metrics)
+    val advance = metrics.descent - metrics.ascent
+    // Android omits the gap between baselines. Preserve the existing negative spacing for tight lines.
+    return if (pitch < advance) withGap else advance
 }
 
 internal fun clampBaseline(baseline: Float, height: Float): Float {
@@ -425,6 +450,7 @@ internal fun singleLineMetrics(
 internal fun multilineMetrics(
     widestPx: Float,
     layoutHeightPx: Int,
+    spacingAddPx: Float,
     lines: Int,
     firstBaselinePx: Int,
     ascentPx: Float,
@@ -439,7 +465,11 @@ internal fun multilineMetrics(
     val targetLinePx = if (explicit) lineHeight * scale else descentPx - ascentPx
     val heightPx = paragraphHeight(layoutHeightPx, lines, targetLinePx, explicit, styled)
     val height = if (explicit && !styled) {
-        ceil((lines * lineHeight).coerceAtLeast(0f))
+        val requested = ceil(lines * lineHeight)
+        // Each advance rounds independently. Extend only a frame that falls short in pixels.
+        if (lines > 1 && spacingAddPx >= 0f && (requested * scale).roundToInt() < layoutHeightPx) {
+            layoutHeightPx / scale
+        } else requested
     } else {
         ceil((heightPx / scale).coerceAtLeast(0f))
     }

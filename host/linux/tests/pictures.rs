@@ -1,6 +1,8 @@
 //! Pictures an app gives for the scene's images (LLP 1231 D9).
 mod support;
-use exact_linux::{Host, Key, Picture};
+use exact_linux::frame::{Clip, Grid, SQUARE};
+use exact_linux::paint::{paint_native, Native, Surface};
+use exact_linux::{Frame, Host, Key, Picture, Rect};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -73,6 +75,131 @@ fn an_image_shows_the_picture_given_for_its_source() {
 }
 
 #[test]
+#[cfg(feature = "smooth-pictures")]
+fn seeded_still_provider_filters_coverage_before_opacity_and_keeps_the_crop() {
+    let (mut host, _) = boot(
+        r#"component App
+  view
+    column
+      image "scope" width=5 height=3 object-fit="fill" aria-label="Wide"
+      column width=3 height=3 overflow="hidden"
+        image "scope" width=5 height=3 object-fit="fill" aria-label="Cut"
+      image "scope" width=3 height=1 opacity=0.5 object-fit="fill" aria-label="Half"
+      image "scope" width=2 height=1 aria-label="Exact"
+      image "scope" width=1 height=1 object-fit="fill" aria-label="Small"
+"#,
+    );
+    let provide = || {
+        Some(Picture {
+            width: 2,
+            height: 1,
+            pixels: vec![0xff00_00ff, 0x00ff_0000],
+        })
+    };
+    host.smooth_pictures_with(Box::new(move |_| provide()));
+    let frame = host.frame().unwrap();
+    let pixel = |x, y| frame.pixel(x, y).unwrap() & 0xff_ffff;
+    assert_eq!(pixel(0, 0), 0xff_0000);
+    assert_eq!(pixel(2, 1), 0xff_7f7f);
+    assert_eq!(pixel(4, 2), 0xff_ffff);
+    for x in 0..3 {
+        assert_eq!(pixel(x, 4), pixel(x, 1));
+    }
+    assert_eq!(pixel(3, 4), 0xff_ffff);
+    assert_eq!(pixel(1, 6), 0xff_bfbf);
+    assert_eq!([pixel(0, 7), pixel(1, 7)], [0xff_0000, 0xff_ffff]);
+    assert_eq!(pixel(0, 8), 0xff_7f7f);
+    let mut expected = frame.pixels.clone();
+    host.pictures_with(Box::new(move |_| provide()));
+    assert_eq!(at(&mut host, 2, 1), 0xff_0000);
+    if !cfg!(feature = "smooth-view-pictures") {
+        expected.clone_from(&host.frame().unwrap().pixels);
+    }
+    let view = host.view();
+    let native = paint_native(&view, Surface::default(), &mut |_, _, _| false);
+    assert_eq!(native.frame.pixels, expected);
+    assert_eq!(exact_linux::paint::paint(&view).frame.pixels, expected);
+}
+
+#[test]
+#[cfg(feature = "smooth-pictures")]
+fn seeded_still_provider_blends_both_axes_inside_a_rounded_mask() {
+    const TILE: [[u32; 2]; 2] = [[0xff00_00ff, 0x00ff_00ff], [0x0000_ffff, BLACK]];
+    let (mut host, _) = boot(
+        r#"component App
+  view
+    column
+      image "scope" width=7 height=5 object-fit="fill" border-radius=2 aria-label="Corners"
+      image "scope" width=9 height=5 object-fit="fill" aria-label="Wider"
+      image "scope" width=7 height=7 object-fit="fill" aria-label="Taller"
+"#,
+    );
+    host.smooth_pictures_with(Box::new(|_| {
+        Some(Picture {
+            width: 2,
+            height: 2,
+            pixels: TILE.concat(),
+        })
+    }));
+    let frame = host.frame().unwrap();
+    let pixel = |x, y| frame.pixel(x, y).unwrap() & 0xff_ffff;
+    assert_eq!(pixel(0, 0), 0xff_ffff);
+    assert_eq!(pixel(3, 0), 0x80_8000);
+    assert_eq!(pixel(0, 2), 0x80_0080);
+    assert_eq!(pixel(3, 2), 0x40_4040);
+    assert_eq!(pixel(6, 2), 0x00_8000);
+    assert_eq!(pixel(3, 4), 0x00_0080);
+    assert_eq!(pixel(6, 4), 0xff_ffff);
+
+    // The centre output pixel covers eight rows and columns. A transparent
+    // blue centre leaves three quarters of the opaque red square visible.
+    host.smooth_pictures_with(Box::new(|_| {
+        let mut pixels = vec![0xff00_00ff; 56 * 40];
+        for row in pixels.chunks_mut(56).skip(18).take(4) {
+            row[26..30].fill(0x0000_ff00);
+        }
+        Some(Picture {
+            width: 56,
+            height: 40,
+            pixels,
+        })
+    }));
+    let frame = host.frame().unwrap();
+    assert_eq!(frame.pixel(3, 2), Some(0xffff_4040));
+    assert_eq!(frame.pixel(2, 2), Some(0xffff_0000));
+    // Either axis below eight keeps the bilinear taps inside the hole.
+    assert_eq!(frame.pixel(4, 7), Some(0xffff_ffff));
+    assert_eq!(frame.pixel(3, 13), Some(0xffff_ffff));
+
+    // The first visible pixel on the rounded top row spans a 16 by 16
+    // tile. A grid that always rounds ties up sees only black.
+    host.smooth_pictures_with(Box::new(|_| {
+        let mut pixels = vec![BLACK; 112 * 80];
+        for (y, row) in pixels.chunks_exact_mut(112).take(16).enumerate() {
+            for (x, pixel) in row[16..32].iter_mut().enumerate() {
+                *pixel = TILE[y % 2][x % 2];
+            }
+        }
+        // At nine pixels wide, two cell centres land on mirrored edges
+        // at source columns 7 and 105.
+        for row in pixels.chunks_exact_mut(112).skip(16).take(16) {
+            row[6] = 0xffff_ffff;
+            row[105] = 0xffff_ffff;
+        }
+        Some(Picture {
+            width: 112,
+            height: 80,
+            pixels,
+        })
+    }));
+    let frame = host.frame().unwrap();
+    let row = [0, 1, 2].map(|x| frame.pixel(x, 0).unwrap() & 0xff_ffff);
+    assert_eq!(row, [0xff_ffff, 0x40_4040, 0x00_0000]);
+    assert_eq!(frame.pixel(0, 6), Some(0xff20_2020));
+    assert_eq!(frame.pixel(8, 6), Some(0xff20_2020));
+}
+
+#[test]
 fn the_same_picture_fits_each_box_and_stays_inside_it() {
     let (mut host, drawn) = boot(
         r#"component App
@@ -83,11 +210,13 @@ fn the_same_picture_fits_each_box_and_stays_inside_it() {
       image "scope" width=8 height=6 object-fit="scale-down" aria-label="Scale down"
       image "scope" width=2 height=4 object-fit="none" aria-label="None"
       image "scope" width=2 height=1 object-fit="scale-down" aria-label="Shrink"
+      column width=3 height=4 overflow="hidden"
+        image "scope" width=4 height=4 object-fit="cover" border-radius=2 aria-label="Round"
+      image "scope" width=4 height=4 border="1px solid red" border-radius=3 aria-label="Framed"
 "#,
     );
-    drawn.borrow_mut().next = Some(picture([
-        GREY, BLACK, BLACK, GREY, GREY, BLACK, BLACK, GREY,
-    ]));
+    let stripes = [GREY, BLACK, BLACK, GREY, GREY, BLACK, BLACK, GREY];
+    drawn.borrow_mut().next = Some(picture(stripes));
     let (black, grey, white) = (0x00_0000, 0x80_8080, 0xff_ffff);
     host.settle().unwrap();
     let frame = host.frame().unwrap();
@@ -100,6 +229,57 @@ fn the_same_picture_fits_each_box_and_stays_inside_it() {
     assert_eq!(row(12), [white; 4]);
     assert_eq!(row(13), [black, black, white, white]);
     assert_eq!(row(16), [grey, black, white, white]);
+    assert_eq!(row(17), [white, black, black, white]);
+    assert_eq!(row(18), [black, black, black, white]);
+    assert_eq!(row(23), [0xff0000, grey, black, black]);
+}
+
+#[test]
+fn seeded_scaled_picture_meets_its_border_inside_a_rounded_parent() {
+    struct Scaled;
+    impl Native for Scaled {
+        fn grid(&self) -> Grid {
+            Grid::new((4, 4), (5, 5))
+        }
+    }
+    let (mut host, drawn) = boot(
+        r#"component App
+  view
+    column width=6 height=8 border-radius=3 overflow="hidden"
+      image "scope" width=8 height=6 border="1px solid red" border-radius=2 aria-label="Scope"
+"#,
+    );
+    drawn.borrow_mut().next = Some(picture([BLACK; 8]));
+    host.settle().unwrap();
+    let frame = paint_native(&host.view(), Surface::default(), &mut Scaled).frame;
+    let row = |y| [0, 1, 2, 3, 4, 5, 6, 7, 8].map(|x| frame.pixel(x, y).unwrap() & 0x00ff_ffff);
+    let (red, black, white) = (0xff_0000, 0, 0xff_ffff);
+    // At 125% the outer radius rounds to three pixels and the left border to one.
+    assert_eq!(
+        row(1),
+        [white, red, black, black, black, black, black, white, white]
+    );
+    assert_eq!(
+        row(2),
+        [red, black, black, black, black, black, black, black, white]
+    );
+}
+
+#[test]
+fn wide_border_and_picture_stay_inside_the_outer_curve() {
+    let (mut host, drawn) = boot(
+        r#"component App
+  view
+    image "scope" width=2 height=10 border-right="8px solid red" border-radius=5 aria-label="Scope"
+"#,
+    );
+    drawn.borrow_mut().next = Some(picture([BLACK; 8]));
+    host.settle().unwrap();
+    let frame = host.frame().unwrap();
+    let row = |y| [0, 1, 2, 3].map(|x| frame.pixel(x, y).unwrap() & 0x00ff_ffff);
+    let (red, black, white) = (0xff_0000, 0, 0xff_ffff);
+    assert_eq!(row(0), [white, white, white, red]);
+    assert_eq!(row(4), [black, black, red, red]);
 }
 
 #[test]
@@ -210,11 +390,6 @@ fn current_color_follows_each_image_through_a_change_of_ink() {
 
 #[test]
 fn clipped_picture_keeps_its_source_coordinates() {
-    use exact_linux::{
-        frame::{Clip, SQUARE},
-        Frame, Rect,
-    };
-
     let image = picture([
         BLACK, GREY, CLEAR, 0xff000080, GREY, CLEAR, BLACK, 0x008800ff,
     ]);
@@ -225,6 +400,13 @@ fn clipped_picture_keeps_its_source_coordinates() {
     };
     let mut actual = Frame::new(11, 8, 0xffffffff);
     let mut expected = actual.clone();
+    actual.pixels.truncate(1);
+    actual.picture(&image, Rect::snap(10., 0., 12., 8.), clip);
+    assert_eq!(
+        actual.pixels.len(),
+        1,
+        "a hidden picture keeps the solid ground"
+    );
     actual.picture(&image, Rect::snap(-2., 0., 12., 8.), clip);
     for (i, colour) in image.pixels.into_iter().enumerate() {
         let cell = Rect::snap((i % 4 * 3) as f32 - 2., (i / 4 * 4) as f32, 3., 4.);

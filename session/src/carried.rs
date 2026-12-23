@@ -1,9 +1,10 @@
 //! The session's carrier (LLP 1172.005 E20) starts on the first call and restarts on the
 //! first call after the session hears its end. Replies go back through the delivery door.
+use crate::test_faults::Faults;
 use exact_engine_api::{Call, CallFailure, CallFailureKind, CapabilityInfo, Reply, Ticket};
 use exact_engine_carrier::{Answered, Asked, Carrier, Heard};
 use exact_session_host::HostWake;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex};
@@ -30,26 +31,19 @@ pub fn built() -> Carrying {
 pub struct AppCarriers {
     pub(crate) process: Carrying,
     pub(crate) build: Option<crate::cli::AppBuilder>,
-    pub(crate) select_startup: fn(&Path) -> Result<AppStartup, String>,
     pub(crate) origin: Option<crate::origin::ProcessLink>,
     pub(crate) prepare_collection: Option<crate::origin::PrepareLink>,
     pub(crate) module: Option<ModuleFactory>,
-    collection: Option<crate::origin::ModuleLink>,
 }
-
-pub(crate) type AppStartup =
-    fn(crate::Begun, crate::Ready, Option<crate::Verifier>, AppCarriers, crate::startup::AppPlan);
 
 impl From<Carrying> for AppCarriers {
     fn from(process: Carrying) -> Self {
         Self {
             process,
             build: None,
-            select_startup: |_| Ok(crate::startup::start_process_app),
             origin: Some(crate::origin::start),
             prepare_collection: Some(crate::origin::PreparedCollection::compile_in),
             module: None,
-            collection: None,
         }
     }
 }
@@ -79,17 +73,14 @@ impl AppCarriers {
         F: FnOnce(&Path, Vec<u8>, ModuleNotice) -> Result<M, String> + Send + 'static,
         M: FnMut(Asked) + Send + 'static,
     {
-        let module = Box::new(move |app: &Path, plan, hear| {
-            module(app, plan, hear).map(|ask| Box::new(ask) as ModuleAsk)
-        });
         Self {
             process,
             build: None,
-            select_startup,
             origin: None,
             prepare_collection: None,
-            module: Some(module),
-            collection: None,
+            module: Some(Box::new(move |app, plan| {
+                module_carrier(|hear| module(app, plan.encode(), hear))
+            })),
         }
     }
 
@@ -97,13 +88,11 @@ impl AppCarriers {
     pub fn with_collection_module(mut self) -> Self {
         self.origin = Some(crate::origin::start);
         self.prepare_collection = Some(crate::origin::PreparedCollection::compile_in);
-        self.collection = Some(crate::origin::start_module);
         self
     }
 }
 
-pub(crate) type ModuleFactory =
-    Box<dyn FnOnce(&Path, Vec<u8>, ModuleNotice) -> Result<ModuleAsk, String> + Send>;
+type ModuleFactory = Box<dyn FnOnce(&Path, &exact_plan::Plan) -> Result<Hostless, String> + Send>;
 type ModuleAsk = Box<dyn FnMut(Asked) + Send>;
 
 /// Development observation of successful starts by a session's carrier launcher.
@@ -298,10 +287,13 @@ impl<C> Carried<C> {
     }
 
     pub fn receive(&mut self, within: Duration) -> Vec<Delivery<C>> {
-        let started = Instant::now();
-        while let Some(notice) = self.inbox.next(within.saturating_sub(started.elapsed())) {
+        let started = (!within.is_zero()).then(Instant::now);
+        while let Some(notice) = self
+            .inbox
+            .next(started.map_or(Duration::ZERO, |t| within.saturating_sub(t.elapsed())))
+        {
             let replies = self.heard(notice);
-            if !replies.is_empty() || started.elapsed() >= within {
+            if !replies.is_empty() || started.is_none_or(|t| t.elapsed() >= within) {
                 return replies;
             }
         }
@@ -320,7 +312,8 @@ struct Wake {
     tell: Option<HostWake>,
     generation: u64,
     serial: u64,
-    slots: BTreeMap<Ticket, Option<u64>>,
+    slots: HashMap<Ticket, Option<u64>>,
+    // A cancellation can remove any queued reply while holding the wake lock.
     notices: BTreeMap<u64, Heard>,
     ended: bool,
     armed: bool,
@@ -330,12 +323,19 @@ struct Wake {
 }
 
 impl Wake {
+    fn compact(&mut self) {
+        if self.slots.is_empty() && self.slots.capacity() > 256 {
+            self.slots.shrink_to(64);
+        }
+    }
+
     fn reset(&mut self, generation: u64) {
         self.generation = generation;
         self.serial = 0;
         self.ended = false;
         self.slots.clear();
         self.notices.clear();
+        self.compact();
     }
 
     fn post(&mut self, ready: bool) -> Option<HostWake> {
@@ -401,6 +401,7 @@ impl Inbox {
         if let Heard::Answered(answer) = &heard {
             wake.slots.remove(&answer.key);
         }
+        wake.compact();
         Some(heard)
     }
 
@@ -409,6 +410,7 @@ impl Inbox {
         if let Some(Some(serial)) = wake.slots.remove(&key) {
             wake.notices.remove(&serial);
         }
+        wake.compact();
     }
 }
 
@@ -515,79 +517,32 @@ impl CarrierChannel {
 pub(super) const COLLECTION_LINK: &str =
     "An origin collection requires the collection host. Open it with the collection host entry point.";
 
-fn select_startup(app: &Path) -> Result<AppStartup, String> {
-    let exists = |name| {
-        app.join(name)
-            .try_exists()
-            .map_err(|why| format!("{name}: {why}"))
-    };
-    if !exists("app.ts")? {
-        return Ok(crate::startup::start_process_app);
-    }
-    if exists("data/Cargo.toml")? {
-        return Err(
-            "Both app.ts and data/Cargo.toml exist. Keep one app source implementation.".into(),
-        );
-    }
-    Ok(start_module)
-}
-
-fn start_module(
-    mut begun: crate::Begun,
-    ready: crate::Ready,
-    verifier: Option<crate::Verifier>,
-    mut carriers: AppCarriers,
-    plan: crate::startup::AppPlan,
-) {
-    use crate::startup::AppPlan;
-    use exact_core_engine::{Compiled, CoreEngine};
-
-    begun.verifier = verifier;
-    let app = begun.app.clone().expect("app session");
-    let start = || -> Result<(), String> {
-        let module = carriers
-            .module
-            .take()
-            .ok_or("Register an app.ts module carrier.")?;
-        match plan {
-            AppPlan::Ordinary(plan, map) => {
-                let compiled = Compiled::mapped(plan, &map, app.clone())?;
-                drop(map);
-                begun.prepare_dir()?;
-                let session = crate::identity(&app);
-                let engine = CoreEngine::compiled(&compiled, session)?;
-                if exact_core_plan::has_app_sources(compiled.plan()) {
-                    let carried = module_carrier(&app, compiled.plan().encode(), module)?;
-                    arm_session(&carried, begun.tell.clone());
-                    let _ = ready.send(Ok(()));
-                    begun.run(
-                        engine,
-                        Box::new(move || crate::calling(&app)),
-                        Some(carried),
-                    );
-                } else {
-                    let _ = ready.send(Ok(()));
-                    begun.run(engine, Box::new(move || crate::core_engine(&app)), None);
-                }
-            }
-            AppPlan::Collection(prepared) => {
-                carriers.collection.ok_or(COLLECTION_LINK)?(begun, &ready, &app, prepared, module)?;
-            }
+impl AppCarriers {
+    pub(super) fn select(&mut self, app: &Path) -> Result<(), String> {
+        if self.module.is_none() {
+            return Ok(());
+        }
+        let exists = |name| {
+            app.join(name)
+                .try_exists()
+                .map_err(|why| format!("{name}: {why}"))
+        };
+        if !exists("app.ts")? {
+            self.module = None;
+        } else if exists("data/Cargo.toml")? {
+            return Err(
+                "Both app.ts and data/Cargo.toml exist. Keep one app source implementation.".into(),
+            );
         }
         Ok(())
-    };
-    if let Err(why) = start() {
-        let _ = ready.send(Err(why));
     }
 }
 
-pub(crate) fn module_carrier(
-    app: &Path,
-    plan: Vec<u8>,
-    module: ModuleFactory,
+fn module_carrier<M: FnMut(Asked) + Send + 'static>(
+    start: impl FnOnce(ModuleNotice) -> Result<M, String>,
 ) -> Result<Hostless, String> {
     let (mut carried, hear) = module_inbox();
-    carried.running = Some(Running::Module(module(app, plan, hear)?));
+    carried.running = Some(Running::Module(Box::new(start(hear)?)));
     Ok(carried)
 }
 
@@ -630,21 +585,33 @@ fn compile_module(
     if !app.join("app.ts").is_file() || app.join("data/Cargo.toml").is_file() {
         return Ok(Module::Process);
     }
-    let source =
-        std::fs::read_to_string(app.join("app.ts")).map_err(|e| format!("read app.ts: {e}"))?;
-    let bytes = match compile_app_entry(&source).map_err(|e| format!("compile app.ts: {e}"))? {
-        AppEntry::Standalone(bytes) => bytes,
-        AppEntry::NeedsBundle(import) => {
-            let build = build.ok_or_else(|| format!("compile app.ts importing {import:?}: run exact test with the TypeScript build tools"))?;
-            let declarations = map
-                .publication_declarations(plan, true, false)?
-                .ok_or("missing TypeScript declarations for app.ts")?;
-            let expected =
-                exact_core_plan::app_sources(declarations.widget_sources.as_ref().unwrap_or(plan));
-            (build.typescript)(app, &declarations.text, &expected)
-                .map_err(|e| format!("compile app.ts importing {import:?}: {e}"))?
+    let settings = map.app_settings()?;
+    let reason = if settings.is_empty() {
+        let source =
+            std::fs::read_to_string(app.join("app.ts")).map_err(|e| format!("read app.ts: {e}"))?;
+        match compile_app_entry(&source).map_err(|e| format!("compile app.ts: {e}"))? {
+            AppEntry::Standalone(bytes) => return Ok(Module::TypeScript(bytes)),
+            AppEntry::NeedsBundle(import) => format!("importing {import:?}"),
         }
+    } else {
+        "with public settings".into()
     };
+    let build = build.ok_or_else(|| {
+        format!("compile app.ts {reason}: run exact test with the TypeScript build tools")
+    })?;
+    let declarations = map
+        .publication_declarations(plan, true, false)?
+        .ok_or("missing TypeScript declarations for app.ts")?;
+    let sources =
+        exact_core_plan::app_sources(declarations.widget_sources.as_ref().unwrap_or(plan));
+    let bytes = (build.typescript)(crate::cli::TypeScriptInput {
+        app,
+        declarations: &declarations.text,
+        sources: &sources,
+        settings,
+        api_bases: map.api_bases(),
+    })
+    .map_err(|e| format!("compile app.ts {reason}: {e}"))?;
     Ok(Module::TypeScript(bytes))
 }
 
@@ -657,6 +624,7 @@ impl crate::startup::SuiteBuild {
         app: &Path,
         plan: &exact_plan::Plan,
         map: &contract::SourceMap,
+        faults: Option<&Faults>,
     ) -> Result<Option<ModuleWorker>, String> {
         let compile = || compile_module(app, plan, map, self.bundle);
         let module = match &self.cache {
@@ -673,16 +641,48 @@ impl crate::startup::SuiteBuild {
                 }
             })),
             Module::TypeScript(bytes) => {
-                let worker = exact_js_ibex::IbexCarrierWorker::start(
-                    plan.encode(),
-                    bytes,
-                    exact_js_api::EngineConfig::default(),
-                    "exact-test-ibex",
-                )?;
+                let worker = script_worker(plan, bytes, faults)?;
                 Some(Box::new(move |source, args| worker.call(source, args)))
             }
         })
     }
+}
+
+fn script_worker(
+    plan: &exact_plan::Plan,
+    bytes: Vec<u8>,
+    _faults: Option<&Faults>,
+) -> Result<exact_js_ibex::IbexCarrierWorker, String> {
+    use exact_js_ibex::IbexCarrierWorker;
+    let config = exact_js_api::EngineConfig::default();
+    let thread = "exact-test-ibex";
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if let Some(table) = _faults {
+        let mut names = HashMap::new();
+        for m in crate::test_faults::local_modules(plan).filter(|m| m.send) {
+            let key = (
+                plan.str(m.package).to_owned(),
+                plan.str(m.declared).to_owned(),
+            );
+            names.insert(key, plan.str(plan.source(m.source).name).to_owned());
+        }
+        if !names.is_empty() {
+            let table = table.clone();
+            return IbexCarrierWorker::start_with_local_replies(
+                plan.encode(),
+                bytes,
+                config,
+                thread,
+                move |request| {
+                    let name = names
+                        .get(&(request.package, request.operation))
+                        .ok_or("undeclared local operation")?;
+                    table.lock().local_reply(name)
+                },
+            );
+        }
+    }
+    IbexCarrierWorker::start(plan.encode(), bytes, config, thread)
 }
 
 pub(super) fn inline_carrier(

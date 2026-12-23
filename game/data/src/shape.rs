@@ -153,6 +153,20 @@ pub struct Variant {
     pub planned: Planned,
 }
 
+/// The first field of a build's type that a saved shape does not fit.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reshaped {
+    pub ty: &'static str,
+    /// The field's name, after its variant's in an enum: `gold`, `Hit.by`.
+    pub field: String,
+    pub tag: u32,
+    /// Whether a record declares more fields than were saved. It is false for a
+    /// variant, and below an enum that gained or lost one: a variant added or moved
+    /// gives the saved value another's fields, which defaults would accept.
+    pub grew: bool,
+}
+
 /// The id under which one variant's fields are recorded, as a record's are.
 pub const fn variant_id(enum_id: u64, tag: u32) -> u64 {
     let mut h = Hasher::new();
@@ -433,6 +447,60 @@ impl Shape {
         }
     }
 
+    /// Where a value saved in this shape first stops fitting `current`, a build's
+    /// shape with its names, once [`Shape::evolved`] has refused it as reshaped.
+    /// `None` where the difference is in no field.
+    #[doc(hidden)]
+    pub fn reshaped(&self, current: &Shape) -> Option<Reshaped> {
+        fn within(
+            saved: &[Field],
+            now: &[Field],
+            by_tag: bool,
+            name: impl FnOnce(&Field) -> Reshaped,
+        ) -> Option<Reshaped> {
+            for f in saved {
+                let Some(n) = now.iter().find(|n| n.tag == f.tag) else {
+                    continue;
+                };
+                let wire = &mut Wire::default();
+                if f.shape.evolved(&n.shape, 0, wire).is_err() {
+                    return f.shape.reshaped(&n.shape).or_else(|| Some(name(n)));
+                }
+            }
+            let mut tags = saved.iter().map(|f| f.tag);
+            let moved = now.iter().find(|n| tags.next() != Some(n.tag));
+            moved.filter(|_| by_tag).map(name)
+        }
+        match (self, current) {
+            (Shape::Seq(a, _), Shape::Seq(b, _)) | (Shape::Option(a), Shape::Option(b)) => {
+                a.reshaped(b)
+            }
+            (Shape::Array(a, n), Shape::Array(b, m)) if n == m => a.reshaped(b),
+            (Shape::Record(a), Shape::Record(b)) if a.id == b.id => {
+                within(&a.fields, &b.fields, false, |n| Reshaped {
+                    ty: b.name,
+                    field: n.name.to_string(),
+                    tag: n.tag,
+                    grew: b.fields.len() > a.fields.len(),
+                })
+            }
+            (Shape::Enum(a), Shape::Enum(b)) if a.id == b.id => {
+                let mut at = a.variants.iter().find_map(|v| {
+                    let now = b.variants.iter().find(|n| n.tag == v.tag)?;
+                    within(&v.fields, &now.fields, !now.planned.0, |n| Reshaped {
+                        ty: b.name,
+                        field: format!("{}.{}", now.name, n.name),
+                        tag: n.tag,
+                        grew: false,
+                    })
+                })?;
+                at.grew &= a.variants.len() == b.variants.len();
+                Some(at)
+            }
+            _ => None,
+        }
+    }
+
     fn leaf(&self, r: &mut Reader, out: &mut String) -> Result<bool, DecodeError> {
         let _ = match self {
             Shape::Bool => write!(out, "{}", r.bool()?),
@@ -686,6 +754,99 @@ impl Shape {
                 differ(x, y)
             }
         }
+    }
+
+    /// The first two incompatible layouts under one wire identity. Types with
+    /// a shared id use their encoded layout as their identity. Names and other
+    /// build metadata alone cannot make two wire layouts different.
+    #[doc(hidden)]
+    pub fn layout_conflict<'a>(
+        mut roots: impl Iterator<Item = &'a Shape>,
+        shared_ids: &[u64],
+    ) -> Option<(&'a Shape, &'a Shape)> {
+        fn bytes(shape: &Shape) -> Vec<u8> {
+            let mut writer = Writer::new();
+            shape.encode(&mut writer);
+            writer.into_bytes()
+        }
+        fn visit<'a>(
+            shape: &'a Shape,
+            seen: &mut crate::OrderedMap<u64, &'a Shape>,
+            shared_ids: &[u64],
+        ) -> Result<(), (&'a Shape, &'a Shape)> {
+            let mut id = match shape {
+                Shape::Record(r) => r.id,
+                Shape::Enum(e) => e.id,
+                Shape::Seq(s, _) | Shape::Array(s, _) | Shape::Option(s) => {
+                    return visit(s, seen, shared_ids)
+                }
+                _ => return Ok(()),
+            };
+            if shared_ids.contains(&id) {
+                id = crate::fnv1a(&bytes(shape));
+            }
+            if let Some(&previous) = seen.get(&id) {
+                if previous != shape && bytes(previous) != bytes(shape) {
+                    return Err((previous, shape));
+                }
+            } else {
+                seen.insert(id, shape);
+            }
+            let descend = |field: &'a Field| visit(&field.shape, seen, shared_ids);
+            match shape {
+                Shape::Record(r) => r.fields.iter().try_for_each(descend),
+                Shape::Enum(e) => e
+                    .variants
+                    .iter()
+                    .flat_map(|v| &v.fields)
+                    .try_for_each(descend),
+                _ => unreachable!(),
+            }
+        }
+        let mut seen = crate::OrderedMap::new();
+        roots
+            .try_for_each(|s| visit(s, &mut seen, shared_ids))
+            .err()
+    }
+
+    /// The path to `node` from `root`, the name this shape is held under: its
+    /// fields and variants named as `path_names` names them, entering options,
+    /// sequences and arrays without a step. `node` is found by its address, so an
+    /// equal shape that is not one of this shape's own nodes has no path.
+    #[doc(hidden)]
+    pub fn path_to(&self, node: &Shape, root: &str) -> Option<String> {
+        fn step(
+            out: &mut String,
+            name: &str,
+            tag: u32,
+            then: impl FnOnce(&mut String) -> bool,
+        ) -> bool {
+            let at = out.len();
+            out.push('.');
+            label(out, name, tag);
+            then(out) || {
+                out.truncate(at);
+                false
+            }
+        }
+        fn within(fields: &[Field], node: &Shape, out: &mut String) -> bool {
+            let mut fields = fields.iter();
+            fields.any(|f| step(out, f.name, f.tag, |out| walk(&f.shape, node, out)))
+        }
+        fn walk(shape: &Shape, node: &Shape, out: &mut String) -> bool {
+            match shape {
+                _ if std::ptr::eq(shape, node) => true,
+                Shape::Seq(s, _) | Shape::Array(s, _) | Shape::Option(s) => walk(s, node, out),
+                Shape::Record(r) => within(&r.fields, node, out),
+                Shape::Enum(e) => e
+                    .variants
+                    .iter()
+                    .any(|v| step(out, v.name, v.tag, |out| within(&v.fields, node, out))),
+                _ => false,
+            }
+        }
+        let mut out = root.to_string();
+        walk(self, node, &mut out).then_some(out)
     }
 
     /// Names a difference path's fields and variants, joined by dots, entering

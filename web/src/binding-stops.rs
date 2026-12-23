@@ -1,14 +1,14 @@
 //! Prove the finite values of a root numeric slot before printing its length.
 use crate::{expr::Scope, plan::Plan};
 use contract_syntax::{Expr, Span, Stmt, UnOp};
-use exact_plan::bytecode::instructions;
+use exact_plan::bytecode::{instructions, js_number};
 use exact_plan::{Code, Opcode, SlotsId, TypeKind, Value};
 use serde::Deserialize;
 use std::{
     cell::OnceCell,
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    rc::Rc,
+    sync::Arc,
 };
 
 const MAX_STOPS: usize = 16;
@@ -41,10 +41,10 @@ impl Refusal {
     }
 }
 
-type Proof = Result<Rc<[f64]>, Refusal>;
+type Proof = Result<Arc<[f64]>, Refusal>;
 
 #[derive(Clone, Default)]
-pub(crate) struct Stops(Rc<BTreeMap<SlotsId, Proof>>);
+pub(crate) struct Stops(Arc<BTreeMap<SlotsId, Proof>>);
 
 impl Stops {
     pub(crate) fn collect(plan: &Plan, map: &contract::SourceMap, entry: &Path) -> Self {
@@ -84,7 +84,7 @@ impl Stops {
             }
         }
         let mut sources = Sources::new(map, entry);
-        Self(Rc::new(
+        Self(Arc::new(
             stores
                 .into_iter()
                 .map(|(id, stores)| (id, prove(plan, id, &delivered, &stores, &mut sources)))
@@ -97,7 +97,7 @@ impl Stops {
         plan: &Plan,
         code: Code,
         continuous: bool,
-    ) -> Result<Option<Rc<[f64]>>, String> {
+    ) -> Result<Option<Arc<[f64]>>, String> {
         match direct_read(plan, code) {
             Some((Opcode::LoadSlot, id)) => self
                 .0
@@ -131,13 +131,20 @@ pub(crate) fn binds_numeric_state(plan: &Plan, code: Code) -> bool {
 }
 
 pub(crate) fn direct_read(plan: &Plan, code: Code) -> Option<(Opcode, u32)> {
-    let mut ops = instructions(plan.code(code));
-    let read = ops.next()?.ok()?;
-    if ops.next()?.ok()?.op == Opcode::Return && ops.next().is_none() {
-        Some((read.op, read.args[0] as u32))
-    } else {
-        None
+    let read = crate::plan::direct(plan, code)?;
+    Some((read.op, read.args[0] as u32))
+}
+
+/// A single slot read, optionally converted to text by the compiler.
+pub(crate) fn slot_text(plan: &Plan, code: Code) -> Option<(u32, bool)> {
+    if let Some((Opcode::LoadSlot, slot)) = direct_read(plan, code) {
+        return Some((slot, false));
     }
+    let [load, cast] = crate::plan::pair(plan, code)?;
+    (load.op == Opcode::LoadSlot
+        && cast.op == Opcode::Call
+        && cast.args[0] == exact_plan::Stdlib::ToString as u64)
+        .then_some((load.args[0] as u32, true))
 }
 
 fn prove(
@@ -192,10 +199,11 @@ pub(super) fn print(
     let mut result = map(&Value::Number(*last))?;
     for &n in rest.iter().rev() {
         let css = map(&Value::Number(n))?;
+        let literal = js_number(n);
         let condition = if n == 0. {
-            format!("Object.is({slot},{n})")
+            format!("Object.is({slot},{literal})")
         } else {
-            format!("{slot}==={n}")
+            format!("{slot}==={literal}")
         };
         result = format!("({condition}?{css}:{result})");
     }

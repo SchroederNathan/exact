@@ -7,6 +7,7 @@
 //! matching `location::canonical_entity_key`, and `BroadcastChannel` in-place reuse navigation
 //! with ACK fallback.
 
+use crate::control_emission::{pick, when};
 use crate::plan::Plan;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -19,18 +20,25 @@ pub(crate) fn app_id_hash(plan: &Plan, app_id: Option<&str>) -> String {
     if let Some(id) = app_id.filter(|s| !s.is_empty()) {
         hasher.update(b"app:");
         hasher.update(id.as_bytes());
-    } else {
-        hasher.update(b"routes:");
-        for r in &plan.routes {
-            hasher.update(plan.str(r.name).as_bytes());
-            hasher.update(b"\0");
-            hasher.update(plan.str(r.pattern).as_bytes());
-            hasher.update(b"\0");
-            hasher.update(r.parent.map_or(u32::MAX, |p| p.0).to_le_bytes());
-        }
+        return format!("{:x}", hasher.finalize())[..16].to_owned();
     }
-    let hex = format!("{:x}", hasher.finalize());
-    hex[..16].to_owned()
+    plan.facts
+        .view
+        .route_hash
+        .get_or_init(|| {
+            hasher.update(b"routes:");
+            for r in &plan.routes {
+                #[cfg(test)]
+                crate::census::record_visit(&plan.facts.publication_work.route_hash_rows);
+                hasher.update(plan.str(r.name).as_bytes());
+                hasher.update(b"\0");
+                hasher.update(plan.str(r.pattern).as_bytes());
+                hasher.update(b"\0");
+                hasher.update(r.parent.map_or(u32::MAX, |p| p.0).to_le_bytes());
+            }
+            format!("{:x}", hasher.finalize())[..16].to_owned()
+        })
+        .clone()
 }
 
 /// Returns `true` when any link carries a lowered `link window=` sentinel on `PropId::Target`.
@@ -80,33 +88,15 @@ pub(crate) fn runtime(plan: &Plan, census: &crate::census::Census, data_module: 
         .map(|s| s.trim_end_matches('/'))
         .filter(|s| !s.is_empty())
         .unwrap_or("");
-    let has_guards = !plan.route_guards.is_empty();
-    let send_auth = if has_guards {
-        ",authGen:routeAuthGen"
-    } else {
-        ""
-    };
-    let check_auth = if has_guards {
-        "if(m.authGen!==routeAuthGen)return;"
-    } else {
-        ""
-    };
-    let admit_nav = if has_guards {
-        "if(typeof routeAdmit==='function')nd=routeAdmit(nd);"
-    } else {
-        ""
-    };
+    let guarded = when(!plan.route_guards.is_empty());
+    let send_auth = guarded(",authGen:routeAuthGen");
+    let check_auth = guarded("if(m.authGen!==routeAuthGen)return;");
+    let admit_nav = guarded("if(typeof routeAdmit==='function')nd=routeAdmit(nd);");
     // Loading a route view can replay the entire action. Validate each attempt
     // but open the window only on acceptance. Links can run outside a turn.
     let (deliver, end) = if crate::commands::selected(plan).queues_window(plan, data_module) {
-        let (issue, check) = if has_guards {
-            (
-                "const issued=routeAuthGen;",
-                "if(issued!==routeAuthGen)return;",
-            )
-        } else {
-            ("", "")
-        };
+        let issue = guarded("const issued=routeAuthGen;");
+        let check = guarded("if(issued!==routeAuthGen)return;");
         let queue =
             "if(browserCommands)browserCommands.push([deliverWindow]);else deliverWindow();";
         (
@@ -116,11 +106,8 @@ pub(crate) fn runtime(plan: &Plan, census: &crate::census::Census, data_module: 
     } else {
         (String::new(), "")
     };
-    let link_click = if has_link_window(plan) {
-        "r.addEventListener('click',e=>{if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;const a=(e.composedPath?e.composedPath():[e.target]).find(n=>n&&n.nodeType===1&&n.tagName==='A'&&n.dataset&&n.dataset.routeWindow);if(!a)return;const m=a.dataset.routeWindow,h=a.getAttribute('href');if(!h)return;e.preventDefault();routeOpenWindow(h,m==='reuse'?true:m==='new'?false:undefined);});"
-    } else {
-        ""
-    };
+    let link_click = pick(has_link_window(plan), "r.addEventListener('click',e=>{if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;const a=(e.composedPath?e.composedPath():[e.target]).find(n=>n&&n.nodeType===1&&n.tagName==='A'&&n.dataset&&n.dataset.routeWindow);if(!a)return;const m=a.dataset.routeWindow,h=a.getAttribute('href');if(!h)return;/*external*/e.preventDefault();routeOpenWindow(h,m==='reuse'?true:m==='new'?false:undefined);});");
+    let link_click = link_click.replace("/*external*/", &crate::routes::external_guard(plan, "a"));
     format!(
         "const routeWinPolicies={policies},routeWinIdQ={id_q},routeWinOrigin={origin_js},routeWins=new Map(),routeWinAcks=new Map();\
 const routeWinEnc=typeof TextEncoder==='function'?new TextEncoder():null;\

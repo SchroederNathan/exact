@@ -14,8 +14,7 @@ function windowRevealFragment(hash,repeat=false){
     if(!state.node.isConnected||state.node.closest('[hidden],[inert]')||
       !state.node.getClientRects().length)continue;
     const index=state.next.findIndex(row=>{
-      /*control.fragment-read*/
-      return /*control.fragment-match*/;
+      /*control.fragment-match*/;
     });
     if(index<0)continue;
     windowBand(state.node,state,index);
@@ -47,7 +46,6 @@ function windowRepeatFragment(url){
 /*control.click-fallback*/r.addEventListener('click',event=>{
   if(event.defaultPrevented||event.button||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
   const link=event.target.closest('a[href]');
-  if(!(link instanceof HTMLAnchorElement)||link.hasAttribute('download')||
-    link.target&&link.target!=='_self')return;
+  if(!(link instanceof HTMLAnchorElement)||link.matches('/*control.native-link*/'))return;
   if(windowRepeatFragment(link.href))event.preventDefault();
 });

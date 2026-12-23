@@ -7,8 +7,10 @@ const OPTIONS: Options = Options {
     reference: false,
 };
 
-const STORE_LINK: &str =
-    "Ordinary Apple builds do not yet carry origin collections. Notebook is the only product supported by the Apple qualification build.";
+const ACCOUNT_REQUIRED: &str =
+    "iOS requires an account partition for origin collections. \
+    Keep the same id, fields and order. Add `partition account keep-sealed` after `order`. \
+    Declare an `exactAccount()` resource in the root component and configure `oauth2-pkce` in the `auth` block of `app.json`.";
 
 const ORIGIN: &str = r#"type Note = {
   id: string,
@@ -107,10 +109,10 @@ fn refuse_publication(source: &Path, declaration: &Path, at: (usize, usize), exp
 fn notebook_admits_its_origin_envelope_for_apple_selection() {
     let app = root().join("apps/notes/fixtures/local");
     let source = app.join("app.contract");
-    refuse_publication(&source, &source, (11, 1), STORE_LINK);
+    refuse_publication(&source, &source, (11, 1), ACCOUNT_REQUIRED);
     let error = build_app_from(OPTIONS, "notebook", &source).unwrap_err();
     assert_eq!(error.class(), exact_diag::Class::Finding);
-    refuse(error, &source, (11, 1), STORE_LINK);
+    refuse(error, &source, (11, 1), ACCOUNT_REQUIRED);
     let contract::PortCompiled::Collection(compiled) =
         contract::compile_path_ported(&source).unwrap()
     else {
@@ -133,11 +135,68 @@ fn notebook_admits_its_origin_envelope_for_apple_selection() {
     );
 }
 
+fn health_app(name: &str, source: &str, mut manifest: serde_json::Value) -> App {
+    let app = App::new(name, source);
+    if manifest["app"].is_null() {
+        manifest["app"] = serde_json::json!({"id":"org.exact.health","name":"Health"});
+    }
+    manifest["host"] = serde_json::json!({"ios":{"minimumOS":"18.0"}});
+    manifest["frame_health"] = serde_json::json!({"mode":"core"});
+    fs::write(app.0.join("app.json"), manifest.to_string()).unwrap();
+    app
+}
+
 #[test]
-fn another_origin_declaration_names_the_one_qualified_product() {
+fn frame_health_refuses_shared_and_reference_hosts_before_compiling() {
+    let app = health_app(
+        "shared-health",
+        "component App:\n  view:\n    text \"Hello\"\n",
+        serde_json::json!({}),
+    );
+    for (action, reference) in [
+        (BuildAction::Link, true),
+        (BuildAction::LinkOwn(core_product::Own::DynamicCore), false),
+        (BuildAction::ModuleHost(&app.0), false),
+    ] {
+        let err = Options {
+            reference,
+            ..OPTIONS
+        }
+        .link_standalone("shared-health", &app.source(), action)
+        .unwrap_err();
+        assert!(err.to_string().contains("frame_health"), "{err}");
+    }
+}
+
+#[test]
+fn frame_health_requires_the_app_window_delegate() {
+    let fixture = root().join("contract/tests/fixtures/account");
+    let account = fs::read_to_string(fixture.join("app.contract")).unwrap();
+    let manifest = serde_json::from_slice(&fs::read(fixture.join("app.json")).unwrap()).unwrap();
+    for app in [
+        health_app("local-health", ORIGIN, serde_json::json!({})),
+        health_app("account-health", &account, manifest),
+    ] {
+        let result = origin::compile_for_build(
+            &app.source(),
+            origin::Target::Standalone(&app.0, false),
+            true,
+            |errors| contract::format_compile_errors(&errors).into(),
+        );
+        let err = result.err().expect("collection admitted frame_health");
+        let message = err.to_string();
+        assert!(
+            message.contains("frame_health") && message.contains("off"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn another_origin_declaration_names_the_account_partition() {
     let app = App::new("other-origin", &ORIGIN.replace("notes", "journal"));
     let source = app.source();
-    refuse_publication(&source, &source, (5, 1), STORE_LINK);
+    refuse_publication(&source, &source, (5, 1), ACCOUNT_REQUIRED);
 }
 
 #[test]
@@ -221,10 +280,10 @@ fn an_origin_refusal_keeps_its_sentence_when_the_location_compile_fails() {
         |_| None,
     )
     .unwrap();
-    let error = selected.window_refusal(&source);
+    let error = selected.account_required(&source);
     assert_eq!(
         error.to_string(),
-        format!("{}: {STORE_LINK}", source.display())
+        format!("{}: {ACCOUNT_REQUIRED}", source.display())
     );
     let Failure::Findings(findings) = error else {
         panic!("{error}");
@@ -250,7 +309,7 @@ fn an_origin_refusal_prints_the_compilers_byte_column_after_a_bom() {
     assert!(diagnostic
         .to_string()
         .starts_with(&format!("{}:1:4", source.display())));
-    refuse_publication(&source, &source, (1, 4), STORE_LINK);
+    refuse_publication(&source, &source, (1, 4), ACCOUNT_REQUIRED);
 }
 
 #[test]
@@ -292,7 +351,7 @@ fn a_collection_refusal_points_to_its_imported_declaration() {
     );
     let declaration = app.0.join("rows.contract");
     fs::write(&declaration, ORIGIN).unwrap();
-    refuse_publication(&app.source(), &declaration, (5, 1), STORE_LINK);
+    refuse_publication(&app.source(), &declaration, (5, 1), ACCOUNT_REQUIRED);
 }
 
 #[test]
@@ -323,7 +382,7 @@ fn canvas_source() -> String {
 fn a_canvas_control_without_a_data_crate_admits_its_origin_collection() {
     let app = App::new("canvas-control", &canvas_source());
     let source = app.source();
-    refuse_publication(&source, &source, (5, 1), STORE_LINK);
+    refuse_publication(&source, &source, (5, 1), ACCOUNT_REQUIRED);
 }
 
 #[test]
@@ -590,7 +649,8 @@ fn a_timer_without_an_elapsed_read_selects_the_clocked_opener() -> Result<()> {
     fs::copy(notebook.with_file_name("app.json"), app.0.join("app.json")).unwrap();
     let compiled = contract::compile_path_collection_mapped(&app.source()).unwrap();
     assert!(!reads_elapsed_clock(&compiled.plan));
-    let opener = crate::selection::origin_open(&compiled.plan);
+    let opener =
+        crate::selection::opener(exact_engine_origin::ClockEntries::for_plan(&compiled.plan));
     assert_eq!(opener, "exact_origin_view_open_clocked");
     let ((_, swift), _) = crate::selection::swift_origin_registry(&compiled.envelope)?;
     assert!(swift.contains("let links = exact_origin_links_create_notebook(7)!"));
@@ -702,11 +762,9 @@ fn duo_lab_keeps_live_viewports_after_loading_fixed_answers() {
             "{name}"
         );
     }
-    assert!(
-        app_bytecode::resolve(&dir, &plan, &map, false, false, false)
-            .unwrap()
-            .is_none()
-    );
+    assert!(app_bytecode::resolve(&dir, &plan, &map, false, false)
+        .unwrap()
+        .is_none());
 }
 
 #[test]
@@ -842,4 +900,53 @@ fn arrangement_controllers_only_link_for_the_routed_panes_hatch() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn search_and_arrangement_share_one_pane_controller_when_needed() {
+    for search in [false, true] {
+        for arranged in [false, true] {
+            let mut hooks = super::swift_hooks::SwiftHooks {
+                window_host: true,
+                scroll: true,
+                header_search: search,
+                ..Default::default()
+            };
+            hooks.owner.search_detail = true;
+            hooks.owner.arrangement = arranged;
+            hooks.owner.route_bar = true;
+            let mut links = String::new();
+            hooks.emit(&mut links);
+            assert_eq!(
+                links.contains("class SecondaryPaneView:"),
+                arranged,
+                "search={search}, arranged={arranged}"
+            );
+            assert_eq!(
+                links.matches("class ContentPane:").count(),
+                usize::from(search || arranged),
+                "search={search}, arranged={arranged}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_hidden_checkbox_still_needs_a_uikit_presenter() {
+    let app = App::new(
+        "hidden-checkbox",
+        r#"component App
+  view
+    column
+      Panel(shown=false)
+component Panel(shown: bool)
+  view
+    if shown:
+      input type="checkbox" aria-label="Agree"
+    else:
+      text "Ready"
+"#,
+    );
+    let error = build_preparing(OPTIONS, &app.source(), no_catalogue).unwrap_err();
+    assert!(error.to_string().contains("checkbox"), "{error}");
 }

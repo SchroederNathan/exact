@@ -98,7 +98,7 @@ pub(super) unsafe fn check_scroll(
     let children = window.children();
     let email = &children.fields[0];
     // Query both provider types against the same moving window.
-    let plain = email.automation();
+    let plain = email.automation()?;
     let secure = exact_windows_password::Element::new(email.hwnd, "Private code".into());
     let check_visibility = |offscreen: bool| -> Result<()> {
         for provider in [&plain, secure.provider()] {
@@ -323,54 +323,6 @@ pub(super) unsafe fn check_scroll(
     Ok(())
 }
 
-pub(super) unsafe fn check_text_size(window: &Window) -> Result<()> {
-    let settings = window.settings.as_ref().unwrap();
-    assert!(settings.token.is_some(), "missing text size subscription");
-    let actual = settings.source.TextScaleFactor()? as f32;
-    assert_eq!(Viewport::read(window.hwnd)?.text_scale, actual);
-    let fields = &window.children().fields;
-    let (subject, message) = (&fields[0], &fields[1]);
-    window.change_text_size(1.)?;
-    window.activate(1);
-    let store = message.store();
-    let start = store.value()?;
-    store.select_span(0..0)?;
-    store.insert("Hi ")?;
-    store.select_span(0..3)?;
-    UpdateWindow(message.hwnd).ok()?;
-    let original = store.selection_bounds()?;
-    for scale in [2., 2.25, 1.] {
-        window.change_text_size(scale)?;
-        assert!(store.selection_bounds().is_err(), "stale text bounds");
-        UpdateWindow(message.hwnd).ok()?;
-        assert_eq!(GetFocus(), message.hwnd);
-        assert_eq!(store.selection(), 0..3);
-        assert_eq!(store.value()?, format!("Hi {start}"));
-        let bounds = store.selection_bounds()?;
-        let height = bounds.bottom - bounds.top;
-        let expected = ((original.bottom - original.top) as f32 * scale).round();
-        assert!((height as f32 - expected).abs() <= 2.);
-        if scale == 1. {
-            assert_eq!(bounds, original);
-        }
-    }
-    assert!(store.undo()?);
-    assert_eq!(store.value()?, start);
-
-    window.activate(0);
-    UpdateWindow(subject.hwnd).ok()?;
-    let before = caret(subject.hwnd)?;
-    window.change_text_size(2.25)?;
-    UpdateWindow(subject.hwnd).ok()?;
-    let after = caret(subject.hwnd)?;
-    let field = subject.area.get();
-    assert!(after.bottom - after.top > before.bottom - before.top);
-    assert!(after.top >= 2 && after.bottom <= field.bottom - field.top - 2);
-    SendMessageW(window.hwnd, TEXT_SIZE, None, None);
-    assert_eq!(Viewport::read(window.hwnd)?.text_scale, actual);
-    Ok(())
-}
-
 #[cfg(feature = "gpu-fields")]
 #[test]
 #[ignore = "run alone in a signed-in Windows session with hardware Direct2D"]
@@ -516,7 +468,7 @@ fn seeded_markdown_repaints_unchanged_text_after_a_fence_edit() -> Result<()> {
     let source = include_str!("../../letter.contract")
         .replace("textarea value", r#"textarea markup="markdown" value"#)
         .replace("A walk by the river?", r"``\n\n*future* ~~past~~ **now**");
-    run(&source, Trial::Markdown)
+    run(&source, Trial::Markdown(check_markdown))
 }
 
 #[cfg(feature = "markdown")]
@@ -599,8 +551,8 @@ pub(super) unsafe fn press_key(
         keys[VK_SHIFT.0 as usize] = 0x80;
     }
     SetKeyboardState(&keys)?;
-    let result = note.key(
-        window,
+    let result = window.field_key(
+        note,
         &MSG {
             hwnd,
             message: WM_KEYDOWN,
@@ -704,7 +656,7 @@ pub(super) unsafe fn check_read_only(window: &Window, events: &Receiver<Event>) 
     let background = |field: &Control| -> Result<()> {
         assert_eq!(GetFocus(), field.hwnd);
         assert_ne!(GetForegroundWindow(), window.hwnd);
-        let provider = field.automation();
+        let provider = field.automation()?;
         let focused = bool::try_from(&provider.GetPropertyValue(UIA_HasKeyboardFocusPropertyId)?)?;
         let text: ITextProvider2 = provider.GetPatternProvider(UIA_TextPattern2Id)?.cast()?;
         let mut active = Default::default();
@@ -1229,7 +1181,7 @@ pub(super) unsafe fn check(
         document.Pop(TF_POPF_ALL)?;
         let service = windows_core::ComObject::new(Listener {
             text: text.clone(),
-            provider: field.automation(),
+            provider: field.automation()?,
             reply,
             fired: Cell::new(false),
         });

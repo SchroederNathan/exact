@@ -25,12 +25,15 @@ private final class MacMaterialView: NSView {
   fileprivate private(set) var effect: NSView?
   private var tint: (UInt32, UInt32)?
   private var accent = false
+  private var tintSynced = false
+  private var capsule = false
 
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
   private func use<T: NSView>(_ type: T.Type, make: () -> T) -> T {
     if let current = effect as? T { return current }
     effect?.removeFromSuperview()
+    tintSynced = false
     let next = make()
     next.autoresizingMask = [.width, .height]
     next.setAccessibilityElement(false)
@@ -40,27 +43,55 @@ private final class MacMaterialView: NSView {
   }
 
   func configure(_ material: MacMaterial, row: ExactSceneMaterial, radius: CGFloat, active: Bool) {
+    configure(
+      material, tinted: row.tinted != 0, tintLight: row.tint_light, tintDark: row.tint_dark,
+      interactive: row.interactive, radius: radius, active: active)
+  }
+
+  func configure(
+    _ material: MacMaterial, tinted: Bool, tintLight: UInt32, tintDark: UInt32,
+    interactive: UInt32, radius: CGFloat, capsule: Bool = false, active: Bool
+  ) {
+    self.capsule = capsule
+    let resolvedRadius = capsule ? min(bounds.width, bounds.height) * 0.5 : radius
     switch material {
     case .glass(let clear, let prominent):
       if #available(macOS 26.0, *) {
         let glass = use(NSGlassEffectView.self) { NSGlassEffectView(frame: bounds) }
         let style: NSGlassEffectView.Style = clear ? .clear : .regular
         if glass.style != style { glass.style = style }
-        if glass.cornerRadius != radius { glass.cornerRadius = radius }
-        tint = row.tinted != 0 ? (row.tint_light, row.tint_dark) : nil
+        if glass.cornerRadius != resolvedRadius { glass.cornerRadius = resolvedRadius }
+        let nextTint: (UInt32, UInt32)? = tinted ? (tintLight, tintDark) : nil
+        let tintChanged =
+          !tintSynced || accent != prominent || (tint?.0 != nextTint?.0) || (tint?.1 != nextTint?.1)
+        tint = nextTint
         accent = prominent
         #if compiler(>=6.4)
           if #available(macOS 27.0, *) {
-            let interactive = row.interactive == 2 || (row.interactive == 0 && active)
-            if glass.effectIsInteractive != interactive { glass.effectIsInteractive = interactive }
+            let isInteractive = interactive == 2 || (interactive == 0 && active)
+            if glass.effectIsInteractive != isInteractive {
+              glass.effectIsInteractive = isInteractive
+            }
           }
         #endif
-        updateTint()
+        if tintChanged { updateTint() }
       } else {
-        blur(clear ? .underWindowBackground : .popover, radius)
+        blur(clear ? .underWindowBackground : .popover, resolvedRadius)
       }
     case .blur(let style):
-      blur(style, radius)
+      blur(style, resolvedRadius)
+    }
+  }
+
+  override func layout() {
+    super.layout()
+    guard capsule else { return }
+    let r = min(bounds.width, bounds.height) * 0.5
+    if #available(macOS 26.0, *), let glass = effect as? NSGlassEffectView {
+      if glass.cornerRadius != r { glass.cornerRadius = r }
+    } else if let layer = effect?.layer, layer.cornerRadius != r {
+      layer.cornerRadius = r
+      layer.masksToBounds = r > 0
     }
   }
 
@@ -87,6 +118,7 @@ private final class MacMaterialView: NSView {
 
   func updateTint() {
     if #available(macOS 26.0, *), let glass = effect as? NSGlassEffectView {
+      tintSynced = true
       let color =
         tint.map { packedNSColor(macViewIsDark(self) ? $0.1 : $0.0) }
         ?? (accent ? NSColor.controlAccentColor : nil)
@@ -118,6 +150,17 @@ func macGlassOwner(_ view: NSView) -> UInt32? {
 func isAppBackdropSubview(_ view: NSView) -> Bool {
   if #available(macOS 26.0, *), view is NSGlassEffectContainerView { return true }
   return (view as? MacMaterialView)?.behindField == false
+}
+
+// The corner radius of a backdrop that does not take it from the box's border.
+func macBackdropRadius(_ box: SceneBoxView) -> CGFloat? {
+  guard let backdrop = box.subviews.first as? MacMaterialView, !backdrop.behindField
+  else { return nil }
+  var radius = backdrop.effect?.layer?.cornerRadius
+  if #available(macOS 26.0, *), let glass = backdrop.effect as? NSGlassEffectView {
+    radius = glass.cornerRadius
+  }
+  return radius == box.paint.map { CGFloat($0.top_left_x) } ? nil : radius
 }
 
 // Reopening a panel usually creates new scene IDs. Keep only the two
@@ -166,14 +209,16 @@ extension SessionView {
 }
 
 func macHasMaterial(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
-  let row: ExactSceneMaterial? = snapshot.row(id, .material)
-  return row != nil
+  (snapshot.row(id, .material) as ExactSceneMaterial?) != nil
+    || (snapshot.row(id, .buttonface) as ExactSceneButtonFace?).flatMap(macButtonBackdrop) != nil
 }
 
 @MainActor func applyAppMaterialOnBox(
   _ box: SceneBoxView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, closed: Bool
 ) {
-  guard let row: ExactSceneMaterial = snapshot.row(id, .material) else {
+  let row: ExactSceneMaterial? = snapshot.row(id, .material)
+  let face: ExactSceneButtonFace? = row == nil ? snapshot.row(id, .buttonface) : nil
+  if row == nil && face == nil {
     removeAppMaterialFromBox(box, savingFor: host)
     return
   }
@@ -181,7 +226,7 @@ func macHasMaterial(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
   if !box.translatesAutoresizingMaskIntoConstraints {
     box.translatesAutoresizingMaskIntoConstraints = true
   }
-  if #available(macOS 26.0, *), row.group != 0 {
+  if #available(macOS 26.0, *), let row, row.group != 0 {
     let group: NSGlassEffectContainerView
     if let mounted = box.subviews.first as? NSGlassEffectContainerView {
       group = mounted
@@ -195,10 +240,11 @@ func macHasMaterial(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
       group.contentView = content
       box.addSubview(group, positioned: .below, relativeTo: box.subviews.first)
     }
-    group.spacing = CGFloat(row.group_spacing)
+    let spacing = CGFloat(row.group_spacing)
+    if group.spacing != spacing { group.spacing = spacing }
     return
   }
-  guard let material = macBackdrop(row) else {
+  guard let material = row.flatMap(macBackdrop) ?? face.flatMap(macButtonBackdrop) else {
     removeAppMaterialFromBox(box, savingFor: host)
     return
   }
@@ -220,20 +266,38 @@ func macHasMaterial(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
     removeAppMaterialFromBox(box)
     if let reused = host.glassBackdrops.take(material) {
       background = reused
-      background.frame = box.bounds
+      if background.frame != box.bounds { background.frame = box.bounds }
     } else {
       background = MacMaterialView(frame: box.bounds)
       background.autoresizingMask = [.width, .height]
     }
     box.addSubview(background, positioned: .below, relativeTo: box.subviews.first)
   }
-  let radius = CGFloat(box.paint?.top_left_x ?? (row.button_style == 0 ? 0 : 8))
-  background.configure(
-    material, row: row, radius: radius, active: box.isPressable && !box.isDisabled)
+  let active = box.isPressable && !box.isDisabled
+  if let row {
+    background.configure(
+      material, row: row, radius: CGFloat(box.paint?.top_left_x ?? 0), active: active)
+  } else if let face {
+    let fixed = (face.flags & (1 << 5)) != 0
+    let paintRadius = CGFloat(box.paint?.top_left_x ?? 0)
+    let radius =
+      fixed
+      ? CGFloat(face.corner_radius)
+      : paintRadius > 0 ? paintRadius : CGFloat([2: 4, 3: 8, 4: 12][face.corner_style] ?? 8)
+    background.configure(
+      material, tinted: (face.flags & (1 << 6)) != 0, tintLight: face.tint_light,
+      tintDark: face.tint_dark, interactive: 0, radius: radius,
+      capsule: !fixed && face.corner_style == 5, active: active)
+  }
 }
 
 func refreshAppMaterialAppearance(_ box: SceneBoxView, _ ap: NSAppearance?) {
   if let background = box.subviews.first as? MacMaterialView, !background.behindField {
     background.updateTint()
   }
+}
+
+@MainActor func trimMacMaterialCaches(_ host: SessionView) {
+  host.glassBackdrops.regular = nil
+  host.glassBackdrops.clear = nil
 }

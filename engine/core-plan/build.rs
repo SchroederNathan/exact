@@ -18,6 +18,7 @@ macro_rules! admission {
         constructs { $(($key:literal, $lower:expr),)* }
         unread { $($unread:ident,)* }
         plain_text_none { $($none:ident $(=> uikit($uikit_node:ident))?,)* }
+        property_guards { $(($property:ident, $read:ident),)* }
         guards { $(($guarded:ident, $call:ident),)* }
         lists { $(($list:literal, $list_rule:expr),)* }
         mutation_work { $($mutation:literal,)* }
@@ -86,9 +87,7 @@ macro_rules! admission {
                 || env::var_os("CARGO_CFG_EXACT_GEOMETRY_OBSERVERS").is_some();
             $(if (geometry || !matches!($key, "handlers.event.resize" | "handlers.event.intersect"))
                 && (image_nodes || $key != "node.Image")
-                && (vectors || $key != "style.transform")
-                && ($key != "style.control_size" || env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none()
-                    || env::var_os("CARGO_CFG_EXACT_BUTTON_METRICS").is_some()) {
+                && (vectors || $key != "style.transform") {
                 emit($key, stringify!($lower));
             })*
             if native { $(emit($native, "Metadata");)* }
@@ -131,10 +130,12 @@ macro_rules! admission {
             out.push_str("];\n");
             writeln!(out, "pub(crate) const APPKIT_SELECTION: &[&str] = &{:?};", &[$($selection),*]).unwrap();
             unread(&mut out, &[$(StyleId::$unread),*], &[$(StyleId::$none),*]);
-            let uikit_none: &[(u8, u16)] = &[
-                $($( (NodeType::$uikit_node as u8, StyleId::$none as u16), )?)*
-            ];
-            writeln!(out, "pub(crate) const UIKIT_NONE: &[(u8, u16)] = &{uikit_none:?};").unwrap();
+            out.push_str("pub(crate) fn uikit_none(node: u8, style: u16) -> bool { match style {\n");
+            $($(writeln!(out, "{} => node == {},", StyleId::$none as u16, NodeType::$uikit_node as u8).unwrap();)?)*
+            out.push_str("_ => false, } }\n");
+            out.push_str("pub(crate) const PROPERTY_GUARDS: &[(u16, u64)] = &[\n");
+            $(writeln!(out, "({}, exact_plan::Stdlib::{} as u64),", PropId::$property as u16, stringify!($read)).unwrap();)*
+            out.push_str("];\n");
             out.push_str("pub(crate) const GUARD_CALLS: &[(u16, exact_plan::Stdlib)] = &[\n");
             $(writeln!(out, "({}, exact_plan::Stdlib::{}),", StyleId::$guarded as u16, stringify!($call)).unwrap();)*
             out.push_str("];\n");
@@ -158,6 +159,13 @@ fn binding_index(out: &mut String, keys: &[String], kind: &str, rows: &[(u16, &s
 }
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(exact_positions)");
+    println!("cargo:rustc-check-cfg=cfg(exact_invokers)");
+    if env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none()
+        || env::var_os("CARGO_CFG_EXACT_CORE_DYNAMIC").is_some()
+    {
+        println!("cargo:rustc-cfg=exact_invokers");
+    }
     println!("cargo:rustc-check-cfg=cfg(exact_literal_timers)");
     println!("cargo:rerun-if-changed=tables/admission.in");
     println!("cargo:rerun-if-changed=src/paint_field.rs");
@@ -184,8 +192,12 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_delivery_check)");
     println!("cargo:rustc-check-cfg=cfg(exact_selection_events)");
     println!("cargo:rustc-check-cfg=cfg(exact_geometry_observers)");
+    println!("cargo:rustc-check-cfg=cfg(exact_mac_text_export)");
+    println!("cargo:rustc-check-cfg=cfg(exact_mac_export_check)");
     println!("cargo:rustc-check-cfg=cfg(exact_button_metrics)");
     println!("cargo:rustc-check-cfg=cfg(exact_core_product)");
+    println!("cargo:rustc-check-cfg=cfg(exact_mac_table)");
+    println!("cargo:rustc-check-cfg=cfg(exact_text_root)");
     println!("cargo:rustc-check-cfg=cfg(exact_native)");
     println!("cargo:rustc-check-cfg=cfg(exact_scene_admission)");
     let native = env::var_os("CARGO_CFG_EXACT_NATIVE").is_some();
@@ -201,17 +213,6 @@ fn main() {
     )
     .unwrap();
     writeln!(out, "pub const IMAGE_NODES: bool = {image_nodes};").unwrap();
-    // Each selection that changes what is admitted records its own census and ledger.
-    let catalogue = if image_nodes {
-        "-images"
-    } else if field_events {
-        "-fields"
-    } else if native {
-        "-native"
-    } else {
-        ""
-    };
-    writeln!(out, "pub const CATALOGUE: &str = {catalogue:?};").unwrap();
     let keyboards: Vec<_> = rows(&table["field_traits"]["keyboard"])
         .flat_map(|row| row[0].as_str().unwrap().split_ascii_whitespace())
         .collect();
@@ -233,6 +234,9 @@ fn main() {
         let Some(prop) = state["prop"].as_str() else {
             continue;
         };
+        if state["feature"] == "mac_table" && env::var_os("CARGO_CFG_EXACT_MAC_TABLE").is_none() {
+            continue;
+        }
         let id = PropId::ALL.into_iter().find(|p| p.name() == prop);
         let id = id.expect("a state's property is in the kernel schema") as u16;
         let word = state["word"].as_str().unwrap_or_default();
@@ -342,7 +346,8 @@ fn main() {
         if table == "modules" {
             module_features = body;
         } else if !body.is_empty() {
-            writeln!(out, "for r in p.{table}.iter() {{ {body} }}").unwrap();
+            let id = table.to_ascii_uppercase();
+            writeln!(out, "if !cfg!(exact_text_root) || exact_plan::input::TEXT_ROOT_TABLES & (1 << exact_plan::table_id::{id}) != 0 {{ for r in p.{table}.iter() {{ {body} }} }}").unwrap();
         }
     }
     out.push_str("}\n");

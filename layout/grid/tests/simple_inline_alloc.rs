@@ -90,7 +90,7 @@ fn run_cold_grid_many(cols: usize, rows: usize, iters: usize) -> (usize, usize, 
 
 #[test]
 fn simple_grid_small_and_large_parity() {
-    for (cols, rows) in [(2, 2), (4, 2), (4, 4), (4, 32)] {
+    for (cols, rows) in [(2, 2), (4, 2), (4, 4), (4, 6), (4, 32), (4, 33)] {
         let (t1, r1) = build_grid(cols, rows);
         let fast = run_grid(t1, r1, u32::MAX);
         // One step cannot pay for cold inline dispatch.
@@ -121,8 +121,24 @@ fn bench_simple_grid_cold_allocs() {
             4 => 6,
             8 => 9,
             16 => 10,
-            _ => 24,
+            _ => 23,
         };
         assert!(allocs <= iters * limit, "{label} used {allocs} allocations");
     }
+}
+
+#[test]
+fn late_definite_item_does_not_copy_the_auto_placement_queue() {
+    let (mut tree, root) = build_grid(16, 8);
+    let last = tree.children(root)[127];
+    let mut cell = tree.style(last).clone();
+    cell.grid_item.placement = [[GridLine::Line(1), GridLine::Auto]; 2];
+    tree.set_style(last, cell);
+    let mut placement =
+        exact_layout_grid::GridPlacement::new(&tree, root, [16, 8], BoxChildren::measured).unwrap();
+    let (_, allocs, bytes, _) = measure(|| while !placement.step(&tree).unwrap() {});
+    let mut areas = placement.areas().unwrap();
+    assert_eq!(areas.next().unwrap().1, [[1, 2], [0, 1]]);
+    assert_eq!(areas.last(), Some((last, [[0, 1], [0, 1]])));
+    assert_eq!(allocs, 0, "{bytes} bytes allocated during placement");
 }

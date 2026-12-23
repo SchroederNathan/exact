@@ -58,7 +58,7 @@ pub(crate) const DYNAMIC: Links = Links {
     styles: Some(&StyleUnit {
         borders: Some(exact_core::layout_seam::read_border),
         block: Some(unsupported_blocks::<true>),
-        display_scope: Some(display_in_scope::<true>),
+        display_scope: Some(style_in_scope::<true, true>),
         grid: Some(grid::LINK),
         offsets: Some(&OFFSET_BASES),
         math: Some(dynamic_style::math::attach),
@@ -71,7 +71,7 @@ pub(crate) const DYNAMIC: Links = Links {
         paint: Some(
             const {
                 &paint::dynamic_bound_with::<{ UNREAD_ROWS | GUARD_CALLS }>()
-                    .with_rotation::<true, true>()
+                    .rotation_checks::<{ presentation::ROTATION_GUARDS }, true>()
                     .with_scale_origin()
             },
         ),
@@ -661,11 +661,13 @@ component App:
             expected.remove("style.transform");
             assert!(lookup("style.transform").is_none());
         }
-        if !apple {
-            assert!(matches!(lookup("style.transition"), Some(Lower::Metadata)));
-        } else {
+        if apple || host == AdmissionHost::AndroidCanvas {
             expected.extend(pan.map(String::from));
+        }
+        if apple {
             assert!(matches!(lookup("style.transition"), Some(Lower::Paint(_))));
+        } else {
+            assert!(matches!(lookup("style.transition"), Some(Lower::Metadata)));
         }
         if matches!(host, AdmissionHost::Portable | AdmissionHost::Gtk) {
             for key in [
@@ -692,36 +694,40 @@ component App:
             }
             assert!(matches!(lookup("style.rotate_axis"), Some(Lower::Metadata)));
         }
+        assert!(matches!(
+            lookup("style.control_size"),
+            Some(Lower::Style(StylePropId::CONTROL_SIZE))
+        ));
         if host != AdmissionHost::UIKit {
             assert!(matches!(
                 lookup("style.press_haptic"),
                 Some(Lower::Metadata)
             ));
-            for key in [
-                "style.filter",
-                "style.control_size",
-                "style.scroll_snap_stop",
-            ] {
+            for key in ["style.filter", "style.scroll_snap_stop"] {
                 assert!(expected.remove(key), "{key}");
                 assert!(lookup(key).is_none(), "{key}");
             }
         } else {
             assert!(matches!(
-                lookup("style.control_size"),
-                Some(Lower::Style(StylePropId::CONTROL_SIZE))
-            ));
-            assert!(matches!(
                 lookup("style.scroll_snap_stop"),
                 Some(Lower::Style(StylePropId::SCROLL_SNAP_STOP))
             ));
         }
-        if !matches!(host, AdmissionHost::AppKit | AdmissionHost::Gtk) {
+        if !matches!(
+            host,
+            AdmissionHost::AppKit | AdmissionHost::Gtk | AdmissionHost::AndroidCanvas
+        ) {
             assert!(expected.remove("style.caret_color"));
         }
         if host != AdmissionHost::AppKit {
             assert!(expected.remove("stdlib.rangeFrame"));
             assert!(lookup("stdlib.rangeFrame").is_none());
-            for key in appkit_keys {
+            // UIKit also presents commanded popovers; the toggle event stays AppKit's.
+            let uikit = host == AdmissionHost::UIKit;
+            for key in appkit_keys
+                .into_iter()
+                .filter(|k| !uikit || !k.starts_with("command."))
+            {
                 assert!(expected.remove(key), "{key}");
                 assert!(lookup(key).is_none(), "{key}");
             }

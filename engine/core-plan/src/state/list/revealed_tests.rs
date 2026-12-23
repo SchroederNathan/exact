@@ -1254,6 +1254,14 @@ fn reveal_seeks_only_the_addressed_outer_row_and_preserves_loaded_neighbors() {
     settle(&mut s, second, 0.);
     let before = s.window_position(first);
     let folder = Value::str("in/box:1");
+    let prior = s.window_position(second);
+    assert_eq!(
+        s.window_row("feed", &Value::Number(77.), Some(&folder)),
+        Some((second, 77. * 24., 24.))
+    );
+    assert_eq!(s.window_position(second), prior);
+    assert!(s.target("item-1-77").is_none());
+    assert!(s.window_row("feed", &Value::Number(100.), None).is_none());
     let row = s
         .reveal_row("feed", &Value::Number(77.), "end", Some(&folder))
         .unwrap()
@@ -1346,9 +1354,9 @@ fn virtual_window_keeps_the_top_and_visible_row_when_padding_changes() {
     settle(&mut s, id, 144.);
     s.action(exact_plan::ActionsId(0), &[]).unwrap();
     drain(&mut s);
-    assert_eq!(s.unmeasured_window_offset(id), Some(144.));
+    assert_eq!(s.window_preparation(id).unwrap().0, 144.);
     settle(&mut s, id, 144.);
-    assert_eq!(s.unmeasured_window_offset(id), None);
+    assert!(s.window_preparation(id).is_none());
     assert_eq!(s.window_position(id), Some((168., 948.)));
     assert_eq!(s.first_visible_row(id, 173., 96.).unwrap().1, 5.);
     assert!(s.first_visible_row(id, 1008., 96.).is_none());

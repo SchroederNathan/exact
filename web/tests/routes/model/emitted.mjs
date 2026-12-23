@@ -14,7 +14,7 @@ import { join, resolve } from 'node:path';
 import { RouteNode, routeCSS, routeMedia } from '../../routes-hostless.mjs';
 import { world, apply, run, see, topOf, TODAY, RULE, SAME, GO, FORM, SCALAR_SCHEMA } from './session.mjs';
 import { once } from '../../support/differential.mjs';
-import { checkedSource, routeSource } from '../../support/route-scripts.mjs';
+import { checkedSource, inlineDevelopment, routeSource } from '../../support/route-scripts.mjs';
 import { privateDraft, sequences, fragmentOpens, SHOP, TABS, WORDS, TRIPS, AWAY, redoScalar, redoDraft, savedDraft, savedDraftEvents, forwardJumpEvents, draftRepublication, identicalDraft, passwordDraft, legacyDeparture, legacyStamp, legacyValue } from './sequences.mjs';
 import { delivery, deliveryFixtures } from './delivery.mjs';
 
@@ -111,7 +111,13 @@ const sensitiveDraft = {...redoDraft, privateDraft:true};
 const fixtures = new Map();
 function fixture(rows, form, schema = SCALAR_SCHEMA, scroll = false) {
   const key = JSON.stringify([rows, form, schema, scroll]);
-  if (!fixtures.has(key)) fixtures.set(key, { rows, form, schema, scroll, id: schema.scalarWitness ? 'scalar-witness' : schema.journey === 'scalar' ? 'scalar-route' : schema.trip ? 'trip-' + schema.trip : schema.journey === 'draft' ? 'kept-' + fixtures.size : rows.length === 1 ? 'one-route-' + fixtures.size : String(fixtures.size) });
+  if (!fixtures.has(key)) {
+    const draft = schema.privateDraft || schema.sensitiveField ? 'kept-private-' : 'kept-';
+    const id = schema.scalarWitness ? 'scalar-witness' : schema.journey === 'scalar' ? 'scalar-route' :
+      schema.trip ? 'trip-' + schema.trip : schema.journey === 'draft' ? draft + fixtures.size :
+      rows.length === 1 ? 'one-route-' + fixtures.size : String(fixtures.size);
+    fixtures.set(key, { rows, form, schema, scroll, id });
+  }
   return fixtures.get(key);
 }
 for (const [, options, events] of comparable.filter(sequence => !fragmentOpens.includes(sequence))) {
@@ -136,17 +142,19 @@ for (const [, options] of fragmentOpens) fixture(options.routes, 'expanded', opt
 export function contract(rows, form, schema, scroll) {
   const lines = ['routes nav:'];
   const under = (parent, depth) => {
-    for (const [name, pattern, p = null] of rows) {
+    for (const [name, pattern, p = null, identity = {}] of rows) {
       if (p !== parent) continue;
       const hasChildren = rows.some(([, , parent]) => parent === name);
-      lines.push(`${'  '.repeat(depth)}${parent === null ? 'tab ' : ''}${name} "${pattern}"${hasChildren ? ':' : ''}`);
+      const queries = Object.entries(identity).map(([key, value]) => `${key}: string = ${JSON.stringify(value)} identity`);
+      const suffix = queries.length ? ' ?' + queries.join(' & ') : '';
+      lines.push(`${'  '.repeat(depth)}${parent === null ? 'tab ' : ''}${name} "${pattern}"${suffix}${hasChildren ? ':' : ''}`);
       under(name, depth + 1);
     }
   };
   under(null, 1);
   const expanded = form !== 'scalar';
   const initialize = {number:'0',string:'""'};
-  const {journey, trip, savedJourney} = schema;
+  const {journey, trip, savedJourney, follow = journey === 'scalar' ? 'go' : null} = schema;
   const oneAddress = rows.length === 1;
   const savedActions = savedJourney ? [
     ['saveRoot','savedRoot = nav'], ['saveA','savedA = nav'],
@@ -171,13 +179,13 @@ export function contract(rows, form, schema, scroll) {
     '  action bump:', '    count = count + 1', '  action idle:', '    count = count',
     ...(journey ? Object.entries(moves).flatMap(([name, [op, url]]) =>
       [`  action ${name}:`, `    nav = ${op}(nav, "${url}")`]) : []),
-    ...(journey === 'scalar' ? ['  action set17:', '    count = 17', '  action set42:', '    count = 42',
-      '  action follow(url: string):', '    nav = go(nav, url)'] : []),
+    ...(journey === 'scalar' ? ['  action set17:', '    count = 17', '  action set42:', '    count = 42'] : []),
+    ...(follow ? ['  action follow(url: string):', `    nav = ${follow}(nav, url)`] : []),
     ...(trip ? [...tripMoves].flatMap(([event, name]) => {
       const [op, arg] = JSON.parse(event);
       return [`  action ${name}:`, `    nav = ${op}(nav${arg === undefined ? '' : ', ' + JSON.stringify(arg)})`];
     }) : []),
-    '  view:', (actions.length || oneAddress) ? '    main:' : journey === 'scalar' ? '    column navigationKey=`${top(nav).id}` navigate=follow:' : '    main navigationKey=`${top(nav).id}`:',
+    '  view:', (actions.length || oneAddress) ? '    main:' : follow ? '    column navigationKey=`${top(nav).id}` navigate=follow:' : '    main navigationKey=`${top(nav).id}`:',
     ...(trip ? [
       `      text ${trip === 'wrong-tab' ? '"other"' : 'nav.tab'} testId="trip-selected"`,
       '      for visit in stack(nav) key=visit.id:',
@@ -303,8 +311,8 @@ export function site(out, prepareScript, variant = '') {
         && r.pattern.split('/').every((p, i) => (p.startsWith(':') ? !!segments[i] : p === segments[i])));
       if (!row) throw Error('no published document at ' + path);
       if (!scripts.has(row.document)) {
-        const html = readFileSync(join(out, row.document), 'utf8');
-        const blocks = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(match => match[1]);
+        const html = inlineDevelopment(out, readFileSync(join(out, row.document), 'utf8'));
+        const blocks = [...html.matchAll(/<script(?: data-exact-(?:inspector|route-requests))?>([\s\S]*?)<\/script>/g)].map(match => match[1]);
         const activation = blocks.pop();
         if (!activation) throw Error('no activation in ' + row.document);
         if (html.includes('<script type="importmap">')) {
@@ -341,6 +349,7 @@ export class Pane extends RouteNode {
   }
   closest() { for (let n = this; n; n = n.parentElement) if (n.inert || n.getAttribute('inert') !== null || n.getAttribute('hidden') !== null) return n; return null; }
   getClientRects() { return this.closest() ? [] : [{}]; }
+  checkVisibility() { return !this.closest(); }
 }
 
 // ---- The emitted session over an in-memory session history.

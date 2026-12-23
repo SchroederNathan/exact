@@ -1,7 +1,52 @@
 package exact.android
 
+import android.view.WindowManager
+import android.widget.FrameLayout
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+
+private fun testSheetBars() {
+    val buttons = SheetBarInsets(extension = 126, bottom = 126)
+    fun bars(
+        insets: SheetBarInsets = buttons,
+        sheet: Float? = 1f,
+        padding: Int = insets.extension,
+        narrow: Boolean = true,
+        night: Boolean = true,
+        attached: Boolean = true,
+        previous: SheetBars? = null,
+    ) = sheetBars(insets, padding, sheet, narrow, night, attached, previous)
+
+    val gesture = bars(SheetBarInsets(63, 0))
+    requireHybridEquals(true, gesture.lightStatusIcons, "status stays on the dark page")
+    requireHybridEquals(false, gesture.lightNavigationIcons, "dark handle on a white sheet")
+    requireHybridEquals(0, gesture.scrimHeight, "gesture navigation needs no button scrim")
+    val narrow = bars()
+    requireHybridEquals(126, narrow.scrimHeight, "protect exposed buttons beside a narrow sheet")
+    requireHybridEquals(0, bars(narrow = false, previous = narrow).scrimHeight, "full width covers the buttons")
+    requireHybridEquals(0, bars(sheet = 0f, night = false).scrimHeight, "light buttons need no scrim")
+    requireHybridEquals(126, bars(sheet = null, night = false).scrimHeight, "translucent sheet")
+    requireHybridEquals(126, bars(padding = 0, night = false).scrimHeight, "centered modal")
+
+    val left = bars(SheetBarInsets(0, 0, left = 126))
+    val right = bars(SheetBarInsets(0, 0, right = 126), previous = left)
+    requireHybridEquals(null, left.groundLuminance, "the sheet stops before a side bar")
+    requireHybridEquals(true, left.lightNavigationIcons, "side buttons follow the dark page")
+    requireHybridEquals(126, left.left, "protect buttons on the left")
+    requireHybridEquals(126, right.right, "move protection to the right after rotation")
+    requireHybridEquals(0, right.left, "clear the old edge")
+    requireHybridEquals(0, right.scrimHeight, "no bottom scrim in landscape")
+
+    val keyboard = SheetBarInsets(sheetNavigationExtension(800, 126, 800), 126)
+    val hidden = SheetBarInsets(sheetNavigationExtension(0, 0, 0), 126)
+    val visible = bars(night = false)
+    requireHybridEquals(0, bars(keyboard, night = false, previous = visible).scrimHeight, "keyboard lifts the sheet")
+    requireHybridEquals(0, bars(hidden, night = false, previous = visible).scrimHeight, "hidden bar with stale tap inset")
+    val first = bars(hidden, attached = false)
+    val attached = bars(hidden, previous = first)
+    requireHybridEquals(false, first === attached, "retry unchanged icon colors on attachment")
+    requireHybridEquals(true, attached === bars(hidden, previous = attached), "a repeat dispatch reuses the appearance")
+}
 
 internal fun testDialogSheetDetentsAndGrabber() {
     // 1. Detent grammar parsing parity with kernel/schema/src/detents.rs.
@@ -68,13 +113,15 @@ internal fun testDialogSheetDetentsAndGrabber() {
         "unmeasured explicit fit-content fallback",
     )
 
-    // 3. All 3 grabber modes (auto=0, visible=1, hidden=2).
-    requireHybridEquals(false, isGrabberVisible(GRABBER_AUTO, 1), "auto hidden for 1 detent")
-    requireHybridEquals(true, isGrabberVisible(GRABBER_AUTO, 2), "auto visible for 2 detents")
-    requireHybridEquals(true, isGrabberVisible(GRABBER_VISIBLE, 1), "visible forced for 1 detent")
-    requireHybridEquals(true, isGrabberVisible(GRABBER_VISIBLE, 2), "visible forced for 2 detents")
-    requireHybridEquals(false, isGrabberVisible(GRABBER_HIDDEN, 1), "hidden forced for 1 detent")
-    requireHybridEquals(false, isGrabberVisible(GRABBER_HIDDEN, 2), "hidden forced for 2 detents")
+    // 3. An explicit single stop hides the automatic handle. A default sheet can dismiss.
+    val sheet = SheetDetentState()
+    sheet.sync("medium", GRABBER_AUTO)
+    requireHybridEquals(false, sheet.grabberVisible, "auto hidden for one declared stop")
+    sheet.sync("medium large", GRABBER_VISIBLE)
+    requireHybridEquals(true, sheet.grabberVisible, "visible forced for two stops")
+    sheet.sync("", GRABBER_HIDDEN)
+    requireHybridEquals(false, sheet.grabberVisible, "hidden overrides the default handle")
+    requireHybridEquals(212, sheet.currentHeightPx(106f, 800, 2f), "hidden handle reserves no space")
     requireHybridEquals(0x660F172A, grabberPillArgb(0xFF0F172A.toInt()), "grabber pill alpha tint")
 
     // 4. Dynamic binding updates while open preserve user selection when possible and update grabber.
@@ -83,6 +130,17 @@ internal fun testDialogSheetDetentsAndGrabber() {
     requireHybridEquals(0, state.selectedIndex, "opens at shortest stop")
     requireHybridEquals(true, state.grabberVisible, "auto grabber on 2 stops")
     requireHybridEquals(400, state.currentHeightPx(120f, 800, 2f), "initial medium height")
+
+    val reports = mutableListOf<Pair<Int, Int>>()
+    val report = { width: Int, height: Int -> reports += width to height }
+    state.reportSize(600, 800, 0, report)
+    state.reportSize(600, 800, 400, report)
+    state.reportSize(600, 800, 400, report)
+    state.reportSize(700, 800, 400, report)
+    state.reportSize(700, 800, 760, report)
+    requireHybridEquals(listOf(600 to 400, 700 to 400, 700 to 760), reports, "distinct sheet allocations")
+    sheet.reportSize(600, 800, 212, report)
+    requireHybridEquals(600 to 800, reports.last(), "fitted content can grow beyond its previous height")
 
     requireHybridEquals(true, state.cycleNext(intArrayOf(400, 800)), "cycle to large")
     requireHybridEquals(1, state.selectedIndex, "selected large")
@@ -147,7 +205,7 @@ internal fun testDialogSheetDetentsAndGrabber() {
     requireHybridEquals(0, capped.selectedIndex, "wrap to the next distinct height")
 
     // 6. EXDG dialog tail decode round-trip and fail-closed validation.
-    fun encodeExdg(grabber: Int, title: String, detents: String): ByteBuffer {
+    fun encodeExdg(grabber: Int, title: String, detents: String, closedby: Int = 2): ByteBuffer {
         val buf = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN)
         fun putStr(s: String) {
             val raw = s.toByteArray(Charsets.UTF_8)
@@ -160,7 +218,7 @@ internal fun testDialogSheetDetentsAndGrabber() {
         buf.putInt(7) // generation
         buf.put(1.toByte()) // kind = sheet
         buf.put(1.toByte()) // commanded
-        buf.put(2.toByte()) // closedby = any
+        buf.put(closedby.toByte())
         buf.put(1.toByte()) // open
         buf.put(grabber.toByte())
         putStr(title)
@@ -180,6 +238,27 @@ internal fun testDialogSheetDetentsAndGrabber() {
     requireHybridEquals(listOf(42), decoded.second, "decoded open stack")
     requireThrows("invalid EXDG grabber") { ExactDialogHost.decodeTail(encodeExdg(3, "", "large")) }
     requireThrows("invalid EXDG detents") { ExactDialogHost.decodeTail(encodeExdg(0, "", "large medium")) }
+
+    fun defaultSheet(closedby: Int) = ExactDialogHost.decodeTail(
+        encodeExdg(GRABBER_AUTO, "", "", closedby),
+    )!!.first.single()
+    defaultSheet(1).syncSheet(sheet)
+    requireHybridEquals(true, sheet.grabberVisible, "the default sheet has a drag handle")
+    requireHybridEquals(true, sheet.canDrag, "one height allows a downward pull")
+    requireHybridEquals(false, sheet.canCycle(106f, 800, 2f), "no second height to select")
+    val fit = sheet.resolveStopsPx(106f, 800, 2f)
+    requireHybridEquals(268, fit.single(), "handle above the full content")
+    requireHybridEquals(fit.single(), sheet.currentHeightPx(106f, 800, 2f), "drag starts at the displayed height")
+    requireHybridEquals(8, sheet.handleInsetPx(106f, 220, 2f), "a small window limits the extra space")
+    requireHybridEquals(220, sheet.currentHeightPx(106f, 220, 2f), "fit stays inside the window")
+    requireHybridEquals(0, sheet.settleDrag(240, fit, 0f, 2f, sheet.canDismiss), "short pull returns")
+    requireHybridEquals(-1, sheet.settleDrag(100, fit, 0f, 2f, sheet.canDismiss), "pull requests close")
+    requireHybridEquals(true, defaultSheet(0).syncSheet(sheet), "locking an open sheet updates its handle")
+    requireHybridEquals(false, sheet.grabberVisible, "locked sheet has no automatic handle")
+    requireHybridEquals(false, sheet.canDrag, "locked sheet cannot move")
+    requireHybridEquals(false, sheet.canDismiss, "closedby none prevents dismissal")
+    defaultSheet(2).syncSheet(sheet)
+    requireHybridEquals(true, sheet.canDrag && sheet.canDismiss, "closedby any allows a pull")
 
     // 7. First-show available height subtracts system-bar insets before backdrop layout and resyncs on layout change.
     // Android 16 repro: 1080x2424 display, 142px status bar + 63px nav bar -> 2219px available.
@@ -229,6 +308,45 @@ internal fun testDialogSheetDetentsAndGrabber() {
         resolveSheetAvailableWidthPx(0, 0, 0, 1080, 40, 60, 1080),
         "first-show width excludes horizontal system bars",
     )
+
+    val window = WindowManager.LayoutParams()
+    window.configureSheet(36)
+    val drawsBars = WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS
+    requireHybridEquals(drawsBars, window.flags and drawsBars, "the dialog draws behind navigation")
+    requireHybridEquals(0, window.fitInsetsTypes, "the full window reaches the display edge")
+
+    val legacy = WindowManager.LayoutParams().apply { configureSheet(29) }
+    requireHybridEquals(drawsBars, legacy.flags and drawsBars, "legacy drawing behind navigation")
+    @Suppress("DEPRECATION")
+    val layout = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_INSET_DECOR
+    requireHybridEquals(layout, legacy.flags and layout, "legacy layout behind navigation")
+    @Suppress("DEPRECATION")
+    requireHybridEquals(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE, legacy.softInputMode, "legacy IME")
+
+    val frame = FrameLayout.LayoutParams(1080, 0)
+    fun checkEdge(bottom: Int, navigation: Int, ime: Int, expectedEdge: Int) {
+        val extension = sheetNavigationExtension(bottom, navigation, ime)
+        frame.setSheetHeight(400, extension)
+        val edge = 2424 - bottom - frame.bottomMargin
+        requireHybridEquals(2424 - bottom - 400, edge - frame.height, "content clears the larger inset once")
+        requireHybridEquals(expectedEdge, edge, "the sheet stops at the keyboard or fills the navigation inset")
+        val preview = computeSheetPredictiveBackFrame(
+            1f, 0, 1080f, frame.height.toFloat(), 2f, centered = false, navigationInsetPx = extension,
+        )
+        requireHybridEquals(400f, preview.pivotYPx, "Back pivots at the content edge")
+        requireHybridEquals(48f, preview.tyPx, "Back translates by 12% of the content height")
+    }
+    checkEdge(63, 63, 0, 2424)
+    checkEdge(126, 126, 0, 2424)
+    checkEdge(800, 63, 800, 1624)
+    checkEdge(800, 126, 800, 1624)
+    checkEdge(126, 126, 126, 2298)
+    checkEdge(0, 126, 0, 2424)
+    checkEdge(0, 0, 0, 2424)
+    checkEdge(160, 0, 0, 2264)
+    checkEdge(160, 126, 0, 2424)
+    checkEdge(42, 63, 0, 2424)
+    testSheetBars()
 
     // 8. Scene revision updating sheet height cancels an in-flight settle animator.
     val settleAnim = SheetSettleAnimationController()

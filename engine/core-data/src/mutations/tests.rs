@@ -41,20 +41,19 @@ fn failed_reply_reads_only_its_refresh_targets() {
 /// Five repeated refreshes and five sends all install into the same two outboxes.
 #[test]
 fn prepare_reserves_the_entire_release_and_cancellation_batch() {
+    check_release_and_retirement::<true>();
+    check_release_and_retirement::<false>();
+    assert_eq!(Failure::option(Some(&Failure::retired())), Value::NONE);
+}
+
+fn check_release_and_retirement<const CALLS: bool>() {
     let mut builder = PlanBuilder::default();
     let feed = builder.resource("feed", "read", &[], TypesId(0), None);
     let m = builder.mutation("save", SlotsId(0), TypesId(0));
     builder.mutation_refreshes(m, &[feed]);
     let plan = builder.plan();
-    let call = || {
-        Work::Call(Call {
-            forced: false,
-            target: "save".into(),
-            source: "read".into(),
-            args: vec![],
-        })
-    };
-    let mut data: Data = Data {
+    let call = || host_call("save", "read", vec![]);
+    let mut data: Data<true, CALLS> = Data {
         resources: vec![Resource {
             name: "feed".into(),
             source: "read".into(),
@@ -72,14 +71,17 @@ fn prepare_reserves_the_entire_release_and_cancellation_batch() {
             fetch: None,
         }],
         mutations: vec![Mutation::default()],
+        refresh_writers: vec![0],
         next: 1,
         ..Data::default()
     };
-    let mut changes = MutationChanges {
+    let mut changes = MutationChanges::<0> {
         refresh: vec![0; 5],
+        refresh_writers: [(0, 1)].into(),
         ..MutationChanges::default()
     };
     changes.rows.insert(0, Mutation::default());
+    changes.opening.insert(0, 5);
     for seq in 1..=5 {
         changes.opens.push((
             0,
@@ -100,17 +102,36 @@ fn prepare_reserves_the_entire_release_and_cancellation_batch() {
         },
     )]
     .into();
+    let book: &mut dyn Book = &mut data;
+    let effects: MutationEffects = changes.into();
+    assert_eq!(effects.refresh, [0; 5]);
     let prepared = core
-        .turn(|t| data.prepare(plan, t, questions, changes, &|_| unreachable!()))
+        .turn(|t| book.prepare(plan, t, questions, Some(effects), &|_| unreachable!()))
         .unwrap();
-    assert!(
-        data.issued.capacity() >= 10,
-        "only {} of ten releases reserved",
-        data.issued.capacity()
-    );
+    assert!(data.issued.capacity() >= 10);
     assert!(data.events.released.capacity() >= 10);
-    assert!(data.cancelled.capacity() >= prepared.cancelled.len());
-    assert!(data.events.cancelled.capacity() >= prepared.cancelled.len());
-    data.install(prepared, 0.);
+    assert!(data.cancelled.capacity() >= 8);
+    assert!(data.events.cancelled.capacity() >= 8);
+    Book::install(&mut data, prepared, 0.);
+    // Four requests and four newest sends give way to their successors.
+    assert_eq!(data.cancelled, [1, 2, 3, 4, 6, 7, 8, 9]);
     assert_eq!(data.issued.len(), 10);
+
+    // Retiring the surviving send must reconcile the last writer without a reply.
+    let last = data.issued.last().unwrap().capability;
+    let retired = data
+        .mutations(
+            plan,
+            vec![],
+            vec![],
+            &mut vec![],
+            None,
+            Some((last, Err(Failure::retired()))),
+        )
+        .unwrap();
+    assert_eq!(retired.refresh, [0]);
+    assert_eq!(retired.refresh_writers[&0], 0);
+    let row = &retired.rows[&0];
+    assert_eq!(Failure::option(row.failure.as_ref()), Value::NONE);
+    assert!(retired.value.is_none() && row.failure.is_none() && !row.follow);
 }

@@ -7,6 +7,32 @@ use crate::snapshot::IdMap;
 use crate::*;
 use alloc::borrow::Cow;
 
+#[cfg(not(exact_core_no_std))]
+impl Snapshot {
+    /// A single read of a complete walk. Portable entries number visits across all tabs.
+    /// Only the selected stack competes for outlets, but inactive content stays mounted.
+    /// Native entries already carry the selection.
+    pub fn for_reading(
+        mut tables: Tables,
+        selected: Option<core::ops::Range<u32>>,
+    ) -> Refused<Self> {
+        let mut inactive = Vec::new();
+        if let Some(stack) = selected.filter(|_| !cfg!(exact_native)) {
+            tables.sides.entries.retain(|_, (entry, _)| {
+                let active = stack.contains(&entry.stack_order());
+                if !active && entry.node != 0 {
+                    inactive.push(entry.node);
+                }
+                active
+            });
+        }
+        let mut producer = Producer::new(1, 1)?;
+        producer.walked(tables)?;
+        producer.walked.covered.extend(inactive);
+        Ok(producer.walked)
+    }
+}
+
 /// Makes each revision against the last one its consumer acknowledged, and publishes nothing
 /// new while one is in flight: what changes meanwhile coalesces into one change, made when the
 /// acknowledgement arrives. A revision published and not taken is replaced by the next.
@@ -356,6 +382,9 @@ impl Producer {
             )
             .map(Some);
         };
+        if cfg!(all(exact_android_canvas, exact_text_root)) {
+            return Revision::compared(header, last, tables);
+        }
         Revision::encode_diff(header, last, tables, diff_items_fast(last, tables)?)
     }
 }
@@ -365,10 +394,35 @@ impl Revision {
     /// its roots, even when a reorder leaves all node records in place.
     #[doc(hidden)]
     pub fn compared(header: Header, last: &Tables, tables: &Tables) -> Refused<Option<Self>> {
+        if cfg!(exact_text_root) {
+            return Self::compare_label(header, last, tables, cfg!(exact_android_canvas));
+        }
         if last == tables {
             return Ok(None);
         }
         Self::encode_diff(header, last, tables, Some(diff_items_placed(last, tables)))
+    }
+
+    pub(crate) fn compare_label(
+        header: Header,
+        last: &Tables,
+        tables: &Tables,
+        canvas: bool,
+    ) -> Refused<Option<Self>> {
+        // A mounted label always has layout, so its Font row can change size but cannot disappear.
+        let font = canvas && last.sides.fonts != tables.sides.fonts;
+        let moved = last.items != tables.items;
+        if !font && !moved {
+            return Ok(None);
+        }
+        let changed = if moved { &tables.items[..] } else { &[] };
+        let mut rev = encode_nodes_only(header, &tables.roots, changed.iter(), Vec::new())?;
+        if font {
+            let mut feed = sides::Feed(&mut rev, &tables.sides, Ok(()));
+            feed.side::<Font>();
+            feed.2?;
+        }
+        Ok(Some(rev))
     }
 
     fn encode_diff(
@@ -385,15 +439,11 @@ impl Revision {
             }
         };
         // Preserve removal order on the wire. Only the membership index needs sorting.
-        let mut wiped: Vec<u32> = rev.removals.iter().map(|r| r.key as u32).collect();
-        if !wiped.is_sorted() {
-            wiped.sort_unstable();
-        }
-        let wiped_runs = sides::collect_runs(&wiped);
+        let wiped_runs = sides::Runs::from_removals(&rev.removals);
         let mut diff = DiffEncode {
             old: &last.sides,
             new: &tables.sides,
-            wiped_runs: &wiped_runs,
+            wiped_runs: wiped_runs.as_slice(),
             revision: &mut rev,
             result: Ok(()),
         };
@@ -422,41 +472,106 @@ fn diff_items_fast<'a>(last: &Tables, tables: &'a Tables) -> Refused<Option<Item
         if prefix == old.len() && prefix == new.len() {
             return Ok(None);
         }
-        if let Some(diff) = local_edits(old, new, prefix) {
-            return Ok(Some(diff));
-        }
         let (rem_old, rem_new) = (&old[prefix..], &new[prefix..]);
         suffix = rem_old.iter().rev().zip(rem_new.iter().rev()).take_while(|(a, b)| a == b).count();
+        if old.len() == new.len() {
+            if let Some(diff) = same_order_field_edits(old, new, prefix, suffix) {
+                return Ok(Some(diff));
+            }
+        }
+        if let Some(diff) = local_edits(old, new, prefix, suffix) {
+            return Ok(Some(diff));
+        }
     }
     diff_items(last, tables, prefix, suffix).map(Some)
+}
+
+/// Fast path for frame/flag updates in place without building full indexes.
+fn same_order_field_edits<'a>(
+    old: &[Item],
+    new: &'a [Item],
+    prefix: usize,
+    suffix: usize,
+) -> Option<ItemDiff<'a>> {
+    let mid_end = old.len() - suffix;
+    let mut upserts = Vec::with_capacity((mid_end - prefix).min(256));
+    let (mut min_id, mut max_id) = (u32::MAX, 0u32);
+    for (before, after) in old[prefix..mid_end].iter().zip(&new[prefix..mid_end]) {
+        if before == after {
+            continue;
+        }
+        if before.node.key() != after.node.key() || before.children != after.children {
+            return None;
+        }
+        let id = after.node.node;
+        min_id = min_id.min(id);
+        max_id = max_id.max(id);
+        upserts.push(after);
+    }
+    // Check the edited ids against one another and against untouched siblings.
+    // For sparse ids prefer the general diff over a bitmap of the whole span.
+    let words = (max_id - min_id) as usize / 64 + 1;
+    let mut stack = [0u64; 64];
+    let mut heap;
+    let bits = if words <= stack.len() {
+        &mut stack[..words]
+    } else if words <= upserts.len() {
+        heap = vec![0; words];
+        &mut heap[..]
+    } else {
+        return None;
+    };
+    for item in &upserts {
+        let off = (item.node.node - min_id) as usize;
+        let bit = 1u64 << (off % 64);
+        let word = &mut bits[off / 64];
+        if *word & bit != 0 {
+            return None;
+        }
+        *word |= bit;
+    }
+    let mut seen = 0;
+    for item in new {
+        let id = item.node.node;
+        if (min_id..=max_id).contains(&id) {
+            let off = (id - min_id) as usize;
+            if bits[off / 64] & (1u64 << (off % 64)) != 0 {
+                seen += 1;
+            }
+        }
+    }
+    (seen == upserts.len()).then_some((upserts, Vec::new()))
 }
 
 /// Avoid both indexes for field edits and a single insertion or deletion in
 /// preorder. A changed edge to a retained child can be a move. Let the indexed
 /// diff find its old and new parents, even if the child's own record is equal.
-fn local_edits<'a>(old: &[Item], new: &'a [Item], prefix: usize) -> Option<ItemDiff<'a>> {
+fn local_edits<'a>(
+    old: &[Item],
+    new: &'a [Item],
+    prefix: usize,
+    suffix: usize,
+) -> Option<ItemDiff<'a>> {
     const LIMIT: usize = 16;
     if old.len().abs_diff(new.len()) > LIMIT {
         return None;
     }
     let (a, b) = (&old[prefix..], &new[prefix..]);
-    let suffix = if a.len() == b.len() {
-        0
-    } else {
-        a.iter().rev().zip(b.iter().rev()).take_while(|(a, b)| a == b).count()
-    };
     let common = a.len().min(b.len()) - suffix;
     let removed = &a[common..a.len() - suffix];
     let inserted = &b[common..b.len() - suffix];
     let extra = if removed.is_empty() { inserted } else { removed };
     let mut ids = [0; LIMIT];
     let mut count = 0;
+    let (mut min_id, mut max_id) = (u32::MAX, 0u32);
     let mut record = |id| {
         if count == LIMIT || ids[..count].contains(&id) {
             return None;
         }
         ids[count] = id;
         count += 1;
+        min_id = min_id.min(id);
+        max_id = max_id.max(id);
         Some(())
     };
     let retained = |id: &u32| !extra.iter().any(|i| i.node.node == *id);
@@ -486,7 +601,15 @@ fn local_edits<'a>(old: &[Item], new: &'a [Item], prefix: usize) -> Option<ItemD
     // The longer walk includes every touched id. An extra occurrence outside
     // the edit needs the same duplicate handling as a whole comparison.
     let longer = if old.len() > new.len() { old } else { new };
-    if longer.iter().filter(|i| ids[..count].contains(&i.node.node)).count() != count {
+    if longer
+        .iter()
+        .filter(|i| {
+            let id = i.node.node;
+            id >= min_id && id <= max_id && ids[..count].contains(&id)
+        })
+        .count()
+        != count
+    {
         return None;
     }
     upserts.extend(inserted);
@@ -750,7 +873,7 @@ impl Producer {
         if self.out.is_some() {
             return Err("acknowledge the revision in flight before publishing its successor".into());
         }
-        let revision = effect_revision(&self.walked, *base)?;
+        let revision = effect_revision(&self.walked, *base, self.revision)?;
         let number = revision.header.revision;
         self.walked.header = revision.header;
         self.revision = number;
@@ -759,8 +882,8 @@ impl Producer {
     }
 }
 
-pub(super) fn effect_revision(shown: &Snapshot, base: u64) -> Refused<Revision> {
-    let revision = base.checked_add(1).ok_or("revision sequence exhausted; restart the session")?;
+pub(super) fn effect_revision(shown: &Snapshot, base: u64, last: u64) -> Refused<Revision> {
+    let revision = last.checked_add(1).ok_or("revision sequence exhausted; restart the session")?;
     let header = Header { revision, base, whole: 0, tables: 0, ..shown.header };
     encode(header, &shown.roots, &[], &Sides::default(), vec![])
 }

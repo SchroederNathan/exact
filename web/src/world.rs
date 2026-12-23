@@ -1,5 +1,9 @@
 //! Embedded game world surfaces (`"worlds"`, `exactSurface`, `postMessage`) on `web/` (LLP 1241 D2).
 //! Emits zero bytes on pages whose manifest declares no `"worlds"` surfaces.
+use crate::control_emission::{optional, pick};
+use crate::diagnostic::input_error;
+use crate::diagnostic::reject_if;
+use crate::events::Template;
 use crate::{plan::Plan, resource::quote};
 use exact_kernel_style::NodeType;
 use exact_plan::{NodesRow, ResourcesRow, TypeKind, TypesId};
@@ -64,13 +68,9 @@ impl Worlds {
         assets: &mut BTreeMap<String, Vec<u8>>,
         static_only: bool,
     ) -> Result<(), Box<exact_diag::Diagnostic>> {
-        plan.facts.worlds = Self::read(manifest.get("worlds"), plan).map_err(|why| {
-            crate::diagnostic::refusal(
-                crate::diagnostic::INPUT,
-                why,
-                "Declare app.json \"worlds\" as an object mapping surface names to world crate names",
-            )
-        })?;
+        plan.facts.worlds = Self::read(manifest.get("worlds"), plan).map_err(input_error(
+            "Declare app.json \"worlds\" as an object mapping surface names to world crate names",
+        ))?;
         if let Some(rows) = manifest.get("web_worlds").and_then(Value::as_object) {
             for (name, row) in rows {
                 let selection = bundle::select(plan, name, row, app, inputs, assets, static_only)
@@ -149,21 +149,6 @@ impl Worlds {
         let surface = &plan.surfaces[node.surface?.0 as usize];
         Some(plan.str(surface.name))
     }
-
-    pub(crate) fn on_route(
-        &self,
-        plan: &Plan,
-        runner: &exact_core_engine::DevStyleSnapshot,
-    ) -> bool {
-        if !self.enabled() {
-            return false;
-        }
-        let mut route = Plan::new(plan);
-        route.facts.route_arms = Some(crate::regions::selection(plan, runner));
-        route.nodes.iter().any(|node| {
-            self.admits(plan, &node) && crate::regions::included(&route, node.parent, node.arm)
-        })
-    }
 }
 
 /// Emit a combined runtime check for skipping quiet cold-action opening when worlds, modules, motion, or app.ts ESM are active.
@@ -199,11 +184,7 @@ pub(crate) fn cold_canvas_html(plan: &Plan, node: &NodesRow, site: usize, live: 
     let Some(name) = plan.facts.worlds.surface_name(plan, node) else {
         return String::new();
     };
-    let key = if live {
-        format!(" data-k=\"w{site}\"")
-    } else {
-        String::new()
-    };
+    let key = optional(live, || format!(" data-k=\"w{site}\""));
     let attrs = plan
         .facts
         .worlds
@@ -220,11 +201,7 @@ pub(crate) fn cold_canvas_html(plan: &Plan, node: &NodesRow, site: usize, live: 
             format!(" tabindex=\"0\"{options}")
         })
         .unwrap_or_default();
-    let cursor = if press_cursor(plan, node) {
-        " data-world-cursor"
-    } else {
-        ""
-    };
+    let cursor = pick(press_cursor(plan, node), " data-world-cursor");
     format!(
         "<canvas{key}{attrs}{cursor} data-exact-world=\"{}\" style=\"{CANVAS_STYLE}\"></canvas>",
         crate::projection::escape(name)
@@ -243,7 +220,7 @@ pub(crate) fn children(
     let Some(name) = plan.facts.worlds.surface_name(plan, node) else {
         return children;
     };
-    let attrs = if plan.facts.worlds.bundles.contains_key(name) {
+    let attrs = optional(plan.facts.worlds.bundles.contains_key(name), || {
         let options = plan
             .facts
             .worlds
@@ -252,14 +229,8 @@ pub(crate) fn children(
             .map(|s| format!(",'data-world-options':{}", quote(s)))
             .unwrap_or_default();
         format!(",tabindex:'0'{options}")
-    } else {
-        String::new()
-    };
-    let cursor = if press_cursor(plan, node) {
-        ",'data-world-cursor':''"
-    } else {
-        ""
-    };
+    });
+    let cursor = pick(press_cursor(plan, node), ",'data-world-cursor':''");
     let scale = plan
         .facts
         .worlds
@@ -277,100 +248,76 @@ pub(crate) fn children(
     )
 }
 
-/// Default positional value for a surface-record type (matches `exact_plan_analysis::surface_record`).
-fn zero_value(plan: &Plan, ty: TypesId, depth: usize) -> Result<String, String> {
-    if depth > 32 {
-        return Err("exactSurface shape exceeds depth 32".into());
-    }
-    let row = plan.type_(ty);
-    Ok(match row.kind {
-        TypeKind::Number => "0".into(),
-        TypeKind::Bool => "false".into(),
-        TypeKind::String => {
-            let default = row
-                .fields
-                .iter()
-                .next()
-                .map_or("", |f| plan.str(plan.field(f).name));
-            quote(default)
-        }
-        TypeKind::Unit | TypeKind::Option => "null".into(),
-        TypeKind::List => "[]".into(),
-        TypeKind::Record => {
-            let fields = row
-                .fields
-                .iter()
-                .map(|id| zero_value(plan, plan.field(id).ty, depth + 1))
-                .collect::<Result<Vec<_>, _>>()?
-                .join(",");
-            format!("[{fields}]")
-        }
-    })
-}
-
-/// Zero-defaulting JSON decoder matching `exact_plan_analysis::surface_record::decode`.
+/// Emit the missing value and its decoder together so each record's
+/// defaults follow the same field order as `exact_plan_analysis::surface_record::decode`.
 fn surface_decode(
     plan: &Plan,
     ty: TypesId,
     value: &str,
     path: &str,
     depth: usize,
-) -> Result<String, String> {
-    if depth > 32 {
-        return Err("exactSurface shape exceeds depth 32".into());
-    }
+) -> Result<(String, String), String> {
+    reject_if(depth > 32, "exactSurface shape exceeds depth 32")?;
     let row = plan.type_(ty);
+    let scalar = |zero: String, kind: &str, check: &str| {
+        let error = if kind == "boolean" { "bool" } else { kind };
+        let decode = format!("({value}===undefined?{zero}:typeof {value}==='{kind}'{check}?{value}:(()=>{{throw Error('expected {error}')}})())");
+        (zero, decode)
+    };
     Ok(match row.kind {
-        TypeKind::Number => format!(
-            "({value}===undefined?0:typeof {value}==='number'&&Number.isFinite({value})?{value}:(()=>{{throw Error('expected number')}})())"
-        ),
-        TypeKind::Bool => format!(
-            "({value}===undefined?false:typeof {value}==='boolean'?{value}:(()=>{{throw Error('expected bool')}})())"
-        ),
+        TypeKind::Number => scalar("0".into(), "number", &format!("&&Number.isFinite({value})")),
+        TypeKind::Bool => scalar("false".into(), "boolean", ""),
         TypeKind::String => {
             let default = row
                 .fields
                 .iter()
                 .next()
                 .map_or("", |f| plan.str(plan.field(f).name));
-            format!(
-                "({value}===undefined?{}:typeof {value}==='string'?{value}:(()=>{{throw Error('expected string')}})())",
-                quote(default)
+            scalar(quote(default), "string", "")
+        }
+        TypeKind::Unit | TypeKind::Option => {
+            let inner = if row.kind == TypeKind::Unit {
+                "(()=>{throw Error('expected unit')})()".into()
+            } else {
+                let elem = row.elem.ok_or("exactSurface option element")?;
+                surface_decode(plan, elem, value, path, depth + 1)?.1
+            };
+            (
+                "null".into(),
+                format!("({value}===undefined||{value}===null?null:{inner})"),
             )
-        }
-        TypeKind::Unit => {
-            format!("({value}===undefined||{value}===null?null:(()=>{{throw Error('expected unit')}})())")
-        }
-        TypeKind::Option => {
-            let elem = row.elem.ok_or("exactSurface option element")?;
-            let inner = surface_decode(plan, elem, value, path, depth + 1)?;
-            format!("({value}===undefined||{value}===null?null:{inner})")
         }
         TypeKind::List => {
             let elem = row.elem.ok_or("exactSurface list element")?;
-            let elem_path = format!("{path}[]");
-            let inner = surface_decode(plan, elem, "v", &elem_path, depth + 1)?;
-            let checked = format!("(Array.isArray({value})?{value}:(()=>{{throw Error('expected list')}})())");
+            let (_, inner) = surface_decode(plan, elem, "v", &format!("{path}[]"), depth + 1)?;
+            let checked = format!(
+                "(Array.isArray({value})?{value}:(()=>{{throw Error('expected list')}})())"
+            );
             let bounded = crate::list_maximum::limit(plan, ty, &checked, Some(path));
-            format!("({value}===undefined?[]:{bounded}.map(v=>{inner}))")
+            (
+                "[]".into(),
+                format!("({value}===undefined?[]:{bounded}.map(v=>{inner}))"),
+            )
         }
         TypeKind::Record => {
-            let fields = row
-                .fields
-                .iter()
-                .map(|id| {
-                    let field = plan.field(id);
-                    let name = plan.str(field.name);
-                    let field_path = format!("{path}.{name}");
-                    let read = format!("(Object.hasOwn(o,{})?o[{}]:undefined)", quote(name), quote(name));
-                    surface_decode(plan, field.ty, &read, &field_path, depth + 1)
-                })
-                .collect::<Result<Vec<_>, _>>()?
-                .join(",");
-            format!(
-                "(o=>{{if(o===undefined)return {};if(!o||typeof o!=='object'||Array.isArray(o))throw Error('expected object');return [{fields}]}})({value})",
-                zero_value(plan, ty, depth)?
-            )
+            let mut defaults = Vec::new();
+            let mut fields = Vec::new();
+            for id in row.fields.iter() {
+                let field = plan.field(id);
+                let name = plan.str(field.name);
+                let key = quote(name);
+                let read = format!("(Object.hasOwn(o,{key})?o[{key}]:undefined)");
+                let (zero, decode) =
+                    surface_decode(plan, field.ty, &read, &format!("{path}.{name}"), depth + 1)?;
+                defaults.push(zero);
+                fields.push(decode);
+            }
+            let zero = format!("[{}]", defaults.join(","));
+            let fields = fields.join(",");
+            let decode = format!(
+                "(o=>{{if(o===undefined)return {zero};if(!o||typeof o!=='object'||Array.isArray(o))throw Error('expected object');return [{fields}]}})({value})"
+            );
+            (zero, decode)
         }
     })
 }
@@ -393,8 +340,7 @@ pub(crate) fn resource_row(plan: &Plan, row: &ResourcesRow) -> Result<String, St
     } else {
         "world"
     };
-    let zero = zero_value(plan, row.ty, 0)?;
-    let decode = surface_decode(plan, row.ty, "v", plan.str(row.name), 0)?;
+    let (zero, decode) = surface_decode(plan, row.ty, "v", plan.str(row.name), 0)?;
     Ok(format!(
         "{{{key}:{},value:{zero},zero:()=>{zero},decode:v=>{decode},pending:false,failed:false,failure:null,active:null,gate:()=>false}}",
         quote(name),
@@ -435,9 +381,7 @@ pub(crate) fn runtime(plan: &Plan, development: bool) -> String {
         let mount = crate::routes::select_template(&mount, "frames", development);
         let sending = crate::commands::selected(plan).game_message;
         js.push_str(&crate::routes::select_template(&mount, "send", sending));
-        if sending {
-            js.push_str(include_str!("world-send.js"));
-        }
+        js.push_if(sending, include_str!("world-send.js"));
     }
     let world =
         crate::routes::select_template(include_str!("world.js"), "bundle", !bundles.is_empty());
@@ -489,22 +433,7 @@ mod tests {
 
     #[test]
     fn plant_life_builds_on_static_web_with_world_surface() {
-        let temp = tempfile::tempdir().unwrap();
-        let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/plant-life");
-        let out = temp.path().join("dist");
-        let result = crate::build(&crate::Build {
-            app,
-            out: out.clone(),
-            development: false,
-            fragment: None,
-        });
-        assert_eq!(
-            result.verdict,
-            exact_op::Verdict::Pass,
-            "{:?}",
-            result.findings
-        );
-        let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+        let html = crate::tests::app_index("plant-life");
         assert!(html.contains("data-exact-world=\"world\""), "{html}");
         assert!(
             html.contains("worldExact.surfaceRecord=worldApplyRecord"),
@@ -521,22 +450,7 @@ mod tests {
 
     #[test]
     fn hello_pays_zero_world_bytes() {
-        let temp = tempfile::tempdir().unwrap();
-        let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/hello");
-        let out = temp.path().join("hello");
-        let result = crate::build(&crate::Build {
-            app,
-            out: out.clone(),
-            development: false,
-            fragment: None,
-        });
-        assert_eq!(
-            result.verdict,
-            exact_op::Verdict::Pass,
-            "{:?}",
-            result.findings
-        );
-        let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+        let html = crate::tests::app_index("hello");
         assert!(!html.contains("worldExact"));
         assert!(!html.contains("data-exact-world"));
         assert!(!html.contains("<script"));

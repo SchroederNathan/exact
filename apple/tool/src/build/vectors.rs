@@ -10,37 +10,21 @@ pub(super) fn swift(
     host: Option<&mut Vec<String>>,
 ) -> Result<PathBuf> {
     let archive = out.join("libExactVectors.a");
-    let mut args = strings(&[
-        "swiftc",
-        "-parse-as-library",
-        "-Osize",
-        "-whole-module-optimization",
-        "-swift-version",
-        "5",
-        "-module-name",
-        "ExactVectors",
-        "-sdk",
-        sdk,
-        "-target",
-        triple,
-        "-emit-library",
-        "-static",
-        "-emit-module",
-        "-emit-module-path",
-    ]);
+    let mut args = swift_link::optimized_module("ExactVectors", "5", sdk, triple);
+    args.extend(strings(&["-emit-library", "-static"]));
     if let Some(host) = host {
         let dir = native_views::reuse::sdk_directory(out, "ExactVectors", host)?;
-        args.push(dir.join("ExactVectors.swiftmodule").display().to_string());
+        swift_link::emit_module(&mut args, &dir, "ExactVectors");
         args.extend(native_views::reuse::cache_flags(cache)?);
     } else {
-        args.push(out.join("ExactVectors.swiftmodule").display().to_string());
+        swift_link::emit_module(&mut args, out, "ExactVectors");
     }
     if development {
         args.extend(strings(&["-D", "VECTOR_SEEDS"]));
     } else {
-        args.extend(strings(&["-Xfrontend", "-disable-reflection-metadata"]));
+        args.extend(strings(swift_link::embedded_release_flags()));
     }
-    source_paths(&mut args, out, sdk);
+    source_paths(&mut args, cache, sdk);
     super::paths::link_paths(&mut args);
     args.extend(["VectorRecord", "VectorView"].map(|n| {
         root()

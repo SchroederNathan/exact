@@ -11,11 +11,6 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) mod resize;
 
 impl<'a> Input<'a> {
-    fn name(&mut self) -> Option<&'a str> {
-        let name = self.word()?;
-        super::binding_name(name).then_some(name)
-    }
-
     fn argument(&mut self) -> Option<Argument<'a>> {
         if !self.eat("{") {
             return Some(Argument::Text(self.literal()?));
@@ -235,19 +230,6 @@ impl<'a> Input<'a> {
         Some(Write::Expect(target, attr, value))
     }
 
-    fn expectation(&mut self) -> Option<&'a str> {
-        self.expect(".setAttribute(")?;
-        let attr = self.literal()?;
-        if !matches!(
-            attr,
-            "data-expected-width" | "data-expected-height" | "data-offset-x" | "data-offset-y"
-        ) {
-            return None;
-        }
-        self.expect(",")?;
-        Some(attr)
-    }
-
     fn parameters(&mut self) -> Option<(Params<'a>, Option<&'a str>)> {
         self.expect("(")?;
         let mut params = Params::new();
@@ -419,7 +401,105 @@ pub(super) fn parse(
     Some(ParsedScript {
         actions,
         has_done_call: true,
-        guard: None,
+        guards: vec![],
+        grid_resize: None,
+    })
+}
+
+/// The helper runs synchronously before the first check. Both DOM calls
+/// must use the same parent and the same newly created element.
+pub(super) fn temporary_item(
+    source: &str,
+    entry: &LoadHandler,
+    doc: &Document<'_>,
+) -> Option<ParsedScript> {
+    if !entry.waits_fonts || entry.calls_done || !doc.stable_when_logging() {
+        return None;
+    }
+    let mut input = Input(source);
+    let mut names = BTreeSet::from([entry.name.as_str()]);
+    input.exact_word("function")?;
+    let helper = input.fresh_name(&mut names)?;
+    if !super::global_function_name(helper) {
+        return None;
+    }
+    input.expect("()")?;
+    input.expect("{")?;
+    input.exact_word("var")?;
+    let item = input.fresh_name(&mut names)?;
+    input.expect("=")?;
+    input.expect("document.createElement(")?;
+    input.exact_literal("div")?;
+    input.expect(");")?;
+    let mut size = [0.; 2];
+    for (axis, side) in ["width", "height"].into_iter().enumerate() {
+        input.exact_word(item)?;
+        input.expect(".style.")?;
+        input.exact_word(side)?;
+        input.expect("=")?;
+        let (value, "px") = crate::values::dimension(input.literal()?)? else {
+            return None;
+        };
+        if value < 0. {
+            return None;
+        }
+        size[axis] = value;
+        input.expect(";")?;
+    }
+    match input.word()? {
+        "var" => (),
+        name if name == item => {
+            input.expect(".style.backgroundColor")?;
+            input.expect("=")?;
+            crate::values::expand("background-color", input.literal()?).ok()?;
+            input.expect(";")?;
+            input.exact_word("var")?;
+        }
+        _ => return None,
+    }
+    let parent = input.fresh_name(&mut names)?;
+    input.expect("=")?;
+    input.expect("document.getElementById(")?;
+    let id = input.literal()?;
+    let grid = doc.unique_id(id)?;
+    let node = &doc.elements[grid];
+    if id.is_empty() || node.name != "div" || !node.children.is_empty() {
+        return None;
+    }
+    input.expect(");")?;
+    for method in [".appendChild(", ".removeChild("] {
+        input.exact_word(parent)?;
+        input.expect(method)?;
+        input.exact_word(item)?;
+        input.expect(");")?;
+    }
+    input.expect("}")?;
+    for token in ["setup(", "{", "explicit_done", ":", "true", "}", ");"] {
+        input.expect(token)?;
+    }
+    input.exact_word("function")?;
+    input.exact_word(&entry.name)?;
+    input.expect("()")?;
+    input.expect("{")?;
+    input.exact_word(helper)?;
+    input.expect("();")?;
+    input.expect("checkLayout(")?;
+    let selectors = Selectors::stable_check(input.literal()?)?;
+    input.expect(");")?;
+    input.expect("}")?;
+    if !skip_comments(input.0).ok()?.is_empty() || !doc.select_indices(&selectors).contains(&grid) {
+        return None;
+    }
+    Some(ParsedScript {
+        actions: vec![
+            ScriptAction::TemporaryGridItem { grid, size },
+            ScriptAction::Check {
+                selectors,
+                done: true,
+            },
+        ],
+        has_done_call: false,
+        guards: vec![],
         grid_resize: None,
     })
 }
@@ -428,11 +508,6 @@ pub(super) fn parse(
 type Targets<'a> = BTreeMap<&'a str, (&'a str, usize)>;
 
 impl<'a> Input<'a> {
-    fn fresh_name(&mut self, names: &mut BTreeSet<&'a str>) -> Option<&'a str> {
-        let name = self.name()?;
-        names.insert(name).then_some(name)
-    }
-
     fn list_name(&mut self, names: &mut BTreeSet<&'a str>) -> Option<&'a str> {
         if !matches!(self.word()?, "let" | "const") {
             return None;
@@ -589,9 +664,6 @@ fn unique_ids(doc: &Document<'_>) -> Option<BTreeMap<String, usize>> {
 /// keep the element index throughout the incremental layout.
 pub(super) fn track_pairs(source: &str, entry: &str, doc: &Document<'_>) -> Option<ParsedScript> {
     let mut input = Input(source);
-    if !input.eat(r#""use strict";"#) {
-        input.eat("'use strict';");
-    }
     if !super::global_function_name(entry) {
         return None;
     }
@@ -658,7 +730,7 @@ pub(super) fn track_pairs(source: &str, entry: &str, doc: &Document<'_>) -> Opti
     Some(ParsedScript {
         actions,
         has_done_call: true,
-        guard: None,
+        guards: vec![],
         grid_resize: None,
     })
 }

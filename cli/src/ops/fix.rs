@@ -10,14 +10,15 @@ mod file;
 mod model;
 mod replace;
 
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use exact_diag::{ids, Action, Applicability, Diagnostic, Fix, Range};
+use exact_diag::{ids, Action, Applicability, Diagnostic, Range};
 use exact_op::{every, Outcome as Envelope, Request};
 use serde_json::Value;
 
-use model::{Asked, File, Item, Outcome, Reason};
+use model::{File, Item, Outcome, Reason};
 
 const NOTHING_CHANGED: &str = "No file was changed.";
 
@@ -29,27 +30,21 @@ struct Records {
 }
 
 fn malformed(path: &str, message: String, range: Option<Range>) -> Diagnostic {
-    let mut d = Diagnostic::new(ids::FIX_RECORDS_MALFORMED, message)
+    let d = Diagnostic::new(ids::FIX_RECORDS_MALFORMED, message)
         .lost(NOTHING_CHANGED)
         .expected(
             "a result envelope from `exact <verb> --json`, or a JSON array of diagnostic records",
         )
-        .fix(Fix::command(
-            "See what `fix` reads",
-            Applicability::None,
-            ["exact", "help", "fix"],
-        ));
-    if let Some(range) = range {
-        d = d.range(range);
-    } else {
-        d = d.actual(format!("`{path}`"));
+        .fix(super::help::step("fix", "See what `fix` reads"));
+    match range {
+        Some(range) => d.range(range),
+        None => d.actual(format!("`{path}`")),
     }
-    d
 }
 
 fn parse_records(path: &str, bytes: &[u8]) -> Result<Records, Box<Diagnostic>> {
-    let text = String::from_utf8_lossy(bytes);
     let value: Value = serde_json::from_slice(bytes).map_err(|e| {
+        let text = String::from_utf8_lossy(bytes);
         let offset = text
             .split_inclusive('\n')
             .take(e.line().saturating_sub(1))
@@ -69,41 +64,30 @@ fn parse_records(path: &str, bytes: &[u8]) -> Result<Records, Box<Diagnostic>> {
             Some(range),
         ))
     })?;
+    let invalid = |message| Box::new(malformed(path, message, None));
     let (items, producer) = match value {
         Value::Array(items) => (items, None),
-        Value::Object(mut envelope) => match envelope.remove("findings") {
-            Some(Value::Array(items)) => {
-                let argv = envelope.get("receipt").and_then(|r| r.get("argv")).cloned();
-                (items, argv.and_then(|a| serde_json::from_value(a).ok()))
-            }
-            _ => {
-                return Err(Box::new(malformed(
-                    path,
-                    format!("`{path}` is an object without `findings`"),
-                    None,
-                )))
-            }
-        },
+        Value::Object(mut envelope) => {
+            let Some(Value::Array(items)) = envelope.remove("findings") else {
+                return Err(invalid(format!("`{path}` is an object without `findings`")));
+            };
+            let argv = envelope
+                .get_mut("receipt")
+                .and_then(|r| r.get_mut("argv"))
+                .map(Value::take);
+            (items, argv.and_then(|a| serde_json::from_value(a).ok()))
+        }
         _ => {
-            return Err(Box::new(malformed(
-                path,
-                format!("`{path}` is neither an envelope nor an array"),
-                None,
+            return Err(invalid(format!(
+                "`{path}` is neither an envelope nor an array"
             )))
         }
     };
     let mut records = Vec::new();
     for (i, item) in items.into_iter().enumerate() {
-        match serde_json::from_value(item) {
-            Ok(d) => records.push(d),
-            Err(e) => {
-                return Err(Box::new(malformed(
-                    path,
-                    format!("record {i} of `{path}` is not a record: {e}"),
-                    None,
-                )))
-            }
-        }
+        let record = serde_json::from_value(item)
+            .map_err(|e| invalid(format!("record {i} of `{path}` is not a record: {e}")))?;
+        records.push(record);
     }
     Ok(Records { records, producer })
 }
@@ -148,60 +132,59 @@ fn identity(cwd: &Path, written: &str) -> PathBuf {
     std::fs::canonicalize(&joined).unwrap_or_else(|_| joined.components().collect())
 }
 
-/// Every edit of every record, in order: records depth first, then each
-/// record's fixes and each fix's files.
-fn enumerate<'a>(records: &[&'a Diagnostic], cwd: &Path) -> Vec<Asked<'a>> {
-    let mut asked = Vec::new();
+/// Visit records depth first, then their fixes and each fix's files. Resolve
+/// each spelling once before writing any file. Decide each file at its first
+/// machine-applicable edit and skip the edits that need a reader.
+fn decide<'a>(records: &[&'a Diagnostic], cwd: &Path, dry_run: bool) -> Vec<Item<'a>> {
+    let mut edits = Vec::new();
+    let mut paths = BTreeMap::new();
     for (record, d) in records.iter().enumerate() {
         for fix in &d.fixes {
             let Action::Edit { files } = &fix.action else {
                 continue;
             };
-            asked.extend(files.iter().map(|edit| Asked {
+            for edit in files {
+                paths
+                    .entry(&edit.file)
+                    .or_insert_with(|| identity(cwd, &edit.file));
+                edits.push((record, fix, edit));
+            }
+        }
+    }
+
+    let mut groups: BTreeMap<_, (Vec<_>, Option<Outcome>)> = BTreeMap::new();
+    for &(_, fix, edit) in &edits {
+        if fix.applicability == Applicability::MachineApplicable {
+            let (batch, _) = groups.entry(&paths[&edit.file]).or_default();
+            batch.push(edit);
+        }
+    }
+    edits
+        .into_iter()
+        .map(|(record, fix, edit)| {
+            let path = &paths[&edit.file];
+            let outcome = if fix.applicability == Applicability::MachineApplicable {
+                let (batch, decision) = groups.get_mut(path).expect("grouped above");
+                decision
+                    .get_or_insert_with(|| file::decide(path, batch, dry_run))
+                    .clone()
+            } else {
+                Outcome::Skipped(Reason {
+                    id: ids::FIX_NOT_MACHINE_APPLICABLE,
+                    detail: fix.applicability.describe().to_string(),
+                })
+            };
+            Item {
                 record,
                 fix,
                 edit,
                 file: File {
                     written: edit.file.clone(),
-                    identity: identity(cwd, &edit.file),
+                    identity: path.clone(),
                 },
-            }));
-        }
-    }
-    asked
-}
-
-/// Decides each file on its own, in order of first appearance, and gives
-/// every item its outcome: its file's, or skipped when it needs a reader.
-fn decide<'a>(asked: Vec<Asked<'a>>, dry_run: bool) -> Vec<Item<'a>> {
-    let machine = |a: &Asked| a.fix.applicability == Applicability::MachineApplicable;
-    let mut files: Vec<(&Path, Outcome)> = Vec::new();
-    for a in asked.iter().filter(|a| machine(a)) {
-        if files.iter().any(|(p, _)| *p == a.file.identity) {
-            continue;
-        }
-        let edits: Vec<_> = asked
-            .iter()
-            .filter(|b| machine(b) && b.file.identity == a.file.identity)
-            .map(|b| b.edit)
-            .collect();
-        files.push((
-            &a.file.identity,
-            file::decide(&a.file.identity, &edits, dry_run),
-        ));
-    }
-    let outcome = |a: &Asked| match files.iter().find(|(p, _)| *p == a.file.identity) {
-        Some((_, outcome)) if machine(a) => outcome.clone(),
-        _ => Outcome::Skipped(Reason {
-            id: ids::FIX_NOT_MACHINE_APPLICABLE,
-            detail: a.fix.applicability.describe().to_string(),
-        }),
-    };
-    let outcomes: Vec<Outcome> = asked.iter().map(outcome).collect();
-    asked
-        .into_iter()
-        .zip(outcomes)
-        .map(|(a, o)| Item::new(a, o))
+                outcome,
+            }
+        })
         .collect()
 }
 
@@ -216,12 +199,13 @@ pub fn run(request: &Request) -> Envelope {
         Err(d) => return Envelope::refused(vec![*d]),
     };
     let records: Vec<&Diagnostic> = records.iter().flat_map(every).collect();
-    let items = decide(enumerate(&records, &request.cwd), dry_run);
+    let items = decide(&records, &request.cwd, dry_run);
+    let rows = model::rows(&items);
     Envelope {
-        result: model::result(&items, &records, dry_run),
-        text: model::text(&items),
-        findings: model::findings(&items, &records, &producer),
+        result: model::result(&items, &rows, &records, dry_run),
+        text: model::text(&items, &rows),
+        findings: model::findings(&items, &rows, &records, &producer),
         next: model::next(&records),
-        artifacts: model::artifacts(&items),
+        artifacts: model::artifacts(&rows),
     }
 }

@@ -14,6 +14,12 @@ pub struct BreakPoint {
     pub kind: BreakKind,
 }
 
+impl Default for BreakPoint {
+    fn default() -> Self {
+        Self::new(0, BreakKind::Soft)
+    }
+}
+
 impl BreakPoint {
     #[inline(always)]
     pub fn new(byte: usize, kind: BreakKind) -> Self {
@@ -119,6 +125,9 @@ pub struct PreparedCore {
     pub(crate) plain_prefix_header: bool,
     /// True iff at least one run belongs to a cursive joining script (`Arabic`, etc.).
     pub(crate) has_joining_runs: bool,
+    pub(super) has_negative_edges: bool,
+    /// Prefix differences suffice for measuring line candidates.
+    pub(super) plain_measure: bool,
     pub(crate) estimated_heap_bytes: u32,
     pub tab_size: f64,
     pub(super) prefix: Vec<f64>,
@@ -136,6 +145,10 @@ pub struct PreparedCore {
 }
 
 impl PreparedCore {
+    pub(super) fn box_cells(&self, i: usize) -> Option<&Range<usize>> {
+        Some(&self.itemization.boxes[self.itemization.context(i)?].cells)
+    }
+
     /// Approximate retained Rust-heap bytes of this `PreparedCore` in O(1) time,
     /// used for bounded session LRU accounting (`LLP 1186.004` D3).
     #[inline(always)]
@@ -144,10 +157,19 @@ impl PreparedCore {
     }
 
     #[inline(always)]
-    pub(super) fn vertical_calc(&self) -> alloc::rc::Rc<[CalcExpression]> {
-        self.rare
-            .as_deref()
-            .map_or_else(|| alloc::rc::Rc::from([]), |r| r.vertical_calc.clone())
+    pub(super) fn query_ref(&self, offer: LineOffer) -> PreparedRef<'_> {
+        PreparedRef {
+            core: self,
+            settings: QuerySettings {
+                width: offer.width,
+                indent: offer.indent,
+                joining: self.joining,
+                vertical_calc: self.rare_slice(|r| &r.vertical_calc),
+                #[cfg(debug_assertions)]
+                omitted: None,
+            },
+            filter: offer.filter,
+        }
     }
 
     pub(super) fn spaced_hyphen(&self, start: usize, end: usize) -> Option<&SpacedHyphen> {
@@ -156,16 +178,6 @@ impl PreparedCore {
         hyphens.get(at).filter(|h| {
             start <= h.cell && (h.cell + 1 < end || end == self.flow.cells.len() && h.end == end)
         })
-    }
-
-    /// The line scanner can use prefix differences without inspecting boxes.
-    #[inline]
-    pub(super) fn plain_measure(&self) -> bool {
-        self.tabs().is_empty()
-            && self.edge_prefix().is_empty()
-            && self.spaced_hyphens().is_empty()
-            && !self.flow.has_place
-            && self.itemization.boxes.is_empty()
     }
 
     /// True iff no flow cell can produce tabs, empty-inline flags, or atomic/place entries.
@@ -230,9 +242,6 @@ impl PreparedRef<'_> {
         }
     }
 
-    /// A new inline takes its empty first child with the place that
-    /// follows it. If the separator itself overflowed, the child stays
-    /// on the preceding line. A final collapsible space disappears.
     pub(super) fn line_break(
         self,
         raw: BreakPoint,
@@ -245,16 +254,15 @@ impl PreparedRef<'_> {
         }
         let cells = &self.flow.cells;
         let end = self.flow.index(b.byte());
+        // A new inline takes its empty first child with the place that
+        // follows it. If the separator itself overflowed, the child stays
+        // on the preceding line. A final collapsible space disappears.
         if end > 0
             && cells[end - 1].is_empty_inline()
             && cells.get(end).is_some_and(|c| c.is_place())
-            && self
-                .itemization
-                .context(end)
-                .is_some_and(|i| self.itemization.boxes[i].cells.start == end - 1)
+            && self.box_cells(end).is_some_and(|r| r.start == end - 1)
         {
             let empty = end - 1;
-            let start = self.trim_start_at(start);
             // A continuation must advance past the same opportunity.
             if empty <= start {
                 return None;
@@ -293,6 +301,76 @@ impl PreparedRef<'_> {
             && self.hangs_at(first)
     }
 
+    // If the word fits but the closing edge overflows, the next
+    // collapsible space can disappear between the two margins.
+    pub(super) fn trims_between_edges(self, i: usize, before: f64, width: f64) -> bool {
+        let (open, close) = self.edge_width_at(i);
+        self.filter == BreakFilter::Layout
+            && self.collapsible_space(i)
+            && whitespace::wraps(whitespace::wrapping_mode(&self.styles[self.flow.style(i)]))
+            && self.follows_word(i)
+            && !fits(before, width)
+            && fits(before - self.edge_width_at(i - 1).1, width)
+            && !fits(before + open, width)
+            && fits(before + open + close, width)
+    }
+
+    /// A trailing space may hang or disappear while its opening decoration
+    /// still needs room. A separate bidi run can also wrap at its closing edge.
+    pub(super) fn inline_edge_overflows(
+        self,
+        can_rewind: bool,
+        end: usize,
+        used: f64,
+        width: f64,
+    ) -> bool {
+        let cells = &self.flow.cells;
+        let i = self.trim_end_at(end);
+        if i == 0 || i >= end || !matches!(cells[i].ch(), ' ' | '\t') {
+            return false;
+        }
+        let (open, close) = self.edge_width_at(i);
+        let through = used + (self.prefix[i + 1] - self.prefix[i]);
+        let separate = || cells[i].ch() == ' ' && self.bidi.level(i) != self.bidi.level(i - 1);
+        match whitespace::phase_two(self.styles[self.flow.style(i)].white_space) {
+            whitespace::Trailing::Remove => {
+                can_rewind && used + open > width && used + self.removed_edges(i..end) > width
+                    || i + 1 == end
+                        && cells.get(end).is_some_and(|c| c.is_atomic())
+                        && through > width
+                        && through - close <= width
+                        && separate()
+            }
+            whitespace::Trailing::Hang => {
+                // A closing margin after several hanging spaces can bring
+                // the whole run back inside the line.
+                if through + self.removed_edges(i + 1..end) <= width
+                    || self.edge_width_at(end - 1).1 < 0.
+                        && !self.has_tab(i..end)
+                        && used + (self.prefix[end] - self.prefix[i]) <= width
+                {
+                    return false;
+                }
+                // An overflowing opening edge can separate two inline boxes
+                // even when the spaces on both sides of the boundary hang.
+                let continues = self.box_cells(i).is_some_and(|r| r.end > end);
+                let sibling = i + 1 < end
+                    && self.hangs_at(i + 1)
+                    && self.box_cells(i + 1).is_some_and(|r| r.start == i + 1);
+                used + open > width
+                    && self.hanging_boundary(end)
+                    && (can_rewind || continues || sibling)
+                    || can_rewind
+                        && i + 2 < end
+                        && cells[i + 1].is_empty_inline()
+                        && cells[end - 1].ch() == ' '
+                        && through <= width
+                        && separate()
+            }
+            whitespace::Trailing::Keep => false,
+        }
+    }
+
     /// Only line fitting can let decoration overflow. Both intrinsic
     /// measurements count the full signed edge even at a soft break.
     pub(super) fn overflow_edges(&self, start: usize, end: usize, soft: bool) -> f64 {
@@ -303,9 +381,28 @@ impl PreparedRef<'_> {
         let cells = &self.flow.cells;
         let total = edges[end] - edges[start];
         let tail = end - usize::from(cells[end - 1].is_forced_break());
-        if self.hanging_end(start, tail)
-            || soft && self.hangs_at(start) && self.hanging_boundary(end)
+        // A preserved newline takes its closing edge along after the
+        // preceding content has settled the break.
+        if tail == start
+            && self.preserved_newline(end)
+            && self.styles[self.flow.style(start)].white_space == WhiteSpace::BreakSpaces
         {
+            return self.edge_width_at(start).1;
+        }
+        let hanging = self.hanging_end(start, tail)
+            || soft && self.hangs_at(start) && self.hanging_boundary(end);
+        if soft && total < 0. && self.follows_word(start) {
+            // A negative margin can offset the previous closing edge.
+            // Hanging spaces still advance, collapsed spaces do not.
+            let close = self.edge_width_at(start - 1).1.max(0.);
+            if hanging && !self.has_tab(start..end) {
+                return total - (self.prefix[end] - self.prefix[start]).clamp(-close, 0.);
+            }
+            if end == start + 1 && self.collapsible_space(start) {
+                return (total + close).min(0.);
+            }
+        }
+        if hanging {
             return total;
         }
         // A word must fit before a negative margin can pull it back
@@ -324,10 +421,7 @@ impl PreparedRef<'_> {
             if i < end
                 && self.empty_after_place(i)
                 && tail == end
-                && self
-                    .itemization
-                    .context(i - 1)
-                    .is_none_or(|owner| self.itemization.boxes[owner].cells.start < i - 1)
+                && self.box_cells(i - 1).is_none_or(|r| r.start < i - 1)
             {
                 // The padding must fit before a new inline opens or the
                 // same bidi run continues with another hanging space.
@@ -424,6 +518,11 @@ impl PreparedCore {
         i
     }
 
+    pub(super) fn kept_space(&self, i: usize) -> bool {
+        self.flow.cells.get(i).is_some_and(|c| c.ch() == ' ')
+            && self.styles[self.flow.style(i)].white_space == WhiteSpace::BreakSpaces
+    }
+
     pub(super) fn collapsible_space(&self, i: usize) -> bool {
         self.flow.cells.get(i).is_some_and(|c| c.ch() == ' ')
             && whitespace::collapses(self.styles[self.flow.style(i)].white_space)
@@ -439,7 +538,7 @@ impl PreparedCore {
 
     /// An overflowing word keeps the next space in its bidi run.
     /// A tab starts a separate text item.
-    pub(super) fn keeps_separator_group(&self, end: usize, settings: &Settings) -> bool {
+    pub(super) fn keeps_separator_group(&self, end: usize, settings: QuerySettings<'_>) -> bool {
         let cells = &self.flow.cells;
         let word = self.trim_end_at(end);
         if self.collapsible_space(end) {
@@ -486,77 +585,59 @@ impl PreparedCore {
     fn rare_slice<T>(&self, get: impl FnOnce(&RareData) -> &[T]) -> &[T] {
         self.rare.as_deref().map_or(&[], get)
     }
-
-    #[inline(always)]
     pub fn word_segmentations(&self) -> &[Segmentation] {
         self.rare_slice(|r| &r.word_segmentations)
     }
-
     #[inline(always)]
     pub(crate) fn run_metrics(&self, run: usize) -> FontMetrics {
-        if self.metrics.is_empty() {
-            self.strut
-        } else {
-            self.metrics[run]
-        }
+        self.metrics.get(run).copied().unwrap_or(self.strut)
     }
-
-    #[inline(always)]
     pub(crate) fn box_fonts(&self) -> &[FontMetrics] {
         self.rare_slice(|r| &r.box_fonts)
     }
-
-    #[inline(always)]
+    pub(super) fn has_tab(&self, range: Range<usize>) -> bool {
+        let tabs = self.tabs();
+        tabs.get(tabs.partition_point(|t| t.0 < range.start))
+            .is_some_and(|t| t.0 < range.end)
+    }
     pub(super) fn tabs(&self) -> &[(usize, TabStop)] {
         self.rare_slice(|r| &r.tabs)
     }
-
-    #[inline(always)]
     pub(super) fn spaced_hyphens(&self) -> &[SpacedHyphen] {
         self.rare_slice(|r| &r.spaced_hyphens)
     }
-
-    #[inline(always)]
     pub(crate) fn break_space_items(&self) -> &[Range<usize>] {
         self.rare_slice(|r| &r.break_space_items)
     }
-
-    #[inline(always)]
     pub(crate) fn edge_prefix(&self) -> &[f64] {
         self.rare_slice(|r| &r.edge_prefix)
     }
-
-    #[inline(always)]
     pub(super) fn removed_edges(&self, cells: Range<usize>) -> f64 {
         let prefix = self.rare_slice(|r| &r.removed_edge_prefix);
         prefix
             .get(cells.end)
             .map_or(0., |after| after - prefix[cells.start])
     }
-
     #[inline(always)]
     pub(crate) fn trim_start_at(&self, i: usize) -> usize {
         self.flow.trimmed_start(&self.styles, &self.trim_start, i)
     }
-
     #[inline(always)]
     pub(crate) fn trim_end_at(&self, i: usize) -> usize {
         self.flow.trimmed_end(&self.styles, &self.trim_end, i)
     }
-
     #[inline(always)]
     pub(crate) fn edge_width_at(&self, i: usize) -> (f64, f64) {
-        self.rare
-            .as_deref()
-            .and_then(|r| r.edge_width.get(i).copied())
+        self.rare_slice(|r| &r.edge_width)
+            .get(i)
+            .copied()
             .unwrap_or((0., 0.))
     }
-
     #[inline(always)]
     pub(crate) fn base_at(&self, i: usize) -> u8 {
-        self.rare
-            .as_deref()
-            .and_then(|r| r.bases.get(i).copied())
+        self.rare_slice(|r| &r.bases)
+            .get(i)
+            .copied()
             .unwrap_or(self.default_base)
     }
 
@@ -569,9 +650,7 @@ impl PreparedCore {
         }
         let i = place.checked_sub(1)?;
         let space = i.checked_sub(usize::from(cells[i].is_closing_edge()))?;
-        (cells[space].ch() == ' '
-            && self.styles[self.flow.style(space)].white_space == WhiteSpace::BreakSpaces)
-            .then_some(space)
+        self.kept_space(space).then_some(space)
     }
 
     pub(super) fn follows_word(&self, at: usize) -> bool {
@@ -581,8 +660,7 @@ impl PreparedCore {
     pub(super) fn empty_after_kept_space(&self, i: usize) -> bool {
         i > 0
             && self.flow.cells.get(i).is_some_and(|c| c.is_empty_inline())
-            && self.flow.cells[i - 1].ch() == ' '
-            && self.styles[self.flow.style(i - 1)].white_space == WhiteSpace::BreakSpaces
+            && self.kept_space(i - 1)
     }
 
     pub(super) fn empty_after_place(&self, i: usize) -> bool {
@@ -671,13 +749,34 @@ impl PreparedCore {
     }
 }
 
-/// Borrowed view pairing `&PreparedCore` with `&Settings` and `BreakFilter` so
+/// Zero-allocation borrowed view of `Settings` for `PreparedRef` queries.
+#[derive(Clone, Copy)]
+pub(crate) struct QuerySettings<'a> {
+    pub(crate) width: LayoutUnit,
+    pub(crate) indent: LayoutUnit,
+    pub(crate) joining: Joining,
+    pub(crate) vertical_calc: &'a [CalcExpression],
+    #[cfg(debug_assertions)]
+    pub(crate) omitted: Option<PlaceRule>,
+}
+
+impl QuerySettings<'_> {
+    #[inline(always)]
+    pub(crate) fn applies(self, _rule: PlaceRule) -> bool {
+        #[cfg(debug_assertions)]
+        return self.omitted != Some(_rule);
+        #[cfg(not(debug_assertions))]
+        true
+    }
+}
+
+/// Borrowed view pairing `&PreparedCore` with `QuerySettings` and `BreakFilter` so
 /// `PaintJob`, `LineJob`, and `PreparedCore` line walking share one core
-/// without cloning `Rc<PreparedCore>` (`LLP 1186.004` D2).
+/// without cloning `Rc<PreparedCore>` or allocating `Settings::vertical_calc` (`LLP 1186.004` D2).
 #[derive(Clone, Copy)]
 pub(crate) struct PreparedRef<'a> {
     pub(crate) core: &'a PreparedCore,
-    pub(crate) settings: &'a Settings,
+    pub(crate) settings: QuerySettings<'a>,
     pub(crate) filter: BreakFilter,
 }
 
@@ -709,11 +808,14 @@ impl core::ops::Deref for Prepared {
 impl Prepared {
     #[inline(always)]
     pub(crate) fn as_ref(&self) -> PreparedRef<'_> {
-        PreparedRef {
-            core: &self.core,
-            settings: &self.settings,
-            filter: self.filter,
+        let mut r = self.core.query_ref(self.offer());
+        r.settings.joining = self.settings.joining;
+        r.settings.vertical_calc = &self.settings.vertical_calc;
+        #[cfg(debug_assertions)]
+        {
+            r.settings.omitted = self.settings.omitted;
         }
+        r
     }
 
     /// Validates styles and resolves width-dependent `text-indent` for a cached

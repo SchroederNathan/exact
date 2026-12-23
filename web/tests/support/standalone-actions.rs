@@ -1039,35 +1039,52 @@ macro_rules! browser_case {
 }
 
 #[test]
-#[ignore = "Chrome compares live decimal labels with the runner under a German browser locale."]
-fn standalone_action_live_decimal_counter() {
+#[ignore = "Chrome compares live number labels with the runner under a German browser locale."]
+fn standalone_action_live_number_counter() {
     use crate::{expr_tests::days::BUILD_ROUTE, regressions_tests::DECIMAL_COUNTER};
     let path = crate::expr_tests::repository().join("engine/core-eval/tests/format_locales.json");
     let oracle: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     let mut source = DECIMAL_COUNTER.to_owned();
     let mut ids = vec!["value".to_owned()];
     let mut expected = vec![json!("1,000")];
-    let mut label = |expression: &str, result: Value| {
+    let mut label = |expression: &str, style: &str, result: Value| {
         let id = format!("case{}", ids.len());
         source.push_str(&format!(
-            "      text formatNumber({expression}, \"decimal\") testId=\"{id}\"\n"
+            "      text formatNumber({expression}, {style}) testId=\"{id}\"\n"
         ));
         ids.push(id);
         expected.push(result);
     };
     for row in oracle["rows"].as_array().unwrap() {
         let args = &row[2];
-        if row[0] == "en" && row[1] == "formatNumber" && args[1] == "decimal" && args[2] == "" {
+        if row[0] == "en" && row[1] == "formatNumber" {
             let n = args[0]
                 .as_f64()
                 .map_or_else(|| args[0].as_str().unwrap().to_owned(), |n| n.to_string());
-            label(&format!("{n} * (count - 999)"), row[3].clone());
+            let style = match &args[2] {
+                Value::String(code) if code.is_empty() => format!("{}", args[1]),
+                code => format!("{}, {code}", args[1]),
+            };
+            label(&format!("{n} * (count - 999)"), &style, row[3].clone());
         }
     }
-    for n in ["1", "-1", "0"] {
-        label(&format!("{n} / (1000 - count)"), json!(""));
+    label(
+        "count - 999",
+        r#""decimal", 100"#,
+        json!(format!("1.{}", "0".repeat(100))),
+    );
+    for style in [
+        r#""decimal""#,
+        r#""compact""#,
+        r#""percent""#,
+        r#""currency", "USD""#,
+        r#""decimal", 2"#,
+    ] {
+        for n in ["1", "-1", "0"] {
+            label(&format!("{n} / (1000 - count)"), style, json!(""));
+        }
     }
-    assert_eq!(ids.len(), 1 + 19 + 3);
+    assert_eq!(ids.len(), 1 + 240 + 1 + 15);
     let reads = ids.iter().map(String::as_str).collect::<Vec<_>>();
     let scratch = tempfile::tempdir().unwrap();
     let records = [("standalone", ""), ("routed", BUILD_ROUTE)].map(|(name, route)| {
@@ -1083,16 +1100,35 @@ fn standalone_action_live_decimal_counter() {
     );
 }
 
+fn compare_routes(source: &str, reads: &[&str]) {
+    use crate::expr_tests::days::BUILD_ROUTE;
+    let scratch = tempfile::tempdir().unwrap();
+    let records = [("standalone", ""), ("routed", BUILD_ROUTE)].map(|(name, route)| {
+        let source = format!("{route}{source}");
+        read_case(scratch.path(), press(name, &source, reads))
+    });
+    compare_records(scratch.path(), &records);
+}
+
+#[test]
+#[ignore = "Chrome compares startsWith, endsWith and isEmpty labels with the runner across a press."]
+fn standalone_action_updates_text_test_labels() {
+    compare_routes(
+        crate::bindings::tests::TEXT_BUTTON,
+        &["start", "end", "empty"],
+    );
+}
+
+#[test]
+#[ignore = "Chrome compares labels that start from constant expressions with the runner."]
+fn standalone_action_updates_state_from_a_constant_expression() {
+    compare_routes(crate::lowering::tests::CONSTANT_BUTTON, &["math", "text"]);
+}
+
 #[test]
 #[ignore = "Chrome compares both timestamp labels before and after a press in both publications."]
 fn standalone_action_updates_timestamp_bindings_with_and_without_a_route() {
-    use crate::expr_tests::days::{BUILD_ROUTE, TIMESTAMP_BUTTON};
-    let scratch = tempfile::tempdir().unwrap();
-    let records = [("standalone", ""), ("routed", BUILD_ROUTE)].map(|(name, route)| {
-        let source = format!("{route}{TIMESTAMP_BUTTON}");
-        read_case(scratch.path(), press(name, &source, &["time", "date"]))
-    });
-    compare_records(scratch.path(), &records);
+    compare_routes(crate::expr_tests::days::TIMESTAMP_BUTTON, &["time", "date"]);
 }
 
 #[test]
@@ -1102,6 +1138,16 @@ fn standalone_action_updates_the_day_label() {
         "day_label",
         crate::regressions_tests::DAY_BUTTON,
         &["label"],
+    ));
+}
+
+#[test]
+#[ignore = "Chrome compares floor, ceil, round, max and min labels with the runner across a press."]
+fn standalone_action_updates_number_math_labels() {
+    compare_in_browser(press(
+        "number_math",
+        crate::lowering::tests::MATH_BUTTON,
+        &["price", "rounded", "bounds"],
     ));
 }
 

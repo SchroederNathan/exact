@@ -678,6 +678,13 @@ fn seeded_markdown_edit_keeps_distant_styles_and_rebuilds_one_line() -> Result<(
 #[cfg(feature = "markdown")]
 #[test]
 #[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_windows_paths_keep_markdown_edits_local() -> Result<()> {
+    markdown_edit(r"*Report* at C:\reports\order_id if 0 < count && price > 2")
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
 fn seeded_identifiers_keep_markdown_edits_local() -> Result<()> {
     markdown_edit("*Report* for order_id: count * price ~20")
 }
@@ -1168,6 +1175,31 @@ fn compare_text_sizes(hwnd: HWND, line: &Line, full: &Line) -> Result<()> {
 fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
     compare_text_sizes(hwnd, &line, &full)?;
     compare_selections(hwnd, &line, &full)?;
+    // The last painted highlight can be wider than the replacement.
+    // A new selection can arrive before the next paint.
+    let field = Field {
+        session: 1,
+        generation: 1,
+        node: 2,
+    };
+    let open = |text| Store::multiline(hwnd, Document::new(field, 1, text).unwrap());
+    for dpi in [96, 120, 144, 192] {
+        for painted in [5..6, 0..20] {
+            let store = open("Plan 0\nKeep this row\n불🔥떡🍡");
+            store.select_span(painted)?;
+            line.paint(&store, AREA, dpi)?;
+            store.select_span(5..6)?;
+            store.insert("1")?;
+            let expected = open("Plan 1\nKeep this row\n불🔥떡🍡");
+            expected.select_span(6..6)?;
+            let changed = sample(hwnd, &store, &line, dpi)?;
+            let fresh = sample(hwnd, &expected, &full, dpi)?;
+            assert!(
+                changed == fresh,
+                "stale highlight after replacement at {dpi} DPI"
+            );
+        }
+    }
     let mixed = "👍👍🏾👍🏻❤️🎶🤝 אבג e\u{301}\u{323} 👩🏾‍🔬 불🔥떡🍡 ".repeat(15);
     compare_scroll(hwnd, &line, &full, AREA, &mixed)?;
     // A three-row turn can expose ink from both neighbouring rows.
@@ -1388,6 +1420,64 @@ fn compare_scroll(hwnd: HWND, line: &Line, full: &Line, area: RECT, text: &str) 
             }
             compare(0)?;
         }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "run in a signed-in Windows session with DirectWrite"]
+fn seeded_insertion_screen_edges_leave_the_selection_untouched() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = desktop::window()?;
+    let hwnd = window.0;
+    desktop::show(hwnd)?;
+    let field = Field {
+        session: 1,
+        generation: 1,
+        node: 2,
+    };
+    let line = Line::new()?;
+    for dpi in [96, 144, 192] {
+        let source = "🦊 abc\nאבג";
+        let store = Store::multiline(hwnd, Document::new(field, 1, source).unwrap());
+        store.select_span(3..6)?;
+        line.paint(&store, AREA, dpi)?;
+        let target = store.edit_target().unwrap();
+        let probe = |point| store.insertion_at(point);
+        let mut corner = POINT {
+            x: AREA.left,
+            y: AREA.top,
+        };
+        unsafe { ClientToScreen(hwnd, &mut corner).ok()? };
+        assert!(probe(POINT {
+            x: corner.x - 1,
+            y: corner.y + 2
+        })
+        .is_none());
+        for (span, rtl) in [(0..2, false), (7..8, true)] {
+            let glyphs = store.span_rects(span.clone())?;
+            let [glyph] = glyphs.as_slice() else {
+                panic!("expected one visible glyph for {span:?} at {dpi} DPI");
+            };
+            for right in [false, true] {
+                let x = if right {
+                    glyph.right - 2
+                } else {
+                    glyph.left + 1
+                };
+                let y = (glyph.top + glyph.bottom) / 2;
+                let (at, bar) = probe(POINT { x, y }).unwrap();
+                assert_eq!(at, if right != rtl { span.end } else { span.start });
+                assert!(bar.top <= y && y < bar.bottom);
+                assert!((bar.left - x).abs() <= 3, "{bar:?} at {x}");
+            }
+        }
+        assert!(store.edit_target().as_ref() == Some(&target));
+        assert!(store.take_edits().is_empty());
+        store.invalidate_geometry();
+        assert!(probe(corner).is_none());
+        line.paint(&store, AREA, dpi)?;
+        assert!(probe(corner).is_some());
     }
     Ok(())
 }

@@ -7,6 +7,7 @@ import { engine } from '../src/motion-runtime.js';
 const root = resolve(import.meta.dir, '../..');
 const hoverJs = readFileSync(resolve(root, 'web/src/hover.js'), 'utf8');
 const modulesRs = readFileSync(resolve(root, 'web/src/modules.rs'), 'utf8');
+const commands = [...modulesRs.replaceAll(/\\\n\s*/g, '').matchAll(/"(function moduleCommand\([^"]+)"/g)].map(m => m[1]);
 const motionRs = readFileSync(resolve(root, 'web/src/motion.rs'), 'utf8');
 const motionRuntimeJs = readFileSync(resolve(root, 'web/src/motion-runtime.js'), 'utf8');
 const routesRs = readFileSync(resolve(root, 'web/src/routes.rs'), 'utf8');
@@ -17,7 +18,7 @@ const routeUrlInputJs = readFileSync(resolve(root, 'web/src/route-url-input.js')
 const routeUrlEncodeJs = readFileSync(resolve(root, 'web/src/route-url-encode.js'), 'utf8');
 
 function instantiateHover() {
-  const frames = [];
+  const frames = [], log = [];
   const r = {
     isConnected: true,
     contains: (node) => !node._detached,
@@ -28,7 +29,7 @@ function instantiateHover() {
     'requestAnimationFrame',
     'cancelAnimationFrame',
     `${hoverJs}
-     return { hover, queueHover, retireHover, releaseHover };`
+     return { queueHover, retireHover, releaseHover, restoreHover };`
   );
   const env = fn(
     r,
@@ -41,7 +42,11 @@ function instantiateHover() {
   );
   return {
     ...env,
-    r,
+    log,
+    frames,
+    send(node, type, pointerType = 'mouse') {
+      env.queueHover(node, event => log.push([node.id, event.type]), { type, pointerType });
+    },
     flush() {
       while (frames.length) {
         const cb = frames.shift();
@@ -51,16 +56,90 @@ function instantiateHover() {
   };
 }
 
-test('leaving a nested hover also closes the child', () => {
-  const { queueHover, flush } = instantiateHover();
-  const child = {}, parent = {}, log = [];
-  const send = (node, type) => queueHover(node, e => log.push([node, e.type]), { type });
+// CSSOM View cancels a pending smooth scroll when another scroll starts.
+function instantiateReveal(scrollBehavior = 'auto') {
+  let pending;
+  const node = { scrollTop: 0 };
+  function scroll(top, behavior = 'auto') {
+    const smooth = (behavior === 'auto' ? scrollBehavior : behavior) === 'smooth';
+    pending = smooth ? top : null;
+    if (!smooth) node.scrollTop = top;
+  }
+  node.scrollBy = (x, y) => {
+    if (typeof x === 'object') scroll(node.scrollTop + x.top, x.behavior);
+    else scroll(node.scrollTop + y);
+  };
+  node.children = Array.from({ length: 100 }, (_, i) => ({
+    dataset: { k: `n1[[2,"${i}:0"]]` },
+    scrollIntoView: ({ behavior }) => scroll(i * 50, behavior),
+  }));
+  const source = ['list-window-item.js', 'reveal-row.js'].map(f => readFileSync(resolve(root, 'web/src', f), 'utf8')).join('\n');
+  const seek = new Function('focusById', `${source}\nreturn seek;`)((id, key, run) => run(node));
+  return (behavior, offset) => {
+    node.scrollTop = 0;
+    pending = null;
+    seek(['list', 40, 'start', null, behavior, null, offset]);
+    return { top: node.scrollTop, pending };
+  };
+}
+
+test('a row reveal jumps to the signed offset and preserves smooth scrolling for zero or omitted offsets', () => {
+  const reveal = instantiateReveal();
+  expect(reveal('instant', 7)).toEqual({ top: 2007, pending: null });
+  expect(reveal('smooth', 7)).toEqual({ top: 2007, pending: null });
+  expect(reveal('smooth', -7)).toEqual({ top: 1993, pending: null });
+  expect(reveal('smooth', 0)).toEqual({ top: 0, pending: 2000 });
+  expect(reveal('smooth', null)).toEqual({ top: 0, pending: 2000 });
+  const cssSmooth = instantiateReveal('smooth');
+  expect(cssSmooth(null, 7)).toEqual({ top: 2007, pending: null });
+  expect(cssSmooth(null, null)).toEqual({ top: 0, pending: 2000 });
+});
+
+for (const exit of ['pointer', 'removal', 'cache return']) {
+  test(`nested hover enters outside in and leaves inside out on ${exit}`, () => {
+    const { send, flush, log, frames, retireHover, releaseHover, restoreHover } = instantiateHover();
+    const parent = { id: 'outer' }, child = { id: 'inner' };
+    send(parent, 'pointerenter');
+    if (exit !== 'pointer') flush();
+    send(child, 'pointerenter');
+    expect(frames).toHaveLength(1);
+    flush();
+    if (exit === 'pointer') {
+      send(child, 'pointerleave');
+      send(parent, 'pointerleave');
+    } else if (exit === 'removal') {
+      releaseHover();
+      expect(frames).toHaveLength(0);
+      retireHover(parent);
+      retireHover(child);
+      releaseHover();
+      releaseHover();
+    } else {
+      send({ id: 'pending' }, 'pointerenter');
+      restoreHover({ persisted: true });
+    }
+    flush();
+    expect(log).toEqual([
+      ['outer', 'pointerenter'], ['inner', 'pointerenter'],
+      ['inner', 'pointerleave'], ['outer', 'pointerleave'],
+    ]);
+  });
+}
+
+test('a touch leave can clear the parent after the child retires', () => {
+  const { send, flush, log, retireHover, releaseHover } = instantiateHover();
+  const parent = { id: 'outer' }, child = { id: 'inner' };
+  send(parent, 'pointerenter');
+  flush();
   send(child, 'pointerenter');
   flush();
-  send(child, 'pointerleave');
-  send(parent, 'pointerleave');
+  retireHover(child);
+  releaseHover();
   flush();
-  expect(log).toEqual([[child,'pointerenter'],[child,'pointerleave'],[parent,'pointerleave']]);
+  expect(log.slice(2)).toEqual([['inner', 'pointerleave']]);
+  send(parent, 'pointerleave', 'touch');
+  flush();
+  expect(log[3]).toEqual(['outer', 'pointerleave']);
 });
 
 test('hover.js queueHover ignores touch pointerenter and unhovered touch pointerleave (REQ-L3-15.1)', () => {
@@ -170,10 +249,7 @@ test('modules.js command does not leak unhandled rejection when loader rejects p
 });
 
 test('modules.rs inline moduleCommand catches rejected $modReady without unhandled rejection (REQ-L3-14.1)', async () => {
-  // Extract the moduleCommand function generated by web/src/modules.rs.
-  const m = modulesRs.match(/function moduleCommand\([^)]*\)\{\{([\s\S]*?)\}\}\\/);
-  expect(m).not.toBeNull();
-  const body = m[1].replaceAll('{{', '{').replaceAll('}}', '}');
+  expect(commands).toHaveLength(2);
   let unhandled = null;
   const onUnhandled = (reason) => {
     unhandled = reason;
@@ -181,13 +257,34 @@ test('modules.rs inline moduleCommand catches rejected $modReady without unhandl
   process.on('unhandledRejection', onUnhandled);
   try {
     const $modReady = Promise.reject(new Error('network reset loading exact-modules.mjs'));
-    const moduleCommand = new Function('$modReady', `return function moduleCommand(ext,op,args){${body}}`)($modReady);
-    moduleCommand('share', 'share', []);
+    for (const source of commands) {
+      const command = new Function('$modReady', 'accountGen', 'accountHold', `return ${source}`)($modReady, 0, false);
+      command(['share', 'share', []]);
+    }
     await new Promise((r) => setTimeout(r, 20));
     expect(unhandled).toBeNull();
   } finally {
     process.off('unhandledRejection', onUnhandled);
   }
+});
+
+test('a file command cannot cross a fence while its TypeScript host loads', async () => {
+  const source = commands.find(js => js.includes('accountGen'));
+  const calls = [];
+  const ready = Promise.resolve({command: (...args) => calls.push(args)});
+  const run = new Function('$modReady', `
+    let accountGen = 1, accountHold = true;
+    ${source}
+    const save = name => moduleCommand(['app', 'saveFile', [name]]);
+    save('held');
+    accountHold = false;
+    save('A');
+    accountGen++;
+    save('B');
+  `);
+  run(ready);
+  await ready;
+  expect(calls).toEqual([['app', 'saveFile', ['B']]]);
 });
 
 test('motion-runtime.js engine() retries transient 5xx / network fetch failures on motion.wasm (REQ-L3-14.5)', async () => {
@@ -414,7 +511,7 @@ test('route-session.js routeAncestor skips ancestor URL shadowed by an earlier l
 
 function localFixture(loader) {
   const host = modules({}, { 'local/meter': loader }, { 'meter-view': ['local/meter', 'meter'] });
-  const node = { isConnected: true, closest: () => null, getClientRects: () => [1], children: [] };
+  const node = { isConnected: true, closest: () => null, getClientRects: () => [1], checkVisibility: () => true, children: [] };
   return { host, node };
 }
 const meterApi = {
@@ -584,4 +681,69 @@ test('a recovered widget replaces the fallback and retirement invalidates its re
   expect(attempts).toBe(3);
   expect(node.children).toHaveLength(0);
   host.destroy();
+});
+
+// Let the test resize the canvas between a worker submission and its reply.
+function instantiateDrawing() {
+  const env = { sent: [], reports: [], devicePixelRatio: 2 };
+  const parent = {};
+  const canvas = { parentElement: parent, style: {}, setAttribute() {} };
+  const quiet = class { observe() {} unobserve() {} disconnect() {} };
+  const source = readFileSync(resolve(root, 'web/src/drawing.js'), 'utf8').replace('export default function', 'function');
+  const install = new Function('env', 'ResizeObserver', 'MutationObserver', 'matchMedia', 'addEventListener', 'console',
+    'DrawingValueError', 'drawLayouts', 'drawingStyle', 'openDrawing', `with (env) {${source}\nreturn installDrawing;}`)(
+    env,
+    class extends quiet { constructor(run) { super(); env.onResize = run; } },
+    quiet,
+    () => ({ addEventListener: (_, run) => { env.resolution = run; }, removeEventListener() {} }),
+    () => {},
+    { error: message => env.reports.push(message) },
+    class extends Error {},
+    [['map', (args, box, scale) => [args, box.width, box.height, scale]]],
+    '',
+    (_module, ready, deliver) => {
+      env.ready = ready;
+      return {
+        submit(generation, version, input) {
+          env.sent.push(input);
+          env.reply = () => deliver(generation, version, new ArrayBuffer(0));
+        },
+        close() {},
+      };
+    });
+  canvas.getContext = () => ({ setTransform() {} });
+  const draw = install({ contains: () => true }, async () => ({}), new Map());
+  return {
+    canvas,
+    env,
+    draw: args => draw([[canvas, [0, args]]]),
+    resize: (width, height) => env.onResize([{ target: parent, contentRect: { x: 0, y: 0, width, height } }]),
+  };
+}
+
+test('a canvas past its pixel ceiling draws again once it fits', () => {
+  const { canvas, env, draw, resize } = instantiateDrawing();
+  draw(['a']);
+  resize(1000, 500);
+  env.ready();
+  expect(env.sent).toEqual([[['a'], 1000, 500, 2]]);
+  env.reply();
+  resize(3008, 1692);
+  resize(3100, 1692);
+  draw(['b']);
+  expect(env.sent).toHaveLength(1);
+  expect(env.reports).toEqual(['Canvas 2D map: backing store exceeds the canvas ceiling']);
+  resize(1200, 600);
+  expect(env.sent.slice(1)).toEqual([[['b'], 1200, 600, 2]]);
+
+  // The reply for 1200 × 600 arrives after the canvas has grown past the limit again.
+  resize(3008, 1692);
+  env.reply();
+  expect([canvas.width, canvas.height]).toEqual([2000, 1000]);
+  expect(env.reports).toHaveLength(2);
+  env.devicePixelRatio = 1;
+  env.resolution();
+  expect(env.sent.slice(2)).toEqual([[['b'], 3008, 1692, 1]]);
+  env.reply();
+  expect([canvas.width, canvas.height]).toEqual([3008, 1692]);
 });

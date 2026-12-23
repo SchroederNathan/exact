@@ -42,6 +42,78 @@ fn a_value_bearing_argument_refuses_a_declared_option_as_its_value() {
 }
 
 #[test]
+fn an_option_from_another_verb_can_be_literal_text() {
+    let args = ["type", "title", "--text", "--device=demo"].map(String::from);
+    let (_, request) =
+        exact_cli::parse::parse(&exact_cli::grammar(), &args, std::path::Path::new(".")).unwrap();
+    assert_eq!(request.string("text"), Some("--device=demo"));
+    assert_eq!(request.argv.last().unwrap(), "--device=[redacted]");
+
+    let refusal = exact(&[
+        "wait",
+        "list",
+        "--shows",
+        "Ideas",
+        "--within",
+        "--device=demo",
+        "--json",
+    ]);
+    assert_eq!(refusal["findings"][0]["id"], "cli.argument-malformed");
+    assert!(!refusal.to_string().contains("demo"));
+}
+
+#[test]
+fn signing_values_reach_the_handler_but_stay_out_of_public_output() {
+    let args = [
+        "build",
+        "ios",
+        "--device",
+        "private-phone",
+        "--sign-identity=private=identity",
+        "--provisioning-profile",
+        "private profile",
+        "--json",
+    ]
+    .map(String::from);
+    let (_, request) =
+        exact_cli::parse::parse(&exact_cli::grammar(), &args, std::path::Path::new(".")).unwrap();
+    assert_eq!(request.string("device"), Some("private-phone"));
+    assert_eq!(request.string("sign-identity"), Some("private=identity"));
+    assert_eq!(
+        request.string("provisioning-profile"),
+        Some("private profile")
+    );
+    assert!(request.flag("json"));
+    assert!(!request.input().to_string().contains("private"));
+    assert!(!request.argv.join(" ").contains("private"));
+
+    for flags in [
+        &["build", "ios", "--device", "--sign-identity=private"][..],
+        &["build", "ios", "--device=other", "--device", "private"],
+        &["version", "extra", "--device", "private"],
+    ] {
+        let mut args = flags.to_vec();
+        args.push("--json");
+        let refusal = exact(&args);
+        assert_eq!(refusal["exit_code"], 2);
+        assert!(!refusal.to_string().contains("private"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_non_utf8_device_value_stays_private_in_the_encoding_refusal() {
+    use std::os::unix::ffi::OsStringExt;
+    let device = std::ffi::OsString::from_vec(b"private-\xff".to_vec());
+    let args = ["build".into(), "ios".into(), "--device".into(), device];
+    let refusal = exact_cli::run_os(&args, std::path::Path::new("."));
+    assert_eq!(refusal.findings[0].id, "cli.argument-encoding");
+    assert!(!serde_json::to_string(&refusal)
+        .unwrap()
+        .contains("private-"));
+}
+
+#[test]
 fn an_integer_outside_its_range_is_refused_by_name() {
     let malformed = "cli.argument-malformed".to_string();
     let cases: &[(&[&str], &str)] = &[
@@ -116,6 +188,90 @@ fn installed(args: &[impl AsRef<std::ffi::OsStr>]) -> (i32, Value) {
 }
 
 #[test]
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+fn seeded_windows_hello_plan_requires_a_source_build() {
+    let out = tempfile::tempdir().unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_exact"));
+    command
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../apps/hello"))
+        .env_remove("EXACT_TOOLCHAIN_ROOT")
+        .args(["build", "windows", "--plan", "--json", "--out"])
+        .arg(out.path());
+    let plan = |cmd: &mut Command| {
+        let output = cmd.output().unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(output.status.success(), "{value}");
+        value["result"].clone()
+    };
+    let result = plan(&mut command);
+    assert_eq!(result["state"], "prepared", "{result}");
+    assert_eq!(result["distributable"], false);
+    assert_eq!(result["signed"], false);
+    assert_eq!(result["permits_native_code_ota"], false);
+    assert!(result["plan_digest"]
+        .as_str()
+        .is_some_and(|s| s.len() == 64));
+    command.arg("--release");
+    assert_eq!(plan(&mut command)["state"], "blocked");
+    assert_eq!(out.path().read_dir().unwrap().count(), 0);
+}
+
+#[test]
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+#[ignore = "requires an offline Windows source build with Cargo and MSVC"]
+fn windows_hello_runs_alone_with_the_admitted_plan() {
+    let out = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_exact"))
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../apps/hello"))
+        .env_remove("EXACT_TOOLCHAIN_ROOT")
+        .args(["build", "windows", "--json", "--out"])
+        .arg(out.path())
+        .output()
+        .unwrap();
+    let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.status.success(), "{receipt}");
+    let exe = out.path().join("Hello.exe");
+    assert_eq!(out.path().read_dir().unwrap().count(), 1);
+    let image = std::fs::read(&exe).unwrap();
+    assert_eq!(
+        receipt["artifacts"][0]["revision"],
+        exact_toolchain::digest(&image)
+    );
+    assert_eq!(receipt["artifacts"][0]["bytes"], image.len());
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::fs::write(elsewhere.path().join("app.plan"), b"stale").unwrap();
+    let verify = Command::new(exe)
+        .current_dir(elsewhere.path())
+        .arg("--verify")
+        .output()
+        .unwrap();
+    assert!(verify.status.success());
+    assert_eq!(
+        verify.stdout,
+        contract::compile(include_str!("../../apps/hello/app.contract"))
+            .unwrap()
+            .encode()
+    );
+}
+
+#[test]
+fn seeded_windows_installed_build_never_publishes() {
+    let (code, plan) = installed(&["build", "windows", "--plan"]);
+    assert_eq!(code, 0, "{plan}");
+    assert_eq!(plan["result"]["state"], "blocked");
+    assert!(plan["result"]["blockers"][0]
+        .as_str()
+        .unwrap()
+        .contains("Installed"));
+    let (code, refusal) = installed(&["build", "windows"]);
+    assert_eq!(code, 1, "{refusal}");
+    assert_eq!(refusal["artifacts"], serde_json::json!([]));
+    for option in [["--profile", "enterprise"], ["--sign-identity", "test"]] {
+        assert_eq!(installed(&["build", "windows", option[0], option[1]]).0, 2);
+    }
+}
+
+#[test]
 fn an_installed_web_build_plan_needs_no_browser() {
     let (code, plan) = installed(&["build", "web", "--plan"]);
     assert_eq!(code, 0, "{plan}");
@@ -134,6 +290,32 @@ fn an_installed_browser_open_refuses_absence_in_its_envelope_before_fetch() {
         "Unix app session"
     };
     assert!(finding["message"].as_str().unwrap().contains(missing));
+}
+
+#[test]
+#[cfg(unix)]
+fn installed_web_tests_check_steps_before_requiring_browser_parts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("screen.test.contract");
+    std::fs::write(
+        &file,
+        r#"test "refused"
+  tap "go"
+  type "search" key "Escape"
+test "needs browser"
+  tap "go"
+"#,
+    )
+    .unwrap();
+    let (code, out) = installed(&["test", "web", file.to_str().unwrap()]);
+    assert_eq!(code, 1, "{out}");
+    let tests = &out["result"]["tests"];
+    assert!(tests[0]["unknown"].as_str().unwrap().contains("Escape"));
+    assert!(tests[1]["unknown"].as_str().unwrap().contains("CHROME"));
+    for row in tests.as_array().unwrap() {
+        assert_eq!(row["inputs"], serde_json::json!([]));
+        assert!(row["checkpoint"].is_null());
+    }
 }
 
 #[test]

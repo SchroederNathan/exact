@@ -207,7 +207,7 @@ component A:
 ```
 
 ```text
-2:3 [syntax-expected-step] expected `tap`, `type`, `pick`, `clock`, `fold`, `rotate`, `keyboard`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `prefer`, `request`, `expect`, or a launch line (`size`, `stored`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`), found `jump`
+2:3 [syntax-expected-step] expected `tap`, `scroll`, `type`, `pick`, `clock`, `fold`, `rotate`, `keyboard`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `prefer`, `request`, `expect`, or a launch line (`size`, `stored`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`), found `jump`
 ```
 
 ### `syntax-empty-block`
@@ -477,6 +477,19 @@ component A:
 6:5 [syntax-expected-statement] write `play()` to call the action or command `play`; a name alone is not a statement (`play = expr` assigns a state)
 ```
 
+### `syntax-refused-idiom`
+
+```contract
+component A:
+  state name: string? = none
+  view:
+    text (name?.toUpperCase() ?? "anonymous")
+```
+
+```text
+4:17 [syntax-refused-idiom] `?.` reads a field, and `toUpperCase(…)` is a call: write `match x { case some(v) => some(v.toUpperCase(…)), case none => none }`
+```
+
 ### `syntax-resource-for-with`
 
 ```contract
@@ -705,6 +718,19 @@ component A:
 4:11 [type-match-subject] `match` needs an option, given `number`
 ```
 
+### `type-not-a-record`
+
+```contract
+component A:
+  state name: string? = none
+  view:
+    text `${name?.length ?? 0}`
+```
+
+```text
+4:19 [type-not-a-record] `?.` reads a record's field, and `string` has none: write `match x { case some(v) => some(v.length), case none => none }`
+```
+
 ### `type-prop`
 
 ```contract
@@ -794,6 +820,21 @@ component A:
 5:32 [type-persist-type] `items` is a list of records (`Item`), which is app data: keep app data in a source (a resource your data module answers and a mutation that saves it). `persist` keeps a small setting: a number, string or bool, or an option or list of those
 ```
 
+### `type-initializer-scope`
+
+```contract
+component App:
+  state total = price + tax
+  state tax = total * 0.1
+  state price = 10
+  view:
+    text total.toString()
+```
+
+```text
+2:25 [type-initializer-scope] The initializers for `total` and `tax` depend on each other, directly or through other states. Start one from a value and write it in an action
+```
+
 ### `type-derive-cycle`
 
 ```contract
@@ -876,6 +917,21 @@ component A:
 4:8 [type-condition] `if` needs a bool
 ```
 
+### `type-class-limit`
+
+```contract
+style A:
+  opacity=0.5
+component App:
+  state on = false
+  view:
+    text "x" class=(on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : none)
+```
+
+```text
+6:21 [type-class-limit] `class=` has 17 arms. Use at most 16, including `none`
+```
+
 ### `type-class-name`
 
 ```contract
@@ -886,7 +942,85 @@ component A:
 ```
 
 ```text
-3:12 [type-class-name] `class=` names a style declared with `style Name`, or chooses between two: `class=(cond ? A : B)`
+3:18 [type-class-name] Write a style name, `none`, or a choice such as `class=(cond ? A : other ? B : none)`
+```
+
+### `type-unknown-slot`
+
+```contract
+component App:
+  view:
+    Row():
+      @fotter:
+        text "under"
+component Row:
+  slot footer
+  view:
+    column:
+      text "row"
+      @footer
+```
+
+```text
+4:7 [type-unknown-slot] `Row` has no slot `@fotter`; available slots: `@footer`; did you mean `@footer`?
+```
+
+### `type-missing-slot`
+
+```contract
+component App:
+  view:
+    Row()
+component Row(@footer: view):
+  view:
+    column:
+      text "row"
+      @footer
+```
+
+```text
+3:5 [type-missing-slot] `Row` needs `@footer`
+```
+
+### `type-misplaced-slot`
+
+```contract
+component App:
+  state long = true
+  view:
+    Row():
+      if long:
+        @footer:
+          text "under"
+component Row:
+  slot footer
+  view:
+    column:
+      text "row"
+      @footer
+```
+
+```text
+6:9 [type-misplaced-slot] `@footer` must stand directly under the component's use or `list` it fills; its condition goes on it there, as in `@footer when shown:`
+```
+
+### `type-undrawn-slot`
+
+```contract
+component App:
+  view:
+    Row():
+      @footer:
+        text "under"
+component Row:
+  slot footer
+  view:
+    column:
+      text "row"
+```
+
+```text
+6:1 [type-undrawn-slot] `Row` declares `@footer` but never draws it in its view
 ```
 
 ### `type-fn-return`
@@ -1196,6 +1330,26 @@ component A:
 
 ```text
 4:17 [type-arrow-parameters] a `map` callback takes the item and its index, two different names at most: `(item, index) => …`
+```
+
+### `type-match-unreachable`
+
+```contract
+component A:
+  state note: string? = none
+  view:
+    column:
+      match note:
+        some(text):
+          text text
+        _:
+          text "Empty"
+        none:
+          text "None"
+```
+
+```text
+10:9 [type-match-unreachable] match arm is unreachable after wildcard `_`
 ```
 
 ### `type-callback-view`
@@ -1778,7 +1932,7 @@ component App:
 ```
 
 ```text
-4:3 [route-shadowed] an earlier pattern fully shadows newPerson
+4:3 [route-shadowed] person and newPerson both match /people/new. Choose disjoint patterns.
 ```
 
 ### `route-parent-param`
@@ -2102,7 +2256,7 @@ component A:
 ```
 
 ```text
-3:12 [lower-unknown-class] `class=Card`: no `style Card` in this file
+3:18 [lower-unknown-class] `class=Card`: no `style Card` in this file
 ```
 
 ### `lower-style-attr`
@@ -2570,6 +2724,20 @@ component A:
 
 ```text
 1:1 [contract-use-unresolved] `use Row from "./row.contract"` needs this file's own path to resolve: compile it with `contract build <file>` (`compile_path`)
+```
+
+### `contract-match-arms`
+
+```contract
+component A:
+  state note: string? = none
+  derive label = match note { case some(text) => text }
+  view:
+    text label
+```
+
+```text
+3:18 [contract-match-arms] `match` on an option needs `case none`, or `case _` for the rest
 ```
 
 ### `contract-sequence-body`

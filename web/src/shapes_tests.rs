@@ -33,9 +33,33 @@ fn document(app: &tempfile::TempDir, development: bool) -> String {
 }
 
 #[test]
+fn shared_action_captures_the_event_and_argument_but_not_names_in_text() {
+    let source = r#"component App:
+  state label = ""
+  action pick(row: number, event: MouseEvent):
+    label = `Press v or k to change rows. Selected ${row} with ${event.detail} clicks.`
+  view:
+    main:
+      text label
+      for i in range(3) key=i:
+        column:
+          button "Pick" press=pick(i)
+          button "Next" press=pick(i + 1)
+"#;
+    let page = document(&app(source), false);
+    assert_eq!(page.matches("Press v or k").count(), 1);
+    assert_eq!(page.matches("(e,p0);})(").count(), 2);
+
+    let single = source.split_once("          button \"Next\"").unwrap().0;
+    let page = document(&app(single), false);
+    assert!(page.contains("((p0)=>{const p1="));
+}
+
+#[test]
 fn seeded_shared_table_follows_the_guard_and_precedes_activation() {
     let marker = r#"</script><script><script type=\"application/json\">"#;
     let source = format!("type Window = {{\n  width: number,\n}}\n{LABELS}")
+        .replacen("    column:", r##"    column background-color=(title == "First" ? "#f0b429" : "#102a43"):"##, 1)
         .replace("  state title", "  resource viewport = exactViewport() as shape Window\n  state title")
         .replace("      text `${summary}`", &format!("      text `${{summary}}`\n      text `${{viewport.width}}`\n      text \"{marker}\""))
         .replace("choose(\"North\")", &format!("choose(\"{marker}\")"));
@@ -52,7 +76,10 @@ fn seeded_shared_table_follows_the_guard_and_precedes_activation() {
             return Err("shared table must follow the guard");
         }
         let (data, after) = rest.split_once("</script>").ok_or("missing table end")?;
-        if !after.starts_with("<script>") || !after.contains("JSON.parse(shapeData.textContent)") {
+        let (activation, _) = after.split_once("</script>").ok_or("missing activation")?;
+        if !activation.starts_with("<script>")
+            || !activation.contains("JSON.parse(shapeData.textContent)")
+        {
             return Err("shared table must precede activation");
         }
         let groups: Value = serde_json::from_str(data).map_err(|_| "invalid table JSON")?;

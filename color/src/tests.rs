@@ -73,6 +73,26 @@ fn the_matrices_are_the_standards_primaries() {
 }
 
 #[test]
+fn only_a_canvas_colour_computes_math_functions() {
+    let nested = |n: usize| format!("rgb({}9{} 0 0)", "calc(".repeat(n), ")".repeat(n));
+    for (text, literal) in [
+        (nested(32), "rgb(9 0 0)"),
+        (
+            format!("rgb(max({}) 0 0)", ["calc(9)"; 33].join(",")),
+            "rgb(9 0 0)",
+        ),
+        ("hsl(min(9deg, 1turn) 50% 50%)".into(), "hsl(9deg 50% 50%)"),
+        ("lab(calc(50%) 0 0)".into(), "lab(50% 0 0)"),
+    ] {
+        assert_eq!(parse_canvas(&text), parse(literal), "{text}");
+        assert_eq!(parse(&text), None, "{text}");
+    }
+    for text in [&nested(33), &nested(100_000), "rgb(sin(1) 0 0)"] {
+        assert_eq!(parse_canvas(text), None);
+    }
+}
+
+#[test]
 fn every_form_parses_into_its_own_space_and_serialises() {
     assert_eq!(
         parse("red"),
@@ -946,4 +966,56 @@ fn a_negative_saturation_turns_the_hue_half_round() {
         close(back.map(linear_to_srgb), [1.5, 1.2, 1.1], 1e-9),
         "{back:?}"
     );
+}
+
+#[test]
+fn transfer_tables_match_the_locked_kernels_at_both_sides_of_every_step() {
+    assert_eq!(HLG_WHITE, hlg_linear(0.75));
+    for (i, linear) in SRGB8_TO_LINEAR.iter().enumerate() {
+        assert_eq!(
+            linear.to_bits(),
+            srgb_to_linear(i as f64 / 255.).to_bits(),
+            "byte {i}"
+        );
+    }
+    for (i, step) in SRGB8_ENCODE_STEPS.iter().copied().enumerate() {
+        for (v, byte) in [(step.next_down(), i as u8), (step, (i + 1) as u8)] {
+            assert_eq!(legacy::channel(linear_to_srgb(v) * 255.), byte, "step {i}");
+            assert_eq!(encode8_channel(v), byte, "step {i}");
+        }
+    }
+}
+
+#[test]
+fn color_components_use_css_number_syntax_and_rounding() {
+    for token in [
+        "",
+        "+",
+        "-",
+        ".",
+        "-.",
+        "+0",
+        "-0",
+        ".25",
+        "-.125",
+        "1.",
+        "1e3",
+        "3.e1",
+        "+.5e-2",
+        "1.2.3",
+        "9007199254740993",
+        "999999999999999",
+        "0.12345678901234",
+        "0.123456789012345",
+        ".000000000000001",
+        "0.0000000000000001",
+        "1e309",
+        "１２",
+    ] {
+        assert_eq!(
+            legacy::css_number(token).map(f64::to_bits),
+            number(token).map(f64::to_bits),
+            "{token}"
+        );
+    }
 }

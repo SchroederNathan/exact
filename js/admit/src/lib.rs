@@ -15,6 +15,7 @@ use analysis::{
     is_provably_numeric_bracket, is_safe_math_member, static_member_after, ConstStrEval,
 };
 use lex::{import_meta_at, is_member_op, tokenize, Tok, TokKind};
+pub use locals::check_actor_globals;
 use std::{borrow::Cow, cell::OnceCell, ops::Range};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,6 +95,12 @@ impl<'a> Bundle<'a> {
 
     /// Return the bundle manifest flag and the first use that needs a native formatter.
     pub fn intl(&self) -> (bool, Option<&Finding>) {
+        if let Some(locals) = self.locals.get() {
+            return (locals.uses_intl, locals.native_intl.as_ref());
+        }
+        if !locals::might_use_intl(self.src) {
+            return (false, None);
+        }
         let locals = self.locals();
         (locals.uses_intl, locals.native_intl.as_ref())
     }
@@ -170,19 +177,28 @@ fn inspect(
         }
     };
 
-    if src.len() == bundle.src.len()
-        && tokens.iter().any(|t| t.kind == TokKind::Other(':'))
-        && (bundle.locals.get().is_some() || !locals::parses_as_js(src))
-    {
-        let annotations = &bundle.locals().annotations;
-        if !annotations.is_empty() {
-            let mut end = 0;
-            tokens.retain(|tok| {
-                if let Some(&next) = annotations.get(&tok.start) {
-                    end = end.max(next);
-                }
-                tok.start >= end
-            });
+    if src.len() == bundle.src.len() && may_have_ts_type_annotation(&tokens) {
+        if bundle.locals.get().is_none() {
+            if let Some(ts_locals) = locals::parses_as_js_or_analyze_ts(src) {
+                let _ = bundle.locals.set(ts_locals);
+            }
+        }
+        if let Some(locals) = bundle.locals.get() {
+            let annotations = &locals.annotations;
+            if !annotations.is_empty() {
+                let mut cursor = 0usize;
+                let mut end = 0usize;
+                tokens.retain(|tok| {
+                    while cursor < annotations.len() && annotations[cursor].0 < tok.start {
+                        cursor += 1;
+                    }
+                    while cursor < annotations.len() && annotations[cursor].0 == tok.start {
+                        end = end.max(annotations[cursor].1);
+                        cursor += 1;
+                    }
+                    tok.start >= end
+                });
+            }
         }
     }
 
@@ -533,7 +549,13 @@ fn inspect(
             continue;
         }
         let import_refusal = if import_meta_at(&tokens, i) {
-            let reason = "App logic has no module URL. Pass the URL as an argument or use an explicit configured URL.";
+            let reason = if static_member_after(&tokens, i + 2)
+                .is_some_and(|(key, _, _)| key == "env")
+            {
+                "Declare the public setting in app.json env and bundle the read as import.meta.env.NAME."
+            } else {
+                "App logic has no module URL. Pass the URL as an argument or use an explicit configured URL."
+            };
             Some(("import.meta", i + 2, reason))
         } else if matches!(&tok.kind, TokKind::Ident(id) if id == "import")
             && matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::LParen))
@@ -705,6 +727,7 @@ fn inspect(
 
             // Guarded probe 2: ONLY non-evaluating `typeof <ident>` or `typeof <ident>.<prop>`
             // (must NOT be followed by `.`, `?.`, `(`, `[`, or `` ` ``).
+            let mut absent_member = false;
             if prev_is_typeof {
                 let dot_member = if matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::Dot))
                 {
@@ -726,11 +749,20 @@ fn inspect(
                     Some(_) => (String::new(), 0, 0),
                     None => (format!("typeof {name}"), i + 1, tok.end),
                 };
-                if !sym.is_empty()
+                let probe = !sym.is_empty()
                     && tokens
                         .get(after_idx)
-                        .is_none_or(|t| !is_continuation(&t.kind))
-                {
+                        .is_none_or(|t| !is_continuation(&t.kind));
+                // The member form evaluates `<ident>` and throws where no native realm
+                // defines it, so a name this pass knows to be absent is checked below as
+                // a read. A package may hold the probe behind a guard this pass does not
+                // recognize, so there the read is trapped at the top level too.
+                absent_member = probe
+                    && dot_member.is_some()
+                    && (is_foreign_global(name)
+                        || is_nondeterministic_global(name)
+                        || name == "setTimeout");
+                if probe && !absent_member {
                     report.guarded_probes.push(Finding {
                         symbol: sym,
                         line: tok.line,
@@ -742,6 +774,21 @@ fn inspect(
                         reason: "recognized non-evaluating typeof feature-detection probe",
                     });
                     i = after_idx;
+                    if dot_member.is_none() && is_foreign_global(name) {
+                        if let Some(read) = guarded_read(&tokens, after_idx, name) {
+                            report.guarded_probes.push(Finding {
+                                symbol: format!("{name}.{}", read.0),
+                                line: tokens[read.1].line,
+                                byte_start: tokens[read.1].start,
+                                byte_end: read.2,
+                                in_function: in_fn,
+                                shorthand_key: false,
+                                disposition: Disposition::AdmittedGuardedProbe,
+                                reason: "read guarded by its own typeof probe; the guard is false in every native realm",
+                            });
+                            i = read.3;
+                        }
+                    }
                     continue;
                 }
             }
@@ -974,7 +1021,7 @@ fn inspect(
                         tok.start,
                         tok.end,
                         origin,
-                        in_fn && !bare_assign_lhs,
+                        (in_fn || absent_member) && !bare_assign_lhs,
                         is_shorthand,
                         "ungranted setTimeout",
                     );
@@ -994,7 +1041,7 @@ fn inspect(
                     tok.start,
                     tok.end,
                     origin,
-                    in_fn && !bare_assign_lhs,
+                    (in_fn || absent_member) && !bare_assign_lhs,
                     is_shorthand,
                     "foreign host or nondeterministic global",
                 );
@@ -1007,9 +1054,10 @@ fn inspect(
     report
 }
 
-/// Runs admission and rewrites any admitted `node_modules` lazy-trap sites to
-/// explicit `ExactForbiddenGlobalError` throws so emitted bundles never retain
-/// unrewritten forbidden globals, preserving valid syntax for shorthand object properties.
+/// Runs admission and rewrites any admitted `node_modules` lazy-trap sites to explicit
+/// throws so emitted bundles never retain unrewritten forbidden globals, preserving
+/// valid syntax for shorthand object properties. A trap throws the `ReferenceError`
+/// that a read of an absent global raises, with a message that names the global.
 pub fn admit_and_rewrite_traps(
     src: &str,
     origin: ModuleOrigin,
@@ -1024,21 +1072,185 @@ fn rewrite<'a>(src: &'a str, report: &AdmissionReport) -> Cow<'a, str> {
     if report.admitted_traps.is_empty() {
         return Cow::Borrowed(src);
     }
-    let mut rewritten = src.to_string();
-    let mut traps = report.admitted_traps.clone();
-    traps.sort_by_key(|b| std::cmp::Reverse(b.byte_start));
+    let traps = &report.admitted_traps;
+    let mut rewritten = String::with_capacity(src.len() + traps.len() * 72);
+    let mut cursor = 0usize;
+    // Inspection consumes each trap's tokens before it records the next site.
     for trap in traps {
-        let escaped = trap.symbol.replace('\\', "\\\\").replace('"', "\\\"");
-        let trap_expr = format!("(()=>{{throw new ExactForbiddenGlobalError(\"{escaped}\");}})()");
-        let replacement = if trap.shorthand_key {
-            let key = &src[trap.byte_start..trap.byte_end];
-            format!("{key}: {trap_expr}")
-        } else {
-            trap_expr
-        };
-        rewritten.replace_range(trap.byte_start..trap.byte_end, &replacement);
+        rewritten.push_str(&src[cursor..trap.byte_start]);
+        if trap.shorthand_key {
+            rewritten.push_str(&src[trap.byte_start..trap.byte_end]);
+            rewritten.push_str(": ");
+        }
+        rewritten.push_str("(()=>{throw new ReferenceError(\"Native code may not read `");
+        for ch in trap.symbol.chars() {
+            match ch {
+                '\\' => rewritten.push_str("\\\\"),
+                '"' => rewritten.push_str("\\\""),
+                _ => rewritten.push(ch),
+            }
+        }
+        rewritten.push_str("`\");})()");
+        cursor = trap.byte_end;
     }
+    rewritten.push_str(&src[cursor..]);
     Cow::Owned(rewritten)
+}
+
+/// Skip the TypeScript parse only for colons that look like object properties.
+/// A preceding `<` can turn an object into a type argument or assertion.
+fn may_have_ts_type_annotation(tokens: &[Tok<'_>]) -> bool {
+    #[derive(Clone, Copy, Default)]
+    struct Context {
+        object: bool,
+        saw_lt: bool,
+    }
+
+    if !tokens.iter().any(|t| t.kind == TokKind::Other(':')) {
+        return false;
+    }
+    let mut stack = [Context::default(); 65];
+    let mut depth = 0usize;
+    for (i, tok) in tokens.iter().enumerate() {
+        match &tok.kind {
+            TokKind::Ident(id)
+                if matches!(
+                    id.as_ref(),
+                    "interface"
+                        | "type"
+                        | "declare"
+                        | "as"
+                        | "satisfies"
+                        | "class"
+                        | "implements"
+                        | "abstract"
+                        | "namespace"
+                ) =>
+            {
+                return true;
+            }
+            TokKind::Other('<') => stack[depth].saw_lt = true,
+            TokKind::Other(';') => stack[depth].saw_lt = false,
+            TokKind::LParen | TokKind::LBracket | TokKind::LBrace => {
+                if depth + 1 == stack.len() {
+                    return true;
+                }
+                let saw_lt = stack[depth].saw_lt;
+                let object = tok.kind == TokKind::LBrace
+                    && !saw_lt
+                    && i > 0
+                    && match &tokens[i - 1].kind {
+                        TokKind::LParen | TokKind::LBracket | TokKind::Other('=' | ':') => true,
+                        TokKind::Other(',') => depth > 0,
+                        TokKind::Ident(id) => matches!(
+                            id.as_ref(),
+                            "return" | "throw" | "yield" | "await" | "default"
+                        ),
+                        _ => false,
+                    };
+                depth += 1;
+                stack[depth] = Context { object, saw_lt };
+            }
+            TokKind::RParen | TokKind::ControlRParen | TokKind::RBracket | TokKind::RBrace => {
+                if depth == 0 {
+                    return true;
+                }
+                depth -= 1;
+            }
+            TokKind::Other(':') => {
+                let prop_key = stack[depth].object
+                    && i >= 2
+                    && matches!(
+                        tokens[i - 1].kind,
+                        TokKind::Ident(_) | TokKind::Str(_) | TokKind::Num
+                    )
+                    && matches!(tokens[i - 2].kind, TokKind::LBrace | TokKind::Other(','));
+                if !prop_key {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// `typeof X !== "undefined" && X.p` (or `? X.p`, `&& typeof X.p`, `=== "object"`, or
+/// the bundler's `typeof X < "u"`): a foreign global no native realm defines, read only
+/// behind a check that it exists, so the read never runs. Returns the property, the
+/// read's first token, its end byte and the index after it.
+fn guarded_read<'a>(
+    tokens: &'a [Tok<'a>],
+    at: usize,
+    name: &str,
+) -> Option<(Cow<'a, str>, usize, usize, usize)> {
+    use TokKind::{ControlRParen, Ident, LBrace, LBracket, LParen, Other, RBrace};
+    // The comparison must be the whole test. An operator on its left that binds tighter
+    // than `&&` takes the `typeof` or the comparison as an operand, and the read can run:
+    // `flag || typeof X !== "undefined" ? X.p : 0`, `!typeof X !== "undefined" && X.p`.
+    let before = |back: usize| (at - 2).checked_sub(back).map(|i| &tokens[i].kind);
+    let whole_test = match (before(2), before(1)) {
+        (_, None) => true,
+        (_, Some(LParen | LBracket | LBrace | RBrace | ControlRParen)) => true,
+        (_, Some(Other(',' | ';' | ':'))) => true,
+        (_, Some(Ident(word))) => word == "return",
+        (Some(Other('&')), Some(Other('&'))) | (Some(Other('=')), Some(Other('>'))) => true,
+        (left, Some(Other('='))) => !matches!(left, Some(Other('=' | '!' | '<' | '>'))),
+        (left, Some(Other('?'))) => !matches!(left, Some(Other('?'))),
+        _ => false,
+    };
+    if !whole_test {
+        return None;
+    }
+    let other = |i: usize, c: char| tokens.get(i).is_some_and(|t| t.kind == TokKind::Other(c));
+    let (op, mut i) = match (other(at, '!'), other(at, '='), other(at, '<')) {
+        (true, _, _) => ('!', at + 1),
+        (_, true, _) => ('=', at + 1),
+        (_, _, true) => ('<', at + 1),
+        _ => return None,
+    };
+    if op != '<' {
+        if !other(i, '=') {
+            return None;
+        }
+        i += if other(i + 1, '=') { 2 } else { 1 };
+    }
+    let Some(TokKind::Str(kind)) = tokens.get(i).map(|t| &t.kind) else {
+        return None;
+    };
+    let exists = match op {
+        '!' => kind == "undefined",
+        '=' => matches!(kind.as_ref(), "object" | "function"),
+        _ => kind == "u",
+    };
+    if !exists {
+        return None;
+    }
+    i += 1;
+    i += if other(i, '&') && other(i + 1, '&') {
+        2
+    } else if other(i, '?') {
+        1
+    } else {
+        return None;
+    };
+    // `typeof X.p` behind the guard is the same read of `X`.
+    if matches!(tokens.get(i).map(|t| &t.kind), Some(Ident(word)) if word == "typeof") {
+        i += 1;
+    }
+    if !matches!(tokens.get(i).map(|t| &t.kind), Some(TokKind::Ident(n)) if n == name) {
+        return None;
+    }
+    let (prop, next, end) = static_member_after(tokens, i)?;
+    if matches!(
+        prop.as_ref(),
+        "constructor" | "eval" | "Function" | "require"
+    ) || is_assignment_target(tokens, i, next)
+        || tokens.get(next).is_some_and(|t| is_continuation(&t.kind))
+    {
+        return None;
+    }
+    Some((prop, i, end, next))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1063,7 +1275,7 @@ fn record_ungranted(
                 in_function: true,
                 shorthand_key,
                 disposition: Disposition::AdmittedLazyTrap,
-                reason: "wrapped as ExactForbiddenGlobalError runtime trap",
+                reason: "replaced by a throw that names the global",
             });
         }
         _ => {
@@ -1118,6 +1330,9 @@ fn grant_export(
     text: &str,
     grants: &mut GrantedCapabilities,
 ) -> Result<Option<GrantExport>, GrantError> {
+    if !text.contains("grants") && !text.as_bytes().contains(&b'\\') {
+        return Ok(None);
+    }
     use oxc_allocator::Allocator;
     use oxc_parser::Parser;
     use oxc_span::SourceType;

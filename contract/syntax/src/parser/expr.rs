@@ -12,11 +12,16 @@ use super::*;
 /// them is a refusal, never a stack overflow. No app's deepest expression
 /// is a third of either (21 levels, 2026-09-22).
 const MAX_NESTING: u32 = 64;
-const MAX_TREE_DEPTH: usize = 100;
+pub(crate) const MAX_TREE_DEPTH: usize = 100;
 
 impl Parser<'_> {
     #[inline(never)]
     pub(super) fn record_expression(&mut self, start: usize, expr: &mut Expr) {
+        // `.toggle(x)` without a cap desugars to a `let`, which takes no id,
+        // as the one inside a capped toggle's `slice` takes none.
+        if matches!(expr, Expr::Let { .. } | Expr::Typed(..)) {
+            return;
+        }
         let range = (self.tokens[start].span, self.tokens[self.pos - 1].span);
         if let Some(id) = expr.expression_id() {
             self.expression_ranges[id.get() as usize - 1] = range;
@@ -182,12 +187,16 @@ impl Parser<'_> {
                 unreachable!();
             }
             if self.at_punct("/-") {
+                // A braced match can omit the comma before the next case.
+                if matches!(self.peek2(), TokenKind::Ident(word) if word == "case") {
+                    break;
+                }
                 return self.err(
                     "syntax-slashdash-placement",
                     "`/-` disables a whole declaration, member, view node, or list item — not a binary operand",
                 );
             }
-            if let TokenKind::Punct(strict @ ("===" | "!==")) = self.peek_kind().clone() {
+            if let TokenKind::Punct(strict @ ("===" | "!==")) = *self.peek_kind() {
                 if strict == "===" && self.stop_before_strict_eq {
                     break;
                 }
@@ -269,7 +278,7 @@ impl Parser<'_> {
         let span = self.next().span;
         // Fold `-8px` / `-300ms` directly into a signed physical unit string (`LLP 1223.000` D1).
         if op == UnOp::Neg {
-            if let TokenKind::Unit(n, unit) = self.peek_kind().clone() {
+            if let TokenKind::Unit(n, unit) = *self.peek_kind() {
                 let u_span = self.next().span;
                 let full_span = Span {
                     end_col: if u_span.line == span.line {
@@ -316,6 +325,7 @@ impl Parser<'_> {
             }
             if self.eat_punct("?.") {
                 let (field, span) = self.field_name()?;
+                self.refuse_optional_call(&field, span)?;
                 self.built(self.last, span)?;
                 e = self.build_optional_member(e, field, span);
                 self.record_expression(start, &mut e);
@@ -351,38 +361,41 @@ impl Parser<'_> {
             // `xs.map(f)`: the web's method call, directly after the name.
             let next = self.peek().span;
             // `Enum.Variant(args…)` or `Enum.Variant` (LLP 1196 D2b).
-            if let Expr::Ident(ref enum_name, _) = e {
-                if enum_name.starts_with(|c: char| c.is_ascii_uppercase())
-                    && field.starts_with(|c: char| c.is_ascii_uppercase())
+            if matches!(
+                &e,
+                Expr::Ident(enum_name, _)
+                    if enum_name.starts_with(|c: char| c.is_ascii_uppercase())
+                        && field.starts_with(|c: char| c.is_ascii_uppercase())
+            ) {
+                let Expr::Ident(enum_name, _) = e else {
+                    unreachable!()
+                };
+                if self.at_punct("(")
+                    && next.line == span.line
+                    && next.col == span.col + field.chars().count() as u32
                 {
-                    let enum_name = enum_name.clone();
-                    if self.at_punct("(")
-                        && next.line == span.line
-                        && next.col == span.col + field.chars().count() as u32
-                    {
-                        let below = self.last;
-                        self.next();
-                        let args = self.call_args()?;
-                        self.built(below.max(self.last), span)?;
-                        e = Expr::EnumVariant {
-                            enum_name,
-                            variant: field,
-                            args,
-                            span,
-                        };
-                        self.record_expression(start, &mut e);
-                        continue;
-                    }
-                    self.built(self.last, span)?;
+                    let below = self.last;
+                    self.next();
+                    let args = self.call_args()?;
+                    self.built(below.max(self.last), span)?;
                     e = Expr::EnumVariant {
                         enum_name,
                         variant: field,
-                        args: Vec::new(),
+                        args,
                         span,
                     };
                     self.record_expression(start, &mut e);
                     continue;
                 }
+                self.built(self.last, span)?;
+                e = Expr::EnumVariant {
+                    enum_name,
+                    variant: field,
+                    args: Vec::new(),
+                    span,
+                };
+                self.record_expression(start, &mut e);
+                continue;
             }
             if self.at_punct("(")
                 && next.line == span.line
@@ -413,8 +426,10 @@ impl Parser<'_> {
                 if crate::idioms::is_method(&field) {
                     let below = self.last;
                     self.next();
-                    let mut args = vec![e];
-                    args.extend(self.call_args()?);
+                    let rest = self.call_args()?;
+                    let mut args = Vec::with_capacity(1 + rest.len());
+                    args.push(e);
+                    args.extend(rest);
                     self.built(below.max(self.last), span)?;
                     self.methods.push((field.clone(), span, self.in_block));
                     e = Expr::Call(field, args, span);
@@ -692,39 +707,7 @@ impl Parser<'_> {
             return self.slate_indented_match_expr(subject, below, span);
         }
         self.expect_punct("{")?;
-        self.skip_newlines();
-        if self.at_ident("else") || self.is_enum_match_ahead() {
-            return self.enum_match_expr(subject, below, span);
-        }
-        self.expect_word("case")?;
-        self.case_word("some")?;
-        self.expect_punct("(")?;
-        let var = self.named_ident(span)?;
-        self.expect_punct(")")?;
-        self.expect_punct("=>")?;
-        self.skip_newlines();
-        let some = self.expr()?;
-        let below = below.max(self.last);
-        self.skip_newlines();
-        self.expect_punct(",")?;
-        self.skip_newlines();
-        self.expect_word("case")?;
-        self.case_word("none")?;
-        self.expect_punct("=>")?;
-        self.skip_newlines();
-        let none = self.expr()?;
-        self.built(below.max(self.last), span)?;
-        self.skip_newlines();
-        self.eat_punct(",");
-        self.skip_newlines();
-        self.expect_punct("}")?;
-        Ok(Expr::Match {
-            subject: Box::new(subject),
-            var,
-            some: Box::new(some),
-            none: Box::new(none),
-            span,
-        })
+        self.braced_match_expr(subject, below, span)
     }
 
     #[inline(never)]
@@ -820,9 +803,23 @@ impl Parser<'_> {
         let (mut parts, mut deepest) = (Vec::new(), 0);
         let mut text = String::new();
         let mut pos = 0;
+        let bytes = raw.as_bytes();
         // Text decodes the escapes a `"…"` string does; `\${` is literal text.
-        while let Some(c) = raw[pos..].chars().next() {
-            if c == '\\' {
+        while pos < bytes.len() {
+            let start_chunk = pos;
+            while pos < bytes.len()
+                && bytes[pos] != b'\\'
+                && !(bytes[pos] == b'$' && bytes.get(pos + 1) == Some(&b'{'))
+            {
+                pos += 1;
+            }
+            if pos > start_chunk {
+                text.push_str(&raw[start_chunk..pos]);
+            }
+            if pos >= bytes.len() {
+                break;
+            }
+            if bytes[pos] == b'\\' {
                 let (decoded, len) = escape(&raw[pos + 1..]).map_err(|message| SyntaxError {
                     id: "syntax-bad-escape",
                     message,
@@ -833,11 +830,6 @@ impl Parser<'_> {
                 })?;
                 text.push(decoded);
                 pos += 1 + len;
-                continue;
-            }
-            if !raw[pos..].starts_with("${") {
-                text.push(c);
-                pos += c.len_utf8();
                 continue;
             }
             let after = &raw[pos + 2..];
@@ -856,13 +848,23 @@ impl Parser<'_> {
             // `raw` starts after the backtick. Keep byte offsets through Unicode
             // prefixes, repeated interpolations, and recursively nested templates.
             let col = span.col + 1 + (raw.len() - after.len() + leading) as u32;
-            let mut tokens = Lexer::tokenize_at(
-                inner,
-                Span {
-                    source_id: span.source_id,
-                    ..Span::point(span.line, col)
-                },
-            )?;
+            let origin = Span::at(span.line, col, col, span.source_id);
+            let (mut tokens, scanned, errors) = Lexer::tokenize_with_raw(inner, origin);
+            if let Some(error) = errors.into_iter().next() {
+                return Err(error.into());
+            }
+            // Templates fit on one line, so a comment consumes the rest of the fragment.
+            if let Some(comment) = scanned
+                .into_iter()
+                .next_back()
+                .filter(|t| t.kind == crate::lex_raw::RawKind::Comment)
+            {
+                return Err(SyntaxError {
+                    id: "syntax-template-expr",
+                    message: "a line comment cannot appear inside `${…}`. Use `/` to divide or move `//` outside the template".into(),
+                    span: Span::at(span.line, col + comment.start, col + comment.end, span.source_id),
+                });
+            }
             // A template fragment ends at its closing brace, not the next file
             // line. In particular, `${}` must report that brace's position.
             tokens.last_mut().unwrap().span = Span {

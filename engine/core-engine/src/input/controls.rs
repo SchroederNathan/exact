@@ -1,22 +1,34 @@
 use super::*;
 use exact_core::{scene_delta::Properties, SlotId};
-#[cfg(not(exact_core_product))]
-pub(crate) use exact_core_plan::input_record;
 use exact_core_plan::vocab::PropId;
 
+fn control_event(value: &Value, checked: bool) -> Value {
+    exact_core_plan::input_record(value, checked, [0, 0], "none", "", None)
+}
+
+#[cfg(any(not(exact_core_product), exact_native, feature = "form-controls"))]
+fn toggle_event(props: &Properties, checked: bool) -> Value {
+    use exact_core::scene_delta::StringProperty;
+    // An explicit empty value stays empty. Only an omitted value defaults to "on".
+    let value = props
+        .string(StringProperty::Value)
+        .map_or_else(|| Value::str("on"), |text| text.with_str(Value::str));
+    control_event(&value, checked)
+}
+
 #[cfg(any(exact_native, all(feature = "form-controls", not(exact_core_no_std))))]
-pub(crate) fn payload(
+pub(crate) fn control_args(
     node_kind: Option<Kind>,
     value: &str,
     properties: impl FnOnce() -> Option<Properties>,
-) -> Option<(Value, String)> {
+) -> Option<(Value, Value)> {
     Some(match node_kind {
         Some(Kind::Checkbox | Kind::Switch) => {
-            let b = matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "true" | "1" | "on"
-            );
-            (Value::Bool(b), b.to_string())
+            let value = value.trim();
+            let checked = value == "1"
+                || value.eq_ignore_ascii_case("true")
+                || value.eq_ignore_ascii_case("on");
+            (Value::Bool(checked), toggle_event(&properties()?, checked))
         }
         #[cfg(any(
             not(exact_core_product),
@@ -27,7 +39,7 @@ pub(crate) fn payload(
             let multiple =
                 properties().is_some_and(|props| props.flag(PropId::Multiple as u16) == Some(true));
             let files = picked_files(value, multiple)?;
-            (files, String::new())
+            (files, control_event(&Value::str(""), false))
         }
         Some(Kind::Range) => {
             let parsed = value.trim().parse::<f64>().ok().filter(|v| v.is_finite())?;
@@ -37,9 +49,14 @@ pub(crate) fn payload(
                     crate::carried::sanitize_range_value(min, max, step, parsed)
                 })
                 .unwrap_or(parsed);
-            (Value::Number(sanitized), format!("{sanitized}"))
+            let text = Value::str(&format!("{sanitized}"));
+            (Value::Number(sanitized), control_event(&text, false))
         }
-        _ => (Value::str(value), value.to_owned()),
+        _ => {
+            let text = Value::str(value);
+            let record = control_event(&text, false);
+            (text, record)
+        }
     })
 }
 
@@ -61,10 +78,7 @@ fn picked_files(wire: &str, multiple: bool) -> Option<exact_plan::Value> {
         let name = fields.next()?;
         let mime = fields.next()?;
         let size = fields.next()?.parse::<u64>().ok()?;
-        let relative = path.strip_prefix("app:/tmp/picked/")?;
-        if relative
-            .split('/')
-            .any(|part| matches!(part, "" | "." | ".."))
+        if !picked_path(path)
             || name.is_empty()
             || name.contains('/')
             || mime.is_empty()
@@ -84,6 +98,34 @@ fn picked_files(wire: &str, multiple: bool) -> Option<exact_plan::Value> {
         ]));
     }
     Some(Value::list(files))
+}
+
+#[cfg(any(
+    all(
+        not(exact_core_product),
+        any(test, exact_native, feature = "development")
+    ),
+    exact_file_input,
+    feature = "form-controls",
+    all(exact_native, exact_host_appkit)
+))]
+fn picked_path(path: &str) -> bool {
+    path.strip_prefix("app:/tmp/picked/")
+        .is_some_and(|tail| !tail.split('/').any(|part| matches!(part, "" | "." | "..")))
+}
+
+/// A host sends the copied files, one path a line, then a NUL and the pasted text.
+#[cfg(any(test, all(exact_native, exact_host_appkit)))]
+pub(super) fn clipboard_event(wire: &str) -> Option<exact_plan::Value> {
+    use exact_plan::Value;
+    let (paths, text) = wire.split_once('\0')?;
+    let paths: Vec<_> = paths.lines().collect();
+    paths.iter().all(|path| picked_path(path)).then(|| {
+        Value::record(vec![
+            Value::str(text),
+            Value::list(paths.into_iter().map(Value::str).collect()),
+        ])
+    })
 }
 
 #[cfg(any(not(exact_core_product), exact_date_input))]
@@ -256,12 +298,9 @@ where
         self.deliver_action(id, kind, value, writes)
     }
 
-    #[cfg(all(
-        any(
-            feature = "development",
-            all(feature = "form-controls", not(exact_native))
-        ),
-        exact_dynamic_host
+    #[cfg(any(
+        exact_engine_development,
+        all(feature = "form-controls", exact_dynamic_host, not(exact_native))
     ))]
     pub(crate) fn dispatch_dialog(
         &mut self,
@@ -359,6 +398,19 @@ where
         Accepted
     }
 
+    #[cfg(any(
+        exact_engine_development,
+        all(exact_native, any(not(exact_core_product), exact_file_cancel))
+    ))]
+    pub(super) fn cancel_file_pick(&mut self, id: SlotId, writes: &mut Vec<Write>) -> Verdict {
+        let session = self.session.as_ref().expect("mounted target");
+        if session.handler(id, EventKind::Cancel).is_some() {
+            self.deliver_action(id, EventKind::Cancel, None, writes)
+        } else {
+            Verdict::Accepted
+        }
+    }
+
     #[cfg(exact_engine_development)]
     pub(super) fn authored_pick(
         &mut self,
@@ -366,7 +418,6 @@ where
         wire: Option<&str>,
         writes: &mut Vec<Write>,
     ) -> Verdict {
-        use EventKind::Cancel;
         use Verdict::{Accepted, AppRefused, Dropped};
         if !self.authored_test() {
             return AppRefused;
@@ -384,11 +435,7 @@ where
             return Dropped;
         }
         let Some(wire) = wire else {
-            return if session.handler(id, Cancel).is_some() {
-                self.deliver_action(id, Cancel, None, writes)
-            } else {
-                Accepted
-            };
+            return self.cancel_file_pick(id, writes);
         };
         let multiple = props.flag(PropId::Multiple as u16) == Some(true);
         let Some(files) = picked_files(wire, multiple) else {
@@ -406,9 +453,21 @@ where
                     && props.flag(PropId::Editable as u16) != Some(false)
             },
             files,
-            input_record(&Value::str(""), false, [0, 0], "none", "", None),
+            control_event(&Value::str(""), false),
             writes,
         )
+    }
+
+    /// Check a displayed picker before posting to an asynchronous session. The scene
+    /// carries whole days or minutes, in the same units as the dispatch check.
+    #[cfg(all(exact_native, any(not(exact_core_product), exact_date_input)))]
+    pub fn picker_accepts(kind: Kind, text: &str, bounds: &exact_scene::FormControl) -> bool {
+        matches!(kind, Kind::Date | Kind::Time)
+            && accepts_time(kind, text, |id| match id {
+                PropId::Min if bounds.flags & (1 << 3) != 0 => Some(bounds.min as i64),
+                PropId::Max if bounds.flags & (1 << 4) != 0 => Some(bounds.max as i64),
+                _ => None,
+            })
     }
 
     /// Deliver `Event::Text` to a `date` or `time` control, matching UIKit's `input` then
@@ -430,9 +489,16 @@ where
             return Verdict::Dropped;
         }
         if !valid_date_or_time(kind, text, props.as_ref()) {
+            // Earlier work can narrow the bounds after AppKit checks the displayed picker.
+            // Drop the stale edit before calling a handler. A handler refusal stays fatal.
+            #[cfg(exact_host_appkit)]
+            if self.receiver.captured {
+                return Verdict::Dropped;
+            }
             return Verdict::CommitRefused;
         }
-        let record = Value::record(vec![Value::str(text), Value::str(""), Value::Bool(false)]);
+        let value = Value::str(text);
+        let record = control_event(&value, false);
         self.deliver_input_then_change(
             id,
             self.control_events(id, true),
@@ -441,7 +507,7 @@ where
                     && (!cfg!(feature = "form-controls")
                         || valid_date_or_time(kind, text, Some(props)))
             },
-            Value::str(text),
+            value,
             record,
             writes,
         )
@@ -518,7 +584,6 @@ where
         id: SlotId,
         writes: &mut Vec<Write>,
     ) -> Option<Verdict> {
-        use exact_core::scene_delta::StringProperty;
         if !self.hostless_input() {
             return None;
         }
@@ -533,15 +598,12 @@ where
         let props = session.reader().get(id)?.properties;
         let next = SELECT & exact_core_plan::CARRIED == 0
             || props.flag(PropId::Checked as u16) != Some(true);
-        let raw = props.owned(StringProperty::Value).ok().flatten();
-        let value = Value::str(raw.as_deref().unwrap_or("on"));
-        let record = input_record(&value, next, [0, 0], "none", "", None);
         Some(self.deliver_input_then_change(
             id,
             events,
             |_, _| true,
             Value::Bool(next),
-            record,
+            toggle_event(&props, next),
             writes,
         ))
     }
@@ -561,4 +623,29 @@ fn file_picker_rejects_incomplete_or_unexpected_selections() {
         assert!(picked_files(wire, true).is_none());
     }
     assert!(picked_files(&format!("{file}\0{file}"), false).is_none());
+}
+
+#[test]
+fn a_paste_carries_its_text_and_only_the_files_the_host_copied() {
+    use exact_plan::Value;
+    let event = |text: &str, files: &[&str]| {
+        Some(Value::record(vec![
+            Value::str(text),
+            Value::list(files.iter().copied().map(Value::str).collect()),
+        ]))
+    };
+    let (a, b) = (
+        "app:/tmp/picked/key/0/a b.txt",
+        "app:/tmp/picked/key/1/c.png",
+    );
+    assert_eq!(clipboard_event("\0one\ntwo"), event("one\ntwo", &[]));
+    assert_eq!(clipboard_event(&format!("{a}\n{b}\0")), event("", &[a, b]));
+    for refused in [
+        "text",
+        "app:/tmp/other\0",
+        "app:/tmp/picked/../a\0",
+        "/etc/passwd\0",
+    ] {
+        assert_eq!(clipboard_event(refused), None, "{refused}");
+    }
 }

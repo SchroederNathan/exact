@@ -1,6 +1,6 @@
 //! Row mounts reuse the plan's parsed constants. The table only contains wire values
 //! that the scalar parser cannot represent on its own.
-use crate::{translate, Declaration, Links, PlanRef};
+use crate::{tags::SheetHeaders, translate, AdmissionHost, Declaration, Links, PlanRef};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::{boxed::Box, string::String};
 use exact_core::style_ir::{
@@ -10,11 +10,7 @@ use exact_core::style_ir::{
 use exact_plan::{BindingKind, BindingsId, BindingsRow, Plan, Value};
 
 impl Links {
-    pub(crate) fn sheet_headers(
-        self,
-        p: &Plan,
-        host: crate::AdmissionHost,
-    ) -> Option<Box<crate::tags::SheetHeaders>> {
+    pub(crate) fn sheet_headers(self, p: &Plan, host: AdmissionHost) -> Option<Box<SheetHeaders>> {
         if !host.uikit_viewport(self.style_column) {
             return None;
         }
@@ -26,7 +22,7 @@ impl Links {
 pub(crate) struct Mounted {
     pub(crate) plan: PlanRef,
     pub(crate) paint: Option<crate::paint::PaintRows>,
-    sheet_headers: Option<Box<crate::tags::SheetHeaders>>,
+    sheet_headers: Option<Box<SheetHeaders>>,
     pub(crate) values: Option<Box<dyn Baked>>,
     pub(crate) dynamic: Option<(
         &'static crate::StyleUnit,
@@ -35,13 +31,13 @@ pub(crate) struct Mounted {
     )>,
 }
 pub(crate) trait Operands {
-    fn sheet_headers(&self) -> Option<&crate::tags::SheetHeaders>;
+    fn sheet_headers(&self) -> Option<&SheetHeaders>;
     fn paint(&self) -> Option<&crate::paint::PaintRows>;
     fn values(&self) -> Option<&dyn Baked>;
 }
 pub(crate) fn sheet_headers<const SELECT: u32>(
     styles: Option<&dyn Operands>,
-) -> Option<&crate::tags::SheetHeaders> {
+) -> Option<&SheetHeaders> {
     if SELECT & crate::MOUNTED_STYLE == 0 {
         return None;
     }
@@ -49,7 +45,7 @@ pub(crate) fn sheet_headers<const SELECT: u32>(
 }
 
 impl Operands for Mounted {
-    fn sheet_headers(&self) -> Option<&crate::tags::SheetHeaders> {
+    fn sheet_headers(&self) -> Option<&SheetHeaders> {
         self.sheet_headers.as_deref()
     }
     fn paint(&self) -> Option<&crate::paint::PaintRows> {
@@ -238,6 +234,15 @@ impl Baked for Values {
 /// The named styles' link a product's style unit holds.
 type Names = Option<exact_core::style_ir::named::NamedStyles>;
 
+pub(crate) const fn row_literals<const SELECT: u32>(
+) -> Option<exact_core::keyed::tree::StyleOf<Value>> {
+    if SELECT & crate::STYLE_MASK != 0 {
+        Some(scalar)
+    } else {
+        None
+    }
+}
+
 pub(crate) fn scalar(p: StylePropId, v: &Value, names: Names) -> Option<StyleValue> {
     let literal = match v {
         Value::Number(n) => Literal::Number(*n),
@@ -255,7 +260,7 @@ fn table_clear(v: &Value) -> Option<&str> {
 #[inline]
 pub fn scalar_clear(p: &Plan, word: Option<&str>) -> bool {
     let Some(s) = word else { return false };
-    exact_core::style_ir::literal::clears(s) && crate::theme::any_token(p, s).is_none()
+    exact_core::style_ir::literal::clears(s) && crate::theme::entry(p, s).is_none()
 }
 
 /// Only the keyed forest publishes raw computed values. Static boxes select their
@@ -299,13 +304,12 @@ pub(crate) fn region_value(
     b: &BindingsRow,
     prop: StylePropId,
     v: &Value,
-    unit: Option<&crate::StyleUnit>,
+    styles: Option<crate::regions::RegionStyles<'_>>,
 ) -> Option<()> {
-    let names = unit.and_then(|unit| unit.named);
-    if scalar(prop, v, names).is_some() {
+    let (unit, read) = styles?;
+    if read(prop, v, unit.named).is_some() {
         return Some(());
     }
-    let unit = unit?;
     match (unit.parse)(p, b, v)? {
         Declaration::Set(value) if unit.missing_environment(prop, value).is_some() => None,
         Declaration::Clear if table_clear(v).is_none() => Some(()),
@@ -379,7 +383,7 @@ pub fn prepare_with<const SELECT: u32>(p: &Plan, links: Links) -> Option<Box<dyn
                 let mut store = |v: &Value| table.store((prop, b.written), v, typed);
                 if let Some(theme) = links.theme {
                     let field = exact_core::scene_delta::Field::Style(prop, b.written);
-                    let themed = (theme.themed)(p, field, raw.clone());
+                    let themed = (theme.themed)(p, &[], field, raw.clone());
                     if themed != raw {
                         store(&themed)?;
                     }

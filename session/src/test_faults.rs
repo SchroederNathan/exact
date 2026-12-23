@@ -83,6 +83,15 @@ impl Armed {
         self.left != Some(0)
     }
 
+    fn reply(&self, name: &str) -> Reply {
+        self.reply.clone().unwrap_or_else(|kind| kind.reply(name))
+    }
+
+    fn accept(&mut self) {
+        self.left = self.left.map(|n| n - 1);
+        self.unmet_line = None;
+    }
+
     fn unmet(&self) -> Option<String> {
         let line = self.unmet_line?;
         Some(format!("line {line}: `{}` matched no release", self.word))
@@ -151,6 +160,43 @@ impl Prefixes {
     }
 }
 
+/// Sign-in cannot leave the test process. An authored answer overrides the offline result.
+pub fn offline_account(plan: &exact_plan::Plan) -> Result<HashMap<String, Reply>, String> {
+    let mut replies = HashMap::new();
+    for row in &plan.sources {
+        let name = plan.str(row.name);
+        let json = match name {
+            "exactAccount" => r#"{"state":"signed-out","subject":"","error":""}"#,
+            "exactSignIn" => {
+                r#"{"ok":false,"code":"cancelled","message":"Offline test","retryable":false}"#
+            }
+            "exactSignOut" => r#"{"ok":true,"code":"","message":"","retryable":false}"#,
+            _ => continue,
+        };
+        let shape = exact_js_value::Shape::from_plan(plan, row.ty)?;
+        let answer = exact_js_value::from_json_text(json, &shape)?;
+        replies.insert(name.to_owned(), Reply::Called(Ok(answer.to_bytes())));
+    }
+    Ok(replies)
+}
+
+pub(super) fn local_modules(
+    plan: &exact_plan::Plan,
+) -> impl Iterator<Item = &exact_plan::ModulesRow> {
+    plan.modules
+        .iter()
+        .filter(|m| !m.live && plan.str(m.package).starts_with("local/"))
+}
+
+pub(super) fn module_calls(plan: &exact_plan::Plan) -> impl Iterator<Item = String> + '_ {
+    local_modules(plan)
+        .map(|m| plan.str(plan.source(m.source).name).to_owned())
+        .chain(plan.sources.iter().filter_map(move |row| {
+            let name = plan.str(row.name);
+            matches!(name, "exactAccount" | "exactSignIn" | "exactSignOut").then(|| name.to_owned())
+        }))
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Faults(Arc<Mutex<Table>>);
 
@@ -159,10 +205,18 @@ pub(crate) struct Table {
     fetch: Prefixes,
     /// While any response is armed, every live request needs a local reply.
     active_answers: usize,
+    permission: Option<contract::test_permission::Permission>,
+    call_shapes: HashMap<String, Option<exact_js_value::Shape>>,
+    granted: Option<bool>,
+    accounts: HashMap<String, Reply>,
+    modules: Vec<String>,
     calls: HashMap<String, Armed>,
     pub hits: Vec<Hit>,
+    pub active_step: Option<contract_syntax::Span>,
+    pub unpresented_command: Option<String>,
     pub watch_failures: bool,
     pub before_data: bool,
+    pub hold_browser: bool,
     pub carrier_asks: usize,
     pub errors: Vec<String>,
     #[cfg(test)]
@@ -173,6 +227,10 @@ impl Faults {
     pub fn watching(steps: &[Step]) -> Self {
         let mut table = Table::default();
         for step in steps {
+            table.hold_browser |= matches!(step, Step::DismissBrowser { .. });
+            if let Step::AnswerCall { source, .. } = step {
+                table.call_shapes.insert(source.clone(), None);
+            }
             if let Step::ExpectFetch { assertion, .. } = step {
                 let filter = table.fetch.filter(&assertion.prefix, &assertion.method);
                 if let FetchCheck::HasHeader(name) = &assertion.check {
@@ -194,6 +252,25 @@ impl Faults {
 }
 
 impl Table {
+    fn missing_module(&mut self, source: &str) -> String {
+        let why = format!("No double for {source:?}. Add an answer call or fail call step.");
+        self.errors.push(why.clone());
+        why
+    }
+
+    /// Only the enclosing TypeScript call has an engine ticket to record in `hits`.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(super) fn local_reply(&mut self, source: &str) -> Result<Vec<u8>, String> {
+        let Some((armed, name)) = self.lookup(Release::Call(source)) else {
+            return Err(self.missing_module(source));
+        };
+        let Reply::Called(result) = armed.reply(name) else {
+            unreachable!("a call fixture always returns a call reply")
+        };
+        armed.accept();
+        result.map_err(|failure| failure.message)
+    }
+
     pub fn check_fetch(&mut self, assertion: &FetchAssertion) -> Option<String> {
         let prefix = &assertion.prefix;
         let filter = &self.fetch.filters(prefix)[&assertion.method];
@@ -214,7 +291,50 @@ impl Table {
         }
     }
 
+    pub fn prepare_calls(&mut self, plan: &exact_plan::Plan) -> Result<(), String> {
+        use exact_js_value::Shape;
+        self.hold_browser = self.hold_browser
+            && plan.sources.iter().any(|s| {
+                let result = plan.type_(s.ty);
+                plan.str(s.name) == "openBrowser"
+                    && plan.str(result.name) == "BrowserResult"
+                    && s.params.len == 1
+                    && plan
+                        .type_(plan.source_params[s.params.start as usize].ty)
+                        .kind
+                        == exact_plan::TypeKind::String
+                    && Shape::from_plan(plan, s.ty)
+                        == Ok(Shape::record(vec![("action".into(), Shape::String)]))
+            });
+        self.permission = contract::test_permission::permission(plan);
+        self.modules = module_calls(plan).collect();
+        self.accounts = offline_account(plan)?;
+        for (name, shape) in &mut self.call_shapes {
+            let row = plan
+                .sources
+                .iter()
+                .find(|s| plan.str(s.name) == name)
+                .ok_or_else(|| format!("No source declared for {name}"))?;
+            *shape = Some(exact_js_value::Shape::from_plan(plan, row.ty)?);
+        }
+        Ok(())
+    }
+
     pub fn arm(&mut self, step: &Step) -> bool {
+        if let Step::Prefer { name, value, span } = step {
+            if self.permission.as_ref().is_some_and(|p| p.name == name) {
+                self.granted = match value.as_str() {
+                    "granted" => Some(true),
+                    "denied" => Some(false),
+                    _ => {
+                        self.errors
+                            .push(format!("{span}: {name} takes granted or denied"));
+                        None
+                    }
+                };
+                return true;
+            }
+        }
         let armed = |word, reply, left: Option<u32>| Armed {
             word,
             unmet_line: left.map(|_| step.span().line),
@@ -224,11 +344,33 @@ impl Table {
         let failure = || step.failure_line().expect("a failure step");
         let mut retire = |prior: Option<Armed>| {
             if let Some(rule) = prior {
-                self.active_answers -= usize::from(rule.reply.is_ok());
+                self.active_answers -=
+                    usize::from(matches!(rule.reply, Ok(Reply::Response { .. })));
                 self.errors.extend(rule.unmet());
             }
         };
         let prior = match step {
+            Step::AnswerCall { source, body, span } => {
+                let Some(Some(shape)) = self.call_shapes.get(source) else {
+                    self.errors
+                        .push(format!("{span}: no ordinary source for {source}"));
+                    return true;
+                };
+                let value = match exact_js_value::from_json_text(body, shape) {
+                    Ok(value) => value,
+                    Err(why) => {
+                        self.errors
+                            .push(format!("{span}: answer call {source:?}: {why}"));
+                        return true;
+                    }
+                };
+                let rule = armed(
+                    format!("answer call {source:?}"),
+                    Ok(Reply::Called(Ok(value.to_bytes()))),
+                    None,
+                );
+                self.calls.insert(source.clone(), rule)
+            }
             Step::AnswerFetch {
                 prefix,
                 method,
@@ -305,6 +447,38 @@ impl Table {
             let _ = self.lookup(release);
         }
         let Some((armed, name)) = self.lookup(release) else {
+            if let Release::Call(source) = release {
+                if let Some(permission) = self.permission.as_ref().filter(|p| p.source == source) {
+                    if let Some(granted) = self.granted {
+                        let answer = if granted {
+                            Ok(exact_plan::Value::Unit.to_bytes())
+                        } else {
+                            Err(CallFailure::new(
+                                CallFailureKind::Unavailable,
+                                permission.denial,
+                            ))
+                        };
+                        if let Err(why) = door(Reply::Called(answer)) {
+                            self.errors.push(why);
+                        }
+                        return true;
+                    }
+                }
+                if let Some(reply) = self.accounts.get(source) {
+                    if let Err(why) = door(reply.clone()) {
+                        self.errors.push(why);
+                    }
+                    return true;
+                }
+                if self.modules.iter().any(|n| n == source) {
+                    let why = self.missing_module(source);
+                    let _ = door(Reply::Called(Err(CallFailure::new(
+                        CallFailureKind::Unavailable,
+                        why,
+                    ))));
+                    return true;
+                }
+            }
             if let (Release::Fetch(work), true) = (release, self.active_answers > 0) {
                 let (method, url) = (&work.method, &work.url);
                 self.errors.push(format!(
@@ -313,12 +487,11 @@ impl Table {
             }
             return false;
         };
-        let reply = armed.reply.clone().unwrap_or_else(|kind| kind.reply(name));
+        let reply = armed.reply(name);
         match door(reply.clone()) {
             Ok(None) => {}
             Ok(Some(work)) => {
-                armed.left = armed.left.map(|n| n - 1);
-                armed.unmet_line = None;
+                armed.accept();
                 self.hits.push(Hit { work, reply });
             }
             Err(why) => {

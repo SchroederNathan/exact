@@ -10,6 +10,55 @@ use exact_apple_tool::{
 use std::{collections::BTreeMap, fs, path::Path};
 
 #[test]
+#[ignore = "reads the selected UIKit tab across hint-only revisions on a simulator"]
+fn projected_tab_hints_follow_the_selected_tab() -> Result<()> {
+    let out = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let contract = out.path().join("app.contract");
+    let body = include_str!("duplicate-screen.contract");
+    fs::write(&contract, format!("fn stripCount() -> number = 3\n{body}"))?;
+    let product = build::build_app_core_from(
+        Options {
+            simulator: true,
+            development: true,
+            reference: false,
+        },
+        "tab-hints",
+        &contract,
+    )?;
+    let mut device = Simulator::named_for_automation(&format!("tab-hints-{}", std::process::id()))?;
+    device.install(&product)?;
+    let path = device.documents(&product)?.join("accessibility.json");
+    for seed in ["control", "omit-replacement"] {
+        let _ = fs::remove_file(&path);
+        let pid = device.start(
+            &product,
+            &[
+                "--accessibility-suite",
+                "--tab-hints",
+                "--applier-seed",
+                seed,
+            ],
+        )?;
+        let report = device.tree(&product, "accessibility.json", pid);
+        device.stop(pid)?;
+        let report = report?;
+        eprintln!("{report}");
+        if seed == "control" {
+            assert_eq!(report["failures"], serde_json::json!([]), "{report}");
+            assert_eq!(report["steps"].as_array().unwrap().len(), 3, "{report}");
+        } else {
+            assert_eq!(
+                report["failures"],
+                serde_json::json!(["wrong tab hint at step 1"]),
+                "{report}"
+            );
+            assert_eq!(report["steps"][1]["hint"], "Resumes your last session");
+        }
+    }
+    device.delete()
+}
+
+#[test]
 #[ignore = "reads the routed and plain iOS automation trees through XCTest"]
 fn tagged_buttons_have_one_native_scroll_path() -> Result<()> {
     super::hourly::catalogue(true)?;
@@ -708,6 +757,42 @@ struct ProbeMain {
         stderr)
       exit(1)
     }
+    // A scrolled card can cover the entire button in the automation tree.
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 375, height: 667))
+    let stage = UIView(frame: window.bounds)
+    window.rootViewController = UIViewController()
+    window.rootViewController?.view = stage
+    window.isHidden = false
+    defer { window.isHidden = true }
+    let gallery = UIScrollView(frame: stage.bounds)
+    gallery.contentSize = CGSize(width: 375, height: 1267)
+    let card = UIButton(frame: CGRect(x: 238, y: 1127, width: 196, height: 140))
+    gallery.addSubview(card)
+    gallery.contentOffset.y = 600
+    let group = UIView(frame: CGRect(x: 284, y: 385, width: 76, height: 266))
+    group.accessibilityIdentifier = "badges"
+    let rail = UIScrollView(frame: CGRect(x: 0, y: 0, width: 76, height: 200))
+    group.addSubview(rail)
+    let toggle = UIButton(frame: CGRect(x: 14, y: 220, width: 48, height: 46))
+    group.addSubview(toggle)
+    stage.addSubview(gallery)
+    stage.addSubview(group)
+    let point = CGPoint(x: 322, y: 628)
+    let items = [gallery, card, group, rail, toggle]
+    stage.accessibilityElements = items
+    func expect(_ hit: UIView, _ order: [UIView]) {
+      precondition(window.hitTest(point, with: nil) === hit, "wrong window hit")
+      host.setAutomationElements(stage, items)
+      let actual = stage.automationElements ?? []
+      if !actual.elementsEqual(order, by: { $0 as? UIView === $1 }) {
+        fputs("WRONG_OVERLAY_ORDER\n", stderr)
+        exit(1)
+      }
+      precondition(stage.accessibilityElements!.elementsEqual(items) { $0 as? UIView === $1 })
+    }
+    expect(toggle, [group, gallery])
+    stage.bringSubviewToFront(gallery)
+    expect(card, [gallery, group])
     print("CONTAINER_AUTOMATION_OK: \(expected.count) unique nodes")
   }
 }
@@ -873,6 +958,14 @@ struct ProbeMain {
         );
         args.push(test_ids_file.display().to_string());
         args.push(auto_list_file.display().to_string());
+        if !extra_defines.contains(&"SEED_SCROLL_ORDER") {
+            args.push(
+                root()
+                    .join("apple/native-views/AutomationOrder.swift")
+                    .display()
+                    .to_string(),
+            );
+        }
         args.push(
             root()
                 .join("apple/swift/AutomationScroll.swift")
@@ -894,6 +987,13 @@ struct ProbeMain {
         &test_ids_path,
         &auto_list_path,
         &[],
+    )?;
+    let seed_order_bin = compile_probe(
+        "probe_seed_order",
+        "5",
+        &test_ids_path,
+        &auto_list_path,
+        &["SEED_SCROLL_ORDER"],
     )?;
     let seed_scene_bin = compile_probe(
         "probe_seed_scene",
@@ -1021,6 +1121,8 @@ struct ProbeMain {
             "Swift 6 control failed:\nstdout={control_swift6_out}"
         );
 
+        let order = spawn_expect_seed_failure(&device.id, &seed_order_bin, "W1 scroll overlay");
+        assert!(order.contains("WRONG_OVERLAY_ORDER"), "{order}");
         let seed_scene_err =
             spawn_expect_seed_failure(&device.id, &seed_scene_bin, "W1 SceneContent scroll-only");
         let scene_counts = parse_duplicate_counts(&seed_scene_err);

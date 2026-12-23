@@ -29,7 +29,8 @@ mod atoms;
 mod attrs;
 mod box_transform;
 mod bundled;
-pub use bundled::image_svg_paths;
+mod labelled_by;
+pub use bundled::{image_svg_paths, SvgImages};
 mod buttons;
 mod cells;
 mod chrome;
@@ -48,7 +49,7 @@ mod containment;
 mod control_roles;
 pub mod controls;
 pub mod cx;
-pub use cx::{LowerCapture, LowerOptions, StopMode};
+pub use cx::{LowerCapture, LowerOptions, LowerReads, StopMode};
 pub mod dataset;
 mod decorations;
 mod disabled_look;
@@ -152,7 +153,7 @@ pub use selection::{AttributeArms, Selection};
 pub use sites::{ButtonSite, CaptureSites, Declared, NodeSite, Origin, Sites, Written};
 pub use states::PRESS_OPACITY_TO;
 pub use swipe_rows::expand_row_deletes;
-pub use theme::{lint_folding, vocab as forma_vocab};
+pub use theme::{lint_folding, native_palette, vocab as forma_vocab};
 
 /// The base scale's names.
 pub const BASE_SCALE: [&str; 9] = theme::packages::BASE;
@@ -432,6 +433,7 @@ fn lower_with_sites(
         .iter()
         .map(|f| contract_syntax::share_calls(&f.body, &is_fn))
         .collect();
+    cx.scene_names = profile != Profile::Terminal && !matches!(capture, CaptureSites::Publication { .. });
     let mut l = Lowerer {
         authored_choices: (capture == CaptureSites::Selection).then(|| selection::Authored::new(file)),
         b: PlanBuilder::new(exact_kernel_style::SCHEMA_DIGEST, compiler_identity()),
@@ -439,7 +441,7 @@ fn lower_with_sites(
         margin_values: &file.names.margin_values,
         theme: Vec::new(),
         inherited_dials: Vec::new(),
-        sites: capture.is_mapped().then(|| Sites::declared(file, ex, capture)),
+        sites: capture.is_mapped().then(|| Sites::declared(file, ex, capture, cx.android_target)),
         text_styles,
         origin: origin.map(|origin| &mut origin.state),
         types,
@@ -764,7 +766,7 @@ fn lower_body<'a>(
         );
     }
     l.tools(file)?;
-    l.timers(&root.tasks, &scope)?;
+    l.timers(file, &scope)?;
     l.sequences(&root.sequences, &scope)?;
     // The view, inlined (by `expand`, above).
     let view = &root.view;
@@ -824,7 +826,8 @@ fn lower_body<'a>(
             &ex.body_instances,
         )?;
     }
-    l.nodes(view, None, None, &scope, 0, None)?;
+    let view = l.scene_view(view);
+    l.nodes(&view, None, None, &scope, 0, None)?;
     if !l.errors.is_empty() {
         // Row slots name regions a refused element may not have lowered.
         return Err(Vec::new());

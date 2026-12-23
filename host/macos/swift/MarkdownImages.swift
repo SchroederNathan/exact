@@ -1,5 +1,10 @@
 import ImageIO
 
+extension NSAttributedString.Key {
+  // Keep the source and its line height while drawing a divider over the markers.
+  static let markdownRule = NSAttributedString.Key("ExactMarkdownRule")
+}
+
 // TextKit edits one object character. Only the committed document contains the data URL.
 private final class MacInlineImage: NSTextAttachment {
   let markdown: String
@@ -73,7 +78,41 @@ private func remapImageSelection(_ selection: inout NSRange, _ old: NSRange, _ l
   selection = NSRange(location: start, length: move(NSMaxRange(selection)) - start)
 }
 
-final class MacMarkdownArea: SceneTextAreaView {
+class MacMarkdownArea: SceneTextAreaView {
+  // AppKit may finish composing before it sends insertNewline for the same key.
+  private(set) var editingKey: (marked: Bool, shifted: Bool)?
+  override func keyDown(with event: NSEvent) {
+    let saved = editingKey
+    editingKey = (hasMarkedText(), event.modifierFlags.contains(.shift))
+    defer { editingKey = saved }
+    super.keyDown(with: event)
+  }
+
+  override func drawBackground(in rect: NSRect) {
+    super.drawBackground(in: rect)
+    guard formatting != nil, let storage = textStorage, let layout = textLayoutManager,
+      let content = layout.textContentManager, let container = textContainer,
+      let viewport = layout.textViewportLayoutController.viewportRange
+    else { return }
+    let first = content.offset(from: content.documentRange.location, to: viewport.location)
+    let last = content.offset(from: content.documentRange.location, to: viewport.endLocation)
+    guard first >= 0, first < last, last <= storage.length else { return }
+    let inset = container.lineFragmentPadding
+    storage.enumerateAttribute(.markdownRule, in: NSRange(first..<last)) { value, range, _ in
+      guard value != nil,
+        let start = content.location(content.documentRange.location, offsetBy: range.location),
+        let fragment = layout.textLayoutFragment(for: start)
+      else { return }
+      let frame = fragment.layoutFragmentFrame
+      let line = NSRect(
+        x: textContainerOrigin.x + inset, y: (textContainerOrigin.y + frame.midY).rounded(.down),
+        width: container.size.width - 2 * inset, height: 1)
+      guard line.intersects(rect) else { return }
+      NSColor.separatorColor.setFill()
+      line.fill()
+    }
+  }
+
   private func expanded(_ text: NSAttributedString, selection: inout NSRange) -> String {
     let all = NSRange(location: 0, length: text.length)
     guard text.containsAttachments(in: all) else { return text.string }
@@ -94,15 +133,15 @@ final class MacMarkdownArea: SceneTextAreaView {
     return result
   }
 
+  private static let inlineImagePattern = try! NSRegularExpression(
+    pattern: #"!\[([^\[\]\r\n]*)\]\(data:image/(png|jpeg);base64,([A-Za-z0-9+/]+={0,2})\)"#)
   private func compacted(_ source: String, selection: inout NSRange, replacing: NSRange? = nil)
     -> NSAttributedString?
   {
-    guard source.contains("](data:image/"),
-      let pattern = try? NSRegularExpression(
-        pattern: #"!\[([^\[\]\r\n]*)\]\(data:image/(png|jpeg);base64,([A-Za-z0-9+/]+={0,2})\)"#)
-    else { return nil }
+    guard source.contains("](data:image/") else { return nil }
     let text = source as NSString
-    let matches = pattern.matches(in: source, range: NSRange(location: 0, length: text.length))
+    let matches = Self.inlineImagePattern.matches(
+      in: source, range: NSRange(location: 0, length: text.length))
     guard !matches.isEmpty else { return nil }
     // Check the image positions with the shared parser, without feeding it megabytes
     // of base64. Escaped syntax, inline code and fenced examples stay literal.
@@ -162,9 +201,10 @@ final class MacMarkdownArea: SceneTextAreaView {
       guard let image = value as? MacInlineImage else { return }
       // Earlier images have already collapsed. A partial image has no editor range.
       let encoded = NSRange(location: span.location, length: image.units)
-      if [result.location, NSMaxRange(result)].contains(where: {
-        $0 > encoded.location && $0 < NSMaxRange(encoded)
-      }) {
+      let (encEnd, resEnd) = (NSMaxRange(encoded), NSMaxRange(result))
+      if (result.location > encoded.location && result.location < encEnd)
+        || (resEnd > encoded.location && resEnd < encEnd)
+      {
         valid = false
         stop.pointee = true
         return
@@ -216,9 +256,14 @@ final class MacMarkdownArea: SceneTextAreaView {
       as? MacInlineImage
   }
 
+  // The name AppKit uses for plain text when it asks for a service's selection.
+  private static let serviceText = NSPasteboard.PasteboardType("NSStringPboardType")
+
   override var writablePasteboardTypes: [NSPasteboard.PasteboardType] {
     guard formatting != nil, selectedRanges.count == 1 else { return super.writablePasteboardTypes }
-    let types: [NSPasteboard.PasteboardType] = [MacMarkdownPaste.markdown, .string, .html]
+    let types: [NSPasteboard.PasteboardType] = [
+      MacMarkdownPaste.markdown, .string, .html, Self.serviceText,
+    ]
     return imageSelection?.png == nil ? types : [.png] + types
   }
 
@@ -229,7 +274,7 @@ final class MacMarkdownArea: SceneTextAreaView {
     {
       return board.setString(macMarkdownHTML(selection), forType: .html)
     }
-    if type == .string || type == MacMarkdownPaste.markdown, formatting != nil,
+    if [.string, Self.serviceText, MacMarkdownPaste.markdown].contains(type), formatting != nil,
       let storage = textStorage, selectedRanges.count == 1
     {
       var unused = NSRange()
@@ -253,7 +298,9 @@ final class MacMarkdownArea: SceneTextAreaView {
       insertText(NSAttributedString(attachment: image), replacementRange: selectedRange())
       return true
     }
-    if formatting != nil, [MacMarkdownPaste.markdown, .html, .rtf, .string].contains(type) {
+    if formatting != nil,
+      type == MacMarkdownPaste.markdown || type == .html || type == .rtf || type == .string
+    {
       guard isEditable, !hasMarkedText(), !writingValue,
         let source = MacMarkdownPaste.read(board, type: type)
       else { return false }
@@ -279,39 +326,85 @@ final class MacMarkdownArea: SceneTextAreaView {
   }
 }
 
+/// The text a Markdown editor pastes from a board without a plain string, which AppKit also
+/// derives from RTF. HTML beside a picture only names the picture.
+@MainActor func macMarkdownText(_ editor: NSTextView, _ board: NSPasteboard) -> String? {
+  guard (editor as? MacMarkdownArea)?.formatting != nil else { return nil }
+  let picture = board.availableType(from: [.png, .tiff]) != nil
+  let types = [MacMarkdownPaste.markdown] + (picture ? [] : [.html])
+  return board.availableType(from: types).flatMap { MacMarkdownPaste.read(board, type: $0) }
+}
+
 // Never ask a document importer to load resources from the text being copied.
 @MainActor private func macMarkdownHTML(_ text: NSAttributedString) -> String {
-  func escape(_ value: String) -> String {
-    value.replacingOccurrences(of: "&", with: "&amp;")
-      .replacingOccurrences(of: "<", with: "&lt;")
-      .replacingOccurrences(of: ">", with: "&gt;")
-      .replacingOccurrences(of: "\"", with: "&quot;")
-  }
   var html = "<meta charset=\"utf-8\"><div style=\"white-space:pre-wrap\">"
+  html.reserveCapacity(text.length + 128)
+  func appendEscaped(_ value: String, newlines: Bool = false) {
+    for scalar in value.unicodeScalars {
+      switch scalar {
+      case "&": html += "&amp;"
+      case "<": html += "&lt;"
+      case ">": html += "&gt;"
+      case "\"": html += "&quot;"
+      case "\n" where newlines: html += "<br>"
+      default: html.unicodeScalars.append(scalar)
+      }
+    }
+  }
+
   let source = text.string as NSString
+  let fm = NSFontManager.shared
+  var fontTags: [ObjectIdentifier: (String, String)] = [:]
+  func tags(_ face: NSFont) -> (String, String) {
+    let key = ObjectIdentifier(face)
+    if let cached = fontTags[key] { return cached }
+    let traits = fm.traits(of: face)
+    let bold = traits.contains(.boldFontMask)
+    let italic = traits.contains(.italicFontMask)
+    let open =
+      (italic ? "<em>" : "") + (bold ? "<strong>" : "") + (face.isFixedPitch ? "<code>" : "")
+    let close =
+      (face.isFixedPitch ? "</code>" : "") + (bold ? "</strong>" : "") + (italic ? "</em>" : "")
+    fontTags[key] = (open, close)
+    return (open, close)
+  }
+
+  var ruleEnd = 0
   text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { attributes, range, _ in
+    guard NSMaxRange(range) > ruleEnd else { return }
+    let range = NSRange(max(ruleEnd, range.location)..<NSMaxRange(range))
+    if attributes[.markdownRule] != nil {
+      // One block consumes all marker runs and the paragraph's own line ending.
+      html += "<hr>"
+      ruleEnd = NSMaxRange(source.paragraphRange(for: range))
+      return
+    }
     if attributes[.foregroundColor] as? NSColor == .clear { return }
-    var run: String
+    let link = attributes[.link] as? URL
+    if let link {
+      html.append("<a href=\"")
+      appendEscaped(link.absoluteString)
+      html.append("\">")
+    }
     if let image = attributes[.attachment] as? MacInlineImage,
       let marker = image.markdown.range(of: "](data:image/")
     {
-      let src = image.markdown[marker.lowerBound...].dropFirst(2).dropLast()
-      let alt = image.image?.accessibilityDescription ?? "Image"
-      run = "<img alt=\"\(escape(alt))\" src=\"\(src)\">"
+      html.append("<img alt=\"")
+      appendEscaped(image.image?.accessibilityDescription ?? "Image")
+      html.append("\" src=\"")
+      html.append(contentsOf: image.markdown[marker.lowerBound...].dropFirst(2).dropLast())
+      html.append("\">")
     } else {
-      run = escape(source.substring(with: range)).replacingOccurrences(of: "\n", with: "<br>")
-      if let face = attributes[.font] as? NSFont {
-        let traits = NSFontManager.shared.traits(of: face)
-        if face.isFixedPitch { run = "<code>\(run)</code>" }
-        if traits.contains(.boldFontMask) { run = "<strong>\(run)</strong>" }
-        if traits.contains(.italicFontMask) { run = "<em>\(run)</em>" }
-      }
-      if attributes[.strikethroughStyle] != nil { run = "<s>\(run)</s>" }
+      let strike = attributes[.strikethroughStyle] != nil
+      let (open, close) = (attributes[.font] as? NSFont).map(tags) ?? ("", "")
+      if strike { html += "<s>" }
+      html += open
+      appendEscaped(source.substring(with: range), newlines: true)
+      html += close
+      if strike { html += "</s>" }
     }
-    if let link = attributes[.link] as? URL {
-      run = "<a href=\"\(escape(link.absoluteString))\">\(run)</a>"
-    }
-    html += run
+    if link != nil { html.append("</a>") }
   }
-  return html + "</div>"
+  html.append("</div>")
+  return html
 }

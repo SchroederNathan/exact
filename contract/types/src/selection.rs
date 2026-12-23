@@ -20,12 +20,14 @@ pub(super) fn range_text_args(
         .iter()
         .map(|a| infer(a, scope, shapes))
         .collect::<Result<_, _>>()?;
-    if matches!(
-        types.as_slice(),
-        [Ty::String, Ty::String]
-            | [Ty::String, Ty::String, Ty::Number, Ty::Number]
-            | [Ty::String, Ty::String, Ty::Number, Ty::Number, Ty::String]
-    ) {
+    let fits = match types.as_slice() {
+        [id, text] | [id, text, Ty::Number, Ty::Number] => id.is_string() && text.is_string(),
+        [id, text, Ty::Number, Ty::Number, mode] => {
+            id.is_string() && text.is_string() && mode.is_string()
+        }
+        _ => false,
+    };
+    if fits {
         return Ok(());
     }
     err(
@@ -304,8 +306,8 @@ pub(super) fn declare(shapes: &mut Shapes) {
         ],
     );
     // DOM's `ClipboardEvent`, its data as plain text (`getData("text/plain")`)
-    // and its `clipboardData.files` as the `doc:` handles the host minted for
-    // them (LLP 1069.010 D1), image data with no file among them as a PNG:
+    // and its `clipboardData.files` as `app:/tmp/picked/` paths of copies the
+    // host made, image data with no file or text among them as a PNG:
     // what a paste carries; empty on copy and cut, as the DOM's is until a
     // listener sets it — the action writes the clipboard with `copyText`.
     shapes.map.insert(
@@ -535,9 +537,9 @@ pub(super) fn popover_args(
     span: Span,
 ) -> Result<(), TypeError> {
     let valid = match args {
-        [id] => infer(id, scope, shapes)? == Ty::String,
+        [id] => infer(id, scope, shapes)?.is_string(),
         [id, Expr::NamedArg(option, source, _)] if name != "hidePopover" && option == "source" => {
-            infer(id, scope, shapes)? == Ty::String && infer(source, scope, shapes)? == Ty::String
+            infer(id, scope, shapes)?.is_string() && infer(source, scope, shapes)?.is_string()
         }
         _ => false,
     };

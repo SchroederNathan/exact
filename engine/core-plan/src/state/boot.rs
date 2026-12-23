@@ -61,6 +61,9 @@ pub struct Admitted<const DATA: bool, const SELECT: u32> {
     /// A development reload supplies its visits before guards and initial tasks run.
     #[cfg(not(exact_core_product))]
     pub reload_router: Option<Box<exact_core_eval::routes::Router>>,
+    /// Keep the latest arguments and send count for authored test assertions.
+    #[cfg(not(exact_core_product))]
+    pub watch_sends: bool,
     #[cfg(not(exact_core_no_std))]
     pub(super) settings: Option<alloc::sync::Arc<dyn hooks::RootSettings>>,
 }
@@ -77,6 +80,8 @@ impl<const DATA: bool, const SELECT: u32> Admitted<DATA, SELECT> {
             used: admission.used,
             #[cfg(not(exact_core_product))]
             reload_router: None,
+            #[cfg(not(exact_core_product))]
+            watch_sends: false,
             #[cfg(not(exact_core_no_std))]
             settings: None,
         })
@@ -116,7 +121,7 @@ impl<const DATA: bool, const SELECT: u32> Admitted<DATA, SELECT> {
         host_facts: Option<exact_core_data::host_facts::HostFacts>,
     ) -> Result<Session<DATA, SELECT>, String> {
         let width_px = u32::try_from((space.width / 64).max(0)).unwrap_or(0);
-        self.boot_with_options(
+        self.boot_with_kept(
             id,
             space,
             location,
@@ -124,34 +129,12 @@ impl<const DATA: bool, const SELECT: u32> Admitted<DATA, SELECT> {
             None,
             exact_core_eval::routes::ViewportGeometry::new(width_px, false),
             host_facts,
-        )
-    }
-
-    /// Boot the admitted plan with optional rooted secondary-window launcher, initial
-    /// adaptive split/foldable geometry (`LLP 1212.003` D1), and host-owned facts.
-    pub fn boot_with_options(
-        &self,
-        id: impl Into<exact_core::layout_seam::SessionInputs>,
-        space: Constraints,
-        location: &str,
-        now_ms: f64,
-        launch_rooted: Option<crate::LaunchRoute>,
-        split_geom: exact_core_eval::routes::ViewportGeometry,
-        host_facts: Option<exact_core_data::host_facts::HostFacts>,
-    ) -> Result<Session<DATA, SELECT>, String> {
-        self.boot_with_kept(
-            id,
-            space,
-            location,
-            now_ms,
-            launch_rooted,
-            split_geom,
-            host_facts,
             None,
         )
     }
 
-    /// Boot the admitted plan with optional commit-0 kept answers (`LLP 1240.002` D4).
+    /// Boot with an optional rooted secondary window, initial split geometry (LLP 1212.003 D1),
+    /// host-owned facts and optional commit-0 kept answers (LLP 1240.002 D4).
     #[allow(clippy::too_many_arguments)]
     pub fn boot_with_kept(
         &self,

@@ -251,7 +251,7 @@ export function readManifest(dir, name, { path, bytes } = captureManifest(dir), 
   const problems = validate(exact, selected, '', manifestSchema).filter(p =>
     /^host\.(ios|android)\.id:/.test(p) || !/^host\.(ios|macos|android|linux|windows)[.:]/.test(p));
   if (authSchema) {
-    for (const key of ['issuer', 'authorizationEndpoint', 'tokenEndpoint']) {
+    for (const key of ['issuer', 'authorizationEndpoint', 'tokenEndpoint', 'userInfoEndpoint', 'resource']) {
       const endpoint = parsed.auth[key];
       if (typeof endpoint === 'string' && !URL.canParse(endpoint)) {
         problems.push(`auth.${key}: use an absolute HTTPS URL or a loopback HTTP URL`);
@@ -342,6 +342,9 @@ export function validate(value, node, at, root) {
     const matches = forms.map(alt => validate(value, alt, at, root)).filter(errors => errors.length === 0);
     if (!matches.length || (exactlyOne && matches.length !== 1)) problems.push(`${where}: use a value allowed by the manifest schema`);
     return problems;
+  }
+  if (node.if && node.then && !validate(value, node.if, at, root).length) {
+    problems.push(...validate(value, node.then, at, root));
   }
   if (node.not && !validate(value, node.not, at, root).length) problems.push(`${where}: ${node['x-hint'] ?? 'use a value allowed by the manifest schema'}`);
   if (Object.hasOwn(node, 'const') && node.const !== value) problems.push(`${where}: expected ${JSON.stringify(node.const)}`);

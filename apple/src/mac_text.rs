@@ -127,20 +127,16 @@ impl Cache {
                 free = Some(i);
             }
         }
+        let slot = ParagraphSlot {
+            value: paragraph,
+            refs: 1,
+        };
         if let Some(i) = free {
-            self.paragraphs[i] = ParagraphSlot {
-                value: paragraph,
-                refs: 1,
-            };
-            i as u16
-        } else {
-            let idx = self.paragraphs.len() as u16;
-            self.paragraphs.push(ParagraphSlot {
-                value: paragraph,
-                refs: 1,
-            });
-            idx
+            self.paragraphs[i] = slot;
+            return i as u16;
         }
+        self.paragraphs.push(slot);
+        (self.paragraphs.len() - 1) as u16
     }
 
     #[inline]
@@ -166,7 +162,8 @@ impl Cache {
             {
                 let answer = entry.answer;
                 if pos > 0 {
-                    bucket[..=pos].rotate_right(1);
+                    bucket.copy_within(0..pos, 1);
+                    bucket[0] = way;
                 }
                 return Some(answer);
             }
@@ -184,32 +181,41 @@ impl Cache {
         answer: Metrics,
     ) {
         let len = usize::from(self.lens[index]);
-        let slot = if len == WAYS {
+        let (slot, p) = if len == WAYS {
             let evicted = self.buckets[index][WAYS - 1].slot;
-            let old = &self.slots[usize::from(evicted)];
-            self.paragraphs[usize::from(old.paragraph)].refs -= 1;
-            evicted
+            let old_p = self.slots[usize::from(evicted)].paragraph;
+            let p = if self.paragraphs[usize::from(old_p)].value == paragraph {
+                old_p
+            } else {
+                self.paragraphs[usize::from(old_p)].refs -= 1;
+                let idx = self.intern_paragraph(paragraph);
+                while self.paragraphs.last().is_some_and(|s| s.refs == 0) {
+                    self.paragraphs.pop();
+                }
+                idx
+            };
+            (evicted, p)
         } else {
             self.lens[index] += 1;
-            self.slots.len() as u16
+            if self.slots.len() == self.slots.capacity() {
+                let target = (self.slots.capacity().max(32) * 2).min(BUCKETS * WAYS);
+                self.slots.reserve_exact(target - self.slots.len());
+            }
+            (self.slots.len() as u16, self.intern_paragraph(paragraph))
         };
         let entry = Entry {
             text: LabelText::from_str(text),
             width,
             answer,
-            paragraph: self.intern_paragraph(paragraph),
+            paragraph: p,
         };
         if len == WAYS {
             self.slots[usize::from(slot)] = entry;
         } else {
-            if self.slots.len() == self.slots.capacity() {
-                let target = (self.slots.capacity().max(32) * 2).min(BUCKETS * WAYS);
-                self.slots.reserve_exact(target - self.slots.len());
-            }
             self.slots.push(entry);
         }
         let bucket = &mut self.buckets[index];
-        bucket[..(len + 1).min(WAYS)].rotate_right(1);
+        bucket.copy_within(0..len.min(WAYS - 1), 1);
         bucket[0] = Way { tag, slot };
     }
 }
@@ -229,12 +235,12 @@ impl StyledPlatform for Labels {
             return self.platform.measure(request);
         };
         if run.text.len() > MAX_BYTES
-            || run.style != request.paragraph.strut
+            || request.height != AxisOffer::MaxContent
             || run.inline.is_some()
             || !run.edges.is_empty()
-            || request.height != AxisOffer::MaxContent
             || !request.exclusions.is_empty()
             || request.atoms != Default::default()
+            || run.style != request.paragraph.strut
         {
             return self.platform.measure(request);
         }
@@ -292,20 +298,35 @@ mod tests {
         }
     }
 
+    fn label<'a>(runs: &'a [TextRun<'a>], width: AxisOffer) -> Measurement<'a> {
+        Measurement {
+            runs,
+            paragraph: Paragraph::initial(runs[0].style),
+            width,
+            height: AxisOffer::MaxContent,
+            atoms: Default::default(),
+            exclusions: &[],
+        }
+    }
+
+    fn measure_label(labels: &Labels, text: &str, family: u16, size: f32, width: AxisOffer) -> f32 {
+        let style = ResolvedStyle {
+            font_family: family,
+            font_size: size,
+            ..ResolvedStyle::initial()
+        };
+        labels
+            .measure(&label(&[TextRun::new(text, style)], width))
+            .width
+    }
+
     #[test]
     fn dynamic_links_alone_do_not_enable_reuse_without_a_list() {
         let plan = contract::compile("component Hello\n  view\n    text \"Hello\"\n").unwrap();
         let count = Rc::new(Cell::new(0));
         let platform = for_plan(Box::new(Counter(count.clone())), &plan);
-        let style = ResolvedStyle::initial();
-        let label = Measurement {
-            runs: &[TextRun::new("Hello", style)],
-            paragraph: Paragraph::initial(style),
-            width: AxisOffer::MaxContent,
-            height: AxisOffer::MaxContent,
-            atoms: Default::default(),
-            exclusions: &[],
-        };
+        let runs = [TextRun::new("Hello", ResolvedStyle::initial())];
+        let label = label(&runs, AxisOffer::MaxContent);
         platform.measure(&label);
         platform.measure(&label);
         assert_eq!(count.get(), 2, "enabled list caching for a plain label");
@@ -318,18 +339,11 @@ mod tests {
         let first = open();
         let style = ResolvedStyle::initial();
         let runs = [TextRun::new("Invoice", style)];
-        let mut r = Measurement {
-            runs: &runs,
-            paragraph: Paragraph::initial(style),
-            width: AxisOffer::Definite(70.),
-            height: AxisOffer::MaxContent,
-            atoms: Default::default(),
-            exclusions: &[],
-        };
+        let mut r = label(&runs, AxisOffer::Definite(70.));
         let value = |r: &Measurement<'_>| first.measure(r).width;
         assert_eq!(value(&r), 1.);
         assert_eq!(value(&r), 1., "remeasured identical replacement");
-        let separate = cached(Box::new(Counter(Rc::new(Cell::new(0)))));
+        let separate = cached(Box::new(Counter(Rc::default())));
         assert_eq!(separate.measure(&r).height, 12.);
         assert_eq!(separate.measure_single_line_field(&r).height, 22.);
         assert_eq!(separate.measure(&r).height, 12.);
@@ -359,24 +373,9 @@ mod tests {
 
     #[test]
     fn seeded_style_collisions_evict_and_oversized_labels_bypass() {
-        let count = Rc::new(Cell::new(0));
-        let labels = cached(Box::new(Counter(count.clone())));
-        let measure = |text: &str, family: u16, size: f32| {
-            let style = ResolvedStyle {
-                font_family: family,
-                font_size: size,
-                ..ResolvedStyle::initial()
-            };
-            labels
-                .measure(&Measurement {
-                    runs: &[TextRun::new(text, style)],
-                    paragraph: Paragraph::initial(style),
-                    width: AxisOffer::MaxContent,
-                    height: AxisOffer::MaxContent,
-                    atoms: Default::default(),
-                    exclusions: &[],
-                })
-                .width
+        let labels = cached(Box::new(Counter(Rc::default())));
+        let measure = |text: &str, family, size| {
+            measure_label(&labels, text, family, size, AxisOffer::MaxContent)
         };
         // Font family is deliberately absent from the bucket hash.
         for family in 0..=WAYS as u16 {
@@ -393,29 +392,14 @@ mod tests {
 
     #[test]
     fn lazy_init_inline_vs_heap_labels_lru_promotion_and_paragraph_reclamation() {
-        let count = Rc::new(Cell::new(0));
-        let labels = cached(Box::new(Counter(count)));
+        let labels = cached(Box::new(Counter(Rc::default())));
         assert!(
             labels.cache.borrow().is_none(),
             "cache must remain unallocated before first measure"
         );
 
-        let measure_with = |text: &str, family: u16| {
-            let style = ResolvedStyle {
-                font_family: family,
-                font_size: 13.,
-                ..ResolvedStyle::initial()
-            };
-            labels
-                .measure(&Measurement {
-                    runs: &[TextRun::new(text, style)],
-                    paragraph: Paragraph::initial(style),
-                    width: AxisOffer::Definite(200.),
-                    height: AxisOffer::MaxContent,
-                    atoms: Default::default(),
-                    exclusions: &[],
-                })
-                .width
+        let measure_with = |text: &str, family| {
+            measure_label(&labels, text, family, 13., AxisOffer::Definite(200.))
         };
 
         let s22 = "é".repeat(INLINE_BYTES / 2);

@@ -158,6 +158,24 @@ fn side_decode_checks_only_referenced_text_and_reports_the_last_error() {
 
 #[cfg(exact_chunked_rows)]
 #[test]
+fn repainting_the_same_keys_reuses_the_held_blocks() {
+    let mut tables = build_large_tables(130, 0);
+    let mut producer = Producer::new(1, 1).unwrap();
+    let mut scene = Snapshot::default();
+    scene.apply(&producer.next(tables.clone()).unwrap().unwrap()).unwrap();
+    producer.acknowledge(&Acknowledgement::new(1, 1, 1)).unwrap();
+    for (key, (paint, _)) in &mut tables.sides.paints {
+        paint.background_light ^= *key as u32;
+    }
+    let delta = producer.next(tables.clone()).unwrap().unwrap();
+    assert_eq!(delta.paints.len(), 130);
+    let ((), work) = measure(|| scene.apply(&delta).unwrap());
+    assert_eq!(scene.tables(), tables);
+    assert_eq!(work.total_allocs, 0, "{work:?}");
+}
+
+#[cfg(exact_chunked_rows)]
+#[test]
 fn sorted_paints_allocate_one_block_per_chunk() {
     let mut revision = Revision::default();
     revision.header.whole = 1;
@@ -287,6 +305,46 @@ fn bench_scene_tables_and_entry_index() {
             ("scene_diff_sparse_24k", diff_samples),
         ] {
             heap::report(name, samples);
+        }
+    }
+}
+
+#[test]
+fn same_order_frames_reuse_the_tree_and_reject_duplicate_updates() {
+    for (count, rows) in [(128, 64), (4097, 2049), (33, 4096)] {
+        let mut tables = build_large_tables(rows, 0);
+        let mut producer = Producer::new(1, 1).unwrap();
+        let mut scene = Snapshot::default();
+        scene.apply(&producer.next(tables.clone()).unwrap().unwrap()).unwrap();
+        producer.acknowledge(&Acknowledgement::new(1, 1, 1)).unwrap();
+        for item in &mut tables.items[..count] {
+            item.node.y += 1.;
+        }
+        let next = tables.clone();
+        let (mut delta, diff) = measure(|| producer.next(next).unwrap().unwrap());
+        assert_eq!(delta.nodes.len(), count);
+        let mut other = scene.clone();
+        let ((), ordered) = measure(|| scene.apply(&delta).unwrap());
+        assert_eq!(scene.tables(), tables);
+        delta.nodes.reverse();
+        let last = delta.nodes[count - 1];
+        delta.nodes[count - 1] = delta.nodes[0];
+        assert!(other.apply(&delta).unwrap_err().contains("two records"));
+        assert_eq!(other.header.revision, 1);
+        delta.nodes[count - 1] = last;
+        let ((), reversed) = measure(|| other.apply(&delta).unwrap());
+        assert_eq!(other.tables(), tables);
+        println!(
+            "{count} nodes used {diff:?} for diff, {ordered:?} ordered and {reversed:?} reversed"
+        );
+        assert_eq!(ordered.total_allocs, 0);
+        if count == 128 {
+            assert!(diff.total_allocs <= 3);
+            assert_eq!(reversed.total_allocs, 0);
+        } else {
+            assert!(diff.total_allocs <= 10);
+            assert!(reversed.total_allocs <= 1);
+            assert!(reversed.peak_bytes <= (count * size_of::<u32>()) as isize);
         }
     }
 }

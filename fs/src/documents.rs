@@ -8,6 +8,73 @@ use std::{fs::File, sync::Arc};
 
 pub const DOCUMENT_PREFIX: &str = "doc:/";
 
+/// Pin a user-selected local directory for a document lease. Open each
+/// component from its parent handle so no junction can redirect the walk.
+#[cfg(windows)]
+pub fn open_local_directory(path: &std::path::Path) -> std::io::Result<File> {
+    use crate::{windows_directory::Directory, windows_path::NativePath};
+    let path = std::path::absolute(path)?;
+    let text = path
+        .to_str()
+        .ok_or_else(|| std::io::Error::other("Choose a folder with a Unicode path."))?;
+    let path = NativePath::parse(text, false)?;
+    let mut directory = Directory::selected_drive(path.drive)?;
+    for name in &path.parts {
+        directory = directory.child(name, false)?;
+    }
+    Ok(directory.0)
+}
+
+/// Return sorted leaf names from a pinned local directory. Fail the
+/// whole listing if it exceeds the filesystem result limit.
+#[cfg(windows)]
+pub fn local_names(root: &File) -> std::io::Result<Vec<String>> {
+    crate::windows_directory::Directory::selected(root)?.names()
+}
+
+/// Open one regular file relative to a pinned local directory. The
+/// original path may have changed since the user selected the folder.
+#[cfg(windows)]
+pub fn open_local_child(root: &File, leaf: &str) -> std::io::Result<File> {
+    crate::windows_directory::Directory::selected(root)?.document_file(leaf)
+}
+
+#[cfg(windows)]
+fn selected_local_file(path: &std::path::Path, stream: bool) -> std::io::Result<File> {
+    use crate::windows_directory::Directory;
+    let path = std::path::absolute(path)?;
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str()))
+    else {
+        return Err(std::io::Error::other("Choose a file with a Unicode path."));
+    };
+    let dir = Directory::selected(&open_local_directory(parent)?)?;
+    if stream {
+        dir.stream(name)
+    } else {
+        dir.document_file(name)
+    }
+}
+
+/// Hold a selected local file for overlapped reads. A rename cannot
+/// redirect later reads. The handle excludes writers until closed.
+#[cfg(windows)]
+pub fn open_local_stream(path: &std::path::Path) -> std::io::Result<File> {
+    selected_local_file(path, true)
+}
+
+/// Read a selected regular file synchronously without traversing links.
+#[cfg(windows)]
+pub fn open_local_file(path: &std::path::Path) -> std::io::Result<File> {
+    selected_local_file(path, false)
+}
+
+/// Compare a reopened file with a retained selection across renames.
+#[cfg(windows)]
+pub fn same_local_file(selected: &File, current: &File) -> std::io::Result<bool> {
+    use crate::windows_directory::known_identity;
+    Ok(known_identity(selected)? == known_identity(current)?)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DocumentAccess {
     Read,

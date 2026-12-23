@@ -282,7 +282,8 @@ fn plan_uses_material_distinguishes_static_none_from_active_and_dynamic_material
     button "Go" appearance="auto" buttonStyle="glass" press=go
 "#,
     );
-    assert!(exact_core_link::plan_uses_material(&button_style));
+    assert!(!exact_core_link::plan_uses_material(&button_style));
+    assert!(exact_core_link::plan_uses_glass_button(&button_style));
 
     // Static glassInteractive=false without any active material stays inactive; true selects support.
     let inactive_interactive = compile(
@@ -1451,6 +1452,8 @@ mod filters;
 mod gradients;
 #[path = "product_native/line_clamp.rs"]
 mod line_clamp;
+#[path = "product_native/number_tokens.rs"]
+mod number_tokens;
 #[path = "product_native/open_border.rs"]
 mod open_border;
 

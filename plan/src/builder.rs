@@ -13,7 +13,8 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
 mod runs;
-use runs::Runs;
+mod sheets;
+mod timers;
 
 /// One face of a declared family, as [`PlanBuilder::font_family`] takes it:
 /// `@font-face`'s descriptors (LLP 1019 D2).
@@ -47,9 +48,9 @@ pub struct PlanBuilder {
     /// Equal type rows in insertion order, including a resumed plan's duplicates.
     types_by: HashMap<TypeKey, Vec<TypesId>, BuildHasherDefault<BodyHasher>>,
     types_indexed: usize,
-    /// Equal `args` and `params` runs share one span (see [`Runs`]).
-    args_by: Runs,
-    params_by: Runs,
+    /// Equal `args` and `params` runs share one span (see [`runs::Runs`]).
+    args_by: runs::Runs,
+    params_by: runs::Runs,
 }
 
 /// A `types` row's structure: what makes two rows equal.
@@ -98,6 +99,19 @@ impl Hasher for BodyHasher {
 impl BodyHasher {
     fn mix(&mut self, word: u64) {
         self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+impl Plan {
+    /// Append a type without interning it. A zero maximum leaves the type unbounded.
+    pub fn append_type(&mut self, row: TypesRow, maximum: u32) -> TypesId {
+        let index = self.types.len();
+        if maximum != 0 || !self.list_maxima.is_empty() {
+            self.list_maxima.resize(index, ListMaximaRow { maximum: 0 });
+            self.list_maxima.push(ListMaximaRow { maximum });
+        }
+        self.types.push(row);
+        TypesId(index as u32)
     }
 }
 
@@ -323,19 +337,9 @@ impl PlanBuilder {
         if let Some(rows) = self.types_by.get(&type_key(&row, maximum)) {
             return rows[0];
         }
-        self.plan.types.push(row);
-        if maximum != 0 || !self.plan.list_maxima.is_empty() {
-            self.plan
-                .list_maxima
-                .resize(self.plan.types.len(), ListMaximaRow { maximum: 0 });
-            self.plan
-                .list_maxima
-                .last_mut()
-                .expect("just appended a type")
-                .maximum = maximum;
-        }
+        let id = self.plan.append_type(row, maximum);
         self.index_types();
-        TypesId(self.plan.types.len() as u32 - 1)
+        id
     }
 
     /// Index the `types` rows not indexed yet, each under its structure.
@@ -683,13 +687,6 @@ impl PlanBuilder {
         RouteSplitsId(self.plan.route_splits.len() as u32 - 1)
     }
 
-    /// Allow a child sheet to join the selected detail on a supporting host.
-    pub fn route_inspector(&mut self, route: RoutesId) {
-        self.plan
-            .route_inspectors
-            .push(RouteInspectorsRow { route });
-    }
-
     /// Declare a non-default inbound window targeting policy on a route (`LLP 1212.000` D3).
     pub fn route_window(&mut self, route: RoutesId, policy: u32) -> RouteWindowsId {
         self.plan
@@ -925,6 +922,12 @@ impl PlanBuilder {
             substitute: self.str(substitute),
         };
         self.plan.modules.push(row);
+    }
+
+    /// Select a fallback JSON member for this HTTP source's status failures.
+    pub fn refusal(&mut self, source: SourcesId, field: &str) {
+        let field = self.str(field);
+        self.plan.refusals.push(RefusalsRow { source, field });
     }
 
     /// A source declared in Contract (LLP 1162.001): the runner answers
@@ -1483,11 +1486,6 @@ impl PlanBuilder {
                 ValueAt::Theme(i) => self.plan.theme[i].value = id,
                 ValueAt::Slice(i) => self.plan.theme_slices[i].value = id,
             }
-        }
-        if !self.plan.list_maxima.is_empty() {
-            self.plan
-                .list_maxima
-                .resize(self.plan.types.len(), ListMaximaRow { maximum: 0 });
         }
         self.plan.validate()?;
         Ok(self.plan)
