@@ -48,6 +48,7 @@ pub(super) fn resolve_flex_child_container(
     prev: Option<FragmentId>,
     again: Option<FragmentId>,
     ctx: &StepContext<'_>,
+    calc: &CalcTable,
     cold: &mut ColdContext<'_>,
     budget: &mut Budget,
     depth: u8,
@@ -55,7 +56,7 @@ pub(super) fn resolve_flex_child_container(
     let ch = it.node;
     let cs = ctx.tree.style(ch);
     if child_space.fixed[1].is_none()
-        && crate::intrinsic::breaks_by_percentage(cs, ctx.tree.calc_table())
+        && crate::intrinsic::breaks_by_percentage(ctx.tree, ch, cs, calc)
     {
         return None;
     }

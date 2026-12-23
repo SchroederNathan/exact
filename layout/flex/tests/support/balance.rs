@@ -250,7 +250,8 @@ fn changing_wrap_and_resizing_repartition_a_kept_row() {
 #[test]
 fn only_a_factory_with_the_search_breaks_balanced_lines() {
     use exact_layout_flex::{
-        measured_flex_factory, quirks_flex_factory, register_flex, row_factory,
+        measured_flex_factory, measured_row_factory, quirks_flex_factory, register_flex,
+        row_factory,
     };
     // The refusal of the lines of a container with these items, or its height in pixels.
     let laid = |link: fn(&mut SolverRegistry), wrap, items: &[BoxStyle], slice| {
@@ -273,11 +274,12 @@ fn only_a_factory_with_the_search_breaks_balanced_lines() {
             }
         }
     };
-    let unlinked: [fn(&mut SolverRegistry); 4] = [
+    let unlinked: [fn(&mut SolverRegistry); 5] = [
         register_flex,
         |r| r.flex = row_factory,
         |r| r.flex = quirks_flex_factory,
         |r| r.flex = measured_flex_factory,
+        |r| r.flex = measured_row_factory,
     ];
     let named = Err(LayoutRefusal::UnlinkedSolver("balanced flex lines"));
     let (one, two) = ([item(60.)], [item(60.), item(60.)]);
@@ -305,19 +307,24 @@ fn only_a_factory_with_the_search_breaks_balanced_lines() {
 }
 
 #[test]
-fn a_percentage_limit_that_leaves_no_height_puts_each_balanced_item_on_a_line() {
+fn a_percentage_limit_breaks_a_column_again_at_the_height_it_is_given() {
     let half = LengthValue::Percent(0.5);
-    // Whether the limit is the maximum, the wrapping, the height of an item, and the width
-    // of the column with the offset of its second item.
+    let (two, three) = (&[0., 0.][..], &[0., 0., -20.][..]);
+    // Whether the limit is the maximum, the wrapping, the height and the bottom margins of
+    // the items, and the width of the column with the offset of its second item.
     let cases = [
-        (false, FlexWrap::Balance, 0., 80., [40., 0.]),
-        (false, FlexWrap::Balance, 10., 40., [0., 10.]),
-        (false, FlexWrap::Wrap, 0., 40., [0., 0.]),
-        (true, FlexWrap::Balance, 0., 80., [40., 0.]),
-        (true, FlexWrap::Balance, 10., 40., [0., 10.]),
-        (true, FlexWrap::Wrap, 0., 40., [0., 0.]),
+        (false, FlexWrap::Balance, 0., two, 80., [40., 0.]),
+        (false, FlexWrap::Balance, 10., two, 40., [0., 10.]),
+        (false, FlexWrap::Wrap, 0., two, 40., [0., 0.]),
+        (true, FlexWrap::Balance, 0., two, 80., [40., 0.]),
+        (true, FlexWrap::Balance, 10., two, 40., [0., 10.]),
+        (true, FlexWrap::Wrap, 0., two, 40., [0., 0.]),
+        (false, FlexWrap::Balance, 10., three, 80., [40., 0.]),
+        (false, FlexWrap::Wrap, 10., three, 80., [40., 0.]),
+        (true, FlexWrap::Balance, 10., three, 80., [40., 0.]),
+        (true, FlexWrap::Wrap, 10., three, 80., [40., 0.]),
     ];
-    for (maximum, wrap, height, width, second) in cases {
+    for (maximum, wrap, height, margins, width, second) in cases {
         for slice in [1, u32::MAX] {
             let mut tree = SimpleTree::default();
             let row = BoxStyle {
@@ -344,9 +351,10 @@ fn a_percentage_limit_that_leaves_no_height_puts_each_balanced_item_on_a_line() 
                 balanced.min_size[1] = half;
             }
             let balanced = tree.insert(Some(outer), balanced);
-            for _ in 0..2 {
+            for &margin in margins {
                 let style = BoxStyle {
                     size: [Px(40.), Px(height)],
+                    margin: [Px(0.), Px(0.), Px(margin), Px(0.)],
                     flex_shrink: 0.,
                     ..item(0.)
                 };
@@ -363,7 +371,7 @@ fn a_percentage_limit_that_leaves_no_height_puts_each_balanced_item_on_a_line() 
             };
             let (outer, _) = child(laid.root.0 as usize, 0);
             let (balanced, _) = child(outer, 0);
-            let case = format!("{maximum} {wrap:?} {height} at {slice}");
+            let case = format!("{maximum} {wrap:?} {height} {margins:?} at {slice}");
             assert_eq!(laid.fragments[balanced].size.width, px(width), "{case}");
             let (_, at) = child(balanced, 1);
             assert_eq!([at.x, at.y], second.map(px), "{case}");

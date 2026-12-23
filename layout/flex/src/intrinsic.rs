@@ -529,12 +529,26 @@ pub(crate) fn wraps_as_column(s: &BoxStyle) -> bool {
 }
 
 /// Whether the lines of a wrapping column, measured while its percentages do not resolve,
-/// can break elsewhere at the height it is given: by a percentage maximum or, balanced, at
-/// the zero height that a percentage minimum leaves an item without content.
-pub(crate) fn breaks_by_percentage(s: &BoxStyle, calc: &CalcTable) -> bool {
-    (s.max_size[1].reads_basis(calc)
-        || s.flex_wrap.is_balanced() && s.min_size[1].reads_basis(calc))
-        && wraps_as_column(s)
+/// can break elsewhere at the height it is given: by a percentage maximum or, as a percentage
+/// minimum has it fit its content height again, at that height.
+#[inline]
+pub(crate) fn breaks_by_percentage(
+    tree: &dyn LayoutTree,
+    node: NodeKey,
+    s: &BoxStyle,
+    calc: &CalcTable,
+) -> bool {
+    wraps_as_column(s)
+        && (s.max_size[1].reads_basis(calc)
+            || s.min_size[1].reads_basis(calc) && breaks_at_own_height(tree, &tree.node_info(node)))
+}
+
+/// Whether a wrapping column can break at its own content height once that is definite. A
+/// balanced column can, because a zero inner height puts each item on its own line.
+fn breaks_at_own_height(tree: &dyn LayoutTree, info: &NodeInfo<'_>) -> bool {
+    info.style.flex_wrap.is_balanced()
+        || has_negative_margin(tree, info.children)
+        || has_percentage_minimum(tree, info.children)
 }
 
 /// Whether a wrapping column that `counts` is in the flow of `node`, itself included. A box
@@ -579,20 +593,14 @@ pub(crate) fn holds_wrapping_column(
     wrapping_column(tree, arena, node, 6, |_, _| true)
 }
 
-/// Whether a wrapping column in the flow of `node` can break at its own content height once
-/// that is definite. A balanced column can, because a zero inner height puts each item on its
-/// own line.
+/// Whether [`breaks_at_own_height`] holds for a wrapping column in the flow of `node`.
 #[inline(never)]
 pub(crate) fn breaks_at_content_height(
     tree: &dyn LayoutTree,
     arena: &FragmentArena,
     node: NodeKey,
 ) -> bool {
-    wrapping_column(tree, arena, node, 7, |tree, info| {
-        info.style.flex_wrap.is_balanced()
-            || has_negative_margin(tree, info.children)
-            || has_percentage_minimum(tree, info.children)
-    })
+    wrapping_column(tree, arena, node, 7, breaks_at_own_height)
 }
 
 /// Whether an item can be taller while its content width is found, which counts a percentage

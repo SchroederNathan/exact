@@ -278,7 +278,7 @@ fn solve_simple_flex_items(
             min_content_main
         } else if has_kids {
             // Measure the tallest line before applying a percentage limit.
-            if a == 1 && crate::intrinsic::breaks_by_percentage(cs, calc) {
+            if a == 1 && crate::intrinsic::breaks_by_percentage(tree, ch, cs, calc) {
                 return None;
             }
             it.set_obs_content_main(true);
@@ -404,6 +404,7 @@ fn solve_simple_flex_items(
                     prev,
                     None,
                     ctx,
+                    calc,
                     cold,
                     budget,
                     depth,
@@ -605,7 +606,7 @@ fn solve_simple_flex_items(
         let line = lines.last_mut().unwrap();
         let it = &mut items[idx];
         let env = space.env;
-        lay_out_grower(idx, it, line, guard, m, env, ctx, cold, budget, depth)?
+        lay_out_grower(idx, it, line, guard, m, env, ctx, calc, cold, budget, depth)?
             .then(|| settled = Some(idx));
     }
 
@@ -722,6 +723,7 @@ fn solve_simple_flex_items(
                         prev,
                         guard.ids[idx],
                         ctx,
+                        calc,
                         cold,
                         budget,
                         depth,
@@ -856,6 +858,7 @@ fn solve_simple_flex_items(
                 prev,
                 guard.ids[idx],
                 ctx,
+                calc,
                 cold,
                 budget,
                 depth,

@@ -39,9 +39,9 @@ impl Line {
     }
 }
 
-// The first spill holds the inline line and eight more. Keep the first
-// doubling in the pool so rows of up to 18 lines reuse the buffer.
 const INITIAL_LINE_CAPACITY: usize = 9;
+/// The most lines whose buffer a frame leaves in the pool.
+const MAX_SCRATCH_LINES: usize = 17;
 
 /// Both flex paths keep a single line inline. A second line moves
 /// the first into the buffer so all lines form one slice.
@@ -64,6 +64,9 @@ impl<T> SmallLines<T> {
         } else if self.buffer.is_empty() {
             self.single = Some(line);
             return;
+        } else if self.buffer.len() == INITIAL_LINE_CAPACITY {
+            self.buffer
+                .reserve_exact(MAX_SCRATCH_LINES - INITIAL_LINE_CAPACITY);
         }
         self.buffer.push(line);
     }
@@ -228,7 +231,7 @@ impl Layout {
         FlexScratch {
             items: recycle(&mut self.items, MAX_SCRATCH_CAP),
             targets: recycle(&mut self.targets, MAX_SCRATCH_CAP),
-            lines: recycle(&mut self.lines.buffer, 2 * INITIAL_LINE_CAPACITY),
+            lines: recycle(&mut self.lines.buffer, MAX_SCRATCH_LINES),
             balance: self.balance.take().filter(|b| b.fits_scratch()),
             source_order: self.in_source_order.take_scratch(MAX_SCRATCH_CAP),
         }
