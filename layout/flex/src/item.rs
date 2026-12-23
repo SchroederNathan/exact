@@ -480,6 +480,8 @@ impl Item {
         let measure_minimum = self.metrics.has_ratio() && self.uses_inline_content_minimum(s);
         space.ignore_own_size[0] =
             intrinsic_main || probe || self.needs_inline_fit || measure_minimum;
+        // The preferred height can cap the automatic minimum. The content
+        // still supplies its own height even if the preference breaks lines.
         space.ignore_own_size[1] = c.main == 1 && self.needs_base_measurement(s);
         if space.ignore_own_size[1] && self.measures_column_lines(s) {
             space.percent_basis[1] = None;
@@ -1019,7 +1021,8 @@ impl Item {
             *kind = QuestionKind::Measure(*space);
             return Some(offer);
         }
-        // Percentages do not resolve against its own height, which the flex basis replaced.
+        // The intrinsic input drops indefinite assignments. Prevent the
+        // preferred height they replaced from resolving percentages again.
         space.ignore_own_size[1] |= space.fixed[1].is_some_and(|(_, definite)| !definite.0);
         // Keep the unconstrained fit for placement. The line can relax a
         // maximum that constrained this first measurement.

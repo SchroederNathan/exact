@@ -165,7 +165,7 @@ pub(crate) struct Container {
     pub text_orientation: TextOrientation,
 }
 
-// A fitted inline size resolves percentage column gaps even when the flex basis is indefinite.
+// Each gap is indexed by the logical axis along which it adds space.
 pub(crate) fn gaps(
     style: &BoxStyle,
     basis: [Option<U>; 2],
@@ -302,6 +302,7 @@ impl Container {
             main,
             reverse,
             flex_reverse,
+            // A fitted width resolves a column gap even when the flex basis is indefinite.
             gap: gaps(s, [inner[0], block_basis], calc)?,
             writing: s.writing,
             text_orientation: s.text_orientation,

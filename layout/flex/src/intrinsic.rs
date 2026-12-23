@@ -578,9 +578,10 @@ pub(crate) fn holds_wrapping_column(tree: &dyn LayoutTree, node: NodeKey) -> boo
     finds_wrapping_column(tree, node, &mut 64, |_, _| true)
 }
 
-/// A column can break when its own content height becomes definite. Negative
-/// margins can make that height smaller than an earlier prefix. At zero
-/// inner height, balanced wrapping puts each item on its own line.
+/// Can a wrapping column in this flow break again once its content height
+/// becomes definite? A negative margin can shorten the column below an
+/// earlier prefix. Count every balanced column because a zero inner
+/// height puts each item on its own line.
 #[inline(never)]
 pub(crate) fn breaks_at_content_height(tree: &dyn LayoutTree, node: NodeKey) -> bool {
     finds_wrapping_column(tree, node, &mut 64, |tree, info| {
