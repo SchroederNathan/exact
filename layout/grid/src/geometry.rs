@@ -484,6 +484,10 @@ pub(crate) fn orthogonal_fit_reads_edges(style: &BoxStyle, calc: &CalcTable) -> 
             .any(|e| e.reads_basis(calc))
 }
 
+pub(super) fn has_inline_sizes(style: &BoxStyle) -> bool {
+    [style.size[0], style.min_size[0], style.max_size[0]] != [LengthValue::Auto; 3]
+}
+
 fn orthogonal_stretch(child: &BoxStyle, align: AlignSelf, margin: [Option<LayoutUnit>; 2]) -> bool {
     !margin.contains(&None)
         && (align == AlignSelf::Stretch
@@ -577,7 +581,12 @@ impl ItemGeometry {
                         || align[grid_axis] == AlignSelf::Normal
                             && (ratio.is_none() || normal_inline))
             };
-            if stretch
+            if grid_axis == 0 && style.part == Some(BoxPart::TableCell) {
+                space.fixed[child_axis] = Some((available_size, Definite(true)));
+                let sized = has_inline_sizes(style);
+                space.ignore_own_size[child_axis] = sized;
+                space.ignore_own_bounds[child_axis] = sized;
+            } else if stretch
                 && !margin[grid_axis].contains(&None)
                 && style.size[child_axis] == LengthValue::Auto
             {
@@ -942,7 +951,10 @@ impl GridFrame {
                 || (style.display == Display::Table
                     && style.size[0] == LengthValue::Auto
                     && space.inline_offer().is_some())))
-        .then(|| inline_content(space, ctx.tree.epoch(ctx.node)))
+        .then(|| IntrinsicInput {
+            fits_nested_table: style.part == Some(BoxPart::NestedTable),
+            ..inline_content(space, ctx.tree.epoch(ctx.node))
+        })
     }
 
     /// Fit the grid itself before expanding auto-repeat or sizing tracks.

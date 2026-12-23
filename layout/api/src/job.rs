@@ -297,6 +297,13 @@ pub(crate) enum CacheInput {
     Box(CacheKind, SpaceId, Epoch),
     Intrinsic(IntrinsicInput),
 }
+impl CacheInput {
+    pub(crate) fn release(self, arena: &FragmentArena) {
+        if let Self::Box(_, space, _) = self {
+            arena.release_space(space);
+        }
+    }
+}
 pub(crate) struct ActiveFrame {
     pub(crate) poolable: bool,
     pub(crate) solver_id: Solver,
@@ -441,9 +448,7 @@ impl Work {
             return false;
         }
         if let Some(frame) = self.stack.pop() {
-            if let CacheInput::Box(_, space, _) = frame.input {
-                arena.release_space(space)
-            }
+            frame.input.release(arena);
             return false;
         }
         if self.diff.take().is_some() {
@@ -643,6 +648,7 @@ impl<T: LayoutTree> LayoutJob<T> {
     }
     /// Public for tests and the corpus: no product lays out outside a turn.
     pub fn cancel(&mut self) {
+        self.state.deferred.collecting = None;
         if let Some(work) = self.state.abandoned() {
             self.state.retire(work);
             self.state.cancellations = self.state.cancellations.saturating_add(1)
