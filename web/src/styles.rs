@@ -7,6 +7,8 @@
 //! `web/tests/styles-browser.test.mjs`; its recorded verdicts are
 //! `web/tests/styles-chrome.json`.
 
+use crate::control_emission::choose;
+use crate::events::Template;
 use contract_lower::{style_names::STYLE_NAMES, tags::AttrTarget};
 use cssparser::{Parser, ParserInput, Token};
 use exact_kernel_style::style::env::{Edge, InlineInset, Region, KEYBOARD_BOTTOM, LOCAL_PREFIX};
@@ -145,6 +147,20 @@ fn length_end(css: &str) -> LengthEnd {
     LengthEnd::Invalid
 }
 
+pub(crate) fn length_template(shape: &str) -> Option<Cow<'_, str>> {
+    // The parser can fold the sample to a single length. The page writes
+    // the original expression, so its final delimiter must survive too.
+    if !matches!(length_end(shape), LengthEnd::Boundary) {
+        return None;
+    }
+    if !shape.contains("-exact-") {
+        return Some(Cow::Borrowed(shape));
+    }
+    let mut css = String::with_capacity(shape.len());
+    exact_kernel_style::style::env::browser_css_text(shape, &mut css);
+    Some(Cow::Owned(css))
+}
+
 fn comparison_css(
     plan: &crate::plan::Plan,
     id: StyleId,
@@ -177,9 +193,12 @@ fn comparison_css(
     Ok(css)
 }
 
+// The browser lifts these elements out of a container that may have cleared its edges.
+const TOP_LAYER: &str = ":where(:modal,:popover-open)";
+
 pub(crate) fn local_insets(css: &mut String, selector: &str, selected: u32, sheets: bool) {
     use std::fmt::Write;
-    write!(css, "{selector}{{").unwrap();
+    write!(css, "{selector},{TOP_LAYER}{{").unwrap();
     for edge in Edge::ALL.map(Edge::name) {
         write!(css, "{LOCAL_PREFIX}{edge}:env(safe-area-inset-{edge});").unwrap();
     }
@@ -209,9 +228,7 @@ pub(crate) fn local_insets(css: &mut String, selector: &str, selected: u32, shee
 fn inline_insets(css: &mut String, root: &str, selected: u32, sheets: bool) {
     use std::fmt::Write;
     let mut boundaries = root.to_string();
-    if sheets {
-        boundaries.push_str(",[data-route-modal][navigationpresentation=modal]");
-    }
+    boundaries.push_if(sheets, ",[data-route-modal][navigationpresentation=modal]");
     for style in [false, true] {
         for (dir, rtl) in [("ltr", 0), ("rtl", 1)] {
             let selector = if style {
@@ -223,7 +240,7 @@ fn inline_insets(css: &mut String, root: &str, selected: u32, sheets: bool) {
             write!(boundaries, ",{selector}").unwrap();
         }
     }
-    write!(css, ":where({boundaries}){{").unwrap();
+    write!(css, ":where({boundaries}),{TOP_LAYER}{{").unwrap();
     for source in std::iter::once(InlineInset::SafeArea).chain(Region::ALL.map(InlineInset::Region))
     {
         if selected & inline_bit(source) == 0 {
@@ -348,8 +365,7 @@ pub(crate) fn control_paint(
     }
     for (site, node) in plan.view_nodes() {
         let mut slop = std::collections::BTreeMap::new();
-        for id in node.bindings.iter() {
-            let mut b = plan.binding(id);
+        for mut b in crate::plan::bindings(plan, &node) {
             if b.kind == exact_plan::BindingKind::Style {
                 if b.id == StyleId::Appearance as u16
                     && super::props::literal(plan, site, exact_kernel_style::PropId::Type)
@@ -498,6 +514,7 @@ pub(crate) fn node_styles(
 /// Collected from cold elements and live templates for one publication.
 #[derive(Default)]
 pub(crate) struct LayoutDefaults {
+    pub(crate) markdown: crate::markup::Markers,
     heading: bool,
     button: bool,
     rule: bool,
@@ -532,25 +549,31 @@ impl LayoutDefaults {
     }
 
     pub fn css(&self) -> String {
-        let heading = if self.heading {
-            ":where([data-exact-layout=h]){margin-block:0}"
+        let mut css = String::new();
+        css.push_if(
+            self.heading,
+            ":where([data-exact-layout=h]){margin-block:0}",
+        );
+        css.push_if(
+            self.button,
+            ":where([data-exact-layout=b]){box-sizing:content-box}",
+        );
+        css.push_if(self.rule, ":where([data-exact-layout=r]){width:100%}");
+        css.push_if(self.markdown.outside, "[data-exact-layout=m]>li::marker{font-variant-numeric:inherit;color:color-mix(in srgb,currentColor 62%,transparent)}");
+        // An outside marker stays at the margin when the line is centred.
+        // Hang one marker on the line, sharing the item's existing counter.
+        if self.markdown.inside {
+            css.push_str(
+            "[data-exact-layout=i]{text-indent:-40px}\
+             [data-exact-layout=i]::marker{content:none}\
+             [data-exact-layout=i]>span:first-child{display:inline-block;text-align:end;width:40px;white-space:pre;text-indent:0;opacity:.62}\
+             [data-exact-layout=i]>span>[role=none]{display:inline list-item;counter-increment:list-item 0;list-style-position:inside}\
+             [data-exact-layout=i]>span>[role=none]::marker{font-variant-numeric:inherit}");
+        }
+        if css.is_empty() {
+            css
         } else {
-            ""
-        };
-        let button = if self.button {
-            ":where([data-exact-layout=b]){box-sizing:content-box}"
-        } else {
-            ""
-        };
-        let rule = if self.rule {
-            ":where([data-exact-layout=r]){width:100%}"
-        } else {
-            ""
-        };
-        if self.heading || self.button || self.rule {
-            format!("@layer{{{heading}{button}{rule}}}")
-        } else {
-            String::new()
+            format!("@layer{{{css}}}")
         }
     }
 }
@@ -593,6 +616,7 @@ pub(crate) fn paired_value(value: RowValue<'_>) -> bool {
             paired(*color)
         }
         RowValue::BoxShadow(shadows) => shadows.shadows().iter().any(|shadow| paired(shadow.color)),
+        RowValue::TextShadow(value) => value.shadow().and_then(|s| s.color).is_some_and(paired),
         RowValue::BackgroundImage(image) | RowValue::MaskImage(image) => image
             .layers()
             .iter()
@@ -635,13 +659,14 @@ pub(crate) enum Disposition {
     Print(Printer),
     /// Printing it would not reproduce what it does; the reason says what does.
     Behaviour(&'static str),
+    /// Accepted on ordinary elements without playback during the beta.
+    IgnoredMotion,
     /// Part of the declaration printed by another row.
     MergedInto(StyleId),
     /// Not printed yet; the reason says what printing it waits on.
     NotYet(&'static str),
 }
 
-const UNUSED: &str = "a structured value needing a dedicated CSS printer and browser cases";
 const MOTION: &str = "motion the engine runs; a static page carries none";
 const PRESS: &str = "a pressed look the host applies while a press is held";
 const NATIVE: &str = "a native host's behaviour, with no CSS property";
@@ -669,7 +694,8 @@ pub(crate) const fn disposition(id: StyleId) -> Disposition {
         | S::BorderRadiusTopRight | S::BorderRadiusBottomRight | S::BorderRadiusBottomLeft => Print(Length),
         S::LineHeight => Print(LineHeight),
         S::FontVariantNumeric => Print(Bits),
-        S::ClipPath | S::CornerShape | S::BoxShadow | S::BackdropFilter | S::Filter | S::BackgroundImage | S::MaskImage => Print(Text),
+        S::ClipPath | S::CornerShape | S::BoxShadow | S::TextShadow | S::BackdropFilter | S::Filter | S::BackgroundImage | S::MaskImage
+        | S::FontVariationSettings | S::FontFeatureSettings => Print(Text),
         S::FontFamily => Print(FontStack),
 
         S::LocalInsetTop | S::LocalInsetRight | S::LocalInsetBottom | S::LocalInsetLeft => Print(Length),
@@ -677,7 +703,8 @@ pub(crate) const fn disposition(id: StyleId) -> Disposition {
         S::PositionArea => Print(Keyword),
         S::PositionTryFallbacks => Print(Text),
         S::Transition | S::Animation => Print(Text),
-        S::ExitAnimation | S::LayoutTransition | S::DragTimeline | S::TranslateVelocity => Behaviour(MOTION),
+        S::ExitAnimation | S::LayoutTransition => IgnoredMotion,
+        S::DragTimeline | S::TranslateVelocity => Behaviour(MOTION),
         S::PressScale | S::PressOpacity | S::PressOpacityTo | S::PressBackgroundColor | S::PressColor | S::PressCursor => Behaviour(PRESS),
         S::PressHaptic => Print(Keyword),
         S::HoverEffect | S::ScrollEdgeEffect | S::ScrollEdgeEffectHidden | S::SmartInvert | S::ContentTransition | S::GlassTint | S::TintAdjustment
@@ -725,11 +752,10 @@ pub(crate) const fn disposition(id: StyleId) -> Disposition {
         S::RotateAxis => MergedInto(S::Rotate),
         S::TranslatePercent => MergedInto(S::Translate),
         S::Translate | S::TranslateZ => NotYet("only planar translations have a static printer"),
-        S::AnimationTimeline | S::AnimationRange | S::TimelineScope | S::AnimationTrigger
-        | S::ScrollTimelineName | S::ViewTimelineName | S::ViewTimelineInset => NotYet("timeline values need an animated target and scroll-driven browser cases"),
-        S::ShapeOutside
-        | S::TextShadow
-        | S::FontVariationSettings | S::FontFeatureSettings => NotYet(UNUSED),
+        S::AnimationTimeline | S::AnimationRange | S::TimelineScope | S::ScrollTimelineName
+        | S::ViewTimelineName | S::ViewTimelineInset => Print(Text),
+        S::AnimationTrigger => NotYet("starting an animation when a virtualized row first appears requires tracking its visibility"),
+        S::ShapeOutside => NotYet("a structured value needing a dedicated CSS printer and browser cases"),
     }
 }
 
@@ -760,9 +786,6 @@ pub(crate) const fn css_name(id: StyleId) -> &'static str {
         StyleId::TextStrokeWidth => return "-webkit-text-stroke-width",
         StyleId::TextStrokeColor => return "-webkit-text-stroke-color",
         StyleId::ColumnRuleWidth => return "column-rule-width",
-        StyleId::OutlineWidth => return "outline-width",
-        StyleId::OutlineOffset => return "outline-offset",
-        StyleId::OutlineColor => return "outline-color",
         _ => {}
     }
     // Resolve each row once at compile time. The first
@@ -805,13 +828,14 @@ pub(crate) fn unsupported(id: StyleId) -> String {
 }
 
 /// Row `id` of `style` as one declaration, `name:value;`. `plan` resolves a
-/// font stack. A row the table does not print is refused by name.
+/// font stack. Unsupported rows are refused by name.
 pub(crate) fn declaration(
     style: &StyleProps,
     id: StyleId,
     plan: &crate::plan::Plan,
 ) -> Result<String, String> {
-    if matches!(disposition(id), Disposition::MergedInto(_)) {
+    use Disposition::{IgnoredMotion, MergedInto};
+    if matches!(disposition(id), MergedInto(_) | IgnoredMotion) {
         return Ok(String::new());
     }
     let Disposition::Print(printer) = disposition(id) else {
@@ -878,12 +902,7 @@ pub(crate) fn value(
     plan: &crate::plan::Plan,
 ) -> Result<String, String> {
     if !style.mask.has(id) {
-        return Ok(if id == StyleId::PressHaptic {
-            "none"
-        } else {
-            "unset"
-        }
-        .into());
+        return Ok(choose(id == StyleId::PressHaptic, "none", "unset").into());
     }
     if let Some((relative, value)) = style.relative.get(id) {
         let mut out = String::new();
@@ -948,6 +967,9 @@ pub(crate) fn value(
             clip.css()
         }
         (Printer::Text, RowValue::Filter(v)) => v.css(),
+        (Printer::Text, RowValue::TextShadow(v)) => v.css(),
+        (Printer::Text, RowValue::FontVariations(v)) => v.css(),
+        (Printer::Text, RowValue::FontFeatures(v)) => v.css(),
         (Printer::Text, RowValue::BoxShadow(v)) => {
             for shadow in v.shadows() {
                 if ![shadow.offset.x, shadow.offset.y, shadow.blur, shadow.spread]
@@ -975,12 +997,25 @@ pub(crate) fn value(
         (Printer::Text, RowValue::Paint(v)) => v.css(),
         (Printer::Text, RowValue::DashArray(v)) => v.css(),
         (Printer::Text, RowValue::PaintOrder(v)) => v.css(),
-        (Printer::Text, RowValue::Marker(v)) => v.css(),
+        (Printer::Text, RowValue::Marker(v)) => v.browser_css(),
         (Printer::Text, RowValue::AspectRatio(v)) => v.css(),
         (Printer::Text, RowValue::Tracks(v)) => v.css().into(),
         (Printer::Text, RowValue::Placement(v)) => v.css(),
         (Printer::Text, RowValue::Transform(v)) => v.css(),
         (Printer::Text, RowValue::TransformOrigin(v)) => v.css(),
+        (Printer::Text, RowValue::AnimationTimeline(v)) => {
+            if v.clock().is_some() {
+                return Err(format!(
+                    "{} has no CSS equivalent. Use auto for the document timeline or name a scroll timeline.",
+                    v.css()
+                ));
+            }
+            v.css()
+        }
+        (Printer::Text, RowValue::AnimationRange(v)) => v.css(),
+        (Printer::Text, RowValue::TimelineScope(v)) => v.css(),
+        (Printer::Text, RowValue::TimelineName(v)) => v.css(),
+        (Printer::Text, RowValue::ViewTimelineInset(v)) => v.css(),
         (Printer::Text, RowValue::CornerShape(shape)) => {
             let css = shape.css();
             if css.contains("-exact-") {
@@ -1054,7 +1089,7 @@ pub(crate) fn font_faces(plan: &crate::plan::Plan) -> Result<String, String> {
                 )
             };
             let style = if face.italic { "italic" } else { "normal" };
-            write!(css, "@font-face{{font-family:{name};src:url({source});font-weight:{weight};font-stretch:{stretch};font-style:{style};font-display:swap}}").unwrap();
+            write!(css, "@font-face{{font-family:{name};src:url({source}) format(\"woff2\");font-weight:{weight};font-stretch:{stretch};font-style:{style};font-display:swap}}").unwrap();
         }
     }
     Ok(css)

@@ -31,6 +31,58 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
+const STEPPER: &str = r#"component App:
+  state total = 0
+  state log = ""
+  action add(k: number):
+    total = total + k
+    log = `${log}+${k}`
+  view:
+    column:
+      text `${total} ${log}` testId="total"
+      Stepper(label="a", step=add)
+      Stepper(label="b", step=add)
+component Stepper:
+  props:
+    label: string
+    step: action(number)
+  state taps = 0
+  state seen = ""
+  action tap:
+    let next = taps + 1
+    taps = next
+    step(next)
+    seen = `${label}${next}`
+  view:
+    button appearance="none" press=tap testId=label:
+      text `${label} ${taps} ${seen}` testId=`${label}-text`
+test "taps":
+  tap "a"
+  expect text "total" == "1 +1"
+  expect text "a-text" == "a 1 a1"
+  tap "a"
+  tap "b"
+  expect text "total" == "4 +1+2+1"
+"#;
+
+#[test]
+fn a_local_action_calling_an_action_prop_runs_the_binding_in_its_turn() {
+    let plan = contract::compile_at_tier(STEPPER, contract::ComponentTier::Frames).unwrap();
+    assert_eq!(plan.component_defs.len(), 1);
+    assert_eq!(plan.component_uses.len(), 2);
+    let mut runner = boot(plan.redecode().unwrap()).unwrap();
+    let b = find_by_test_id(&runner, "b").unwrap();
+    runner.dispatch(b, Event::Press).unwrap();
+    runner.dispatch(b, Event::Press).unwrap();
+    let text = |runner: &Runner<StubData>, id: &str| {
+        let view = find_by_test_id(runner, id).unwrap();
+        (runner.kernel().node(view).unwrap().props.str(PropId::Text)).map(str::to_owned)
+    };
+    assert_eq!(text(&runner, "total").as_deref(), Some("3 +1+2"));
+    assert_eq!(text(&runner, "b-text").as_deref(), Some("b 2 b2"));
+    assert_eq!(text(&runner, "a-text").as_deref(), Some("a 0 "));
+}
+
 fn fixture_source(uses: usize) -> String {
     let variants = [
         "neutral", "info", "success", "warning", "danger", "accent", "muted",
@@ -692,7 +744,7 @@ component Pair
 }
 
 #[test]
-fn child_requests_expand_inline_and_a_child_task_keeps_its_refusal() {
+fn child_requests_expand_inline() {
     let cases = [
         (
             "resource",
@@ -702,21 +754,12 @@ fn child_requests_expand_inline_and_a_child_task_keeps_its_refusal() {
             "mutation",
             "component App\n  view\n    column\n      Child()\n      Child()\ncomponent Child\n  mutation m as shape string\n  view\n    text \"x\"\n",
         ),
-        (
-            "task",
-            "component App\n  view\n    column\n      Child()\n      Child()\ncomponent Child\n  action tick\n    log(\"x\")\n  task t mount\n    every(1000, tick)\n  view\n    text \"x\"\n",
-        ),
     ];
-    // A child's own requests lift a row per use, so it expands inline; a
-    // child's task stays refused (LLP 1172.013 E9).
+    // A child's own requests lift a row per use, so it expands inline
+    // (LLP 1172.013 E9). Its tasks run per instance (`component_def_timers`).
     for (kind, src) in cases {
-        if kind == "task" {
-            let err = contract::compile(src).expect_err(kind);
-            assert_eq!(err.id, "type-child-resource", "{kind}: {err}");
-        } else {
-            let plan = contract::compile(src).unwrap_or_else(|e| panic!("{kind}: {e}"));
-            assert!(plan.component_defs.is_empty(), "{kind} compiled once");
-        }
+        let plan = contract::compile(src).unwrap_or_else(|e| panic!("{kind}: {e}"));
+        assert!(plan.component_defs.is_empty(), "{kind} expands inline");
     }
 }
 
@@ -932,4 +975,58 @@ component Trap
     tap(&mut r_c, "ok").expect("compiled mount after refusal");
     tap(&mut r_i, "ok").expect("inline mount after refusal");
     assert_eq!(snap_tree(&r_c), snap_tree(&r_i));
+}
+
+#[test]
+fn shared_field_commands_take_the_id_of_the_pressed_copy() {
+    let (framed, inline) = accepted(
+        r#"component App:
+  view:
+    column:
+      Field(id="a")
+      Field(id="b")
+component Field(id: string):
+  action edit:
+    focus(id)
+    selectText(id)
+    setSelectionRange(id, 1, 3)
+    blur(id)
+  view:
+    row:
+      input id=id aria-label=id
+      button appearance="none" testId=id press=edit:
+        text id
+"#,
+    );
+    assert_eq!(framed.component_defs.len(), 1);
+    let mut links = exact_core_link::dynamic(exact_core_plan::StyleColumn::Ios);
+    links.native = Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST);
+    for plan in [framed, inline] {
+        let mut session = exact_core_plan::boot_selected(
+            plan.redecode().unwrap(),
+            1,
+            Default::default(),
+            "/",
+            0.,
+            links,
+        )
+        .unwrap();
+        for name in ["b", "a"] {
+            let target = session.target(name).unwrap();
+            session.dispatch(target, EventKind::Press, None).unwrap();
+            let id = Value::str(name);
+            assert_eq!(
+                session.drain_commands(),
+                [
+                    ("focus".into(), vec![id.clone()]),
+                    ("selectText".into(), vec![id.clone()]),
+                    (
+                        "setSelectionRange".into(),
+                        vec![id.clone(), Value::Number(1.), Value::Number(3.)]
+                    ),
+                    ("blur".into(), vec![id])
+                ]
+            );
+        }
+    }
 }

@@ -1,6 +1,10 @@
 //! Release distribution, setup, offline symbolication, and exact2 migration CLI handlers
 //! (`LLP 1209.002` D1–D3, `LLP 1209.004` D1–D2, `LLP 1209.008` D1/D4).
 
+#[cfg(windows)]
+use exact_android_tool::windows_host as android;
+mod expressions;
+mod installed;
 #[path = "sets.rs"]
 mod sets;
 #[path = "store.rs"]
@@ -8,23 +12,21 @@ mod store;
 pub use store::publish;
 
 use super::check_admit::{self as admit, check_source_fix, source_finding};
-use exact_apple_stamp::classify::{classify, ClassifyRequest, DevelopmentHost};
+use exact_apple_stamp::classify::{classify_with_manifest, ClassifyRequest, DevelopmentHost};
 use exact_apple_stamp::host_manifest::{HostPackManifest, HostPartPin, HOST_MANIFEST_REL_PATH};
 use exact_apple_stamp::plist::BundleOverrides;
 use exact_apple_stamp::stamp::{
-    assemble, ArchiveBundle, LinkModules, SignBundle, StampRequest, Tools,
+    assemble, ArchiveBundle, LinkModules, PrepareSigner, StampRequest, Tools,
 };
 use exact_apple_stamp::{SdkTarget, StepEvent};
 use exact_apple_tool::build::module_pack;
+use exact_apple_tool::developer_dir::{self, has_sdk, Source, XCODE};
 use exact_apple_tool::sign;
-use exact_delivery::{
-    check_beta_ota_evolution, symbolicate as resolve_fault, EvolutionManifest, FaultRecord,
-    SymbolArchive,
-};
+use exact_delivery::{check_beta_ota_evolution, symbolicate as resolve_fault, EvolutionManifest};
 use exact_diag::{ids, Applicability, Diagnostic, Fix};
 use exact_op::{Outcome, Request};
 use exact_toolchain_api::{
-    plan_host_target, DistributionProfile, HostEnvironment, ReleasePlatform, Target,
+    plan_host_target, DistributionProfile, HostBuildMode, HostEnvironment, ReleasePlatform, Target,
     BETA_OS_SUPPORT_POLICY, STABILITY_INVENTORY, TARGET,
 };
 use serde_json::json;
@@ -32,26 +34,81 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-// Setup must also work in the clean toolchain without launching developer tools.
-fn has_macos_sdk(developer: &Path) -> bool {
-    let sdk = "Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk";
-    developer.join(sdk).is_dir() || developer.join("Contents/Developer").join(sdk).is_dir()
+/// An SDK that builds read from the selected Xcode.
+#[derive(Clone, Copy)]
+struct XcodeSdk {
+    builds: &'static str,
+    name: &'static str,
+    platform: &'static str,
+}
+
+fn xcode_sdk(platform: ReleasePlatform) -> Option<XcodeSdk> {
+    let (builds, name, platform) = match platform {
+        ReleasePlatform::Macos => ("macOS builds", "macOS", "MacOSX"),
+        ReleasePlatform::Ios => ("Local iOS builds", "iOS", "iPhoneOS"),
+        _ => return None,
+    };
+    Some(XcodeSdk {
+        builds,
+        name,
+        platform,
+    })
+}
+
+/// Explains a missing SDK on an Apple silicon Mac by the directory that was
+/// checked and what selected it. Setup prints it on one line, so the directory
+/// is quoted with its control characters escaped.
+fn xcode_selection_reason(
+    XcodeSdk { builds, name, .. }: XcodeSdk,
+    dir: &Path,
+    source: Source,
+    xcode_ready: bool,
+) -> String {
+    let found = match source {
+        Source::Environment => format!("DEVELOPER_DIR selects {dir:?}"),
+        Source::XcodeSelect => format!("xcode-select selects {dir:?}"),
+        Source::Default => format!("none is selected and {dir:?} has no {name} SDK"),
+    };
+    let fix = match (source, xcode_ready) {
+        (Source::Environment, true) => {
+            format!("Set DEVELOPER_DIR={XCODE}/Contents/Developer.")
+        }
+        (Source::Environment, false) => "Install Xcode if this Mac has none, then set DEVELOPER_DIR=<Xcode.app>/Contents/Developer.".to_owned(),
+        (_, true) => format!(
+            "Run with DEVELOPER_DIR={XCODE}/Contents/Developer, or select Xcode for every process with sudo xcode-select -s {XCODE}."
+        ),
+        (_, false) => "Install Xcode if this Mac has none, then run with DEVELOPER_DIR=<Xcode.app>/Contents/Developer or select it with sudo xcode-select -s <Xcode.app>.".to_owned(),
+    };
+    format!("{builds} need an Xcode developer directory with the {name} SDK, but {found}. {fix}")
+}
+
+/// The matrix knows only that Xcode is not ready. On an Apple silicon Mac the
+/// cause is the developer directory, so name it.
+fn xcode_not_selected(
+    platform: ReleasePlatform,
+    refusal: exact_toolchain_api::Refusal,
+) -> exact_toolchain_api::Refusal {
+    let missing = matches!(
+        refusal.code,
+        "setup.macos-requires-xcode" | "setup.missing-xcode"
+    );
+    let Some(sdk) = xcode_sdk(platform).filter(|_| missing && TARGET == Target::MacArm64.tag())
+    else {
+        return refusal;
+    };
+    let (dir, source) = developer_dir::selected();
+    let shown = developer_dir::shown(dir, source);
+    let ready = has_sdk(Path::new(XCODE), sdk.platform);
+    let mut reason = xcode_selection_reason(sdk, &shown, source, ready);
+    if platform == ReleasePlatform::Ios {
+        reason.push_str(" A configured LLP 1172.010 E1 remote iOS host also works.");
+    }
+    exact_toolchain_api::Refusal::new("setup.xcode-not-selected", reason)
 }
 
 fn detect_host_env(target: ReleasePlatform) -> HostEnvironment {
     let has_xcode = cfg!(target_os = "macos")
-        && match target {
-            ReleasePlatform::Macos => {
-                let selected = Path::new("/var/db/xcode_select_link");
-                match std::env::var_os("DEVELOPER_DIR").filter(|dir| !dir.is_empty()) {
-                    Some(dir) => has_macos_sdk(Path::new(&dir)),
-                    None if selected.is_symlink() => has_macos_sdk(selected),
-                    None => has_macos_sdk(Path::new("/Applications/Xcode.app")),
-                }
-            }
-            ReleasePlatform::Ios => Path::new("/Applications/Xcode.app").exists(),
-            _ => false,
-        };
+        && xcode_sdk(target).is_some_and(|sdk| has_sdk(&developer_dir::selected().0, sdk.platform));
     let has_android_sdk = target == ReleasePlatform::Android
         && exact_toolchain_api::android_sdk::root().is_some_and(|root| {
             exact_toolchain_api::android_sdk::resolve_platform_jar(&root, true).is_ok()
@@ -67,6 +124,32 @@ fn detect_host_env(target: ReleasePlatform) -> HostEnvironment {
 
 fn current_target() -> Target {
     Target::parse(TARGET).unwrap_or(Target::MacArm64)
+}
+
+/// Keep the platform refusal distinct from a missing build tool. Installed
+/// Android builders supply prebuilt libraries and need no local Rust toolchain.
+fn plan_host(
+    platform: ReleasePlatform,
+    stage: Option<&Path>,
+    app: Option<&Path>,
+) -> exact_toolchain_api::Result<HostBuildMode> {
+    let mode = plan_host_target(current_target(), platform, detect_host_env(platform))
+        .map_err(|refusal| xcode_not_selected(platform, refusal))?;
+    if platform == ReleasePlatform::Android {
+        let core = std::env::var_os("EXACT_TOOLCHAIN_ROOT").map(PathBuf::from);
+        let from_source = stage.is_none() && core.is_none();
+        let unavailable =
+            |why| exact_toolchain_api::Refusal::new("setup.missing-android-prerequisite", why);
+        exact_android_tool::hybrid_preflight(from_source, app).map_err(unavailable)?;
+        if let Some(dir) = stage {
+            exact_android_tool::check_stage(dir).map_err(unavailable)?;
+        }
+        #[cfg(windows)]
+        if let (None, Some(root)) = (stage, core) {
+            installed::windows_recipe(&root, app).map_err(unavailable)?;
+        }
+    }
+    Ok(mode)
 }
 
 fn host_unavailable(refusal: exact_toolchain_api::Refusal) -> Outcome {
@@ -94,7 +177,18 @@ pub fn setup(request: &Request) -> Outcome {
         ("linux", ReleasePlatform::Linux),
         ("android", ReleasePlatform::Android),
     ] {
-        let row = match plan_host_target(host, platform, detect_host_env(platform)) {
+        let readiness = plan_host(platform, None, None)
+            .map_err(|e| e.reason)
+            .and_then(|mode| {
+                if platform == ReleasePlatform::Linux {
+                    use exact_linux_api::Provider::*;
+                    for kind in [Plain, Local, Reads] {
+                        super::linux::probe(kind)?;
+                    }
+                }
+                Ok(mode)
+            });
+        let row = match readiness {
             Ok(mode) => {
                 let mode = json!(mode);
                 let tag = mode
@@ -103,25 +197,10 @@ pub fn setup(request: &Request) -> Outcome {
                 lines.push(format!("  {name} ready ({tag})"));
                 json!({ "ready": true, "mode": mode, "remedy": null })
             }
-            Err(refusal) => {
-                lines.push(format!("  {name} unavailable — {}", refusal.reason));
-                json!({ "ready": false, "mode": null, "remedy": refusal.reason })
+            Err(reason) => {
+                lines.push(format!("  {name} unavailable — {reason}"));
+                json!({ "ready": false, "mode": null, "remedy": reason })
             }
-        };
-        let row = if name == "linux" && row["ready"] == true {
-            use exact_linux_api::Provider::*;
-            if let Err(message) = [Plain, Local, Reads]
-                .into_iter()
-                .try_for_each(|kind| super::linux::probe(kind).map(drop))
-            {
-                lines.pop();
-                lines.push(format!("  linux unavailable — {message}"));
-                json!({"ready":false,"mode":null,"remedy":message})
-            } else {
-                row
-            }
-        } else {
-            row
         };
         targets.insert(name.to_owned(), row);
     }
@@ -157,38 +236,49 @@ fn signing_refusal(message: String) -> Diagnostic {
         ))
 }
 
+fn host_pin(core: &exact_toolchain::Manifest, part: &str) -> Option<HostPartPin> {
+    core.parts.get(part).map(|p| HostPartPin {
+        part: part.into(),
+        sha256: p.sha256.clone(),
+        archive_bytes: p.archive_bytes,
+    })
+}
+
 fn load_host_metadata_for_plan(
     request: &Request,
     sdk: SdkTarget,
 ) -> Result<(HostPackManifest, Option<HostPartPin>), String> {
     if let Some(dir) = request.string("host-pack") {
+        if request.flag("plan") {
+            let (root, commit, pin) = resolve_host_pack_for_stamp(request, sdk)?;
+            let unpinned = request.flag("allow-unpinned-host-pack");
+            let host = HostPackManifest::load_and_verify(&root, commit.as_deref(), unpinned, sdk)
+                .map_err(|e| e.to_string())?;
+            host.stage_resources(None).map_err(|e| e.to_string())?;
+            return Ok((host.manifest, pin));
+        }
         let path = request.cwd.join(dir).join(HOST_MANIFEST_REL_PATH);
         let manifest = HostPackManifest::load_metadata_only(&path).map_err(|e| e.to_string())?;
         return Ok((manifest, None));
     }
-    if let Some(root) = std::env::var_os("EXACT_TOOLCHAIN_ROOT").map(PathBuf::from) {
-        let core = exact_toolchain::manifest(&root).map_err(|e| e.to_string())?;
-        let part_name = sdk.part_name();
-        let pin = core.parts.get(part_name).map(|p| HostPartPin {
-            part: part_name.into(),
-            sha256: p.sha256.clone(),
-            archive_bytes: p.archive_bytes,
-        });
-        let embedded = root.join(format!("share/host-manifests/{part_name}.json"));
-        if embedded.is_file() {
-            let m = HostPackManifest::load_metadata_only(&embedded).map_err(|e| e.to_string())?;
+    let Some(root) = std::env::var_os("EXACT_TOOLCHAIN_ROOT").map(PathBuf::from) else {
+        return Ok((HostPackManifest::default_for(sdk), None));
+    };
+    let core = exact_toolchain::manifest(&root).map_err(|e| e.to_string())?;
+    let part = sdk.part_name();
+    let pin = host_pin(&core, part);
+    let embedded = root.join(format!("share/host-manifests/{part}.json"));
+    let cached = root
+        .parent()
+        .zip(pin.as_ref())
+        .map(|(cache, p)| cache.join(&p.sha256).join(HOST_MANIFEST_REL_PATH));
+    for path in [Some(embedded), cached].into_iter().flatten() {
+        if path.is_file() {
+            let m = HostPackManifest::load_metadata_only(&path).map_err(|e| e.to_string())?;
             return Ok((m, pin));
         }
-        if let (Some(cache), Some(part)) = (root.parent(), core.parts.get(part_name)) {
-            let cached = cache.join(&part.sha256).join(HOST_MANIFEST_REL_PATH);
-            if cached.is_file() {
-                let m = HostPackManifest::load_metadata_only(&cached).map_err(|e| e.to_string())?;
-                return Ok((m, pin));
-            }
-        }
-        return Ok((HostPackManifest::default_for(sdk), pin));
     }
-    Ok((HostPackManifest::default_for(sdk), None))
+    Ok((HostPackManifest::default_for(sdk), pin))
 }
 
 fn resolve_host_pack_for_stamp(
@@ -215,11 +305,6 @@ fn resolve_host_pack_for_stamp(
         SdkTarget::Simulator => exact_toolchain::Use::IosSimStamp,
     };
     let part_name = sdk.part_name();
-    let pin = core.parts.get(part_name).map(|p| HostPartPin {
-        part: part_name.into(),
-        sha256: p.sha256.clone(),
-        archive_bytes: p.archive_bytes,
-    });
     emit_step_event(&StepEvent::start("fetch-host"));
     let t = Instant::now();
     let installed = exact_toolchain::install_core_parts(&root, &core, usage, &request.cwd)
@@ -237,44 +322,52 @@ fn resolve_host_pack_for_stamp(
         status,
         t.elapsed().as_millis() as u64,
     ));
+    let pin = host_pin(&core, part_name);
     Ok((entry.directory.clone(), Some(core.commit), pin))
 }
 
 fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> Outcome {
+    let planning = release || request.flag("plan");
+    let refuse = |message: String, fix: &str, argv: &[&str]| {
+        let lost = if planning {
+            "No iOS build plan or bundle was produced."
+        } else {
+            "No iOS development bundle was stamped."
+        };
+        Outcome::refused(vec![Diagnostic::new(ids::BUILD_STAMP_REFUSED, message)
+            .lost(lost)
+            .fix(Fix::command(fix, Applicability::None, argv.iter().copied()))])
+    };
+    let help = ["exact", "help", "build"];
+    let plan = ["exact", "build", "ios", "--plan", "--json"];
     let sdk = match SdkTarget::parse(request.string("sdk").unwrap_or("device")) {
         Ok(s) => s,
-        Err(e) => {
-            return Outcome::refused(vec![Diagnostic::new(ids::BUILD_STAMP_REFUSED, e.message)
-                .lost("No iOS build plan or bundle was produced.")
-                .fix(Fix::command(
-                    "Use --sdk device or --sdk simulator",
-                    Applicability::None,
-                    ["exact", "help", "build"],
-                ))]);
-        }
+        Err(e) => return refuse(e.message, "Use --sdk device or --sdk simulator", &help),
     };
     let unsigned = request.flag("unsigned");
+    let device_signing = request.string("sign-identity").is_some();
+    if device_signing && !cfg!(target_os = "macos") {
+        return Outcome::refused(vec![signing_unavailable(current_target().tag())]);
+    }
+    if sdk == SdkTarget::Device && !planning && !unsigned && !device_signing {
+        return Outcome::refused(vec![signing_refusal(
+            "Use --sign-identity and --provisioning-profile for local development on macOS or pass --unsigned and sign externally.".into(),
+        )]);
+    }
     let allow_unpinned = request.flag("allow-unpinned-host-pack");
     let host_target = current_target();
     let env = detect_host_env(ReleasePlatform::Ios);
 
+    let pack_help = "Check --host-pack <dir> or use a packed toolchain";
     let dev_pack = match (!release)
         .then(|| load_host_metadata_for_plan(request, sdk))
         .transpose()
     {
         Ok(v) => v,
-        Err(e) => {
-            return Outcome::refused(vec![Diagnostic::new(ids::BUILD_STAMP_REFUSED, e)
-                .lost("No iOS build plan or bundle was produced.")
-                .fix(Fix::command(
-                    "Inspect host pack manifest or omit --host-pack",
-                    Applicability::None,
-                    ["exact", "help", "build"],
-                ))]);
-        }
+        Err(e) => return refuse(e, pack_help, &help),
     };
 
-    let classification = match classify(&ClassifyRequest {
+    let (classification, manifest) = match classify_with_manifest(&ClassifyRequest {
         app_dir: &request.cwd,
         overrides: BundleOverrides {
             bundle_id: request.string("bundle-id"),
@@ -290,17 +383,16 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
         }),
     }) {
         Ok(c) => c,
-        Err(e) if e.code == "stamp.compile-failed" => return source_finding("ios", e.message),
-        Err(e) => {
-            return Outcome::refused(vec![Diagnostic::new(ids::BUILD_STAMP_REFUSED, e.message)
-                .lost("No iOS build plan or bundle was produced.")
-                .fix(Fix::command(
-                    "Inspect app.contract and app.json",
-                    Applicability::None,
-                    ["exact", "build", "ios", "--plan", "--json"],
-                ))]);
+        Err(e) if e.code == "stamp.compile-failed" => {
+            return contract::module_findings(&request.cwd, "ios")
+                .map_or_else(|| source_finding("ios", e.message), Outcome::refused);
         }
+        Err(e) => return refuse(e.message, "Inspect app.contract and app.json", &plan),
     };
+
+    if let Err(finding) = exact_apple_tool::build::check_worlds(&request.cwd, &manifest.json) {
+        return Outcome::refused(vec![finding]);
+    }
 
     let module_link = classification.module_link
         && matches!(
@@ -308,10 +400,13 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
             DistributionProfile::AppDrop | DistributionProfile::Direct
         );
     let archive = sdk == SdkTarget::Device && profile == DistributionProfile::AppDrop;
-    if release || request.flag("plan") {
+    if planning {
         let flavor = classification.flavor;
         let mut summary = if module_link {
-            format!("build ios --plan ({}): link local Swift providers with the installed module SDK and Xcode",sdk.as_str())
+            format!(
+                "build ios --plan ({}): link the app with the installed module SDK and Xcode",
+                sdk.as_str()
+            )
         } else if let Some(host) = classification
             .host
             .as_ref()
@@ -332,8 +427,12 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
             )
         };
         for reason in &classification.native_reasons {
-            if reason.kind == "svg_bake_refused"
-                && reason.detail.contains(exact_vector::lower::SERIES_HINT)
+            if (reason.kind == "svg_bake_refused"
+                && reason.detail.contains(exact_vector::lower::SERIES_HINT))
+                || (matches!(
+                    reason.kind.as_str(),
+                    "core_engine_unsupported" | "uikit_style_unsupported"
+                ) && reason.detail.contains(contract::percentages::HINT))
             {
                 summary.push('\n');
                 summary.push_str(&reason.detail);
@@ -370,64 +469,49 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
             .map(|r| format!("{}: {}", r.kind, r.detail))
             .collect::<Vec<_>>()
             .join("; ");
-        return Outcome::refused(vec![Diagnostic::new(
-            ids::BUILD_STAMP_REFUSED,
+        return refuse(
             format!("app is not stampable onto prebuilt iOS development host: {detail}"),
-        )
-        .lost("No iOS development bundle was stamped.")
-        .fix(Fix::command(
             "Inspect structured blockers with --plan --json",
-            Applicability::None,
-            ["exact", "build", "ios", "--plan", "--json"],
-        ))]);
+            &plan,
+        );
     }
 
     if (module_link || archive) && !cfg!(target_os = "macos") {
         return Outcome::refused(vec![Diagnostic::new(
             ids::BUILD_HOST_UNAVAILABLE,
-            "Local Swift modules and AppDrop device archives require macOS with Xcode.",
+            "Local iOS links and AppDrop device archives require macOS with Xcode.",
         )]);
     }
-
-    // A stamped development bundle signs on any host that has a signer (`LLP 1242` D3).
-    let signer = match sign::configured_for_stamp(unsigned) {
-        Ok(signer) => signer,
-        Err(reason) => return Outcome::refused(vec![signing_refusal(reason)]),
-    };
 
     let (host_pack_dir, expected_commit, resolved_pin) =
         match resolve_host_pack_for_stamp(request, sdk) {
             Ok(v) => v,
-            Err(e) => {
-                return Outcome::refused(vec![Diagnostic::new(ids::BUILD_STAMP_REFUSED, e)
-                    .lost("No iOS development bundle was stamped.")
-                    .fix(Fix::command(
-                        "Supply --host-pack <dir> or run from a packed toolchain",
-                        Applicability::None,
-                        ["exact", "help", "build"],
-                    ))]);
-            }
+            Err(e) => return refuse(e, pack_help, &help),
         };
 
+    let destination = if device_signing {
+        "device-signed"
+    } else {
+        sdk.as_str()
+    };
     let out_dir = request
         .string("out")
         .map(|p| request.cwd.join(p))
-        .unwrap_or_else(|| {
-            request
-                .cwd
-                .join(format!(".exact/build/ios/{}", sdk.as_str()))
-        });
-
-    let sign = signer.map(|signer| {
-        move |bundle: &Path, entitlements: &Path| {
-            let failure = |message| exact_apple_stamp::StampError::new("stamp.signing", message);
-            if module_link {
-                exact_apple_tool::build::native_views::sign_frameworks(bundle, "-", false)
-                    .map_err(failure)?;
-            }
-            signer.sign(sdk, bundle, entitlements).map_err(failure)
-        }
-    });
+        .unwrap_or_else(|| request.cwd.join(".exact/build/ios").join(destination));
+    let prepare = |entitlements: &_| {
+        sign::prepare(
+            request,
+            sdk,
+            module_link,
+            &out_dir,
+            entitlements,
+            exact_toolchain::payload::unsigned_ios_file,
+            #[cfg(not(test))]
+            sign::development_driver,
+            #[cfg(test)]
+            tests::development_driver(&request.cwd),
+        )
+    };
     let stamped = match assemble(
         &StampRequest {
             app_dir: &request.cwd,
@@ -446,7 +530,7 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
         |ev| emit_step_event(&ev),
         Tools {
             link: module_link.then_some(&module_pack::link as &LinkModules),
-            sign: sign.as_ref().map(|callback| callback as &SignBundle),
+            prepare_signer: (!unsigned).then_some(&prepare as &PrepareSigner),
             archive: archive.then_some(&module_pack::archive as &ArchiveBundle),
         },
     ) {
@@ -455,19 +539,15 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
         }
         Ok(res) => res,
         Err(e) => {
-            return Outcome::refused(vec![Diagnostic::new(
-                ids::BUILD_STAMP_REFUSED,
+            return refuse(
                 e.to_string(),
-            )
-            .lost("No iOS development bundle was stamped.")
-            .fix(Fix::command(
                 "Inspect host pack and app plan with --plan --json",
-                Applicability::None,
-                ["exact", "build", "ios", "--plan", "--json"],
-            ))]);
+                &plan,
+            )
         }
     };
 
+    let signed = stamped.product.signed;
     Outcome::new(
         json!({
             "target": "ios",
@@ -488,7 +568,7 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
             "entitlements": stamped.classification.entitlements,
             "privacy_manifest": stamped.classification.privacy_manifest,
             "symbol_archive": stamped.classification.symbol_archive,
-            "signed": stamped.product.signed,
+            "signed": signed,
             "unpinned_host_pack": stamped.product.unpinned_host_pack,
             "bundle": stamped.bundle_path.display().to_string(),
             "entitlements_path": stamped.entitlements_path.display().to_string(),
@@ -500,11 +580,7 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
         format!(
             "build ios ({}, {}): {} {}",
             sdk.as_str(),
-            if stamped.product.signed {
-                "signed"
-            } else {
-                "unsigned"
-            },
+            if signed { "signed" } else { "unsigned" },
             if module_link { "linked" } else { "stamped" },
             stamped
                 .product
@@ -535,7 +611,31 @@ pub fn build(request: &Request) -> Outcome {
 }
 
 fn build_target(request: &Request) -> Outcome {
-    let host_str = request.host.as_deref().unwrap_or("web");
+    if let Err(reason) = sign::check_inputs(request) {
+        return usage(reason);
+    }
+    let host_str = request.host.unwrap_or("web");
+    if request.flag("link-resources")
+        && (host_str != "android" || request.string("host-pack").is_none())
+    {
+        return usage("--link-resources requires android --host-pack STAGE.");
+    }
+    if contract::Manifest::declares_data_actor(&request.cwd) {
+        let mut target = request.clone();
+        target.host = Some(host_str);
+        let checked = super::check::check_source(&target, "app.contract", false, None);
+        if exact_op::Verdict::of(&checked.findings, request.flag("strict"))
+            != exact_op::Verdict::Pass
+        {
+            return Outcome::refused(checked.findings);
+        }
+        if host_str == "ios" {
+            let mut result = exact_apple_tool::build::actor::link(request)
+                .unwrap_or_else(exact_apple_tool::Failure::outcome);
+            result.findings.extend(checked.findings);
+            return result;
+        }
+    }
     let platform = match host_str {
         "web" => ReleasePlatform::Web,
         "ios" => ReleasePlatform::Ios,
@@ -561,20 +661,20 @@ fn build_target(request: &Request) -> Outcome {
         .string("sign-identity")
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    if (dmg
-        || request.string("sign-identity").is_some()
-        || request.string("notary-profile").is_some()
-        || request.flag("export-host-pack"))
+    if (dmg || request.string("notary-profile").is_some() || request.flag("export-host-pack"))
         && platform != ReleasePlatform::Macos
     {
         return Outcome::refused(vec![Diagnostic::new(
             ids::CLI_HOST_UNSUPPORTED,
-            "`--dmg`, `--notary-profile`, `--export-host-pack` and `--sign-identity` require host `macos`",
+            "`--dmg`, `--notary-profile` and `--export-host-pack` require host `macos`",
         )
         .lost("No build was started.")
         .expected("`exact build macos --release [--dmg] [--sign-identity <identity>]`")]);
     }
     if request.string("store-input").is_some() || request.string("expect").is_some() {
+        if platform == ReleasePlatform::Android && request.string("host-pack").is_some() {
+            return usage("Android store exports do not accept --host-pack.");
+        }
         return store::export(request, platform, profile);
     }
     if platform == ReleasePlatform::Web {
@@ -584,7 +684,36 @@ fn build_target(request: &Request) -> Outcome {
         return build_macos(request, profile, release, dmg, sign_identity);
     }
     if platform == ReleasePlatform::Windows {
-        return usage("No Windows packager is available in this toolchain.");
+        if profile != DistributionProfile::Direct {
+            return usage("Use the direct profile for a Windows build plan.");
+        }
+        for (name, value) in &request.args {
+            if value.is_some() && !matches!(*name, "profile" | "out") {
+                return usage(format!("Windows builds do not accept --{name}."));
+            }
+        }
+        if request.flag("unsigned") || request.flag("allow-unpinned-host-pack") {
+            return usage("Omit --unsigned and --allow-unpinned-host-pack for Windows.");
+        }
+        let missing = "This toolchain has no Windows packager. For a plain preview on Windows, \
+            run `contract build app.contract --target windows -o app.plan` and then \
+            `exact-windows app.plan`. For apps with native integrations or TypeScript, \
+            see host/windows/README.md.";
+        if !request.flag("plan") {
+            let finding = Diagnostic::new(ids::BUILD_PRODUCER_UNAVAILABLE, missing);
+            return package_refusal(host_str, profile, release, finding);
+        }
+        let mut blockers = vec![missing.to_owned()];
+        let mode = plan_host(platform, None, None).map_err(|e| blockers.push(e.reason));
+        return Outcome::new(
+            json!({
+                "target":host_str, "profile":profile.as_str(), "release":release,
+                "permits_native_code_ota":profile.permits_native_code_ota(),
+                "build_mode":mode.ok(), "privacy_manifest":null, "symbol_archive":null,
+                "state":"blocked", "blockers":blockers, "distributable":false,
+            }),
+            format!("build windows --plan blocked. {}", blockers.join(" ")),
+        );
     }
     build_mobile(request, platform, profile, release)
 }
@@ -592,10 +721,25 @@ fn build_target(request: &Request) -> Outcome {
 fn usage(message: impl Into<String>) -> Outcome {
     Outcome::refused(vec![Diagnostic::new(ids::CLI_UNEXPECTED_ARGUMENT, message)
         .lost("No build was started.")
+        .fix(super::help::step("build", "Inspect build options"))])
+}
+
+fn package_refusal(
+    host: &str,
+    profile: DistributionProfile,
+    release: bool,
+    finding: Diagnostic,
+) -> Outcome {
+    let mut fix = vec!["exact", "build", host, "--plan", "--json"];
+    if release {
+        fix.extend(["--release", "--profile", profile.as_str()]);
+    }
+    Outcome::refused(vec![finding
+        .lost("No package or symbol archive was produced.")
         .fix(Fix::command(
-            "Inspect build options",
+            "Inspect the build plan",
             Applicability::None,
-            ["exact", "help", "build"],
+            fix,
         ))])
 }
 
@@ -619,10 +763,21 @@ fn build_mobile(
     if ios && release && request.string("sdk").is_some_and(|sdk| sdk != "device") {
         return usage("An iOS release requires --sdk device.");
     }
+    let mut root = if let Some(dir) = request.string("host-pack").filter(|_| !ios) {
+        if !cfg!(windows) || release || profile != DistributionProfile::Direct {
+            return usage("Use an Android host pack only for a Windows development build with the direct profile.");
+        }
+        if let Err(reason) = exact_android_tool::check_plain_app(&request.cwd) {
+            return usage(reason);
+        }
+        Some(request.cwd.join(dir))
+    } else {
+        None
+    };
     if !ios
         && (request.flag("unsigned")
             || request.flag("allow-unpinned-host-pack")
-            || ["host-pack", "sdk", "bundle-id", "version", "build-number"]
+            || ["sdk", "bundle-id", "version", "build-number"]
                 .iter()
                 .any(|arg| request.string(arg).is_some()))
     {
@@ -632,11 +787,20 @@ fn build_mobile(
         return build_ios(request, profile, false);
     }
     if !ios && !request.flag("plan") && !request.cwd.join("app.contract").is_file() {
-        if let Err(e) = plan_host_target(current_target(), platform, detect_host_env(platform)) {
+        if let Err(e) = plan_host(platform, root.as_deref(), Some(&request.cwd)) {
             return host_unavailable(e);
         }
     }
-    let check = super::check::check_source(request, "app.contract", false, None);
+    let mut check = super::check::check_source(request, "app.contract", false, None);
+    if !ios && request.cwd.join("delivery.json").is_file() {
+        check.findings.push(
+            Diagnostic::new(
+                ids::CHECK_WARNING,
+                "The Android hybrid builder omits delivery.json, so this build cannot receive signed updates. See toolchain/guides/app.md.",
+            )
+            .actual("delivery.json"),
+        );
+    }
     if exact_op::Verdict::of(&check.findings, request.flag("strict")) != exact_op::Verdict::Pass {
         return Outcome::refused(check.findings);
     }
@@ -650,7 +814,7 @@ fn build_mobile(
             json!({
                 "target":"android","profile":profile.as_str(),"release":release,
                 "permits_native_code_ota":profile.permits_native_code_ota(),
-                "distributable":false, "privacy_manifest":null, "symbol_archive":null,
+                "privacy_manifest":null, "symbol_archive":null,
             }),
             String::new(),
         )
@@ -658,184 +822,142 @@ fn build_mobile(
     if !outcome.findings.is_empty() {
         return outcome;
     }
-    let (format, missing) = match (platform, profile) {
-        (ReleasePlatform::Ios, DistributionProfile::AppStore) => (
-            "ipa",
-            "Supply a prepared device archive with --store-input and its approved digest with --expect.",
-        ),
-        (ReleasePlatform::Ios, DistributionProfile::AppDrop) => (
-            "ipa",
-            "An iOS release requires a per-app catalogue link. Check preview support with exact build ios --profile app-drop --plan --json. If a native binary is required, follow the ios-payload and appdrop steps in toolchain/guides/store.md on a Mac.",
-        ),
-        (ReleasePlatform::Ios, _) => (
-            "ipa",
-            "Building an iOS release from source for this profile requires a per-app catalogue link.",
-        ),
-        (_, DistributionProfile::Play) => (
-            "aab",
-            "Supply a Play module with --store-input and --expect.",
-        ),
-        _ => ("apk", "The Android APK packager is unavailable."),
+    let format = match (platform, profile) {
+        (ReleasePlatform::Ios, _) => "ipa",
+        (_, DistributionProfile::Play) => "aab",
+        _ => "apk",
     };
     let host = request.host.unwrap();
     let local_apk = !ios && (profile == DistributionProfile::Direct || app_drop);
+    let plan = request.flag("plan");
     let mut blockers = Vec::new();
-    if !local_apk {
-        blockers.push(missing.to_owned());
-    } else if std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_some() {
-        if request.flag("plan") {
-            if let Err(message) = installed_builder(request, exact_toolchain::Use::AndroidBuild) {
-                blockers.push(message);
+    let mode = plan_host(platform, root.as_deref(), Some(&request.cwd));
+    #[cfg(windows)]
+    if local_apk && mode.is_ok() {
+        let from_source = root.is_none() && std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_none();
+        if release || profile != DistributionProfile::Direct {
+            blockers.push("Windows Android builds require the direct development profile.".into());
+        } else if plan && (request.flag("link-resources") || from_source) {
+            if let Err(reason) = android::compile(&request.cwd, root.as_deref(), true) {
+                blockers.push(reason);
             }
         }
-    } else if !android_builder_root()
-        .join("android/hybrid/build.sh")
-        .is_file()
-    {
-        blockers.push("The Android builder is missing from this toolchain.".to_owned());
     }
-    let mode = match plan_host_target(current_target(), platform, detect_host_env(platform)) {
+
+    let resolve = if plan { !cfg!(windows) } else { mode.is_ok() };
+    if !local_apk {
+        let missing = match (platform, profile) {
+            (ReleasePlatform::Ios, DistributionProfile::AppStore) => "Supply a prepared device archive with --store-input and its approved digest with --expect.",
+            (ReleasePlatform::Ios, DistributionProfile::AppDrop) => "An iOS release requires a per-app catalogue link. Check preview support with exact build ios --profile app-drop --plan --json. If a native binary is required, follow the ios-payload and appdrop steps in toolchain/guides/store.md on a Mac.",
+            (ReleasePlatform::Ios, _) => "Building an iOS release from source for this profile requires a per-app catalogue link.",
+            (_, DistributionProfile::Play) => "Supply a Play module with --store-input and --expect.",
+            _ => "The Android APK packager is unavailable.",
+        };
+        blockers.push(missing.to_owned());
+    } else if resolve && root.is_none() && blockers.is_empty() {
+        match installed::builder(request, exact_toolchain::Use::AndroidBuild) {
+            Ok(Some(dir)) if !cfg!(windows) && !dir.join("android/hybrid/build.sh").is_file() => {
+                blockers.push("The Android builder is missing from this toolchain.".into())
+            }
+            Ok(dir) => root = dir,
+            Err(message) => blockers.push(message),
+        }
+    }
+    let mode = match mode {
         Ok(mode) => Some(mode),
-        Err(e) => {
-            blockers.push(e.reason);
+        Err(error) if local_apk && !plan => return host_unavailable(error),
+        Err(error) => {
+            blockers.push(error.reason);
             None
         }
     };
-    if local_apk && blockers.is_empty() {
-        if !request.flag("plan") {
-            return build_android(request, release, profile, json!(mode), check.findings)
-                .unwrap_or_else(|message| {
-                    Outcome::refused(vec![Diagnostic::new(
-                        ids::BUILD_PRODUCER_UNAVAILABLE,
-                        message,
-                    )
-                    .lost("No new Android APK was published.")])
-                });
-        }
-        outcome.text = "Android local APK builder detected. Signing uses a test key.".into();
-        outcome.result["state"] = json!("prepared");
-        outcome.result["format"] = json!("apk");
-        outcome.result["build_mode"] = json!(mode);
-        outcome.result["blockers"] = json!([]);
-        outcome.findings = check.findings;
-        return outcome;
+    outcome.result["build_mode"] = json!(mode);
+    outcome.findings = check.findings;
+    if !plan && blockers.is_empty() {
+        return build_android(request, root.as_deref(), outcome).unwrap_or_else(|message| {
+            Outcome::refused(vec![Diagnostic::new(ids::BUILD_ANDROID_REFUSED, message)
+                .lost("No new Android APK was published.")
+                .fix(Fix::command(
+                    "Retry after resolving the build errors",
+                    Applicability::None,
+                    request.argv.clone(),
+                ))])
+        });
     }
-    let missing = &blockers[0];
-    if !request.flag("plan") {
-        let mut fix = vec!["exact", "build", host, "--plan", "--json"];
-        if release {
-            fix.extend(["--release", "--profile", profile.as_str()]);
-        }
+    if !plan {
         let id = if ios && profile != DistributionProfile::AppStore {
             ids::BUILD_RELEASE_REQUIRES_CATALOGUE_LINK
         } else {
             ids::BUILD_PRODUCER_UNAVAILABLE
         };
-        return Outcome::refused(vec![Diagnostic::new(id, missing.clone())
-            .lost("No package or symbol archive was produced.")
-            .fix(Fix::command(
-                "Inspect the build plan",
-                Applicability::None,
-                fix,
-            ))]);
+        let finding = Diagnostic::new(id, blockers.remove(0));
+        return package_refusal(host, profile, release, finding);
     }
-    outcome.text = format!(
-        "build {host} --plan ({}, {format}): blocked. {}",
-        profile.as_str(),
-        blockers.join(" ")
-    );
-    outcome.result["state"] = json!("blocked");
+    if blockers.is_empty() {
+        outcome.text = "Android local APK builder detected. Signing uses a test key.".into();
+        outcome.result["state"] = json!("prepared");
+    } else {
+        outcome.text = format!(
+            "build {host} --plan ({}, {format}): blocked. {}",
+            profile.as_str(),
+            blockers.join(" ")
+        );
+        outcome.result["state"] = json!("blocked");
+    }
     outcome.result["format"] = json!(format);
     outcome.result["blockers"] = json!(blockers);
-    outcome.result["build_mode"] = json!(mode);
-    outcome.findings = check.findings;
+    if !ios {
+        outcome.result["distributable"] = json!(false);
+    }
     outcome
-}
-
-// A plan only inspects the pin. The actual build resolves it against the
-// origin and cache chosen by the bootstrap, before starting any host tools.
-fn installed_builder(
-    request: &Request,
-    usage: exact_toolchain::Use,
-) -> Result<Option<PathBuf>, String> {
-    let Some(root) = std::env::var_os("EXACT_TOOLCHAIN_ROOT").map(PathBuf::from) else {
-        return Ok(None);
-    };
-    let core = exact_toolchain::manifest(&root).map_err(|e| e.to_string())?;
-    let [name] = exact_toolchain::parts_for(usage) else {
-        return Err("Expected a single native builder part.".into());
-    };
-    let name = *name;
-    if !core.parts.contains_key(name) {
-        if usage == exact_toolchain::Use::AndroidBuild
-            && root.join("android/hybrid/build.sh").is_file()
-        {
-            return Ok(Some(root));
-        }
-        return Err(format!(
-            "This toolchain omits {name}. Select a toolchain release that includes {name}."
-        ));
-    }
-    if request.flag("plan") {
-        return Ok(None);
-    }
-    let mut installed = exact_toolchain::install_core_parts(&root, &core, usage, &request.cwd)
-        .map_err(|e| e.to_string())?;
-    installed
-        .remove(name)
-        .map(|part| Some(part.directory))
-        .ok_or_else(|| format!("No installed {name} for this toolchain."))
-}
-
-fn android_builder_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
 }
 
 fn build_android(
     request: &Request,
-    release: bool,
-    profile: DistributionProfile,
-    mode: serde_json::Value,
-    findings: Vec<Diagnostic>,
+    root: Option<&Path>,
+    mut outcome: Outcome,
 ) -> Result<Outcome, String> {
     let app = &request.cwd;
     if !app.join("app.contract").is_file() {
         return Err("Run exact build android in an app directory with app.contract.".into());
     }
-    let root = installed_builder(request, exact_toolchain::Use::AndroidBuild)?
-        .unwrap_or_else(android_builder_root);
-    let builder = root.join("android/hybrid/build.sh");
-    if !builder.is_file() {
-        return Err("This toolchain has no Android builder. Use a source toolchain with android/hybrid/build.sh and the Android SDK.".into());
-    }
+    #[cfg(windows)]
+    let package = {
+        let explicit = request.string("host-pack").is_some();
+        android::prepare(app, root, explicit, request.flag("link-resources"))?
+    };
     let out = app.join(request.string("out").unwrap_or(".exact/build/android"));
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
-    let staged = tempfile::Builder::new()
-        .prefix(".exact-apk-")
-        .tempdir_in(&out)
-        .map_err(|e| e.to_string())?;
+    let staged = tempfile::tempdir_in(&out).map_err(|e| e.to_string())?;
     let apk = staged.path().join("app.apk");
-    let built = std::process::Command::new("sh")
-        .current_dir(&root)
-        .arg(&builder)
-        .arg(app)
-        .arg("--out")
-        .arg(&apk)
-        .args([
-            "--profile",
-            if release { "release" } else { "host-dev" },
-            "--core",
-        ])
-        .output()
-        .map_err(|e| format!("Cannot start the Android builder: {e}"))?;
-    if !built.status.success() {
-        let diagnostic = String::from_utf8_lossy(&built.stderr);
-        let lines = diagnostic.lines().rev().take(18).collect::<Vec<_>>();
-        return Err(format!(
-            "Android build failed ({}).\n{}",
-            built.status,
-            lines.into_iter().rev().collect::<Vec<_>>().join("\n")
-        ));
+    #[cfg(windows)]
+    package(&apk)?;
+    #[cfg(unix)]
+    {
+        let release = request.flag("release");
+        let flavor = if release { "release" } else { "host-dev" };
+        let built = std::process::Command::new("sh")
+            .current_dir(root.ok_or("Missing Android builder directory")?)
+            .arg("android/hybrid/build.sh")
+            .arg(app)
+            .arg("--out")
+            .arg(&apk)
+            .args(["--profile", flavor, "--core"])
+            .output()
+            .map_err(|e| format!("Cannot start the Android builder: {e}"))?;
+        if !built.status.success() {
+            let diagnostic = String::from_utf8_lossy(&built.stderr);
+            // A single module refusal can span every archive in the app.
+            if let Some((_, report)) = diagnostic.split_once("exact-android-tool: ") {
+                return Err(report.trim_end().into());
+            }
+            let lines = diagnostic.lines().rev().take(18).collect::<Vec<_>>();
+            return Err(format!(
+                "Android build failed ({}).\n{}",
+                built.status,
+                lines.into_iter().rev().collect::<Vec<_>>().join("\n")
+            ));
+        }
     }
     let bytes = std::fs::read(&apk).map_err(|e| format!("No verified Android APK: {e}"))?;
     if !bytes.starts_with(b"PK\x03\x04") {
@@ -843,31 +965,23 @@ fn build_android(
     }
     let dest = out.join("app.apk");
     std::fs::rename(&apk, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
-    let mut result = Outcome::new(
-        json!({
-            "target": "android", "release": release, "profile": profile.as_str(),
-            "build_mode": mode, "bundle": dest, "signing": "local-test",
-            "permits_native_code_ota": profile.permits_native_code_ota(),
-            "privacy_manifest": null, "symbol_archive": null,
-        }),
-        format!(
-            "Android APK for local testing (test key): {}",
-            dest.display()
-        ),
-    );
-    result.findings = findings;
-    result.artifacts.push(exact_op::Artifact {
-        path: dest.display().to_string(),
+    let path = dest.display().to_string();
+    outcome.result["bundle"] = json!(path);
+    outcome.result["signing"] = json!("local-test");
+    outcome.text = format!("Android APK for local testing (test key): {path}");
+    outcome.artifacts.push(exact_op::Artifact {
+        path,
         revision: exact_toolchain::digest(&bytes),
         bytes: bytes.len() as u64,
     });
-    Ok(result)
+    Ok(outcome)
 }
 
 fn publish_web(options: &exact_static_web::Build, toolchain: &str) -> exact_op::Envelope {
     let recording = exact_static_web::build_record::Recording {
         toolchain,
         previous: None,
+        app_source_maps: false,
     };
     // The bundle command reports artifact revisions, never compressed sizes.
     exact_static_web::build_recorded_with_measure(
@@ -883,10 +997,8 @@ fn build_web(request: &Request, profile: DistributionProfile, release: bool) -> 
         ReleasePlatform::Web,
         HostEnvironment::default(),
     ) {
-        Ok(m) => m,
-        Err(e) => {
-            return host_unavailable(e);
-        }
+        Ok(mode) => mode,
+        Err(e) => return host_unavailable(e),
     };
     let flavor = if release { "release" } else { "development" };
     let mut result = json!({
@@ -906,9 +1018,8 @@ fn build_web(request: &Request, profile: DistributionProfile, release: bool) -> 
         return Outcome::new(result, format!("build web ({profile}, plan): ok"));
     }
     let out_dir = request
-        .string("out")
-        .map(|p| request.cwd.join(p))
-        .unwrap_or_else(|| request.cwd.join(".exact/build/web"));
+        .cwd
+        .join(request.string("out").unwrap_or(".exact/build/web"));
     let revision = match crate::build_why::revision() {
         Ok(r) => r,
         Err(message) => {
@@ -960,6 +1071,8 @@ fn build_macos(
     dmg: bool,
     sign_identity: Option<&str>,
 ) -> Outcome {
+    use exact_macos::build::{self, BuildError};
+
     let plan_only = request.flag("plan");
     let unsigned = request.flag("unsigned");
     let notary_profile = request.string("notary-profile").map(str::trim);
@@ -988,14 +1101,10 @@ fn build_macos(
             "notarization requires --profile direct, --sign-identity and a named Keychain profile",
         );
     }
-    let host_target = current_target();
-    let env = detect_host_env(ReleasePlatform::Macos);
-    let mode = match plan_host_target(host_target, ReleasePlatform::Macos, env) {
+    let mode = match plan_host(ReleasePlatform::Macos, None, None) {
         Ok(m) => Some(m),
         Err(_) if plan_only => None,
-        Err(e) => {
-            return host_unavailable(e);
-        }
+        Err(e) => return host_unavailable(e),
     };
     let flavor = if release { "release" } else { "development" };
     let builder = if export_host_pack && std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_some() {
@@ -1003,56 +1112,60 @@ fn build_macos(
     } else if host_pack.is_some() || export_host_pack {
         Ok(host_pack)
     } else {
-        installed_builder(request, exact_toolchain::Use::MacosBuild)
+        installed::builder(request, exact_toolchain::Use::MacosBuild)
             .map(|root| root.map(|dir| dir.join("macos")))
     };
+    let mut result = json!({
+        "target": "macos",
+        "release": release,
+        "flavor": flavor,
+        "sdk": null,
+        "profile": profile.as_str(),
+        "build_mode": mode,
+        "permits_native_code_ota": profile.permits_native_code_ota(),
+        "distributable": false,
+        "notarized": false,
+        "macos_host_pack": null,
+        "privacy_manifest": null,
+        "symbol_archive": null,
+        "dsym_archive": null,
+        "dmg": null,
+        "dmg_bytes": null,
+        "hardened_runtime": sign_identity.is_some(),
+        "signed": null,
+        "bundle": null,
+    });
     if plan_only {
-        let blockers = builder.err().into_iter().collect::<Vec<_>>();
+        if let Some(findings) = contract::module_findings(&request.cwd, "macos") {
+            return Outcome::refused(findings);
+        }
+        let mut blockers = builder.err().into_iter().collect::<Vec<_>>();
+        let plan = build::record_signing_plan(&mut result, &request.cwd, unsigned, &mut blockers);
+        let instruction = match plan {
+            Ok(step) => step,
+            Err(reason) => return source_finding("macos", reason),
+        };
         let state = if blockers.is_empty() {
             "prepared"
         } else {
             "blocked"
         };
-        return Outcome::new(
-            json!({
-                "target": "macos",
-                "release": release,
-                "flavor": flavor,
-                "sdk": null,
-                "profile": profile.as_str(),
-                "build_mode": mode,
-                "permits_native_code_ota": profile.permits_native_code_ota(),
-                "distributable": false,
-                "notarized": false,
-                "state": state,
-                "blockers": blockers,
-                "macos_host_pack": null,
-                "privacy_manifest": null,
-                "symbol_archive": null,
-                "dsym_archive": null,
-                "dmg": null,
-                "dmg_bytes": null,
-                "hardened_runtime": sign_identity.is_some(),
-                "signed": null,
-                "bundle": null,
-            }),
-            format!(
-                "build macos ({}, plan): {state} {}",
-                profile.as_str(),
-                blockers.join(" ")
-            )
-            .trim_end()
-            .to_owned(),
-        );
+        result["state"] = json!(state);
+        result["blockers"] = json!(blockers);
+        let mut message = format!("build macos ({}, plan): {state}", profile.as_str());
+        for detail in blockers.iter().map(String::as_str).chain(instruction) {
+            message.push(' ');
+            message.push_str(detail);
+        }
+        return Outcome::new(result, message);
     }
     if !unsigned && !cfg!(target_os = "macos") {
-        return Outcome::refused(vec![signing_unavailable(host_target.tag())]);
+        return Outcome::refused(vec![signing_unavailable(current_target().tag())]);
     }
-    let out_dir = request.string("out").map(|p| request.cwd.join(p));
     let options = exact_macos::MacosBuildOptions {
         release,
         unsigned,
-        out_dir: out_dir.clone(),
+        out_dir: request.string("out").map(|p| request.cwd.join(p)),
         bundle_id_override: request.string("bundle-id").map(str::to_owned),
         version_override: request.string("version").map(str::to_owned),
         build_number_override: request.string("build-number").map(str::to_owned),
@@ -1073,80 +1186,56 @@ fn build_macos(
         host_pack: host_pack.as_deref(),
         export_host_pack,
     };
-    let (product, packaged) =
-        match exact_macos::build::build_artifacts(&request.cwd, &options, &artifacts) {
-            Ok(p) => p,
-            Err(exact_macos::build::BuildError::Admission(reason)) => {
-                return source_finding("macos", reason);
-            }
-            Err(exact_macos::build::BuildError::Presentation(failure)) => {
-                return macos_build_refusal(&request.cwd, *failure);
-            }
-            Err(exact_macos::build::BuildError::Tool(e)) => {
-                let id = if e.starts_with(exact_macos::build::HOST_PACK_ERROR) {
-                    ids::BUILD_PRODUCER_UNAVAILABLE
-                } else {
-                    ids::CLI_INTERNAL
-                };
-                return Outcome::refused(vec![
-                    Diagnostic::new(id, e).lost("The macOS build did not complete.")
-                ]);
-            }
-        };
-    let pack = if export_host_pack {
-        product.bundle.parent().map(|d| d.join("MacHostPack"))
-    } else {
-        host_pack
+    let refuse = |id, error: BuildError, fix| {
+        Outcome::refused(vec![Diagnostic::new(id, error.to_string()).fix(fix)])
     };
-    let dsym_path = product
-        .dsym_archive
-        .as_ref()
-        .map(|p| p.display().to_string());
-    let dmg_path = packaged.as_ref().map(|p| p.dmg.display().to_string());
-    let dmg_bytes = packaged.as_ref().map(|p| p.dmg_bytes);
-    let hardened_runtime = packaged
-        .as_ref()
-        .map(|p| p.hardened_runtime)
-        .unwrap_or(product.hardened_runtime);
-    let summary = match &dmg_path {
-        Some(dmg_file) => format!(
-            "build macos ({}, {}): {} + {}",
-            flavor,
-            if product.signed { "signed" } else { "unsigned" },
-            product.bundle.display(),
-            dmg_file
-        ),
-        None => format!(
-            "build macos ({}, {}): {}",
-            flavor,
-            if product.signed { "signed" } else { "unsigned" },
-            product.bundle.display()
-        ),
+    let (product, packaged) = match build::build_artifacts(&request.cwd, &options, &artifacts) {
+        Ok(p) => p,
+        Err(e @ BuildError::AppleSignIn) => {
+            let args = ["exact", "build", "macos", "--unsigned"]
+                .into_iter()
+                .chain(release.then_some("--release"));
+            let fix = Fix::command(
+                "Build for external signing",
+                Applicability::PossiblyWrong,
+                args,
+            );
+            return refuse(ids::BUILD_SIGNING_UNAVAILABLE, e, fix);
+        }
+        Err(BuildError::EntitlementsConflict(path, reason)) => {
+            let path = path.strip_prefix(&request.cwd).unwrap_or(&path);
+            let error = BuildError::EntitlementsConflict(path.to_owned(), reason);
+            let fix = Fix::command(
+                "Rebuild after moving the conflicting entries",
+                Applicability::None,
+                &request.argv,
+            );
+            return refuse(ids::BUILD_ENTITLEMENTS_CONFLICT, error, fix);
+        }
+        Err(BuildError::Source(findings)) => {
+            let fix = |d: Diagnostic| d.fix(check_source_fix("macos"));
+            return Outcome::refused(findings.into_iter().map(fix).collect());
+        }
+        Err(BuildError::Admission(reason)) => {
+            return contract::module_findings(&request.cwd, "macos")
+                .map_or_else(|| source_finding("macos", reason), Outcome::refused);
+        }
+        Err(BuildError::Presentation(failure)) => {
+            return macos_build_refusal(&request.cwd, *failure);
+        }
+        Err(BuildError::Tool(e)) => {
+            let id = if e.starts_with(build::HOST_PACK_ERROR) {
+                ids::BUILD_PRODUCER_UNAVAILABLE
+            } else {
+                ids::CLI_INTERNAL
+            };
+            return Outcome::refused(vec![
+                Diagnostic::new(id, e).lost("The macOS build did not complete.")
+            ]);
+        }
     };
-    Outcome::new(
-        json!({
-            "target": "macos",
-            "release": release,
-            "flavor": flavor,
-            "sdk": null,
-            "profile": profile.as_str(),
-            "build_mode": mode,
-            "permits_native_code_ota": profile.permits_native_code_ota(),
-            "distributable": notary_profile.is_some(),
-            "notarized": notary_profile.is_some(),
-            "macos_host_pack": pack,
-            "plan_digest": product.plan_digest,
-            "privacy_manifest": null,
-            "symbol_archive": null,
-            "dsym_archive": dsym_path,
-            "dmg": dmg_path,
-            "dmg_bytes": dmg_bytes,
-            "hardened_runtime": hardened_runtime,
-            "signed": product.signed,
-            "bundle": product.bundle.display().to_string(),
-        }),
-        summary,
-    )
+    let summary = artifacts.record(&mut result, &product, packaged.as_ref(), flavor);
+    Outcome::new(result, summary)
 }
 
 /// Validate a profile and optional recovery pair. Only an explicit preflight
@@ -1172,19 +1261,12 @@ fn policy(request: &Request) -> Outcome {
             State(EvolutionManifest),
             Native(exact_module_schema::local::Release),
         }
-        let read = |p: &std::path::Path| -> Result<Receipt, String> {
-            let bytes = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
-            serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", p.display()))
-        };
+        let read = |p: &Path| read_json::<Receipt>(p).map_err(|e| format!("{}: {e}", p.display()));
         let (rec, cand) = match (read(&rec_path), read(&cand_path)) {
             (Ok(r), Ok(c)) => (r, c),
             (Err(e), _) | (_, Err(e)) => {
                 return Outcome::refused(vec![Diagnostic::new(ids::CLI_ARGUMENT_MALFORMED, e)
-                    .fix(Fix::command(
-                        "Show OTA manifest options",
-                        Applicability::None,
-                        ["exact", "help", "push"],
-                    ))]);
+                    .fix(super::help::step("push", "Show OTA manifest options"))]);
             }
         };
         let check = match (rec, cand) {
@@ -1213,11 +1295,7 @@ fn policy(request: &Request) -> Outcome {
                         ids::PUSH_EVOLUTION_REFUSED,
                         format!("The candidate failed the compatibility check: {refusal}"),
                     )
-                    .fix(Fix::command(
-                        "Show OTA check options",
-                        Applicability::None,
-                        ["exact", "help", "push"],
-                    )),
+                    .fix(super::help::step("push", "Show OTA check options")),
                 );
                 return out;
             }
@@ -1250,22 +1328,35 @@ fn policy(request: &Request) -> Outcome {
 
 /// Compare before signing or stage the signed pair locally (LLP 1209.002.000 D3).
 pub fn push(request: &Request) -> Outcome {
-    let refuse = |message: String| {
-        Outcome::refused(vec![Diagnostic::new(ids::PUSH_UPDATE_REFUSED, message)
-            .lost("No update was staged or published.")
-            .fix(Fix::command(
-                "Inspect the check and stage inputs",
-                Applicability::None,
-                ["exact", "help", "push"],
-            ))])
+    let Some(selected) = request.string("ios-build") else {
+        return compare(request, None);
     };
+    match expressions::Build::load(&request.cwd, selected) {
+        Ok(build) => build.receipt(compare(request, Some(&build))),
+        Err(error) => {
+            expressions::unchecked(refuse(format!("iOS expressions not checked. {error}")))
+        }
+    }
+}
+
+fn refuse(message: String) -> Outcome {
+    Outcome::refused(vec![Diagnostic::new(ids::PUSH_UPDATE_REFUSED, message)
+        .lost("No update was staged or published.")
+        .fix(super::help::step(
+            "push",
+            "Inspect the check and stage inputs",
+        ))])
+}
+
+fn compare(request: &Request, ios: Option<&dyn exact_delivery::prepare::PlanCheck>) -> Outcome {
     if request.path("set").is_some()
         || request.flag("publish")
         || request.string("fleet-sha256").is_some()
     {
-        return sets::run(request);
+        return sets::run(request, ios);
     }
     if request.path("bootstrap").is_none()
+        && ios.is_none()
         && !request.flag("stage")
         && request.string("expect").is_none()
         && request.string("out").is_none()
@@ -1297,11 +1388,12 @@ pub fn push(request: &Request) -> Outcome {
         _ => return refuse("Use --check alone, or --stage with --expect and --out.".into()),
     };
     let mut plan_decoding = "pending";
-    match exact_delivery::prepare::compare_with_linux(
+    match exact_delivery::prepare::compare_with(
         &bootstrap,
         &recovery,
         &candidate,
         stage,
+        ios,
         |app, old, new| {
             exact_linux_api::delivery::package::compare(app, old, new)?;
             plan_decoding = "passed";
@@ -1338,143 +1430,40 @@ pub fn push(request: &Request) -> Outcome {
     }
 }
 
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+}
+
 /// `exact symbolicate <fault-json> --symbols <archive-json>`: resolves release fault envelopes
 /// offline using digest-matched sidecar symbol maps (`LLP 1209.004` D1).
 pub fn symbolicate(request: &Request) -> Outcome {
+    let missing =
+        |message| Outcome::refused(vec![Diagnostic::new(ids::CLI_MISSING_ARGUMENT, message)]);
     let Some(fault_path) = request.target.as_deref() else {
-        return Outcome::refused(vec![Diagnostic::new(
-            ids::CLI_MISSING_ARGUMENT,
-            "supply a fault record JSON path",
-        )]);
+        return missing("supply a fault record JSON path");
     };
     let Some(sym_path) = request.path("symbols") else {
-        return Outcome::refused(vec![Diagnostic::new(
-            ids::CLI_MISSING_ARGUMENT,
-            "supply --symbols <archive-json>",
-        )]);
+        return missing("supply --symbols <archive-json>");
     };
-    let fault: FaultRecord = match std::fs::read(request.cwd.join(fault_path))
-        .map_err(|e| e.to_string())
-        .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
-    {
-        Ok(f) => f,
-        Err(e) => {
-            return Outcome::refused(vec![Diagnostic::new(
-                ids::CLI_INTERNAL,
-                format!("cannot read fault `{fault_path}`: {e}"),
-            )]);
-        }
+    let resolve = || {
+        let fault = read_json(&request.cwd.join(fault_path))
+            .map_err(|e| format!("cannot read fault `{fault_path}`: {e}"))?;
+        let archive = read_json(&sym_path)
+            .map_err(|e| format!("cannot read symbols `{}`: {e}", sym_path.display()))?;
+        resolve_fault(&fault, &archive).map_err(|err| format!("symbolication refused: {err:?}"))
     };
-    let archive: SymbolArchive = match std::fs::read(&sym_path)
-        .map_err(|e| e.to_string())
-        .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
-    {
-        Ok(a) => a,
-        Err(e) => {
-            return Outcome::refused(vec![Diagnostic::new(
-                ids::CLI_INTERNAL,
-                format!("cannot read symbols `{}`: {e}", sym_path.display()),
-            )]);
-        }
-    };
-    match resolve_fault(&fault, &archive) {
+    match resolve() {
         Ok(resolved) => Outcome::new(
             serde_json::to_value(&resolved).unwrap_or_default(),
             format!("{}: {}", resolved.release_id, resolved.summary),
         ),
-        Err(err) => Outcome::refused(vec![Diagnostic::new(
-            ids::CLI_INTERNAL,
-            format!("symbolication refused: {err:?}"),
-        )]),
+        Err(message) => Outcome::refused(vec![Diagnostic::new(ids::CLI_INTERNAL, message)]),
     }
 }
 
-/// `exact migrate [path] [--from-exact2] [--stability-inventory]`: reports exact2->exact3
-/// migration checklist or the P15 1.0 GA stability inventory (`LLP 1209.008` D1, D3, D4).
-pub fn migrate(request: &Request) -> Outcome {
-    if request.flag("stability-inventory") {
-        return Outcome::new(
-            json!({
-                "from_exact2": false,
-                "stability_inventory": STABILITY_INVENTORY,
-                "os_support_policy": BETA_OS_SUPPORT_POLICY,
-                "checklist": [],
-            }),
-            format!(
-                "1.0 stability inventory: {} surface families",
-                STABILITY_INVENTORY.len()
-            ),
-        );
-    }
-    let from_exact2 = request.flag("from-exact2");
-    let general = [
-        "contract: this checklist is read-only. On a copy, run `contract migrate <file.contract>` for retired syntax and record copies, then `contract check <file.contract> --fix` for local repairs.",
-        "data-layer: on all five hosts, replace `answer` with one named export per app source in `app.ts`. Declare HTTP requests in Contract `source` blocks. For account reads, web uses same-origin cookies, iOS account builds fill `{secret:name}` headers and Linux allows only GET /api/me at the issuer. Android and macOS refuse account reads.",
-        "collection: macOS and Linux admit local rows. iOS and Linux admit account rows. Web and Android refuse collections. Local iOS rows require a qualification build.",
-        "streams: web supports declared SSE via `event_streams` (LLP 1016.000). WebSocket actors are planned for web, iOS and Android (LLP 1209.001 D3).",
-        "packages: run `exact check <host>` for each target. Web supports selected standard package calls. On iOS, Android, macOS and Linux only the `writeText` statement from `@exact/clipboard` runs. Broader mobile support is planned (LLP 1209.003 D1).",
-        "persist: declare root settings on web, iOS, Android and macOS. Linux resets them at launch. Exact 2 migration by declaration is planned (LLP 1209.008 D4).",
-        "secret.keep: allow for sign-in again. Preserving Exact 2 credentials under the same app ID in Apple Keychain and Android Keystore is planned (LLP 1209.008 D4).",
-        "storage.fs: no host copies Exact 2 files automatically. Copying by key before activation is planned (LLP 1209.008 D4).",
-        "storage.sqlite: no host ships an importer. The native `@exact/migrate-v2` reader and web export scripts are planned (LLP 1209.008 D4).",
-        "ota: ship a new mobile binary. The iOS standalone build can bundle `delivery.json`. The Android hybrid builder omits it. Automatic trust handoff and cleanup of Exact 2 updates are planned (LLP 1209.008 D4).",
-    ];
-    let mut checklist: Vec<String> = general.into_iter().map(String::from).collect();
-    if from_exact2 {
-        let project = request.cwd.join(request.target.as_deref().unwrap_or("."));
-        if let Err(error) = migration_checklist(&project, &mut checklist) {
-            return Outcome::refused(vec![Diagnostic::new(
-                ids::CHECK_FINDING,
-                format!("Cannot inspect {}: {error}", project.display()),
-            )]);
-        }
-    }
-    let text = checklist.join("\n");
-    Outcome::new(
-        json!({
-            "from_exact2": from_exact2,
-            "stability_inventory": null,
-            "os_support_policy": BETA_OS_SUPPORT_POLICY,
-            "checklist": checklist,
-        }),
-        text,
-    )
-}
-
-fn migration_checklist(project: &Path, checklist: &mut Vec<String>) -> std::io::Result<()> {
-    let policy = contract::WorkspacePolicy::new(project, 16 * 1024 * 1024, usize::MAX)?;
-    for issue in contract::Manifest::authored_diagnostics(&policy) {
-        checklist.push(format!("app.json#{}: {}", issue.pointer, issue.remedy));
-    }
-    let (_, files, truncated) = policy.list_contract_files(None, usize::MAX, 128, usize::MAX)?;
-    let mut session = contract::CompileSession::with_workspace_policy(policy.clone());
-    let mut edits = Vec::new();
-    let mut has_tasks = false;
-    for file in files {
-        let (path, _, source) = policy.read_relative_file(&file, policy.max_file_bytes())?;
-        has_tasks |= source.contains("task");
-        match session.migrate_path_source(&path, &source) {
-            Ok(after) if after != source => {
-                checklist.push(format!("{file}: ready for `contract migrate`."));
-                edits.push((path, source, after));
-            }
-            Err(errors) => checklist.extend(errors.into_iter().map(|error| {
-                format!(
-                    "{file}:{}:{}: {}",
-                    error.span.line, error.span.col, error.message
-                )
-            })),
-            Ok(_) => {}
-        }
-    }
-    if has_tasks {
-        checklist.extend(session.migration_task_warnings(policy.root(), edits));
-    }
-    if truncated {
-        checklist.push("The directory walk reached its depth limit. Run the checklist in the remaining subdirectory.".into());
-    }
-    Ok(())
-}
+mod migration;
+pub use migration::migrate;
 
 #[cfg(test)]
 mod tests;

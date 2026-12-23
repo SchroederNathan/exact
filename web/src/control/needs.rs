@@ -2,7 +2,7 @@
 use super::{admission, readonly};
 use crate::plan::Plan;
 use crate::projection::{
-    nodes::{bound_value, reads_control},
+    nodes::{bound_value, managed_text, reads_control},
     props,
 };
 use exact_kernel_style::{NodeType, PropId};
@@ -90,7 +90,7 @@ pub(crate) fn needs(plan: &Plan, map: &contract::SourceMap, app: &Path) -> Needs
         }
         let bound = bound_value(plan, &node);
         let reader = reads_control(plan, &node);
-        let mut events = node.handlers.iter().map(|id| plan.handler(id).event);
+        let mut events = plan.events(&node);
         let change = events.any(|event| event == Change);
         #[rustfmt::skip]
         let parts: Vec<_> = [
@@ -100,7 +100,7 @@ pub(crate) fn needs(plan: &Plan, map: &contract::SourceMap, app: &Path) -> Needs
             ("hold", text && reader && turns),
             ("offer", change),
             ("readonly", readonly(plan, site, &node)),
-            ("settle", !node.handlers.is_empty()),
+            ("settle", !node.handlers.is_empty() && (!text || managed_text(plan, &node))),
             ("unread", bound && discrete && !reader),
             ("writer", bound && turns),
         ].into_iter().filter_map(|(name, selected)| selected.then_some(name)).collect();

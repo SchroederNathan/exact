@@ -168,7 +168,7 @@ fn standalone(count: usize) -> String {
     source.push_str(
         r#"      button testId="after"
         text "After"
-      dialog testId="dialog"
+      dialog aria-label="Late views" testId="dialog"
         button testId="close"
           text "Close"
         row role="tablist" aria-label="Late views"

@@ -25,8 +25,7 @@ fn credential_classification_bounds_eighteen_choices() {
         .find(|(_, node)| address_payloads::control(node))
         .unwrap();
     let start = std::time::Instant::now();
-    let failures = &mut vec![None; raw.regions.len()];
-    let is_credential = credential(&raw, &OnceCell::new(), failures, site, &node);
+    let is_credential = field_matches::<false>(&raw, &OnceCell::new(), site, &node);
     let elapsed = start.elapsed();
     eprintln!(
         "Eighteen credential choices: {:.3} ms",
@@ -168,4 +167,31 @@ component App
     let known = source.replace("type=\"text\"", "type=\"password\"");
     let compiled = contract::compile(&known).unwrap();
     assert_eq!(addresses(&Plan::new(&compiled)).unwrap().len(), 1);
+}
+
+#[test]
+fn action_props_carry_field_values_to_the_bound_parameter() {
+    let plan = contract::compile_at_tier(
+        r#"component App:
+  state draft = ""
+  action edit(value: string):
+    draft = value
+  action visit(prefix: string, value: string):
+    openURL(prefix + value)
+  view:
+    column:
+      input type="password" input=edit aria-label="Password"
+      Link(value=draft, follow=visit("https://a.example/"))
+      Link(value=draft, follow=visit("https://b.example/"))
+component Link(value: string, follow: action(string)):
+  action submit:
+    follow(value)
+  view:
+    button "Visit" press=submit
+"#,
+        contract::ComponentTier::Frames,
+    )
+    .unwrap();
+    assert_eq!(plan.component_defs.len(), 1);
+    assert_eq!(addresses(&plan).unwrap().len(), 1);
 }

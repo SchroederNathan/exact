@@ -268,24 +268,26 @@ pub(crate) fn encode_native_views_tail(
 
 /// Decode an `EXNV` tail block starting at `slice[0..]` (for hostless tests and wire checks).
 pub fn decode_native_views_tail(slice: &[u8]) -> Option<NativeViewTail> {
-    let mut r = crate::wire::Reader::block(slice, NATIVE_VIEW_TAIL_MAGIC)?;
-    let whole = match r.byte()? {
-        0 => false,
-        1 => true,
-        _ => return None,
-    };
-    // A node can occur at most once, even across the two lists.
+    let mut reader = crate::wire::tagged(slice, NATIVE_VIEW_TAIL_MAGIC)?;
+    let whole = reader.u8().ok().filter(|&flag| flag <= 1)? == 1;
+    // Each node may occur once across the two lists.
     let mut seen = BTreeSet::new();
-    let mut unique = |id| seen.insert(id).then_some(id);
-    let removals = r.rows(4, 1024, |r| unique(r.word()?))?;
-    let upserts = r.rows(12, 1024, |r| {
+    let removals = crate::wire::rows(&mut reader, 4, 1024, |row| {
+        let id = row.u32().ok()?;
+        seen.insert(id).then_some(id)
+    })?;
+    let upserts = crate::wire::rows(&mut reader, 12, 1024, |row| {
+        let node = row.u32().ok()?;
+        if !seen.insert(node) {
+            return None;
+        }
         Some(NativeViewTailRow {
-            node: unique(r.word()?)?,
-            tag: r.text()?,
-            props_json: r.text()?,
+            node,
+            tag: crate::wire::string(row)?,
+            props_json: crate::wire::string(row)?,
         })
     })?;
-    (r.remaining() == 0).then_some(NativeViewTail {
+    reader.is_empty().then_some(NativeViewTail {
         whole,
         upserts,
         removals,

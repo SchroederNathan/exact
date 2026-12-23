@@ -5,6 +5,8 @@
 //! hook intact while skipping empty-parent `Map` allocations, `Object.entries()` array allocations,
 //! and fresh `getAttribute` / `firstChild` / `textContent` reads, and preserving `node.dataset.k`.
 use crate::active::events;
+use crate::control_emission::{choose, optional, pick, FOCUSED_CURSOR};
+use crate::events::Template;
 use crate::resource::range_rows::{PRESS, WRITE_KEY};
 
 /// Wire single-pass settled cold activation (`coldPatch`), lazy `_door` allocation,
@@ -14,6 +16,7 @@ pub(crate) fn wire_cold_patch(
     dom: String,
     has_head: bool,
     routed_rows: bool,
+    artwork: bool,
     fixed_buttons: Option<bool>,
     mount: &str,
     placement: &str,
@@ -27,11 +30,7 @@ pub(crate) fn wire_cold_patch(
     };
     // Use `createElement('template')` for head markers so `nodes.rs`'s single-site
     // `document.createElement(row.tag)` SVG rewrite targets exclusively the main row creator.
-    let head_append = if has_head {
-        "if(coldHeads){const anchors=coldHeads.map(([i])=>coldKids[i]||null);for(let i=0;i<coldHeads.length;i++){const row=coldHeads[i][1],node=document.createElement('template');node._k=row.key;node.dataset.k=row.key;for(const name in row.attrs)node.setAttribute(name,row.attrs[name]);node._row=row;parent.insertBefore(node,anchors[i]);}}"
-    } else {
-        ""
-    };
+    let head_append = pick(has_head, "if(coldHeads){const anchors=coldHeads.map(([i])=>coldKids[i]||null);for(let i=0;i<coldHeads.length;i++){const row=coldHeads[i][1],node=document.createElement('template');node._k=row.key;node.dataset.k=row.key;for(const name in row.attrs)node.setAttribute(name,row.attrs[name]);node._row=row;parent.insertBefore(node,anchors[i]);}}");
     let remove_body = remove
         .strip_prefix("for(const node of old.values())")
         .map(|s| s.trim_start_matches('{').trim_end_matches('}'))
@@ -41,10 +40,10 @@ pub(crate) fn wire_cold_patch(
     );
     // The cold preamble replaces the cursor declaration. Keep the focused
     // element local to this patch so placement can still skip its subtree.
-    let mut out = if dom.contains(crate::viewport_list::STABLE_CURSOR) {
+    let mut out = if dom.contains(FOCUSED_CURSOR) {
         events::replace_once(
             &dom,
-            crate::viewport_list::STABLE_CURSOR,
+            FOCUSED_CURSOR,
             "let cursor=parent.firstElementChild;let focus;",
         )?
     } else {
@@ -60,7 +59,7 @@ pub(crate) fn wire_cold_patch(
         // Keep a distinct callable per element without a closure environment.
         // Controls and retirement have their own checks at this site.
         if out.contains(PRESS) {
-            out = events::replace_once(&out, PRESS, "node._door=pressDoor.bind(node);")?;
+            out.patch(PRESS, "node._door=pressDoor.bind(node);")?;
             out.insert_str(0, "function pressDoor(e){return r.contains(this)&&this._press?this._press(e):'Dropped'}");
         }
         (
@@ -101,12 +100,12 @@ pub(crate) fn wire_cold_patch(
         let preamble_to = format!(
             "let coldPatch=false;function patch(parent,rows){{if(parent._rows===rows)return;parent._rows=rows;let coldKids=null,coldHeads=null,coldIdx=0;if(coldPatch){{const k=parent===r?Array.from(parent.children).filter(n=>n.localName!=='script'):{children};{head_filter}if(k.length===live.length){{coldKids=k;rows=live;}}}}let old,cursor{ordered},empty=false;if(!coldKids){{empty=!parent.firstElementChild;if(!empty{direct}){{old=new Map();for(const n of parent.children){{const k=n._k??n.dataset.k;old.set(old.has(k)?Symbol():k,n);}}{dead_before_place}}}}}"
         );
-        out = events::replace_once(&out, graph_preamble, &preamble_to)?;
+        out.patch(graph_preamble, &preamble_to)?;
     } else {
         let preamble_to = format!(
             "let coldPatch=false;function patch(parent,rows){{let coldKids=null,coldHeads=null,coldIdx=0;if(coldPatch){{const k=parent===r?Array.from(parent.children).filter(n=>n.localName!=='script'):{children};{head_filter}if(k.length===live.length){{coldKids=k;rows=live;}}}}let old,cursor,empty=false;if(!coldKids){{empty=!parent.firstElementChild;if(!empty){{old=new Map(Array.from(parent.children,n=>[n._k??n.dataset.k,n]));{dead_before_place}}}}}"
         );
-        out = events::replace_once(&out, plain_preamble, &preamble_to)?;
+        out.patch(plain_preamble, &preamble_to)?;
     }
 
     // 2. Single row loop: positional cold path vs empty-parent / keyed live path, keeping ONE
@@ -119,25 +118,21 @@ pub(crate) fn wire_cold_patch(
     );
     // A retained scroller can have no input handlers. Mount it on adoption or
     // creation and record its enclosing frame before skipping passive rows.
-    let frame = if mount.is_empty() {
-        ""
-    } else {
-        "&&row.scrollFrame===undefined"
-    };
+    let frame = choose(mount.is_empty(), "", "&&row.scrollFrame===undefined");
     // Cold markup carries the static key. Focus and scroll paths also need
     // the repetition keys and the frame that owns the visit.
-    let route_keys = if routed_rows {
+    let route_keys = optional(routed_rows, || {
         format!(
             "if(row.key.includes('[')){key}\
          if(row.attrs?.['data-route-frame']!==undefined)node.setAttribute('data-route-frame',row.attrs['data-route-frame']);"
         )
-    } else {
-        String::new()
-    };
+    });
+    // The SVG owns its published paths. They have no child rows to adopt.
+    let descend = pick(artwork, "&&!row.attrs?.['data-symbol']");
     let loop_head_to = format!(
-        "for(const row of rows){{let node,fresh;if(coldKids){{node=coldKids[coldIdx++];fresh=false;node._k=row.key;{route_keys}{mount}if(row.keep){{node._row=row;continue;}}if(row.text===undefined)patch(node,row.children);if(!row.press&&!row.events&&!row.event&&!row.control{frame}){{node._row=row;continue;}}}}else{{if(empty){{node=null;fresh=true;}}else{{{lookup}if(row.keep&&node){{{placement}continue;}}{identity_check}}}if(!node){{node=document.createElement(row.tag);node._k=row.key;{key}{mount}}}}}if((row.press||row.events||row.event||row.control)&&!node._door){{"
+        "for(const row of rows){{let node,fresh;if(coldKids){{node=coldKids[coldIdx++];fresh=false;node._k=row.key;{route_keys}{mount}if(row.keep){{node._row=row;continue;}}if(row.text===undefined{descend})patch(node,row.children);if(!row.press&&!row.events&&!row.event&&!row.control{frame}){{node._row=row;continue;}}}}else{{if(empty){{node=null;fresh=true;}}else{{{lookup}if(row.keep&&node){{{placement}continue;}}{identity_check}}}if(!node){{node=document.createElement(row.tag);node._k=row.key;{key}{mount}}}}}if((row.press||row.events||row.event||row.control)&&!node._door){{"
     );
-    out = events::replace_once(&out, &format!("{loop_head_from}{mount}"), &loop_head_to)?;
+    out.patch(&format!("{loop_head_from}{mount}"), &loop_head_to)?;
 
     // 3. Guard attr/text/children diffing with `if(!coldKids){...}`, replace `Object.entries`
     // with zero-alloc `for..in`, skip `getAttribute` on fresh nodes, and skip `firstChild` /
@@ -153,21 +148,18 @@ pub(crate) fn wire_cold_patch(
         .ok_or("coldPatch: missing children patch")?;
     out.insert(children_pos, '}');
     out.insert_str(attrs_pos, "if(!coldKids){");
-    out = events::replace_once(
-        &out,
+    out.patch(
         attrs_anchor,
         "for(const name in row.attrs){const value=row.attrs[name];",
     )?;
-    out = events::replace_once(
-        &out,
+    out.patch(
         "if(node.getAttribute(name)!==String(value))node.setAttribute(name,value);",
         "if(fresh||node.getAttribute(name)!==String(value))node.setAttribute(name,value);",
     )?;
     // Specialize fresh text node write when `bindings::dom` installed `node._text` fast path.
     let text_graph = "if(row.text!==undefined){const value=String(row.text);node._text??=node.firstChild;if(node._text){if(node._text.data!==value)node._text.data=value;}else if(node.textContent!==value){node.textContent=value;node._text=node.firstChild;}}";
     if out.contains(text_graph) {
-        out = events::replace_once(
-            &out,
+        out.patch(
             text_graph,
             "if(row.text!==undefined){const value=String(row.text);if(fresh)node.textContent=value;else{node._text??=node.firstChild;if(node._text){if(node._text.data!==value)node._text.data=value;}else if(node.textContent!==value){node.textContent=value;node._text=node.firstChild;}}}",
         )?;
@@ -189,11 +181,9 @@ pub(crate) fn wire_cold_patch(
         .rfind(placement)
         .ok_or("coldPatch: missing patch placement")?;
     let after_place = &out[place_pos + placement.len()..end_pos];
-    let guard_remove = if remove.is_empty() {
-        String::new()
-    } else {
+    let guard_remove = optional(!remove.is_empty(), || {
         format!("if({remaining}){{{remove}}}")
-    };
+    });
     let replacement = format!(
         "if(!coldKids){{if(empty)parent.appendChild(node);else{{{placement}}}{after_place}}}}}if(coldKids){{{head_append}}}else{{{guard_remove}{after_patch}}}}}"
     );
@@ -251,7 +241,7 @@ mod tests {
         // Seeded refusal: corrupting the patch() anchor causes wire_cold_patch to return Err.
         let invalid = "function patch(parent,rows){}".to_owned();
         assert!(
-            wire_cold_patch(invalid, false, false, None, "", "", "", "").is_err(),
+            wire_cold_patch(invalid, false, false, false, None, "", "", "", "").is_err(),
             "wire_cold_patch must fail closed on missing patch() anchor"
         );
     }

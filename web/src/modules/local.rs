@@ -179,9 +179,7 @@ pub(crate) fn resource_row(plan: &Plan, row: &ResourcesRow) -> Result<String, St
 
 fn shape(plan: &Plan, id: exact_plan::TypesId, depth: usize) -> Result<Value, String> {
     use exact_plan::TypeKind::*;
-    if depth > 64 {
-        return Err("view event type nests deeper than 64".into());
-    }
+    crate::diagnostic::reject_if(depth > 64, "view event type nests deeper than 64")?;
     let ty = plan.type_(id);
     Ok(match ty.kind {
         Unit => Value::Null,

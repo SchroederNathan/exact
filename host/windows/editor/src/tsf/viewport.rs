@@ -740,10 +740,7 @@ impl Layout {
         if inward(&doc, at, start, true).is_none() || !store.direction_known(&doc, at, false) {
             return Err(TS_E_NOLAYOUT.into());
         }
-        Ok(Hit {
-            at,
-            trailing: !start,
-        })
+        Ok(Hit::step(at, !start))
     }
 
     // At a direction boundary two logical offsets can share one x.
@@ -833,14 +830,8 @@ impl Layout {
                 self.across_break(store, row, true)?
             }
             Err(e) => return Err(e),
-            Ok(next) if next_y < next.y => Hit {
-                at: next.start,
-                trailing: false,
-            },
-            Ok(next) if next_y >= next.y + next.height => Hit {
-                at: next.end(),
-                trailing: false,
-            },
+            Ok(next) if next_y < next.y => Hit::step(next.start, false),
+            Ok(next) if next_y >= next.y + next.height => Hit::step(next.end(), false),
             Ok(next) => next.hit(target, next_y, GXFPF_NEAREST | GXFPF_ROUND_NEAREST)?,
         };
         store.column.set(Some(target));
@@ -1170,6 +1161,45 @@ fn inward(doc: &crate::Document, at: usize, forward: bool, crossing: bool) -> Op
 }
 
 impl Store {
+    /// Return a UTF-16 insertion offset and a marker in screen pixels.
+    /// Only an unlocked, visible editor can receive an insertion.
+    pub fn insertion_at(&self, point: POINT) -> Option<(usize, RECT)> {
+        if self.is_read_only() || !self.visible() {
+            return None;
+        }
+        self.edit_target()?;
+        let view = self.painted_layout()?;
+        let clip = view.visible;
+        if !(clip.left..clip.right).contains(&point.x)
+            || !(clip.top..clip.bottom).contains(&point.y)
+        {
+            return None;
+        }
+        let hit = view.hit(point, GXFPF_NEAREST | GXFPF_ROUND_NEAREST).ok()?;
+        let at = self
+            .document
+            .try_borrow()
+            .ok()?
+            .grapheme_edge(hit.at, hit.trailing);
+        let row = view.paragraph(at).ok()?;
+        let (x, y, metrics) = row.position(at, hit.trailing).ok()?;
+        let width = ((view.dpi as i32 + 24) / 48)
+            .max(1)
+            .min(clip.right - clip.left);
+        let left = (view.bounds.left + x.round() as i32).clamp(clip.left, clip.right - width);
+        let top = (view.bounds.top + y.round() as i32).max(clip.top);
+        let bottom = (view.bounds.top + (y + metrics.height).ceil() as i32).min(clip.bottom);
+        (top < bottom).then_some((
+            at,
+            RECT {
+                left,
+                top,
+                right: left + width,
+                bottom,
+            },
+        ))
+    }
+
     fn early_arrow(&self, at: usize, right: bool) -> Option<Hit> {
         let doc = self.document.borrow();
         // Moving into the grapheme on this side of the caret cannot
@@ -1244,10 +1274,7 @@ impl Store {
     ) -> Result<Hit> {
         let layout = self.key_layout();
         if let Some(range) = collapse {
-            let boundary = Hit {
-                at: if right { range.end } else { range.start },
-                trailing: false,
-            };
+            let boundary = Hit::step(if right { range.end } else { range.start }, false);
             if self.preparing() && !self.is_composing() {
                 let doc = self.document.borrow();
                 let text = &doc.text;
@@ -1268,10 +1295,7 @@ impl Store {
                             || super::edge::base_letter(last))
                         && self.direction_known(&doc, at, false)
                     {
-                        return Ok(Hit {
-                            trailing: right,
-                            ..boundary
-                        });
+                        return Ok(Hit::step(boundary.at, right));
                     }
                 }
             }
@@ -1289,10 +1313,7 @@ impl Store {
                                 .line_steps(p.number, range.start, true, 1)?
                                 .is_some_and(|(stop, _)| stop < range.end));
                     let end = right == forward;
-                    return Ok(Hit {
-                        at: if end { range.end } else { range.start },
-                        trailing: end,
-                    });
+                    return Ok(Hit::step(if end { range.end } else { range.start }, end));
                 }
             } else if self.moved.get() || self.preparing() {
                 return Err(TS_E_NOLAYOUT.into());
@@ -1312,10 +1333,7 @@ impl Store {
         }
         let doc = self.document.borrow();
         let at = doc.adjacent(at, right).map_err(super::position)?;
-        Ok(Hit {
-            at,
-            trailing: false,
-        })
+        Ok(Hit::step(at, false))
     }
 
     /// A navigation hint only. Paint still checks the size, font and target.

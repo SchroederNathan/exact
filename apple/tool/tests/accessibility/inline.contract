@@ -32,8 +32,9 @@ component App:
       text testId="partial" width=116 font-size=17 line-clamp=1 text-overflow="ellipsis":
         text "Go "
         text "along the entire route" href="https://example.com/route" testId="route"
-      button press=increment testId="standalone":
-        text "Advance"
+      button press=increment testId="standalone" aria-description=(count == 0 ? "Shows only favorites" : "Shows all items"):
+        text "Favorites"
+      button "Advance" press=increment testId="advance" appearance="none" title="Next" aria-description=(count == 0 ? "Adds one" : "")
       text `Count: ${count}` testId="counter"
       column role="img" aria-label="Chart":
         text "Example"

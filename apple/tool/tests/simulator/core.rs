@@ -2,7 +2,7 @@
 //! core product's recipe (LLP 1190 C8): one first frame and the same presented ink, one
 //! frame after a text size change, and launch to the first frame by the reading a phone's
 //! launch shares (`src/launch.rs`), which the core must not lengthen.
-use super::{check, geometry, ink, label_region, named, presented_screenshot, Check};
+use super::{check, first_label, geometry, ink, label_region, named, presented_screenshot, Check};
 use exact_apple_tool::{
     build::{self, Options, Product},
     launch::{self, Arm, Mark},
@@ -12,19 +12,44 @@ use exact_apple_tool::{
 };
 use serde_json::{json, Value};
 
-/// The first session's label is on screen where its scene puts it, at the first revision.
-fn label(tree: &Value) -> Check {
-    let session = &tree["sessions"][0];
-    let node = &session["nodes"][0];
-    check(
-        node["class"] == "UILabel" && node["text"] == "Hello world",
-        "tree has no hello label",
-    )?;
-    check(
-        node["sceneFrame"] == node["frame"],
-        "label frame differs from the scene",
-    )?;
-    check(session["revision"] == 1, "first revision is not 1")
+#[test]
+#[ignore = "launches a release through the deferred session constructor on a simulator"]
+fn applier_fixtures_literal_with_web_hatch_opens_on_first_layout() -> Result<()> {
+    crate::hourly::catalogue(true)?;
+    let app = tempfile::tempdir().unwrap();
+    let hello = root().join("apps/hello");
+    let source = app.path().join("app.contract");
+    std::fs::copy(hello.join("app.contract"), &source).unwrap();
+    let mut manifest: Value =
+        serde_json::from_slice(&std::fs::read(hello.join("app.json")).unwrap()).unwrap();
+    manifest["hatches"] = json!({"badge": ["web"]});
+    std::fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
+
+    let mut device = Simulator::named("literal-hatch")?;
+    let mut first = None;
+    for (name, contract) in [
+        ("literal-hatch", source),
+        ("literal-root", hello.join("app.contract")),
+    ] {
+        let product = build::build_app_from(
+            Options {
+                simulator: true,
+                development: false,
+                reference: false,
+            },
+            name,
+            &contract,
+        )?;
+        device.install(&product)?;
+        let (tree, pid) = device.launch(&product, &format!("{name}.json"), &[])?;
+        device.stop(pid)?;
+        first_label(&tree)?;
+        let node = &tree["sessions"][0]["nodes"][0];
+        if let Some(expected) = first.replace(node.clone()) {
+            assert_eq!(node, &expected);
+        }
+    }
+    device.delete()
 }
 
 /// The two engines' first frames: the same nodes, viewport and ink inside the label, and
@@ -90,7 +115,11 @@ fn hello_on_the_core_presents_and_launches_as_the_current_engines_hello() {
     device.install(&current).unwrap();
     let mut cases = Vec::new();
     let (tree, shot) = first_frame(&mut device, &core, "core").unwrap();
-    named("the_cores_label_is_its_scenes", label(&tree), &mut cases);
+    named(
+        "the_cores_label_is_its_scenes",
+        first_label(&tree),
+        &mut cases,
+    );
     let (current_tree, current_shot) = first_frame(&mut device, &current, "current").unwrap();
     named(
         "both_engines_present_one_first_frame",

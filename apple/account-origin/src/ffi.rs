@@ -17,6 +17,16 @@ pub const SERVICE: &str = "exact.secrets";
 
 type Backend = KeychainBackend<Security>;
 
+fn account_store(app_id: &str, support: &std::path::Path) -> Result<Backend, String> {
+    // AppKit supplies the app's own directory. A second launch can have a different HOME.
+    if cfg!(target_os = "macos") {
+        KeychainBackend::in_directory(Security, app_id, SERVICE, support)
+    } else {
+        KeychainBackend::for_app(Security, app_id, SERVICE)
+    }
+    .map_err(|error| format!("{error}. Reinstall the app."))
+}
+
 /// The origin the host holds.
 struct Product {
     origin: AccountOrigin<Backend>,
@@ -144,13 +154,18 @@ pub unsafe extern "C" fn exact_account_origin_begin(
     let wake = wake_of(&host);
     let (envelope, app_id, record) = (text(envelope), text(app_id), text(record));
     let (read, support) = (record.clone(), PathBuf::from(text(support)));
+    let directory = support.clone();
     let prepare = move || {
         let (auth, _) = read_record(&read)?;
+        #[cfg(feature = "app-sources")]
+        let script = std::fs::read(PathBuf::from(&envelope).with_file_name("app.ibc"))
+            .map_err(|error| format!("{error}; embed app.ibc beside origin.plan and rebuild"))?;
         let envelope = std::fs::read(&envelope)
             .map_err(|error| format!("{error}; embed origin.plan and rebuild"))?;
-        let backend = KeychainBackend::for_app(Security, &app_id, SERVICE)
-            .map_err(|error| format!("{error}; reinstall the app"))?;
+        let backend = account_store(&app_id, &directory)?;
         Ok(Prepared {
+            #[cfg(feature = "app-sources")]
+            script: Some(script),
             envelope,
             backend,
             auth,
@@ -204,8 +219,7 @@ pub unsafe extern "C" fn exact_account_origin_view(raw: *mut c_void) -> *mut c_v
     AccountOrigin::view(origin)
 }
 
-/// Why the origin could not begin or open its door, lent until the next call; NULL while it
-/// began.
+/// Why startup could not mount an engine, lent until the next call.
 ///
 /// # Safety
 /// The origin is live and exclusive; `len` is writable.
@@ -215,11 +229,11 @@ pub unsafe extern "C" fn exact_account_origin_refused(
     len: *mut usize,
 ) -> *const u8 {
     let product = product(raw);
-    let Some(why) = product.origin.begin_failure() else {
+    let Some(why) = product.origin.failure() else {
         *len = 0;
         return std::ptr::null();
     };
-    product.lent = why.to_owned();
+    product.lent = why;
     *len = product.lent.len();
     product.lent.as_ptr()
 }

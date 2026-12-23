@@ -25,12 +25,16 @@ final class CanvasHandoffTest {
     private long time;
 
     private CanvasHandoffTest() {
+        this(true);
+    }
+
+    private CanvasHandoffTest(boolean sheetGesture) {
         context.getResources().getDisplayMetrics().density = 1f;
         var sheet = new SceneNode(1);
         sheet.setWidth(400);
         sheet.setHeight(700);
         sheet.setChildren(new int[]{3});
-        sheet.setGestureSpec("pan scroll=handoff");
+        if (sheetGesture) sheet.setGestureSpec("pan scroll=handoff");
         list.setParentId(1);
         list.setKind(KIND_SCROLL);
         list.setFlags(FLAG_SCROLLS | FLAG_PRESSABLE);
@@ -42,7 +46,7 @@ final class CanvasHandoffTest {
         scene.getNodes().put(1, sheet);
         scene.getNodes().put(3, list);
         scene.setRoots(new int[]{1});
-        scene.getGestureNodeIds().add(1);
+        if (sheetGesture) scene.getGestureNodeIds().add(1);
         canvas = new ExactCanvasView(context, scene, new TextMeasurer(1, null, null),
                 new ImageStore(), new ExactVectorRenderer(new AssetManager()), new ExactThemeState(),
                 (revision, id, generation) -> { presses++; return Unit.INSTANCE; },
@@ -385,7 +389,7 @@ final class CanvasHandoffTest {
 
     private void horizontalSnap() {
         list.setContentWidth(700);
-        list.setReportsScrollX(true);
+        list.scrollFlags = 2;
         enableSnap();
         owner(ACTION_DOWN, 300);
         send(ACTION_POINTER_DOWN | (1 << 8), 7, 300, 11, 200);
@@ -398,6 +402,7 @@ final class CanvasHandoffTest {
 
     private void smoothRevealInSheet() {
         presentSheetOverCoveredPage();
+        list.scrollFlags = (byte) 128; // Windowed lists start within a quarter viewport of the row.
         var row = new SceneNode(5);
         row.setParentId(3);
         row.setWidth(100);
@@ -444,8 +449,7 @@ final class CanvasHandoffTest {
     }
 
     static CanvasContactTest contact() {
-        var f = new CanvasHandoffTest();
-        f.registerSheet(false);
+        var f = new CanvasHandoffTest(false);
         return new CanvasContactTest(f.canvas, f.scene, f.list, f.reports);
     }
 
@@ -798,7 +802,7 @@ final class CanvasHandoffTest {
     static final class PlainFling {
         public static void main(String[] args) {
             CanvasContactTest.plain();
-            for (var change : FlingChange.values()) new CanvasHandoffTest().flingWithReportInFlight(change);
+            for (var change : FlingChange.values()) new CanvasHandoffTest(false).flingWithReportInFlight(change);
         }
     }
 

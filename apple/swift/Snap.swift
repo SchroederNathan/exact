@@ -2,6 +2,17 @@ import UIKit
 
 class SnapScroll: SnapScrollBase {
   var snapDragOrigin: CGPoint?
+  var snapSettle: (release: CGPoint, target: CGPoint)?
+
+  // A coasting scroller claims a touch before the finger shows a direction. A vertical scroller
+  // inside a horizontal one tracks that touch too. UIKit keeps it still during a sideways drag.
+  @objc(gestureRecognizer:shouldRecognizeSimultaneouslyWithGestureRecognizer:)
+  func sharesCoastingPan(_ pan: UIGestureRecognizer, _ other: UIGestureRecognizer) -> Bool {
+    guard pan === panGestureRecognizer, let outer = other.view as? SnapScroll,
+      other === outer.panGestureRecognizer, outer.isDecelerating, isDescendant(of: outer)
+    else { return false }
+    return gestureScrollAxes(self) == 2 && gestureScrollAxes(outer) == 1
+  }
 }
 
 #if !REPORTS
@@ -14,7 +25,17 @@ class SnapScroll: SnapScrollBase {
 
 @MainActor func beginSnapDrag(_ host: SessionView, _ scroll: UIScrollView) {
   guard let view = scroll as? SnapScroll else { return }
-  view.snapDragOrigin = scroll.contentOffset
+  var origin = scroll.contentOffset
+  if view.isDecelerating, let (release, target) = view.snapSettle {
+    // Count an interrupted stop once, only on axes still travelling toward it.
+    func resume(_ start: CGFloat, _ now: CGFloat, _ end: CGFloat) -> CGFloat {
+      (start < now && now < end) || (end < now && now < start) ? end : now
+    }
+    origin.x = resume(release.x, origin.x, target.x)
+    origin.y = resume(release.y, origin.y, target.y)
+  }
+  view.snapSettle = nil
+  view.snapDragOrigin = origin
   #if !os(tvOS)
     let id = UInt32(clamping: scroll.tag)
     let inset = scroll.adjustedContentInset
@@ -63,6 +84,9 @@ extension SessionView {
       height: max(0, size.height - inset.top - inset.bottom - credit.top - credit.bottom))
     target.pointee = s.snapAreas.target(
       id, port, target.pointee, range: range, visible: visible, dragOrigin: view?.snapDragOrigin)
+    if view?.snapDragOrigin != nil {
+      view?.snapSettle = (scroll.contentOffset, target.pointee)
+    }
   }
 }
 

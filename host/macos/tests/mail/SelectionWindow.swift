@@ -134,6 +134,17 @@ extension ExactMacAppDelegate {
     precondition(area.string == "a🌊éz")
     reader.setSelectedRange(wave)
     until("read") { text("reading") == "🌊" }
+    let excerpt = host.views[find("excerpt")!] as! NSScrollView
+    excerpt.contentView.scroll(to: NSPoint(x: 0, y: 26))
+    reader.textLayoutManager?.textViewportLayoutController.layoutViewport()
+    reader.selectAll(nil)
+    until("read all") { text("reading") == "a🌊z\nmid\u{2028}end" }
+    guard text("fragments") == "0:12:1" else {
+      fatalError("expected only the middle line, got \(text("fragments") ?? "-")")
+    }
+    reader.setSelectedRange(wave)
+    until("read above the clip") { text("reading") == "🌊" }
+    precondition(text("fragments") == "1:3:0")
     let caret = area.selectedRange()
     press("clear")
     until("clear") { reader.selectedRange().length == 0 && text("reading") == "" }

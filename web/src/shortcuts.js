@@ -21,12 +21,15 @@ function claim(event) {
   const target = event.target;
   if (!(target instanceof Element) || !root.contains(target) && target !== document.body && target !== document.documentElement) return;
   const plain = !(event.ctrlKey || event.altKey || event.metaKey || event.shiftKey);
+  if (plain && event.key === 'Escape' && 'popover' in root &&
+      [...document.querySelectorAll(':popover-open')].some(panel => panel.popover !== 'manual')) return;
   const field = target.isContentEditable || target.closest('input,textarea,select');
   const native = target.closest('button,summary,a[href],[role=button]');
   if (plain && native && native !== pointerFocus &&
       (event.key === 'Enter' || event.key === ' ' && native.localName !== 'a')) return;
   const modal = target.closest('dialog:modal') ?? document.activeElement?.closest('dialog:modal');
-  if (!modal && document.querySelector('dialog:modal')) return;
+  /*modal-keys{*/if (event._keyModal && event._keyModal !== modal) return;
+  /*}else{*//*}modal-keys*/if (!modal && document.querySelector('dialog:modal')) return;
   let hidden;
   function activate(button, chord) {
     event.preventDefault();

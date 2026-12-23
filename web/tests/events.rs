@@ -23,6 +23,9 @@ mod recorded;
 use events::{admit, disposition, Attachment, Carried, Disposition};
 use exact_plan::EventKind as E;
 
+#[path = "support/activation.rs"]
+mod activation;
+
 #[test]
 fn every_generated_event_has_one_disposition() {
     let schema: serde_json::Value =
@@ -74,6 +77,9 @@ fn event_payloads_and_attachments_follow_the_runner() {
     assert_eq!(admit(E::Key).unwrap().carried, Carried::Key);
     assert_eq!(admit(E::Scroll).unwrap().carried, Carried::Scroll);
     assert_eq!(admit(E::Scroll).unwrap().attachment, Attachment::Frame);
+    let leave = admit(E::Beforeunload).unwrap();
+    assert_eq!(leave.attachment, Attachment::Window);
+    assert_eq!(leave.carried, Carried::None);
     assert_eq!(admit(E::Reachend).unwrap().attachment, Attachment::Edge);
     assert_eq!(admit(E::Navigate).unwrap().carried, Carried::Location);
     assert_eq!(
@@ -102,6 +108,53 @@ fn plain_toggle_button_passes_web_admission() {
     let entry = root().join("apps/web-fixture/events/app.contract");
     let findings = exact_static_web::check_source(&entry, TOGGLE_BUTTON);
     assert!(findings.is_empty(), "{findings:?}");
+}
+
+#[test]
+fn event_payloads_only_require_a_picker_for_a_drop_that_takes_files() {
+    let source = r#"component App:
+  state count = 0
+  action receive(e: DragEvent):
+    count = count + e.files.length
+  view:
+    column drop=receive:
+      text count.toString()
+"#;
+    let (temp, result) = build_source(source);
+    assert_ne!(result.exit_code, 0);
+    assert!(
+        result
+            .findings
+            .iter()
+            .any(|d| d.message.contains("pickFiles")),
+        "{:?}",
+        result.findings
+    );
+    let app = temp.path().join("app");
+    std::fs::write(
+        app.join("app.contract"),
+        source
+            .replace("(e: DragEvent)", "")
+            .replace("e.files.length", "1"),
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"dev.example.drop","name":"Drop"},"modules":["app-sources"]}"#,
+    )
+    .unwrap();
+    std::fs::write(app.join("app.ts"), "export const unused = 1").unwrap();
+    let out = temp.path().join("plain");
+    let result = exact_static_web::build_unmeasured(&exact_static_web::Build {
+        app,
+        out: out.clone(),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+    assert!(html.contains("dragover"));
+    assert!(!out.join("exact-modules.mjs").exists());
 }
 
 #[test]
@@ -148,10 +201,11 @@ fn seeded_missing_or_duplicate_event_hook_is_refused() {
         contract::compile_path(&root().join("apps/web-fixture/events/app.contract")).unwrap();
     let runtime = include_str!("../src/resource.js");
     let anchor = "node.onclick=row.press||null;";
-    assert!(events::wire(&plan, runtime, anchor).is_ok());
+    let multi = plan.nodes.iter().any(|node| node.handlers.len > 1);
+    assert!(events::wire(&plan, multi, runtime, anchor).is_ok());
     for replacement in [String::new(), anchor.repeat(2)] {
         let seeded = events::replace_once(runtime, anchor, &replacement).unwrap();
-        assert!(events::wire(&plan, &seeded, anchor).is_err());
+        assert!(events::wire(&plan, multi, &seeded, anchor).is_err());
     }
 }
 
@@ -160,7 +214,7 @@ fn editor_and_key_attachment_are_selected_together() {
     for (input, controlled) in [(false, None), (true, None), (true, Some(true))] {
         let hooks = control_emission::RowHooks {
             control_dispatch: controlled,
-            ..Default::default()
+            ..control_emission::RowHooks::plain()
         };
         let (helper, rows) =
             events::row_wire(&[E::Keyup], true, false, input, &hooks, "", false).unwrap();
@@ -378,24 +432,36 @@ fn root_all_published_artifacts_keep_main_bytes() {
         .iter()
         .flat_map(|app| publication_hashes(app))
         .collect();
-    let expected = if recording { actual.clone() } else { pinned };
     assert!(
         actual.len() >= 25 && actual.values().map(|files| files.len()).sum::<usize>() >= 80,
         "retain at least 25 accepted apps and 80 published artifacts"
     );
-    for file in [
-        "index.html",
-        "docs/index.html",
-        "404.html",
-        "assets/hero.svg",
-        "assets/object.svg",
-    ] {
-        assert_eq!(
-            actual["apps/web-fixture"][file], expected["apps/web-fixture"][file],
-            "static fixture identity: {file}"
-        );
+    let fixture = &actual["apps/web-fixture"];
+    let assets: Vec<_> = fixture
+        .keys()
+        .map(String::as_str)
+        .filter(|file| file.starts_with("assets/"))
+        .collect();
+    assert_eq!(assets.len(), 2, "{assets:?}");
+    for (&file, stem) in assets.iter().zip(["hero", "object"]) {
+        assert_eq!(file, format!("assets/{stem}.{}.svg", &fixture[file][..12]));
     }
-    let mut expected = expected;
+    for file in ["index.html", "docs/index.html", "404.html"]
+        .into_iter()
+        .chain(assets)
+    {
+        let hash = fixture
+            .get(file)
+            .unwrap_or_else(|| panic!("missing static fixture file: {file}"));
+        if !recording {
+            assert_eq!(
+                pinned["apps/web-fixture"].get(file),
+                Some(hash),
+                "static fixture identity: {file}"
+            );
+        }
+    }
+    let mut expected = if recording { actual.clone() } else { pinned };
     let current: PageHashes = serde_json::from_value(recorded::json("events-baseline")).unwrap();
     if std::env::var("EXACT_ROOT_DEVELOPMENT").as_deref() != Ok("1") {
         expected.insert(
@@ -854,7 +920,7 @@ fn check_mechanism_costs(html: &str, plan: &exact_plan::Plan) {
         &control_emission::RowHooks {
             control_dispatch: Some(true),
             retired_events: events::hover(plan),
-            ..Default::default()
+            ..control_emission::RowHooks::plain()
         },
         "",
         false,
@@ -869,7 +935,8 @@ fn check_mechanism_costs(html: &str, plan: &exact_plan::Plan) {
     ] {
         let mut single = plan.clone();
         single.handlers.retain(|h| h.event == kind);
-        let helper = events::runtime(&single, input);
+        let multi = single.nodes.iter().any(|node| node.handlers.len > 1);
+        let helper = events::runtime_for_plan(&single, multi, input);
         let (raw, brotli) = bytes(helper.as_bytes());
         assert!(
             raw as i64 <= limits[name]["raw"].as_integer().unwrap(),
@@ -1019,7 +1086,7 @@ fn development_surfaces<'a>(apps: impl IntoIterator<Item = &'a str>) -> usize {
             .map(|row| row["file"].as_str().unwrap())
             .filter(|n| n.ends_with(".html") && *n != "404.html")
         {
-            let html = std::fs::read_to_string(out.join(name)).unwrap();
+            let html = activation::document(&out, name);
             assert!(surface_count_holds(&html), "{app}/{name}");
             let missing = html.replace("r.sessionHost=", "r.missingSurface=");
             assert!(!surface_count_holds(&missing), "missing surface seed");

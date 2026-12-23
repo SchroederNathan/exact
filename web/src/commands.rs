@@ -1,4 +1,7 @@
 //! Browser commands validate their declared target before a turn commits.
+use crate::control_emission::choose;
+use crate::control_emission::optional;
+use crate::events::Template;
 use crate::plan::Plan;
 use crate::projection::props::{self, idref};
 use exact_plan::{Code, EventKind, Opcode};
@@ -47,6 +50,7 @@ pub(crate) struct Selection {
     module_command: bool,
     pub(crate) scheme: bool,
     pub(crate) root_font: bool,
+    haptic: bool,
     pub window: bool,
     pub(crate) open_window: bool,
     /// True only when a synchronous user-input handler reaches a command requiring
@@ -154,10 +158,10 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
                 }),
             ..Default::default()
         };
-        seen.context = plan.view_bindings().any(|b| {
-            b.kind == exact_plan::BindingKind::Prop
-                && b.id == exact_kernel_style::PropId::ContextPopover as u16
-        });
+        seen.context = crate::plan::has_prop(
+            plan.view_bindings(),
+            exact_kernel_style::PropId::ContextPopover,
+        );
         seen.focus = seen.context || plan.facts.mounted_refs;
         seen.browser = seen.focus;
         for instruction in crate::active::walk(plan, roots) {
@@ -212,6 +216,7 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
                     seen.select_text |= name == "selectText";
                     seen.blur |= name == "blur";
                     seen.root_font |= name == "setRootFontSize";
+                    seen.haptic |= name == "haptic";
                     seen.event_commands |= matches!(name, "preventDefault" | "stopPropagation");
                 }
             }
@@ -235,6 +240,7 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
                 "setMode"
                     | "setScheme"
                     | "setRootFontSize"
+                    | "haptic"
                     | "showModal"
                     | "close"
                     | "blur"
@@ -266,22 +272,55 @@ pub(crate) fn dialog_command(plan: &Plan, i: &exact_plan::bytecode::Instruction)
         )
 }
 
+pub(crate) struct DialogRows {
+    ids: std::collections::BTreeMap<usize, String>,
+    handlers: std::collections::BTreeSet<u32>,
+    copies: Option<std::sync::Arc<[idref::ComponentCopy]>>,
+}
+
 pub(crate) fn prove_row_ids(plan: &Plan) {
     if !selected(plan).dialog {
         return;
     }
+    let rows = plan
+        .facts
+        .view
+        .dialog_rows
+        .get_or_init(|| dialog_rows(plan));
+    plan.facts.dialog_row_ids.replace(rows.ids.clone());
+    plan.facts
+        .dialog_row_handlers
+        .replace(rows.handlers.clone());
+    if let Some(copies) = &rows.copies {
+        plan.facts.dialog_copies.get_or_init(|| copies.clone());
+    }
+}
+
+// Only the compiled arms and component copies determine which handlers
+// capture a row. Each document still assigns IDs to its mounted instances.
+fn dialog_rows(plan: &Plan) -> DialogRows {
+    #[cfg(test)]
+    crate::census::record_visit(&plan.facts.publication_work.dialog_row_scans);
     let mut proof = Plan::new(plan);
+    #[cfg(test)]
+    {
+        proof.facts.publication_work = plan.facts.publication_work.clone();
+    }
     proof.idref_sources = plan.idref_sources;
-    for (site, node) in plan.view_nodes() {
-        if node.handlers.len == 0 || !idref::repeated_site(plan, site) {
+    // These declarations only contribute target identities. Reuse the same
+    // derive calls and lazy conditions as the live view during the proof.
+    proof.facts.derive_cache.set(true);
+    let mut handlers = std::collections::BTreeSet::new();
+    for (site, node) in proof.view_nodes() {
+        if node.handlers.len == 0 || !idref::repeated_site(&proof, site) {
             continue;
         }
-        let mut scope = idref::site_scope(plan, node.parent, node.arm);
+        let mut scope = crate::expr::Scope::at_arm(&proof, node.arm);
         scope.turns = true;
         for id in node.handlers.iter() {
-            let handler = plan.handler(id);
-            let body = plan.action(handler.action).body;
-            if !body_shows_dialog(plan, body) {
+            let handler = proof.handler(id);
+            let body = proof.action(handler.action).body;
+            if !body_shows_dialog(&proof, body) {
                 continue;
             }
             let mut scope = scope.with_command_args(handler.args);
@@ -294,15 +333,14 @@ pub(crate) fn prove_row_ids(plan: &Plan) {
             });
             let _ = crate::expr::collect_with_sites(&proof, body, &scope);
             if captures_row.get() {
-                plan.facts.dialog_row_handlers.borrow_mut().insert(id.0);
+                handlers.insert(id.0);
             }
         }
     }
-    plan.facts
-        .dialog_row_ids
-        .replace(proof.facts.dialog_row_ids.into_inner());
-    if let Some(copies) = proof.facts.dialog_copies.into_inner() {
-        plan.facts.dialog_copies.get_or_init(|| copies);
+    DialogRows {
+        ids: proof.facts.dialog_row_ids.into_inner(),
+        handlers,
+        copies: proof.facts.dialog_copies.into_inner(),
     }
 }
 
@@ -386,11 +424,7 @@ pub(crate) fn lower(
         return Ok(format!("browserCommands.push([moduleCommand,[{call}]]);"));
     }
     // Timer and mutation continuations can run outside any mounted row.
-    let key = if handler.is_some() {
-        "k"
-    } else {
-        "typeof k==='string'?k:null"
-    };
+    let key = choose(handler.is_some(), "k", "typeof k==='string'?k:null");
     let target_command = |apply: &str| {
         format!(
             "browserCommands.push([{apply},['{name}',{}],{key}]);",
@@ -428,7 +462,7 @@ pub(crate) fn lower(
             if handler.is_some_and(|site| {
                 matches!(
                     site.event,
-                    exact_plan::EventKind::Wheel | exact_plan::EventKind::Cancel
+                    EventKind::Wheel | EventKind::Cancel | EventKind::Beforeunload
                 )
             }) =>
         {
@@ -479,6 +513,7 @@ pub(crate) fn lower(
         ("setRootFontSize", [value]) => {
             return Ok(format!("browserCommands.push([setRootFontSize,{value}]);"));
         }
+        ("haptic", [kind]) => return Ok(format!("browserCommands.push([hapticCue,{kind}]);")),
         ("blur", []) => return Ok("browserCommands.push([blurActive]);".into()),
         ("blur", [id]) => return Ok(format!("browserCommands.push([blurActive,{id}]);")),
         ("focus" | "selectText", _) => {
@@ -496,21 +531,13 @@ pub(crate) fn lower(
     let target: String = serde_json::from_str(argument)
         .map_err(|_| format!("browser Command {name} needs a constant target id. Pass a literal id or a component prop that expands to one."))?;
     let dialog = idref::command_target(plan, handler.map(|site| site.node), &target, tag, name)?;
-    let apply = if name == "close" {
-        "closeBrowserDialog"
-    } else {
-        "openBrowserDialog"
-    };
+    let apply = choose(name == "close", "closeBrowserDialog", "openBrowserDialog");
     if dialog.scoped {
         let handler = handler.ok_or_else(|| {
             format!("browser Command {name} in a dialog copy needs its own handler")
         })?;
         if can_remove_dialog(plan, handler.body, dialog.site) {
-            let operation = if name == "close" {
-                "closing"
-            } else {
-                "opening"
-            };
+            let operation = choose(name == "close", "closing", "opening");
             return Err(format!("browser Command {name} target {target:?} may be removed by this handler. Keep its arm and row unchanged while {operation} it."));
         }
         plan.facts.scoped_dialog.set(true);
@@ -520,7 +547,7 @@ pub(crate) fn lower(
                 .dialog_row_ids
                 .borrow_mut()
                 .insert(dialog.site, target.clone());
-            idref::instance_id(plan, dialog.site, &target)
+            idref::instance_id(plan, handler.node, dialog.site, &target)
         } else {
             argument.clone()
         };
@@ -565,6 +592,7 @@ impl Selection {
             || self.game_message
             || self.module_command
             || self.root_font
+            || self.haptic
             || self.close_dialog
             || self.dialog && self.defer_dialog
     }
@@ -588,11 +616,7 @@ pub(crate) fn turn_template(plan: &Plan, template: &str, popovers: bool) -> Resu
     let transaction = transactional(plan);
     let mut template = template.to_owned();
     for (marker, parts) in TRANSACTION {
-        let mut code = if transaction {
-            stack(parts, popovers)
-        } else {
-            String::new()
-        };
+        let mut code = optional(transaction, || stack(parts, popovers));
         if marker == PREPARE_DIALOGS && selection.dialog {
             if !transaction {
                 code.push_str("prepareBrowserDialogs();");
@@ -602,7 +626,7 @@ pub(crate) fn turn_template(plan: &Plan, template: &str, popovers: bool) -> Resu
                 code.insert_str(0, "if(routeBlur.field){for(const id of dialogCommands)browserCommands.push([openBrowserDialog,id]);prepareBrowserDialogs()}else ");
             }
         }
-        template = crate::active::events::replace_once(&template, marker, &code)?;
+        template.patch(marker, &code)?;
     }
     Ok(template)
 }
@@ -715,9 +739,10 @@ pub(crate) fn wire(
                 || selection.field_command,
             plan.facts.mounted_refs,
         )?);
-        if plan.facts.mounted_refs {
-            script.push_str(include_str!("mounted-references.js"));
-        }
+        script.push_if(
+            plan.facts.mounted_refs,
+            include_str!("mounted-references.js"),
+        );
         if selection.seek {
             script.push_str("const seekByKey=(()=>{");
             script.push_str(include_str!("list-window-item.js"));
@@ -731,15 +756,9 @@ pub(crate) fn wire(
                 selection.context,
             ));
         }
-        if selection.range {
-            script.push_str(include_str!("range-frame.js"));
-        }
-        if selection.field_command {
-            script.push_str(include_str!("field-command.js"));
-        }
-        if selection.element_command {
-            script.push_str("function elementCommand([method,id,...args],key){focusById(id,key,node=>{if(method==='showPicker'){if(node.type==='file')node.value='';node.showPicker?.()}else if(method==='scrollBy'||node.selectionStart!=null)node[method](...args)})}");
-        }
+        script.push_if(selection.range, include_str!("range-frame.js"));
+        script.push_if(selection.field_command, include_str!("field-command.js"));
+        script.push_if(selection.element_command, "function elementCommand([method,id,...args],key){focusById(id,key,node=>{if(method==='showPicker'){if(node.type==='file')node.value='';node.showPicker?.()}else if(method==='scrollBy'||node.selectionStart!=null)node[method](...args)})}");
     }
     if popovers
         && plan
@@ -748,9 +767,7 @@ pub(crate) fn wire(
     {
         script.push_str(include_str!("popover-tab.js"));
     }
-    if selection.outbound {
-        script.push_str(include_str!("outbound.js"));
-    }
+    script.push_if(selection.outbound, include_str!("outbound.js"));
     if plan.facts.route_options.client_shell
         && plan
             .view_handlers()
@@ -758,12 +775,13 @@ pub(crate) fn wire(
     {
         script.push_str(include_str!("route-keys.js"));
     }
-    if selection.root_font {
-        script.push_str(include_str!("root-font.js"));
+    script.push_if(selection.root_font, include_str!("root-font.js"));
+    if selection.haptic {
+        let kinds = serde_json::to_string(&exact_plan::HAPTIC_KINDS).unwrap();
+        script.push_str(&format!("const hapticKinds={kinds};"));
+        script.push_str(include_str!("haptic.js"));
     }
-    if selection.blur {
-        script.push_str(include_str!("blur-target.js"));
-    }
+    script.push_if(selection.blur, include_str!("blur-target.js"));
     if command_queue || selection.queues_window(plan, data_module) {
         // The route splitter wraps a stable turn declaration to retry a missing view.
         if data_module {
@@ -796,7 +814,7 @@ pub(crate) fn wire(
             ),
         ] {
             if script.contains(from) {
-                script = crate::active::events::replace_once(&script, from, to)?;
+                script.patch(from, to)?;
             }
         }
     }
@@ -862,8 +880,7 @@ pub(crate) fn scheme_turn(
     let enabled = selected(plan).scheme;
     let cold = plan.facts.cold_region.is_some();
     if cold && enabled {
-        template = crate::active::events::replace_once(
-            &template,
+        template.patch(
             "/*scheme.release*/return verdict='Accepted';",
             "verdict='Accepted';/*scheme.release*/return verdict;",
         )?;
@@ -883,11 +900,7 @@ pub(crate) fn scheme_turn(
         ),
         ("/*scheme.abort*/", "schemeNext=previousScheme;"),
     ] {
-        template = crate::active::events::replace_once(
-            &template,
-            marker,
-            if enabled { code } else { "" },
-        )?;
+        template.patch(marker, if enabled { code } else { "" })?;
     }
     if !enabled {
         return Ok(template);

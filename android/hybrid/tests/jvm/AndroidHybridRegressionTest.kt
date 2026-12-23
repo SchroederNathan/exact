@@ -56,9 +56,14 @@ object AndroidHybridRegressionTest {
         testUnboxedFieldDispatch()
         testFieldResults()
         testOwnerGateCommands()
+        PressAndPriorityTest.run()
         testOwnerResultsBeforeDraw()
+        testSplashExit()
         testOwnerSettleWaiters()
         testVectorIconReuse()
+        testRoundedBoxClips()
+        testSiblingPaintOrder()
+        testPackedPositionsAndSimpleLeaf()
         val raw = "demo://open/a?token=+&next=%2F#é"
         val template = "/inbox?received=%s"
         requireHybridEquals(
@@ -80,8 +85,11 @@ object AndroidHybridRegressionTest {
         testLayoutPan(pan, release, cancel)
         testPhotoRelease()
         testTranslationHitTargets()
+        testTruncatedRun()
         testParagraphRuns()
         testSingleLineStyleChanges()
+        testDrawPaintDecorations()
+        testLabelInsets()
         testPlainLineWidth()
         // A 40px trailing span puts the baseline below the requested 20px line box.
         requireHybridEquals(48f, paragraphHeight(48, 1, 20f, true, true), "retain the larger run's descent")
@@ -90,7 +98,8 @@ object AndroidHybridRegressionTest {
         requireHybridEquals(20f, paragraphHeight(24, 1, 20f, true, false), "plain text uses explicit height")
         requireHybridEquals(48f, paragraphHeight(48, 1, 20f, false, true), "natural height")
         testShortLineHeightBaselineMetrics()
-        testFontStackGenericBeforeBundledDoesNotInvert()
+        testWrappedLineSpacing()
+        FontWeightAxisTest.run()
         testImageFlightCancelBeforeHandleInstallAndLateDemandHandshake()
         ImageEventsTest.run()
         testWorldHostDistinguishesUnattachedFromClosed()
@@ -100,7 +109,9 @@ object AndroidHybridRegressionTest {
         testQuietScrollWakeSuppression()
         testBidiUtf16SelectionPreservation()
         testTextareaViewport()
+        testKeyboardInsets()
         testFieldReveal()
+        testFieldPlacement()
         testFieldBackgroundAndAutofocus()
         testWholeDeltaPreservesScrollAcrossSameGenAndDropsOnRenewal()
         testKeptSnapshotReplacement()
@@ -292,7 +303,12 @@ object AndroidHybridRegressionTest {
 
     private fun testKeptSnapshotReplacement() {
         val dir = Files.createTempDirectory("exact-kept").toFile()
-        val store = ExactKeptStore(dir)
+        var lookups = 0
+        val store = ExactKeptStore {
+            lookups++
+            dir
+        }
+        requireHybridEquals(0, lookups, "cache directory lookup during activity setup")
         val release = CountDownLatch(1)
         val drained = CountDownLatch(1)
         val first = "EXKP-v1".toByteArray()
@@ -303,6 +319,7 @@ object AndroidHybridRegressionTest {
         }
         try {
             requireHybridTrue(store.writeAtomically(1, first)) { "initial kept snapshot failed" }
+            requireHybridEquals(1, lookups, "resolve the cache directory on first use")
             var synced = false
             var triedRename = false
             val replaced = store.writeAtomically(
@@ -570,17 +587,21 @@ object AndroidHybridRegressionTest {
             text = "A line\nwith several words"
         }
         scene.nodes[1] = label
-        fun style(flags: Int, lines: Int = 0) {
+        fun style(flags: Int, lines: Int = 0, spacing: Float = 0f) {
             label.singleLineState = 2
             val buf = ByteBuffer.allocate(96).order(ByteOrder.LITTLE_ENDIAN)
             buf.putLong(1L).putInt(1).put(0.toByte())
             buf.putInt(1).putInt(1).putInt(0).putInt(0)
             buf.putInt(1).putInt(1).put(MASK_TEXT_STYLE.toByte())
             buf.putInt(0).putFloat(16f).putShort(400.toShort()).putFloat(24f)
-            buf.put(0.toByte()).put(flags.toByte()).putFloat(1f).put(0.toByte()).putShort(0.toShort())
+            val alignment = if (spacing != 0f) 0x81 else 1
+            buf.put(alignment.toByte()).put(flags.toByte()).putFloat(1f).put(0.toByte()).putShort(0.toShort())
             if (lines > 1) buf.putInt(lines)
+            if (spacing != 0f) buf.putFloat(spacing)
             repeat(4) { buf.putInt(0) }
             scene.applyDelta(buf.bytes())
+            requireHybridEquals(1, label.textAlign, "keep centre alignment")
+            requireHybridEquals(spacing, label.letterSpacing, "apply and clear spacing")
             requireHybridEquals(if (label.singleLine) 1 else lines, label.maxLines, "line limit")
             requireHybridEquals(0, label.singleLineState, "discard the previous wrap decision")
         }
@@ -590,6 +611,9 @@ object AndroidHybridRegressionTest {
         style(0x4f)
         check(label.singleLine && !label.ellipsize)
         style(0x8f, 2)
+        style(0x8f, 3)
+        style(0x8f, 3, 6f)
+        style(0x8f, 3, -0.5f)
         style(0x8f, 3)
         check(!label.singleLine && label.ellipsize)
         requireHybridEquals(label.text, label.layoutText(label.text), "keep hard breaks")
@@ -636,6 +660,19 @@ object AndroidHybridRegressionTest {
         paragraph.textColor = 0
         run.textFlags = 0
         requireHybridEquals(0, run.paragraphInk(paragraph.paragraphInk(blue)), "absent run ink inherits transparent")
+    }
+
+    private fun testTruncatedRun() {
+        // The ellipsis is drawn at byte 2 but has no source bytes of its own.
+        val run = ExglWire.GlyphRun(
+            0, 18f.toBits(), 0, 0, intArrayOf(1, 2),
+            floatArrayOf(0f, 0f, 10f, 0f), floatArrayOf(10f, 8f), intArrayOf(0, 2), intArrayOf(2, 2),
+        )
+        val line = ExglWire.DecodedLine(0f, 0f, 13f, 18f, 20f, listOf(run))
+        val doc = ExglWire.DecodedDocument(3, listOf(line), "read", false)
+        val visible = GlyphTextRenderer.selectionRects(doc, 0, 4).single()
+        requireHybridEquals(10f, visible.right, "the control ends before the ellipsis")
+        check(GlyphTextRenderer.selectionRects(doc, 2, 4).isEmpty())
     }
 
     private fun testTranslationHitTargets() {
@@ -692,6 +729,12 @@ object AndroidHybridRegressionTest {
         requireHybridTrue(scene.axTopologyChanged) { "angle-only changes refresh accessibility geometry" }
         val target = hit(23f, 17f)
         check(target == 2 && hit(7f) == 0)
+        fun explore(x: Float, y: Float) = CanvasAccessibility.hitVirtualAt(
+            scene, x, y, 40f, 30f, { scene.transforms.visual(it, if (it == 2) sample else null) },
+            renderRootOverride = 1, nativeViewsEnabled = false,
+        )
+        requireHybridEquals(target, explore(23f, 17f), "exploration follows the rotated control")
+        check(explore(7f, 5f) != target)
         check(shouldFirePressOnUp(false, target, child.generation, scene, 23f, 17f, 23f, 17f, 2f))
         check(!shouldFirePressOnUp(false, target, child.generation, scene, 23f, 17f, 30f, 17f, 2f))
         check(!child.canCull(scene, scene.transforms.visual(child.id, sample)))
@@ -725,41 +768,6 @@ object AndroidHybridRegressionTest {
         check(!publish(2, 1))
         check(publish(2, 2))
         check(!publish(2, 2))
-    }
-
-    private fun testFontStackGenericBeforeBundledDoesNotInvert() {
-        val bundled = mapOf("CustomFallback" to "app_assets/fonts/CustomFallback.ttf")
-        // Generic family ahead of bundled font must stop at generic (returning null), matching resolveStackTypeface.
-        val genericFirst = ExactFontRegistry.resolveStackAssetPathWith(
-            members = listOf("sans-serif", "CustomFallback"),
-            lookupAsset = { bundled[it] },
-            isInstalled = { false },
-        )
-        requireHybridEquals(null, genericFirst, "generic-first stack must not skip to bundled fallback")
-
-        // Bundled font ahead of generic selects the bundled asset.
-        val bundledFirst = ExactFontRegistry.resolveStackAssetPathWith(
-            members = listOf("CustomFallback", "sans-serif"),
-            lookupAsset = { bundled[it] },
-            isInstalled = { false },
-        )
-        requireHybridEquals("app_assets/fonts/CustomFallback.ttf", bundledFirst, "bundled-first stack resolves asset")
-
-        // Installed system font ahead of bundled font stops at installed system font.
-        val installedFirst = ExactFontRegistry.resolveStackAssetPathWith(
-            members = listOf("Roboto", "CustomFallback"),
-            lookupAsset = { bundled[it] },
-            isInstalled = { it == "Roboto" },
-        )
-        requireHybridEquals(null, installedFirst, "installed system font stops before bundled fallback")
-
-        // Missing unknown family falls through to bundled fallback.
-        val missingThenBundled = ExactFontRegistry.resolveStackAssetPathWith(
-            members = listOf("MissingFont", "CustomFallback", "sans-serif"),
-            lookupAsset = { bundled[it] },
-            isInstalled = { false },
-        )
-        requireHybridEquals("app_assets/fonts/CustomFallback.ttf", missingThenBundled, "missing family falls through to bundled")
     }
 
     private fun testImageFlightCancelBeforeHandleInstallAndLateDemandHandshake() {
@@ -895,27 +903,16 @@ object AndroidHybridRegressionTest {
             flags = FLAG_FIELD_MULTILINE
         }
         scene.nodes[1] = area
-        fun update(tag: Int, traits: Int = 7) {
-            val buf = ByteBuffer.allocate(96).order(ByteOrder.LITTLE_ENDIAN)
-            buf.putLong(1L).putInt(1).put(0.toByte())
-            buf.putInt(1).putInt(1).putInt(0).putInt(0)
-            buf.putInt(1).putInt(1).put(MASK_META_STR.toByte())
-            repeat(4) { buf.putInt(0) }
-            buf.put(tag.toByte()).putInt(traits).putInt(0)
-            if (tag == 3) buf.putFloat(3f).putFloat(7f).putFloat(5f).putFloat(19f)
-            repeat(4) { buf.putInt(0) }
-            scene.applyDelta(buf.bytes())
-        }
         val growing = 7 or (1 shl 19)
-        update(3, growing)
+        scene.applyTextMetadata(3, growing)
         check(area.growsWithContent)
         val field = checkNotNull(area.fieldHints)
         check(field.top == 3f && field.right == 7f && field.bottom == 5f && field.left == 19f)
-        update(1)
+        scene.applyTextMetadata(1, 7)
         check(!area.growsWithContent)
         val plain = checkNotNull(area.fieldHints)
         check(plain.traits == 7 && plain.top == 0f && plain.bottom == 0f && plain.left == 0f && plain.right == 0f)
-        update(1, growing)
+        scene.applyTextMetadata(1, growing)
         check(area.growsWithContent)
         area.flags = 0
         check(!area.growsWithContent)
@@ -1089,27 +1086,7 @@ object AndroidHybridRegressionTest {
         requireHybridEquals(10, mount(7, whole = true), "new generation in a full scene")
     }
 
-    private fun testScrollReportAxis() {
-        val scene = SceneState()
-        fun publish(
-            revision: Long, geometry: Int, left: Float? = null, top: Float? = null,
-            whole: Boolean = revision == 1L, generation: Int = 1,
-        ): SceneNode {
-            val buf = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN)
-            buf.putLong(revision).putInt(1).put(if (whole) 1.toByte() else 0.toByte())
-            buf.putInt(1).putInt(1).putInt(0).putInt(0).putInt(1)
-            buf.putInt(1).put((MASK_GEOM or MASK_SCROLL).toByte())
-            buf.putInt(generation).put(KIND_SCROLL.toByte()).put(ROLE_NONE.toByte())
-            buf.putInt(FLAG_SCROLLS).putInt(0)
-            buf.putFloat(0f).putFloat(0f).putFloat(240f).putFloat(120f).put(geometry.toByte())
-            if (left != null) buf.putFloat(left)
-            if (top != null) buf.putFloat(top)
-            // Both axes have travel, but the action receives just the authored axis.
-            buf.putFloat(720f).putFloat(600f).putFloat(Float.POSITIVE_INFINITY).putFloat(Float.NEGATIVE_INFINITY)
-            repeat(4) { buf.putInt(0) }
-            scene.applyDelta(buf.bytes())
-            return checkNotNull(scene.nodes[1])
-        }
+    private fun testScrollReportAxis() = with(ScrollFrames()) {
         val rail = publish(1, 2)
         check(!rail.inert && rail.canScrollX && rail.canScrollY)
         check(!rail.moveScroll(0f, 20f))
@@ -1366,29 +1343,29 @@ object AndroidHybridRegressionTest {
         }
 
         // Multi-line / min-content StaticLayout fallback with short line-height must also satisfy 0 <= baseline <= height.
-        multilineMetrics(24f, 43, 1, 34, ascPx, descPx, 9f, styled = false, density = density, out = out)
+        multilineMetrics(24f, 43, -16f, 1, 34, ascPx, descPx, 9f, styled = false, density = density, out = out)
         requireHybridEquals(9f, out[1], "min-content single line uses explicit 9dp height")
         requireHybridTrue(out[2] in 0f..out[1]) { "min-content 9dp baseline (${out[2]}) must stay within ${out[1]}" }
 
-        multilineMetrics(24f, 55, 2, 34, ascPx, descPx, 4f, styled = false, density = density, out = out)
+        multilineMetrics(24f, 55, -31f, 2, 34, ascPx, descPx, 4f, styled = false, density = density, out = out)
         requireHybridEquals(8f, out[1], "two lines at 4dp height")
         requireClose((34f - 15.09f) / density, out[2], "two lines at 4dp half-leading baseline")
         requireHybridTrue(out[2] in 0f..out[1]) { "two-line 4dp invariant" }
 
-        multilineMetrics(24f, 46, 2, 34, ascPx, descPx, 1f, styled = false, density = density, out = out)
+        multilineMetrics(24f, 46, -40f, 2, 34, ascPx, descPx, 1f, styled = false, density = density, out = out)
         requireHybridEquals(2f, out[1], "two lines at 1dp height")
         requireHybridEquals(2f, out[2], "two lines at 1dp baseline clamps to box height")
 
         // Styled multi-run paragraph retains larger span height without applying strut shift, and still clamps.
-        multilineMetrics(90f, 144, 1, 114, ascPx, descPx, 20f, styled = true, density = density, out = out)
+        multilineMetrics(90f, 144, 0f, 1, 114, ascPx, descPx, 20f, styled = true, density = density, out = out)
         requireHybridEquals(48f, out[1], "styled paragraph retains 48dp span height")
         requireClose(38f, out[2], "styled paragraph keeps unshifted span baseline")
 
-        multilineMetrics(90f, 30, 1, 45, ascPx, descPx, 0f, styled = true, density = density, out = out)
+        multilineMetrics(90f, 30, 0f, 1, 45, ascPx, descPx, 0f, styled = true, density = density, out = out)
         requireHybridEquals(10f, out[1], "styled degenerate layout height")
         requireHybridEquals(10f, out[2], "styled degenerate baseline still clamps to height")
 
-        multilineMetrics(0f, 0, 0, 0, ascPx, descPx, 9f, styled = false, density = density, out = out)
+        multilineMetrics(0f, 0, 0f, 0, 0, ascPx, descPx, 9f, styled = false, density = density, out = out)
         requireHybridEquals(0f, out[1], "zero lines height")
         requireHybridEquals(0f, out[2], "zero lines baseline")
     }

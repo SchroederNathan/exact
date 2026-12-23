@@ -220,15 +220,14 @@ impl Parser<'_> {
         }
     }
 
-    /// Parse shorthand string-vocabulary enum `enum Sort = *"featured" | "price-asc" | ...`.
-    /// Called when `=` follows `enum Name`.
+    /// Parse a string enum such as `enum Sort = *"featured" | "price-asc"`.
     pub(super) fn parse_enum_vocab(&mut self, name: String, span: Span) -> R<()> {
-        self.expect_punct("=")?;
         let mut values = Vec::new();
         let mut default = None;
-        loop {
-            let is_default = self.eat_punct("*");
-            let tok = self.next();
+        self.enum_members(|p| {
+            p.eat_punct("|");
+            let is_default = p.eat_punct("*");
+            let tok = p.next();
             let TokenKind::Str(val) = tok.kind else {
                 return Err(SyntaxError {
                     id: "syntax-enum",
@@ -247,19 +246,15 @@ impl Parser<'_> {
                 if default.is_some() {
                     return Err(SyntaxError {
                         id: "syntax-enum",
-                        message: "a shorthand `enum` may mark at most one `*` default member"
-                            .into(),
+                        message: "a shorthand `enum` may mark at most one `*` default member".into(),
                         span: tok.span,
                     });
                 }
                 default = Some(val.clone());
             }
             values.push(val);
-            if !self.eat_punct("|") {
-                break;
-            }
-        }
-        self.newline()?;
+            Ok(())
+        })?;
         self.names.vnext_mut().enum_vocabs.insert(
             name,
             EnumVocab {
@@ -984,16 +979,13 @@ impl Parser<'_> {
             // Optional `@slot?: view` named slot declaration inside inline header.
             if self.eat_punct("@") {
                 let (slot_name, _) = self.ident()?;
-                self.eat_punct("?");
+                let required = !self.eat_punct("?");
                 if self.eat_punct(":") {
                     let _ = self.ident()?;
                 }
                 self.names
                     .vnext_mut()
-                    .named_slots
-                    .entry(comp_name.to_string())
-                    .or_default()
-                    .push(slot_name);
+                    .declare_slot(comp_name, slot_name, required);
                 if !self.eat_punct(",") {
                     break;
                 }

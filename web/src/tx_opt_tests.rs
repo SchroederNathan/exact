@@ -1,20 +1,4 @@
-fn build_app(
-    manifest: &str,
-    source: &str,
-    development: bool,
-) -> (tempfile::TempDir, exact_op::Envelope) {
-    let dir = tempfile::tempdir().unwrap();
-    let out = dir.path().join("out");
-    std::fs::write(dir.path().join("app.json"), manifest).unwrap();
-    std::fs::write(dir.path().join("app.contract"), source).unwrap();
-    let res = crate::build_unmeasured(&crate::Build {
-        app: dir.path().into(),
-        out,
-        development,
-        fragment: None,
-    });
-    (dir, res)
-}
+use crate::tests::build_app;
 
 fn doc_script(dir: &std::path::Path, rel_html: &str) -> (String, String) {
     let html = std::fs::read_to_string(dir.join("out").join(rel_html)).unwrap();
@@ -258,7 +242,7 @@ fn seeded_tx_tx_wake_floor_interactive_vs_content() {
     assert!(
         crate::tx_wake::maybe_defer_boot(
             &plan,
-            true,
+            &crate::tx_lazy::fixture_boot(&pricing_html),
             &doc_interactive,
             &pricing_html,
             &integrity,
@@ -275,7 +259,7 @@ fn seeded_tx_tx_wake_floor_interactive_vs_content() {
     assert!(
         crate::tx_wake::maybe_defer_boot(
             &plan,
-            true,
+            &crate::tx_lazy::fixture_boot(&pricing_html),
             &doc_content,
             &pricing_html,
             &integrity,
@@ -292,7 +276,7 @@ fn seeded_tx_tx_wake_floor_interactive_vs_content() {
     assert!(
         crate::tx_wake::maybe_defer_boot(
             &plan,
-            true,
+            &crate::tx_lazy::fixture_boot(&large_html),
             &doc_interactive,
             &large_html,
             &integrity,
@@ -302,6 +286,61 @@ fn seeded_tx_tx_wake_floor_interactive_vs_content() {
         .is_some(),
         "interactive route >= 16 KB must still extract to tx_wake"
     );
+
+    let keys = src
+        .replace(
+            "  view\n",
+            "  action shortcut(k: string)\n    annual = k == \"a\"\n  view\n",
+        )
+        .replace("navigate=follow", "navigate=follow keycapture=shortcut")
+        .replace(
+            "          h1 \"Pricing\"",
+            &format!("          text (\"{pad_js}\" + count.toString())"),
+        );
+    let (dir, built) = build_app(manifest, &keys, false);
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    assert!(built.result.get("regions").is_some());
+    let (pricing, _) = doc_script(dir.path(), "pricing/index.html");
+    assert!(pricing.contains(crate::events::ROOT_CAPTURE));
+    assert!(
+        !pricing.contains(WAKE_DOOR),
+        "root capture must be able to cancel the first key synchronously"
+    );
+}
+
+#[test]
+fn a_page_waits_only_for_events_it_can_deliver() {
+    for (part, waits) in [
+        ("input value=name input=edit aria-label=\"Name\"", true),
+        ("image \"/a.png\" alt=\"A\" load=add", false),
+        ("scroll height=40 scroll=moved\n        text \"Row\"", false),
+        (
+            "column keydown=edit tabindex=0\n        text \"Keys\"",
+            false,
+        ),
+        ("row contextmenu=add\n        text \"Menu\"", false),
+        ("input keycapture=edit aria-label=\"Name\"", false),
+        ("input value=name focus=add aria-label=\"Name\"", false),
+    ] {
+        let source = format!(
+            concat!(
+                "component App\n",
+                "  state n = 0\n",
+                "  state name = \"\"\n",
+                "  action add\n    n = n + 1\n",
+                "  action edit(v: string)\n    name = v\n",
+                "  action moved(x: number, y: number)\n    n = y\n",
+                "  view\n",
+                "    column\n",
+                "      button press=add\n        text `${{n}} ${{name}}`\n",
+                "      {}\n",
+            ),
+            part
+        );
+        let compiled = contract::compile(&source).unwrap();
+        let plan = crate::plan::Plan::new(&compiled);
+        assert_eq!(crate::tx_lazy::can_wait_for_input(&plan), waits, "{part}");
+    }
 }
 
 #[test]
@@ -736,5 +775,53 @@ fn seeded_large_range_shares_the_parent_binding_cache() {
                 "{count} rows, development={development}, live={live}, {step}"
             );
         }
+    }
+}
+
+/// A document that answers several addresses can open with other values than the ones in its
+/// markup. Its first patch compares every value instead of taking the markup as it is.
+#[test]
+fn a_page_that_reads_its_address_compares_its_first_values() {
+    let fill = |page: &str| -> String {
+        (0..45)
+            .map(|i| format!("        text \"{page} paragraph {i}, long enough for a file.\"\n"))
+            .collect()
+    };
+    let source = [
+        "routes nav:\n",
+        "  home \"/\"\n",
+        "  item \"/item/:id\"\n",
+        "  search \"/search\"\n",
+        "  about \"/about\"\n",
+        "component App:\n",
+        "  derive page = top(nav).name\n",
+        "  action follow(url: string):\n",
+        "    nav = go(nav, url)\n",
+        "  view:\n",
+        "    column navigationKey=`${top(nav).id}` navigate=follow:\n",
+        "      if page == \"home\":\n",
+        "        link \"Item 7\" href=\"/item/7\"\n",
+        &fill("Home"),
+        "      if page == \"item\":\n",
+        "        text `Item ${top(nav).params.id}`\n",
+        &fill("Item"),
+        "      if page == \"search\":\n",
+        "        text `Query ${searchParam(top(nav), \"q\")}`\n",
+        &fill("Search"),
+        "      if page == \"about\":\n",
+        "        text `Section ${fragment(top(nav))}`\n",
+        &fill("About"),
+    ]
+    .concat();
+    let manifest = r#"{"name":"Store","app":{"id":"test.store","name":"Store"}}"#;
+    let (dir, built) = build_app(manifest, &source, false);
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    let takes_markup = |file: &str| {
+        let (_, script) = doc_script(dir.path(), file);
+        script.contains("coldPatch=true") || script.contains("keep:1")
+    };
+    assert!(takes_markup("index.html"));
+    for file in ["routes/1.html", "search/index.html", "about/index.html"] {
+        assert!(!takes_markup(file), "{file}");
     }
 }

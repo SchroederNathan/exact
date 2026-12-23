@@ -1,24 +1,63 @@
 use super::{parse_nm_symbol_line, HashSet, Result};
+use exact_core_plan::{lists, needs_date_picker, open_url_required, wakelock_required};
 use exact_plan::Plan;
 
+pub(super) fn product(
+    plan: &Plan,
+    host_dev: bool,
+    dex: &HashSet<String>,
+    symbols: &str,
+) -> Result<()> {
+    use exact_core_plan::{
+        node_bindings,
+        vocab::{NodeType, PropId},
+        BindingKey,
+    };
+    let name = "Java_exact_android_Native_gestureCreate";
+    let required = host_dev || crate::needs_gestures(plan);
+    let mut exports = symbols.lines().filter_map(parse_nm_symbol_line);
+    let linked = exports.clone().any(super::exports(name));
+    // Both variants declare Native.gestureCreate. Only the controller defines ScaleSlot.
+    if linked != dex.contains("exact.android.GestureController$ScaleSlot") {
+        return Err(format!(
+            "DEX controller and {name} disagree. Rebuild DEX and library together."
+        ));
+    }
+    if linked != required {
+        let fix = if required { "add" } else { "remove" };
+        return Err(format!("{fix} JNI export {name}"));
+    }
+    if !exports.any(|s| s == ('R', "EXACT_MARKDOWN"))
+        && plan.nodes.iter().any(|node| {
+            node.node_type == NodeType::Text as u8
+                && node_bindings(plan, &node)
+                    .any(|b| b.is_prop(PropId::Markup) && b.direct_text(plan) != Some("none"))
+        })
+    {
+        return Err("Rebuild the Android library with Markdown for this plan.".into());
+    }
+    Ok(())
+}
+
 pub(super) fn verify(plan: &Plan, calls: bool, dex: &HashSet<String>, symbols: &str) -> Result<()> {
-    let open_url = exact_core_plan::open_url_required(plan);
+    let placement = lists::places(plan);
     let settings = plan.root_settings_required();
-    let placement = exact_core_plan::lists::places(plan);
-    let wake = exact_core_plan::wakelock_required(plan);
-    let date = exact_core_plan::needs_date_picker(plan);
-    let wall_clock = exact_origin_state::time::reads_wall_clock(plan);
+    let wall_clock = exact_origin_state::time::reads_wall_clock(plan)
+        || exact_core_plan::host_facts::reads_bundle_version(plan);
+    let page = exact_core_plan::host_facts::reads_window_visibility(plan);
     // These bridges use the JNI short name. No identifier needs escaping.
     let classes: &[(&str, bool, &[&str])] = &[
-        ("ExactPickerHost", date, &[]),
+        ("ExactPickerHost", needs_date_picker(plan), &[]),
         ("ExactPickerHostStubKt", false, &[]),
         ("PlacementNative", placement, &["scale", "answer", "scroll"]),
         ("SettingsNative", settings, &["createApp"]),
         ("LocalCalls", calls, &["take", "complete", "sample"]),
         ("app.GeneratedLocalCalls", calls, &[]),
-        ("power.WakeNative", wake, &["takeDelta"]),
+        ("power.WakeNative", wakelock_required(plan), &["takeDelta"]),
+        ("PageNative", page, &["set"]),
+        ("ExactPageStubKt", false, &[]),
         ("WallClockNative", wall_clock, &["create", "refresh"]),
-        ("OpenUrlNative", open_url, &["take"]),
+        ("OpenUrlNative", open_url_required(plan), &["take"]),
     ];
     let exports: HashSet<_> = symbols
         .lines()
@@ -27,15 +66,14 @@ pub(super) fn verify(plan: &Plan, calls: bool, dex: &HashSet<String>, symbols: &
         .collect();
     for &(class, required, methods) in classes {
         let name = format!("exact.android.{class}");
+        let fix = if required { "add" } else { "remove" };
         if dex.contains(&name) != required {
-            return Err(format!("DEX class {name} mismatch (required={required})"));
+            return Err(format!("{fix} DEX class {name}"));
         }
         for method in methods {
             let symbol = format!("Java_{}_{method}", name.replace('.', "_"));
             if exports.contains(symbol.as_str()) != required {
-                return Err(format!(
-                    "JNI export {symbol} mismatch (required={required})"
-                ));
+                return Err(format!("{fix} JNI export {symbol}"));
             }
         }
     }

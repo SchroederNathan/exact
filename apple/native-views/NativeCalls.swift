@@ -1,6 +1,7 @@
 import Foundation
 
 import struct ExactModules.CallContext
+import enum ExactModules.ModuleCallError
 
 extension ExactSDKHost: ModuleServiceLifetime {}
 
@@ -68,25 +69,40 @@ extension SessionView {
         host.requests.removeValue(forKey: id)
         return
       }
-      let result = try? await invokeAppModule(host, target, context, arguments) {
-        [weak self] sample in
-        guard let self, !Task.isCancelled, self.session == session,
-          AppModuleHost.attached(to: self) === host
-        else { return false }
-        let accepted = sample.withUnsafeBytes { bytes in
-          exact_app_modules_publish(
-            session, id, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
+      let success: Bool
+      let result: Data
+      do {
+        result = try await invokeAppModule(host, target, context, arguments) {
+          [weak self] sample in
+          guard let self, !Task.isCancelled, self.session == session,
+            AppModuleHost.attached(to: self) === host
+          else { return false }
+          let accepted = sample.withUnsafeBytes { bytes in
+            exact_app_modules_publish(
+              session, id, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
+          }
+          if accepted { self.take() }
+          return accepted
         }
-        if accepted { self.take() }
-        return accepted
+        success = true
+      } catch {
+        success = false
+        // Only the adapter can supply a public message. Provider errors carry a category at most.
+        switch error {
+        case let refusal as _ExactUnsafeInteger:
+          result = Data("unsafeInteger\0\(refusal.message)".utf8)
+        case ModuleCallError.busy: result = Data("busy".utf8)
+        case ModuleCallError.invalidArgument: result = Data("invalidArgument".utf8)
+        default: result = Data()
+        }
       }
       guard !Task.isCancelled, let self, self.session == session,
         AppModuleHost.attached(to: self) === host,
         host.requests.removeValue(forKey: id) != nil
       else { return }
-      let accepted = (result ?? Data()).withUnsafeBytes { bytes in
+      let accepted = result.withUnsafeBytes { bytes in
         exact_app_modules_reply(
-          session, id, result != nil, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
+          session, id, success, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
       }
       if accepted { self.take() }
     }

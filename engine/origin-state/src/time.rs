@@ -184,7 +184,7 @@ std::thread_local! {
 pub struct Launch {
     /// The date (`set_time`'s fact).
     pub time: Option<WallTime>,
-    /// Where the viewer is (`set_place`'s fact, its seed included).
+    /// The viewer's locale, time zone and launch seed.
     pub place: Option<Place>,
     /// Where a live clock reads as the boot starts.
     pub clock: Option<f64>,
@@ -335,8 +335,8 @@ impl Default for Place {
 }
 
 impl Place {
-    /// The place a host tells before a boot, as `set_place`'s input:
-    /// `locale NUL timeZone NUL seed`, then optionally `NUL formatLocale`.
+    /// A host supplies `locale NUL timeZone NUL seed` at launch, optionally
+    /// followed by `NUL formatLocale`.
     pub fn launched(text: &str) -> Option<Place> {
         let mut fields = text.split('\0');
         let (locale, time_zone) = (fields.next()?, fields.next()?);
@@ -389,11 +389,13 @@ impl Place {
     }
 }
 
-/// Whether a plan's resource table reads the wall clock.
+/// The same host sample supplies the display locale for `t` and the fields of `exactTime`.
 pub fn reads_wall_clock(plan: &exact_plan::Plan) -> bool {
-    plan.resources
-        .iter()
-        .any(|row| plan.str(row.source) == SOURCE)
+    !plan.texts.is_empty()
+        || plan
+            .resources
+            .iter()
+            .any(|row| plan.str(row.source) == SOURCE)
 }
 
 /// Add host facts to the current launch without discarding facts already supplied to it.

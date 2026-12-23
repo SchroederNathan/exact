@@ -16,18 +16,18 @@ pub(crate) fn read(manifest: &serde_json::Value, plan: &Plan) -> Result<Option<P
         return Ok(None);
     };
     let policy: Policy = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
-    let uses = plan.view_bindings().any(|b| {
-        b.kind == exact_plan::BindingKind::Prop && b.id == PropId::AccessibilityKeyShortcuts as u16
-    });
+    let uses = crate::plan::has_prop(plan.view_bindings(), PropId::AccessibilityKeyShortcuts);
     Ok(uses.then_some(policy))
 }
 
-pub(crate) fn publish(policy: &Policy, page: &mut Page) {
+pub(crate) fn publish(policy: &Policy, page: &mut Page, modal_keys: bool) {
     let flags = crate::sanitize::escape_inline_script(&serde_json::to_string(policy).unwrap());
     page.html.push_str("<script>{const policy=");
     page.html.push_str(&flags);
-    page.html.push(';');
-    page.html.push_str(include_str!("shortcuts.js"));
-    page.html.push_str("}</script>");
+    page.html.push_str(&crate::routes::select_template(
+        concat!(";", include_str!("shortcuts.js"), "}</script>"),
+        "modal-keys",
+        modal_keys,
+    ));
     page.has_inline_script = true;
 }

@@ -32,6 +32,7 @@ const context=vm.createContext({document,crypto,URL,location:new URL('https://ap
     if(new URL(url,'https://app.example').origin!=='https://app.example'&&new Headers(options.headers).has('Exact-Login'))
       throw Error('cross-origin Exact-Login');
     const index=requests.length;requests.push(url);options.signal.addEventListener('abort',()=>cancelled.push(index));return new Promise(resolve=>pending[index]=resolve);}});
+if(steps.some(s=>s.pollute))vm.runInContext("Object.defineProperty(Object.prototype,'error',{value:'inherited',writable:true})",context);
 for(const root of roots){document.currentScript={parentNode:root,parentElement:root,replaceWith(){},remove(){}};for(const [,script]of html.matchAll(/<script>([\s\S]*?)<\/script>/g))vm.runInContext(script,context);}
 const settle=async()=>{for(let i=0;i<4;i++)await new Promise(done=>setTimeout(done,0));};
 const capture=()=>{const frames=roots.map(root=>Object.fromEntries(ids.map(id=>[id,root.find(id)?.textContent??'missing'])));return copies===1?frames[0]:frames;};

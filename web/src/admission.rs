@@ -8,7 +8,7 @@ use exact_diag::Diagnostic;
 use std::path::Path;
 
 use crate::{
-    diagnostic::{refusal, STATIC},
+    diagnostic::{input_error, refusal, unsupported, STATIC},
     provenance,
 };
 
@@ -31,7 +31,7 @@ pub fn check_session(entry: &Path, session: &mut contract::CompileSession) -> Ve
         Err(errors) => {
             return errors
                 .into_iter()
-                .map(|e| compile_refusal(e, entry, &root))
+                .map(|e| crate::diagnostic::compiler_refusal(e, entry, &root, Some(session)))
                 .collect()
         }
     };
@@ -51,6 +51,7 @@ pub fn check_session(entry: &Path, session: &mut contract::CompileSession) -> Ve
                     .filter(|w| {
                         w.id == crate::app_data::types::SKIPPED.name
                             || w.id == crate::diagnostic::SHARE_TARGET.name
+                            || w.id == crate::diagnostic::MOTION_IGNORED.name
                     })
                     .collect()
             }
@@ -69,10 +70,11 @@ pub fn check_session(entry: &Path, session: &mut contract::CompileSession) -> Ve
             ))
         })
         .collect();
-    for range in findings
-        .iter_mut()
-        .filter_map(|finding| finding.range.as_mut())
-    {
+    for range in findings.iter_mut().flat_map(|f| {
+        f.range
+            .iter_mut()
+            .chain(f.related.iter_mut().map(|r| &mut r.range))
+    }) {
         if let Some(relative) = sources.get(Path::new(&range.file)) {
             range.file = relative.to_string_lossy().into_owned();
         }
@@ -87,51 +89,16 @@ enum Source<'a> {
 
 pub(crate) fn authored_account(manifest: &serde_json::Value) -> Result<(), Box<Diagnostic>> {
     if let Some((message, fix)) = contract::Manifest::web_account_refusal(manifest) {
-        return Err(refusal(STATIC, message, fix).into());
+        return Err(unsupported(message, fix));
     }
     Ok(())
-}
-
-pub(crate) fn compile_refusal(e: contract::CompileError, entry: &Path, app: &Path) -> Diagnostic {
-    if e.id == "target-account-unsupported" {
-        for fix in [contract::WEB_FIX, contract::WEB_PATHS] {
-            if let Some(message) = e.message.strip_suffix(&format!(". {fix}")) {
-                return refusal(STATIC, message, fix);
-            }
-        }
-        return refusal(STATIC, &e.message, contract::WEB_FIX);
-    }
-    if e.id != "app-auth-required" {
-        return crate::diagnostic::compiler_refusal(e, entry, app);
-    }
-    let mut d = account_refusal(e.auth_required_construct().unwrap_or(&e.message), None);
-    let file = e.file.as_deref().unwrap_or(entry);
-    if let Ok(text) = std::fs::read_to_string(file) {
-        let start = text
-            .split_inclusive('\n')
-            .take(e.span.line.saturating_sub(1) as usize)
-            .map(str::len)
-            .sum::<usize>();
-        d.range = Some(exact_diag::Range::in_text(
-            file.strip_prefix(app).unwrap_or(file).to_string_lossy(),
-            &text,
-            start + e.span.col.saturating_sub(1) as usize,
-            start + e.span.end_col.saturating_sub(1) as usize,
-        ));
-    }
-    d
 }
 
 pub(crate) fn authored_data(manifest: &serde_json::Value) -> Result<(), Box<Diagnostic>> {
     if let Some(words) = manifest["data"].as_array() {
         for word in words.iter().filter_map(serde_json::Value::as_str) {
-            crate::projection::props::data_name(word).map_err(|why| {
-                refusal(
-                    crate::diagnostic::INPUT,
-                    why,
-                    "Rename the word in app.json and Contract",
-                )
-            })?;
+            crate::projection::props::data_name(word)
+                .map_err(input_error("Rename the word in app.json and Contract"))?;
         }
     }
     Ok(())
@@ -152,13 +119,8 @@ pub(crate) fn snapshot_data(
         if !crate::regions::included(&selected, node.parent, node.arm) {
             continue;
         }
-        for binding in node
-            .bindings
-            .iter()
-            .map(|id| plan.binding(id))
-            .filter(props::dataset)
-        {
-            let scope = props::site_scope(plan, node.parent, node.arm);
+        for binding in crate::plan::bindings(plan, &node).filter(props::dataset) {
+            let scope = crate::expr::Scope::at_arm(plan, node.arm);
             let diagnostic = |why: String| {
                 let mut diagnostic = refusal(
                     STATIC,
@@ -199,13 +161,10 @@ pub(crate) fn omit_native_hatch_props(plan: &mut exact_plan::Plan) {
     }
     let mut omitted = Vec::new();
     for node in plan.nodes.iter() {
-        let hatch = node
-            .bindings
-            .iter()
-            .map(|id| plan.binding(id))
-            .find(props::hatch);
+        let hatch = crate::plan::bindings(plan, &node).find(props::hatch);
         if let Some(hatch) = hatch.filter(|h| {
-            props::hatch_word(plan, h.expr).is_some_and(|word| !plan.handles_hatch(word, "web"))
+            crate::plan::literal_string(plan, h.expr)
+                .is_some_and(|word| !plan.handles_hatch(word, "web"))
         }) {
             for id in node.bindings.iter() {
                 let binding = plan.binding(id);
@@ -222,7 +181,87 @@ pub(crate) fn omit_native_hatch_props(plan: &mut exact_plan::Plan) {
     }
 }
 
-fn authored_hatches(
+fn image_refusal(plan: &Plan, site: usize, decorative: Option<bool>) -> Option<Diagnostic> {
+    use crate::diagnostic::INPUT;
+    use crate::projection::props;
+    use exact_kernel_style::PropId::*;
+
+    if let Some(label) = props::binding(plan, site, AccessibilityLabel) {
+        let text = crate::plan::literal_string(plan, label.expr)?;
+        if !text.is_empty() {
+            return text.trim().is_empty().then(|| refusal(
+                INPUT,
+                "This image alternative contains only whitespace",
+                r#"Describe the image or remove the whitespace to write `alt=""` for decoration"#,
+            ));
+        }
+        let conflict = if props::has_prop(plan, site, TabIndex) {
+            "tabindex"
+        } else if props::direct(plan, site, AccessibilityRole) == Some("img") {
+            "role"
+        } else if props::hidden(plan, site) == Some(false) {
+            "aria-hidden"
+        } else {
+            return None;
+        };
+        return Some(refusal(
+            INPUT,
+            format!("An empty image alternative conflicts with `{conflict}`"),
+            format!(
+                "Remove `{conflict}` for decoration or describe the image with a nonempty `alt`"
+            ),
+        ));
+    }
+    let labelled = props::binding(plan, site, AccessibilityLabelledBy).is_some_and(|b| {
+        crate::plan::literal_string(plan, b.expr).is_none_or(|s| !s.trim().is_empty())
+    });
+    if labelled
+        || props::hidden(plan, site) == Some(true)
+        || props::artwork::decorative(plan, site, decorative)
+    {
+        return None;
+    }
+    Some(refusal(
+        INPUT,
+        "This image has no text alternative",
+        r#"Describe the image with `alt="…"` or mark it as decorative with `alt=""`"#,
+    ))
+}
+
+pub(crate) fn images(
+    plan: &Plan,
+    map: &contract::SourceMap,
+    app: &Path,
+    census: &mut crate::census::Census,
+) {
+    let mut images = std::collections::BTreeMap::new();
+    for &site in &census.image_sites {
+        let decorative = census.decorative_images.get(&site).copied();
+        let Some(issue) = image_refusal(plan, site, decorative) else {
+            continue;
+        };
+        let (_, finding) = images
+            .entry((map.node(site), issue.message.clone()))
+            .or_insert((site, issue));
+        for (file, span) in map.node_calls(plan, site) {
+            let at = [span.line, span.col, span.line, span.end_col];
+            let Ok(range) = provenance::location(map, file, at, app) else {
+                continue;
+            };
+            if !finding.related.iter().any(|r| r.range == range) {
+                finding.related.push(exact_diag::Related {
+                    range,
+                    note: "This call includes the image".into(),
+                });
+            }
+        }
+    }
+    for (site, finding) in images.into_values() {
+        census.record_refusal(format!("node:{site}"), finding);
+    }
+}
+
+fn authored_nodes(
     plan: &Plan,
     manifest: &serde_json::Value,
     map: &contract::SourceMap,
@@ -230,14 +269,28 @@ fn authored_hatches(
     census: &mut crate::census::Census,
 ) {
     use crate::projection::props;
+    let mut unnamed = std::collections::BTreeSet::new();
     for (site, node) in plan.view_nodes() {
-        for binding in node
-            .bindings
-            .iter()
-            .map(|id| plan.binding(id))
-            .filter(props::hatch)
+        if node.node_type == exact_kernel_style::NodeType::Image as u8 {
+            census.image_sites.push(site);
+        }
+        if props::dialog(plan, &node)
+            && !props::dialog_named(plan, site)
+            && map
+                .node(site)
+                .is_none_or(|location| unnamed.insert(location))
         {
-            let word = props::hatch_word(plan, binding.expr);
+            census.record_refusal(
+                format!("node:{site}"),
+                refusal(
+                    crate::diagnostic::INPUT,
+                    "This dialog has no accessible name. A heading alone does not name the dialog.",
+                    r#"Give the heading id="dialog-title" and the dialog aria-labelledby="dialog-title", or set aria-label on the dialog"#,
+                ),
+            );
+        }
+        for binding in crate::plan::bindings(plan, &node).filter(props::hatch) {
+            let word = crate::plan::literal_string(plan, binding.expr);
             let (message, fix) = match word {
                 Some(word) if plan.handles_hatch(word, "web") => {
                     let hosts = manifest["hatches"]
@@ -263,10 +316,7 @@ fn authored_hatches(
             };
             let mut diagnostic = refusal(STATIC, message, fix);
             diagnostic.range = provenance::range(map, site, app).ok();
-            census.refusals.insert(
-                (format!("node:{site}"), diagnostic.message.clone(), None),
-                diagnostic,
-            );
+            census.record_refusal(format!("node:{site}"), diagnostic);
         }
     }
 }
@@ -280,7 +330,7 @@ pub(crate) fn admit(
     style_candidate: bool,
     census: &mut crate::census::Census,
 ) -> Result<(), Box<Diagnostic>> {
-    authored_hatches(plan, manifest, map, app, census);
+    authored_nodes(plan, manifest, map, app, census);
     crate::projection::styles::control_paint(plan, census)
         .map_err(|(site, why)| reject(&why, Some(Source::Node(site)), map, app))?;
     if let Err((name, why)) =
@@ -368,16 +418,14 @@ pub(crate) fn admit(
     for (needed, requirement, source) in requirements {
         if needed {
             let d = reject(requirement, source, map, app);
-            census
-                .refusals
-                .insert(("plan:requirement".into(), d.message.clone(), None), d);
+            census.record_refusal("plan:requirement", d);
         }
     }
     if let Some(name) = delivery {
         let mut diagnostic = refusal(
             STATIC,
-            format!("The web target does not support `exactDelivery()` for resource `{name}`"),
-            format!("Remove `{name}` and its reads from the web app, or build for a native host"),
+            format!("The web target cannot publish this `exactDelivery()` shape or lifetime for resource `{name}`"),
+            format!("Remove `{name}` or use a fixed record with version, buildNumber or production"),
         );
         match provenance::declared(map, name, app) {
             Ok(range) => diagnostic.range = range,
@@ -392,10 +440,9 @@ pub(crate) fn admit(
     }
 }
 
-/// Whether the document changes without navigation input, so every route keeps the live
-/// session: a clock ticks, or the account's login can change.
+/// A clock tick, login or language change can update a route without navigation.
 pub(crate) fn live(plan: &Plan) -> bool {
-    clock::enabled(plan) || auth::declared(plan)
+    clock::enabled(plan) || auth::declared(plan) || crate::texts::enabled(plan)
 }
 
 pub(crate) fn account_sources(
@@ -415,24 +462,20 @@ pub(crate) fn account_sources(
             plan.fetch_parts(f.headers)
                 .any(|(name, _)| name.eq_ignore_ascii_case("Exact-Login"))
         }) {
-            return Err(refusal(
-                STATIC,
-                "the `Exact-Login` header is reserved: `auth.web` sets it on every request to the page's origin",
+            return Err(unsupported(
+                "the `Exact-Login` header is reserved: `auth.web` sets it on every request to the account origin",
                 "Remove the `Exact-Login` header from the source",
-            )
-            .into());
+            ));
         }
         if manifest
             .get("event_streams")
             .and_then(serde_json::Value::as_object)
             .is_some_and(|streams| !streams.is_empty())
         {
-            return Err(refusal(
-                STATIC,
+            return Err(unsupported(
                 "`event_streams` cannot confirm `Exact-Login`, which `auth.web` requires of every answer",
                 "Remove `event_streams`, or read the same data through a declared HTTP source",
-            )
-            .into());
+            ));
         }
         return Ok(());
     }
@@ -464,34 +507,29 @@ pub(crate) fn admit_static(
     app: &Path,
     census: &mut crate::census::Census,
 ) -> Result<(), Box<Diagnostic>> {
+    let routed = plan.router.map(|_| plan.unselected());
     for (site, node) in plan.view_nodes() {
+        if let Some(probe) = &routed {
+            crate::bindings::styles::static_route_lengths(probe, &node, census);
+        }
         let active = !node.handlers.is_empty()
-            || node.bindings.iter().map(|id| plan.binding(id)).any(|b| {
-                !crate::projection::props::inert_binding(&b)
-                    && !crate::projection::props::dataset(&b)
-                    && !crate::bindings::fixed_style(plan, &b)
+            || crate::plan::bindings(plan, &node).any(|b| {
+                !crate::projection::props::fixed_markup(plan, &b)
                     && crate::active::reads_state(plan, b.expr)
             });
-        if active
-            && repeated(plan, node.parent, node.arm)
-            && !crate::bindings::dead_length_site(plan, &node)
-        {
+        if active && plan.repeated(node.arm) && !crate::bindings::dead_length_site(plan, &node) {
             let d = refusal(
                 crate::diagnostic::REPEATED,
                 format!("Node {site} is an active site inside a repeated region"),
                 "Move the active site outside the loop, or add per-instance active lowering",
             )
             .range(provenance::range(map, site, app).map_err(|e| reject(&e, None, map, app))?);
-            census
-                .refusals
-                .insert((format!("node:{site}"), d.message.clone(), None), d);
+            census.record_refusal(format!("node:{site}"), d);
         }
     }
     if crate::active::changing_regions(plan) {
         let d = reject("mutable region structure", None, map, app);
-        census
-            .refusals
-            .insert(("plan:region".into(), d.message.clone(), None), d);
+        census.record_refusal("plan:region", d);
     }
     for resource in &plan.resources {
         if crate::active::resource_inputs(plan, resource)
@@ -503,9 +541,7 @@ pub(crate) fn admit_static(
                 map,
                 app,
             );
-            census
-                .refusals
-                .insert(("plan:resource".into(), d.message.clone(), None), d);
+            census.record_refusal("plan:resource", d);
         }
     }
     Ok(())
@@ -539,21 +575,10 @@ fn reject(
     d
 }
 
-// A loop may enclose ordinary nodes and conditional regions before the active site.
-pub(crate) fn repeated(
-    plan: &Plan,
-    parent: Option<exact_plan::NodesId>,
-    arm: Option<exact_plan::ArmsId>,
-) -> bool {
-    parent.is_some_and(|id| {
-        let node = plan.node(id);
-        repeated(plan, node.parent, node.arm)
-    }) || arm.is_some_and(|id| {
-        let region = &plan.regions[plan.arms[id.0 as usize].region.0 as usize];
-        region.kind == exact_plan::RegionKind::Each || repeated(plan, region.parent, region.arm)
-    })
-}
-
 #[cfg(test)]
 #[path = "../tests/support/hatch-plan.rs"]
 mod hatch_plan_tests;
+
+#[cfg(test)]
+#[path = "labelled_by_tests.rs"]
+mod labelled_by;

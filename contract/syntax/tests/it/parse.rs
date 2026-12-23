@@ -278,6 +278,38 @@ fn a_template_literal_ends_on_its_own_line() {
 }
 
 #[test]
+fn a_template_expression_takes_no_line_comment() {
+    let text = |template: &str| {
+        let src = format!("component A:\n  state n = 4\n  view:\n    text `{template}`\n");
+        contract_syntax::parse_source(&src, 7)
+    };
+    for (template, start, end) in [
+        ("${n // 2}", 15, 19),
+        ("${// n}", 13, 17),
+        ("é ${n} ${`nested ${  n// 2  }`}", 34, 40),
+    ] {
+        let error = text(template).unwrap_err();
+        assert_eq!(error.id, "syntax-template-expr", "{template}: {error}");
+        assert_eq!(
+            error.span,
+            Span::at(4, start, end, 7),
+            "{template}: {error}"
+        );
+    }
+    // `//` in a string or in a template's own text is text.
+    for template in [
+        "${n / 2}",
+        "${n  }",
+        "${\"//\"}",
+        "${\"https://x.test/\"}",
+        "https://x.test/${n}",
+        "${`https://x.test/${n}`}",
+    ] {
+        text(template).unwrap_or_else(|e| panic!("{template}: {e}"));
+    }
+}
+
+#[test]
 fn if_when_and_their_explicit_else_need_non_empty_blocks() {
     let cases = [
         (
@@ -639,7 +671,16 @@ fn template_text_decodes_the_escapes_a_string_does_and_escaped_interpolation_is_
     // A string's refusal names the escapes it accepts too.
     let e = parse("component A\n  view\n    text \"a\\rb\"\n").unwrap_err();
     assert_eq!(e.id, "syntax-bad-escape", "{e:?}");
-    assert_eq!(e.message, format!("unknown escape `\\r`; {accepted}"));
+    let hint = r"Write `\u000d` for a carriage return or `\\r` for a backslash followed by r.";
+    assert_eq!(
+        e.message,
+        format!(r"unknown escape `\r`; {accepted}. {hint}")
+    );
+    let e = parse("component A\n  view\n    text `a\\rb`\n").unwrap_err();
+    assert_eq!(e.id, "syntax-bad-escape");
+    assert!(e.message.ends_with(hint));
+    assert_eq!(text(r"`\u000d\n`"), "\r\n");
+    assert_eq!(text(r"`\\r`"), r"\r");
     // A `\` that ends the line (trailing spaces trimmed) escapes nothing.
     let e = parse("component A\n  view\n    text \"a\\  \n").unwrap_err();
     assert_eq!(e.id, "syntax-bad-escape", "{e:?}");
@@ -1213,4 +1254,29 @@ fn paginated_resources_reject_conflicting_clauses_and_invalid_limits() {
             "syntax-resource-pages-next",
         );
     }
+}
+
+#[test]
+fn nested_list_sections_normalize_to_the_view_limit_on_a_default_stack() {
+    let nested = |pairs: usize| {
+        let mut source = String::from("component App:\n  view:\n");
+        for depth in 0..pairs {
+            let pad = " ".repeat(4 + 4 * depth);
+            source += &format!("{pad}list(height=200):\n{pad}  @rows:\n");
+        }
+        source + &" ".repeat(4 + 4 * pairs) + "text \"Leaf\"\n"
+    };
+    // 127 pairs and the leaf are 255 of the 256 view sites. Parse them on Rust's
+    // default 2 MiB thread stack, whatever `RUST_MIN_STACK` the test inherits.
+    let worker = std::thread::Builder::new().stack_size(2 << 20);
+    let parsed = worker.spawn(move || (parse(&nested(127)), parse(&nested(128))));
+    let (deepest, over) = parsed.unwrap().join().unwrap();
+    assert_eq!(over.unwrap_err().id, "syntax-view-depth");
+    let file = deepest.unwrap();
+    let (mut nodes, mut scrolls) = (&file.components[0].view, 0);
+    while let [Node::Element { tag, children, .. }] = nodes.as_slice() {
+        scrolls += usize::from(tag == "scroll");
+        nodes = children;
+    }
+    assert_eq!(scrolls, 127);
 }

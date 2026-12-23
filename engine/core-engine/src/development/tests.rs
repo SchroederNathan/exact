@@ -13,6 +13,50 @@ fn find(engine: &mut CoreEngine, id: &str) -> u32 {
     }
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn design_edits_reclaim_the_previous_projection_at_commit() {
+    let notes = Path::new("../../apps/notes").canonicalize().unwrap();
+    let app = Compiled::new(&notes.join("app.contract")).unwrap();
+    let original = app.plan().encode();
+    let mut engine = CoreEngine::compiled_for_verification(&app, 1).unwrap();
+    let mut scene = exact_scene::Snapshot::default();
+    let mut reclaims = Vec::new();
+    let mut present = |engine: &mut CoreEngine| {
+        reclaims.push(engine.table_work().unwrap().commit_reclaims);
+        let revision = engine.take_revision().unwrap().unwrap();
+        scene.apply(&revision).unwrap();
+        let h = revision.header;
+        let shown = Acknowledgement::new(h.session, h.revision, h.generation);
+        assert_eq!(engine.acknowledge(shown), Verdict::Accepted);
+    };
+
+    engine.open("/").unwrap();
+    present(&mut engine);
+    let work = engine.take_work().pop().unwrap();
+    let reply = Reply::Response {
+        status: 200,
+        headers: Vec::new(),
+        body: br#"[{"id":1,"title":"A"}]"#.to_vec(),
+    };
+    assert_eq!(engine.deliver(&work.capability, reply), Verdict::Accepted);
+    present(&mut engine);
+
+    let file = notes.join("app.forma");
+    let source = std::fs::read_to_string(&file).unwrap();
+    for color in ["#123456", "#772233"] {
+        let mut design = contract::CompileSession::new();
+        design.set_design_overlay(Some((file.clone(), source.as_str().into())));
+        engine
+            .replay_design_token(&mut design, "note.ink", color)
+            .unwrap();
+        present(&mut engine);
+        engine.replace_design_plan(&original).unwrap();
+        present(&mut engine);
+    }
+    assert_eq!(reclaims, [0, 3, 4, 5, 6, 7]);
+}
+
 /// A design edit must leave menu choices available to the hostless runner.
 #[test]
 fn an_authored_menu_survives_a_design_edit() {
@@ -96,7 +140,7 @@ fn compiled_engine_reads_screen_state_scene_and_exclusions() {
 }
 
 #[test]
-fn authored_tests_record_committed_clipboard_text_in_order() {
+fn hostless_engines_record_clipboard_writes_and_url_requests() {
     let dir = tempfile::tempdir().unwrap();
     let app = compile(
         &dir,
@@ -104,26 +148,169 @@ fn authored_tests_record_committed_clipboard_text_in_order() {
   state label = "First"
   action copy:
     copyText(label)
+    openURL("https://example.org/clip")
     copyText("Second")
   view:
-    button "Copy" press=copy testId="copy"
+    column:
+      video src="https://example.org/clip.mp4" controls=true width=240 height=120
+      button "Copy" press=copy testId="copy"
 "#,
     );
-    assert!(CoreEngine::compiled(&app, 1).is_err());
+    let ordinary = exact_core_link::dynamic(exact_core_plan::StyleColumn::Web)
+        .with_clipboard_writer(true)
+        .admit_on(
+            exact_core_plan::AdmissionHost::Portable,
+            app.plan(),
+            |_, _| {},
+        )
+        .unwrap();
+    assert!(!ordinary.missing.contains_key("command.copyText"));
+    for key in ["command.openURL", "value.prop.controls"] {
+        assert!(ordinary.missing.contains_key(key), "{key}");
+    }
+    let refusal = CoreEngine::compiled(&app, 1).err().unwrap();
+    assert!(refusal.contains("clipboard.write"), "{refusal}");
     std::fs::write(
         dir.path().join("app.json"),
-        r#"{"grants":["clipboard.write"]}"#,
+        r#"{"app":{"id":"org.example.clip","name":"Clip"},"grants":["clipboard.write"]}"#,
     )
     .unwrap();
-    let mut engine = CoreEngine::compiled_for_test(&app, 1, false).unwrap();
+    assert_eq!(app.clipboard_writer().unwrap_err(), refusal);
+    let app = Compiled::new(&dir.path().join("app.contract")).unwrap();
+    for mut engine in [
+        CoreEngine::compiled(&app, 1).unwrap(),
+        CoreEngine::compiled_for_test(&app, 2, false).unwrap(),
+        CoreEngine::compiled_with_accounts(&app, 3).unwrap(),
+    ] {
+        engine.open("/").unwrap();
+        let node = find(&mut engine, "copy");
+        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        let mut writes = Vec::new();
+        engine.take_clipboard_writes(|text| writes.push(text.to_owned()));
+        assert_eq!(writes, ["First", "Second"]);
+        engine.take_clipboard_writes(|_| panic!("delivered twice"));
+        let url = "https://example.org/clip";
+        if cfg!(any(exact_host_appkit, target_os = "ios")) || exact_core_plan::ANDROID_URL_BRIDGE {
+            assert_eq!(
+                engine.take_host_commands(),
+                [HostCommand::OpenUrl(url.into())]
+            );
+        } else {
+            assert_eq!(
+                engine.drain_session_commands(),
+                [("openURL".into(), vec![exact_plan::Value::str(url)])]
+            );
+        }
+    }
+}
+
+#[test]
+fn verification_preserves_a_boot_error_after_portable_admission() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = compile(&dir, "component App:\n  view:\n    text \"Diary\"\n");
+    let refusal = CoreEngine::compiled_for_verification(&app, 0)
+        .err()
+        .unwrap();
+    assert!(refusal.contains("nonzero identities"), "{refusal}");
+    assert!(matches!(app.portable[0].get(), Some(Ok(_))));
+    assert!(app.native[0].get().is_none());
+}
+
+#[test]
+#[cfg(not(any(exact_host_appkit, target_os = "ios")))]
+fn preview_cannot_answer_a_url_request_or_present_a_share_sheet() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = compile(
+        &dir,
+        r#"component App:
+  action go:
+    openURL("https://example.org", "status")
+    share(text="Clip")
+  view:
+    button id="status" press=go:
+      text "Open"
+"#,
+    );
+    let refusal = CoreEngine::compiled(&app, 1).err().unwrap();
+    for key in ["command.openURL.reply", "command.share"] {
+        assert!(refusal.contains(key), "{refusal}");
+    }
+}
+
+#[test]
+fn hostless_engines_carry_a_layout_transition() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = compile(
+        &dir,
+        r#"component App:
+  state shown = true
+  action toggle:
+    shown = !shown
+  view:
+    column padding=16 gap=8:
+      button "Toggle" press=toggle testId="toggle"
+      box testId="tile" width=48 height=48 margin-left=(shown ? 0 : 100)
+        -exact-layout-transition="320ms ease"
+"#,
+    );
+    let tile = |engine: &CoreEngine| {
+        let session = engine.session.as_ref().unwrap();
+        let id = session.target("tile").unwrap();
+        let row = session.reader().get(id).unwrap();
+        let site = session.node_site(id).unwrap().0;
+        let duration = session
+            .style_reader()
+            .paint(site, &row, [0.; 2])
+            .and_then(|paint| paint.layout_duration);
+        (row.frame()[0], duration)
+    };
+    let mut engine = CoreEngine::compiled(&app, 1).unwrap();
     engine.open("/").unwrap();
-    let node = find(&mut engine, "copy");
+    assert_eq!(tile(&engine), (16., Some(0.32)));
+    let node = find(&mut engine, "toggle");
     assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
     assert_eq!(engine.run(), Verdict::Accepted);
-    let mut writes = Vec::new();
-    engine.take_clipboard_writes(|text| writes.push(text.to_owned()));
-    assert_eq!(writes, ["First", "Second"]);
-    engine.take_clipboard_writes(|_| panic!("delivered twice"));
+    assert_eq!(tile(&engine), (116., Some(0.32)));
+}
+
+#[test]
+fn hostless_engines_carry_a_gradient_background() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = compile(
+        &dir,
+        r#"component App:
+  state warm = true
+  action flip:
+    warm = !warm
+  view:
+    main width="100%" height="100%":
+      column testId="fixed" background-image="linear-gradient(90deg, #c8102e, #1d4ed8)":
+        button "Flip" press=flip testId="flip"
+      column testId="bound" background-image=(warm ? "linear-gradient(#f97316, #facc15)" : "none"):
+        text "Two"
+"#,
+    );
+    let first_stop = |engine: &CoreEngine, name: &str| {
+        let session = engine.session.as_ref().unwrap();
+        let id = session.target(name).unwrap();
+        let row = session.reader().get(id).unwrap();
+        let declaration = session.node_site(id).unwrap();
+        session
+            .style_reader()
+            .paint(declaration.0, &row, [0.; 2])
+            .and_then(|paint| paint.gradient)
+            .map(|fill| fill.ramps[0][0][1])
+    };
+    let mut engine = CoreEngine::compiled(&app, 1).unwrap();
+    engine.open("/").unwrap();
+    assert_eq!(first_stop(&engine, "fixed"), Some(0xc8102eff));
+    assert_eq!(first_stop(&engine, "bound"), Some(0xf97316ff));
+    let node = find(&mut engine, "flip");
+    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert_eq!(first_stop(&engine, "fixed"), Some(0xc8102eff));
+    assert_eq!(first_stop(&engine, "bound"), None);
 }
 
 #[test]

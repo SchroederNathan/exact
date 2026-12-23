@@ -154,6 +154,12 @@ unsafe fn wait_revision(session: *mut c_void, wake: &WakeFlag) -> Box<Revision> 
     rev
 }
 
+unsafe fn visible(s: *mut c_void) -> Arc<mac::Frame> {
+    let session = &*s.cast::<WorkerSession>();
+    let meta = session.meta.0.lock().unwrap();
+    meta.appkit.visible.clone().expect("no displayed frame")
+}
+
 #[test]
 fn refusing_a_whole_frame_waits_for_new_input_and_recovers() {
     let bytes = contract::compile("component App:\n  view:\n    text \"Hello\" width=\"100%\"\n")
@@ -263,6 +269,7 @@ fn check_haptic_wake(redraw: bool) {
             session.worker.as_ref().unwrap().turns(0).unwrap();
         };
         fence();
+        let shown = visible(session);
         let seen = *wake.count.lock().unwrap();
         let mut cues = Vec::<u8>::new();
         let context = ptr::from_mut(&mut cues).cast();
@@ -281,6 +288,8 @@ fn check_haptic_wake(redraw: bool) {
         assert_eq!(!revision.is_null(), redraw);
         if redraw {
             drop(Box::from_raw(revision.cast::<Revision>()));
+        } else {
+            assert!(Arc::ptr_eq(&shown, &visible(session)));
         }
         exact_worker_take_haptics(session, context, Some(record));
         exact_worker_take_haptics(session, context, Some(record));
@@ -414,6 +423,80 @@ fn worker_delivers_press_and_text_inputs_with_shown_identity() {
         );
 
         crate::captured::exact_shown_identity_release(id_ptr);
+        exact_worker_free(session);
+    }
+}
+
+#[test]
+fn worker_keeps_running_after_stale_picker_text_but_reports_a_failed_handler() {
+    let plan = contract::compile(
+        r#"component App:
+  state day = "2026-01-01"
+  state divisor = 1
+  action pick(v: string):
+    if v == "2026-12-31":
+      divisor = 1 / (divisor - divisor)
+    day = v
+  view:
+    column:
+      input type="date" value=day input=pick max="2026-12-31" aria-label="Day"
+      text `day:${day}`
+"#,
+    )
+    .unwrap()
+    .encode();
+    unsafe {
+        let session = grid_worker(&plan, 103, 17.0);
+        let wake = attach_wake(session);
+        let rev = wait_revision(session, &wake);
+        let identity = exact_worker_shown_identity(session);
+        let day = rev
+            .nodes
+            .iter()
+            .find(|n| n.kind == exact_scene::Kind::Date as u32)
+            .unwrap();
+        let target = Target::new(rev.header.revision, day.node, day.generation);
+        let post = |text: &[u8]| {
+            let mut queued = false;
+            assert!(exact_worker_text(
+                session,
+                &target,
+                identity,
+                text.as_ptr(),
+                text.len(),
+                &mut queued
+            ));
+            assert!(queued);
+        };
+        let error = || {
+            let mut len = 0;
+            let bytes = exact_worker_error(session, &mut len);
+            String::from_utf8_lossy(slice::from_raw_parts(bytes, len)).into_owned()
+        };
+        // A previously valid choice can fall outside the live bounds before dispatch.
+        #[cfg(exact_host_appkit)]
+        post(b"2027-01-01");
+        post(b"2026-03-04");
+        let picked = wait_revision(session, &wake);
+        assert!(revision_texts(&picked).contains(&"day:2026-03-04".into()));
+        let failure = error();
+        assert!(failure.is_empty(), "{failure}");
+
+        // A handler that fails still ends the session.
+        post(b"2026-12-31");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let failed = loop {
+            let seen = *wake.count.lock().unwrap();
+            assert!(exact_worker_take(session).is_null());
+            let failed = error();
+            if !failed.is_empty() || Instant::now() > deadline {
+                break failed;
+            }
+            wake.wait_for_increment(seen, Duration::from_millis(50));
+        };
+        assert_eq!(failed, "worker turn CommitRefused");
+
+        crate::captured::exact_shown_identity_release(identity);
         exact_worker_free(session);
     }
 }
@@ -987,13 +1070,11 @@ fn published_identifiers_come_from_the_taken_worker_revision() {
             let mut meta = session.meta.0.lock().unwrap();
             let frame = meta.appkit.visible.as_ref().unwrap();
             assert!(frame.shown.is_some());
-            assert!(
-                frame.quiet().is_empty(),
-                "static text has no scroll interval"
-            );
-            // A newer, empty frame must not leak into the current projection.
+            assert!(frame.quiet.is_empty(), "static text has no scroll interval");
+            // The worker stages the next frame before its revision reaches the mailbox.
             meta.appkit.pending = Some(Arc::new(mac::Frame::default()));
         }
+        assert!(exact_worker_take(s).is_null());
         let mut names = Vec::<(u32, String)>::new();
         let ctx = ptr::from_mut(&mut names).cast();
         let cursor = exact_worker_identifiers(s, ptr::null_mut(), ctx, receive);
@@ -1045,11 +1126,7 @@ fn published_identifiers_follow_names_across_display_updates() {
             .find(|n| n.flags & exact_scene::flag::PRESSABLE != 0)
             .unwrap();
         let (id, generation) = (button.node, button.generation);
-        let visible = || {
-            let meta = session.meta.0.lock().unwrap();
-            meta.appkit.visible.clone().unwrap()
-        };
-        let first = visible();
+        let first = visible(s);
         let mut cursor = ptr::null_mut();
         for (i, expected) in [
             vec!["next", "café"],
@@ -1082,7 +1159,7 @@ fn published_identifiers_follow_names_across_display_updates() {
                 );
                 exact_apple_session::identifiers::exact_identifier_cursor_free(fresh.cast());
                 assert_eq!(names, ["next", "café"]);
-                assert!(visible().shares_identifiers(&first));
+                assert!(visible(s).shares_identifiers(&first));
             }
         }
         exact_apple_session::identifiers::exact_identifier_cursor_free(cursor.cast());
@@ -1222,6 +1299,10 @@ fn button_metrics_reach_the_worker_before_its_first_open() {
     }
     assert_eq!(probe.released.load(Ordering::SeqCst), 1);
 }
+
+#[cfg(all(exact_native, exact_host_appkit))]
+#[path = "worker_motion_tests.rs"]
+mod motion;
 
 static WORKER_CLOCK_BITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 unsafe extern "C" fn test_worker_uptime() -> f64 {

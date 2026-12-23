@@ -6,9 +6,7 @@
 //! (`exact-stdlib`, `exact-num`, `exact-route`, `exact-motion`) or one of the sources
 //! both engines compile (`lists`, `strings`, `format`).
 use super::{bounds, format, lists, strings, Frame, Handler, Step, Trap};
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
+use alloc::{borrow::ToOwned, string::String, vec::Vec};
 #[cfg(not(exact_core_no_std))]
 use exact_motion::math;
 use exact_plan::{strings::MAX_STRING, Opcode, Stdlib, Value};
@@ -16,6 +14,7 @@ use exact_plan::{strings::MAX_STRING, Opcode, Stdlib, Value};
 use libm as math;
 
 struct Args<'a> {
+    plan: &'a exact_plan::Plan,
     values: &'a [Value],
     scope: &'a mut dyn super::Scope,
     pc: usize,
@@ -58,6 +57,14 @@ impl Args<'_> {
     }
 }
 macro_rules! roster {
+    (pure { $($pure:ident => $step:ident,)+ } $($rest:tt)*) => {
+        /// Whether a library entry's answer is its arguments' alone.
+        #[inline]
+        pub fn pure(call: Stdlib) -> bool {
+            matches!(call, $(Stdlib::$pure)|+)
+        }
+        roster!($($pure => $step,)+ $($rest)*);
+    };
     ($($id:ident => $name:ident),+ $(,)?) => {
         pub(crate) fn resolve_call(f: Stdlib) -> Option<(Handler, &'static str)> {
             match f {
@@ -75,7 +82,7 @@ macro_rules! roster {
         $(pub fn $name(f: &mut Frame<'_>, step: &Step) -> Result<(), Trap> {
             let n = Stdlib::$id.arity();
             let at = f.arguments(n).ok_or(Trap::Arity { pc: step.pc, expected: n })?;
-            let value = Args { scope: f.scope, values: &f.stack[at..], pc: step.pc, steps: &mut f.fuel.lists }.$name()?;
+            let value = Args { plan: f.plan, scope: f.scope, values: &f.stack[at..], pc: step.pc, steps: &mut f.fuel.lists }.$name()?;
             if n > 0 {
                 f.stack[at] = value;
                 f.stack.truncate(at + 1);
@@ -121,52 +128,56 @@ fn keep_list(items: Vec<Value>, pc: usize) -> Result<Value, Trap> {
     Ok(v)
 }
 roster! {
+    pure {
+        ToFixed => to_fixed, FormatTime => format_time,
+        ToString => to_string,
+        Length => length,
+        Range => range,
+        EncodeRouteSegment => encode_route_segment,
+        Join => join,
+        Slice => slice,
+        Includes => includes,
+        ParseNumber => parse_number,
+        Concat => concat,
+        At => at,
+        First => first,
+        Max => max,
+        Trim => trim,
+        Min => min,
+        Floor => floor,
+        IsEmpty => is_empty,
+        IndexOf => index_of,
+        Round => round,
+        Ceil => ceil,
+        StartsWith => starts_with,
+        ReplaceAll => replace_all,
+        EscapeHtml => escape_html,
+        SortBy => sort_by,
+        Split => split,
+        EncodeURIComponent => encode_uri_component,
+        EndsWith => ends_with,
+        Flat => flat,
+        Sum => sum,
+        ToLowerCase => to_lower_case,
+        ToUpperCase => to_upper_case,
+        Sin => sin,
+        Cos => cos,
+        CalendarDiff => calendar_diff,
+        FormatDecimal => format_decimal,
+        FormatDate => format_date,
+        FormatNumber => format_number,
+        FormatDay => format_day,
+    }
     Top => top, Push => push, Go => go, Select => select, Stack => stack, Open => open,
     Back => back, SearchParam => search_param, Replace => replace, Reset => reset,
-    ToFixed => to_fixed, FormatTime => format_time, PerformanceNow => performance_now,
-    ToString => to_string,
-    Length => length,
-    Range => range,
-    EncodeRouteSegment => encode_route_segment,
-    Join => join,
-    Slice => slice,
-    Includes => includes,
-    ParseNumber => parse_number,
-    Concat => concat,
-    At => at,
-    First => first,
-    Max => max,
-    Trim => trim,
-    Min => min,
-    Floor => floor,
-    IsEmpty => is_empty,
-    IndexOf => index_of,
-    Round => round,
-    Ceil => ceil,
-    StartsWith => starts_with,
-    ReplaceAll => replace_all,
-    EscapeHtml => escape_html,
-    SortBy => sort_by,
-    Split => split,
-    EncodeURIComponent => encode_uri_component,
-    EndsWith => ends_with,
-    Flat => flat,
-    Sum => sum,
+    PerformanceNow => performance_now,
     Depth => depth,
     Params => params,
     Fragment => fragment,
-    ToLowerCase => to_lower_case,
-    ToUpperCase => to_upper_case,
-    Sin => sin,
-    Cos => cos,
-    CalendarDiff => calendar_diff,
-    FormatDecimal => format_decimal,
-    FormatDate => format_date,
-    FormatNumber => format_number,
-    FormatDay => format_day,
     Frame => frame,
     RangeFrame => range_frame,
     Measure => measure,
+    T => t,
 }
 
 // Only hosts with a point reader link this step through lower_linked.
@@ -520,11 +531,7 @@ impl Args<'_> {
         Ok(Value::Number(n))
     }
     fn floor(&mut self) -> Result<Value, Trap> {
-        #[cfg(not(exact_core_no_std))]
-        let v = self.number(0)?.floor();
-        #[cfg(exact_core_no_std)]
-        let v = libm::floor(self.number(0)?);
-        Ok(Value::Number(v))
+        Ok(Value::Number(crate::float::floor(self.number(0)?)))
     }
     fn is_empty(&mut self) -> Result<Value, Trap> {
         Ok(Value::Bool(match &self.values[0] {
@@ -547,11 +554,7 @@ impl Args<'_> {
         Ok(Value::Number(n))
     }
     fn ceil(&mut self) -> Result<Value, Trap> {
-        #[cfg(not(exact_core_no_std))]
-        let v = self.number(0)?.ceil();
-        #[cfg(exact_core_no_std)]
-        let v = libm::ceil(self.number(0)?);
-        Ok(Value::Number(v))
+        Ok(Value::Number(crate::float::ceil(self.number(0)?)))
     }
     fn starts_with(&mut self) -> Result<Value, Trap> {
         Ok(Value::Bool(self.text(0)?.starts_with(self.text(1)?)))
@@ -606,5 +609,23 @@ impl Args<'_> {
         Ok(Value::Number(
             lists::sum(self.items(0)?).ok_or_else(|| self.mismatch())?,
         ))
+    }
+
+    /// The compiler converts placeholder values to strings before calling `t` (LLP 1060 §3).
+    fn t(&mut self) -> Result<Value, Trap> {
+        let (locale, key, pairs) = (self.text(0)?, self.text(1)?, self.items(2)?);
+        let text = self
+            .plan
+            .localized(locale, key)
+            .ok_or_else(|| self.mismatch())?;
+        let value = |name: &str| {
+            pairs
+                .chunks_exact(2)
+                .find(|p| p[0].as_str() == Some(name))?[1]
+                .as_str()
+        };
+        let filled = exact_plan::strings::fill(text, value, MAX_STRING)
+            .ok_or(Trap::StringTooLong { pc: self.pc })?;
+        Ok(Value::str(&filled))
     }
 }

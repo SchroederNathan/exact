@@ -8,11 +8,11 @@ private func measureButton(
 ) {
   guard let context, let result else { return }
   let snapshot = Unmanaged<ButtonSnapshot>.fromOpaque(context).takeUnretainedValue()
-  let title = String(decoding: UnsafeBufferPointer(start: bytes, count: count), as: UTF8.self)
+  let titleBytes = UnsafeBufferPointer(start: bytes, count: count)
   let symbol = CGSize(width: CGFloat(symbolWidth) / 64, height: CGFloat(symbolHeight) / 64)
   guard
     let answer = snapshot.measure(
-      ButtonFace(style: style, size: size), title: title, symbol: symbol, width: width)
+      ButtonFace(style: style, size: size), titleBytes: titleBytes, symbol: symbol, width: width)
   else { return }
   result.pointee.width = Float(answer.size.width)
   result.pointee.height = Float(answer.size.height)
@@ -25,8 +25,9 @@ private func measureSymbol(
 ) {
   guard let context, let result else { return }
   let snapshot = Unmanaged<ButtonSnapshot>.fromOpaque(context).takeUnretainedValue()
-  let role = String(decoding: UnsafeBufferPointer(start: bytes, count: count), as: UTF8.self)
-  guard let size = snapshot.symbols[role] else { return }
+  guard let size = snapshot.symbolSize(UnsafeBufferPointer(start: bytes, count: count)) else {
+    return
+  }
   result.pointee.width = Float(size.width)
   result.pointee.height = Float(size.height)
 }
@@ -84,7 +85,7 @@ final class ButtonEnvironment {
       let session = view.session, let changed = environment.update(view, session)
     else { return }
     if changed {
-      view.refreshMaterialAppearance()
+      view.refreshButtonAppearance()
       view.take()
     } else {
       view.refuse("Could not update native button measurements")
@@ -103,11 +104,9 @@ final class ButtonEnvironment {
       locale: Locale.current.identifier, weight: traits.legibilityWeight)
     guard key != previous else { return nil }
     var symbols: [String: UIImage] = [:]
-    let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
-    let configuration = UIImage.SymbolConfiguration(font: font)
     for (role, key) in admittedButtonSymbols {
       guard let image = view.symbolImage(key) else { return false }
-      symbols[role] = image.applyingSymbolConfiguration(configuration) ?? image
+      symbols[role] = image
     }
     guard let snapshot = ButtonSnapshot(faces: admittedButtons, traits: traits, symbols: symbols),
       publishButtonMetrics(

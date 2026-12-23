@@ -1,6 +1,10 @@
 //! The reference page, `cli/REFERENCE.md`, rendered from the operation
 //! table. A test holds the committed page equal to this.
 
+#[path = "../../../diag/tests/support/citations.rs"]
+mod citations;
+use citations::has_llp_citation;
+
 use super::support::generated;
 use exact_cli::table::{OPERATIONS, SECTIONS};
 use exact_diag::catalog::reference_anchor;
@@ -63,6 +67,24 @@ fn the_reference_page_is_current() {
     generated(&path, &page(), "cargo test -p exact-cli --test table");
 }
 
+#[test]
+fn non_governs_help_omits_llp_citations() {
+    let violations: Vec<&str> = OPERATIONS
+        .iter()
+        .filter(|op| op.verb != "governs")
+        .filter(|op| {
+            has_llp_citation(&exact_cli::help::verb(op))
+                || has_llp_citation(op.output)
+                || op.refused.is_some_and(has_llp_citation)
+        })
+        .map(|op| op.verb)
+        .collect();
+    assert!(
+        violations.is_empty(),
+        "cli/tables/operations.toml help and output outside governs must not cite internal LLPs: {violations:?}"
+    );
+}
+
 fn page() -> String {
     let mut out = String::from(
         "# exact: command reference\n\n\
@@ -112,7 +134,7 @@ const TERMINAL_AND_COMPILER: &str = "\
 
 `exact tui dev terminal.contract app.ts` runs a terminal app with live reload, and \
 `exact tui build terminal.contract app.ts -o my-app` writes it as one executable. Follow the \
-[terminal guide](https://exact.expo.dev/docs/platforms/terminal) to install `exact-tui-build`, the runner for `exact tui`.
+[terminal guide](../docs/site/pages/platforms/terminal.md) to install `exact-tui-build`, the runner for `exact tui`.
 
 ### The Contract compiler
 
@@ -123,13 +145,13 @@ const TERMINAL_AND_COMPILER: &str = "\
 | --- | --- |
 | `contract build <file.contract> --json` | Compiles a file and its imports and prints the diagnostics. `[]` means there are none. |
 | `contract vocab [<name>]` | Prints the [Contract lookup card](../contract/reference/CARD.md), or the entry for one function, tag, style or concept. |
-| `contract migrate <file.contract>` | Rewrites the Exact 2 spellings in one file in place. See [Migrate from Exact 2](https://exact.expo.dev/docs/migrate#update-contract-files). |
-| `contract forma check <app>` | Checks the app's design tokens. See [Forma's commands](https://exact.expo.dev/docs/learn/forma#commands). |
+| `contract migrate <file.contract>` | Rewrites the Exact 2 spellings in one file in place. See [Migrate from Exact 2](../docs/site/pages/migrate.md#update-contract-files). |
+| `contract forma check <app>` | Checks the app's design tokens. See [Forma's commands](../docs/site/pages/forma.md#commands). |
 | `contract types <file.contract> [-o app.d.ts]` | Writes the TypeScript types of the file's data shapes. |
 | `contract rust <file.contract> [-o shapes.rs]` | Writes the Rust structs of the file's data shapes. |
 | `contract symbols <file.contract>` | Prints each definition and reference in the file and its imports, with its file, line and column, as JSON. |
 | `contract preflight <app-directory> [--target <host>]` | Checks offline that `app.json` lists each package the app uses, with the grants, configuration and permissions it needs. |
-| `contract verify <file.contract>` | Checks the properties in the app’s test file during tests and generated runs. See [State properties](https://exact.expo.dev/docs/learn/testing#state-properties). |
+| `contract verify <file.contract>` | Checks the properties in the app’s test file during tests and generated runs. See [State properties](../docs/site/pages/testing.md#state-properties). |
 ";
 
 fn ids(names: &[&str]) -> String {
@@ -138,4 +160,106 @@ fn ids(names: &[&str]) -> String {
         .map(|n| format!("[`{n}`](../diag/REFERENCE.md#{n})"))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+#[test]
+fn migrate_reports_nested_files_and_only_rewrites_the_selected_source() {
+    let child = b"shape Note\n  id: string\ncomponent Badge\n  view\n    text \"Badge\"\n";
+    let (out, scratch) = super::run(
+        "exact migrate --from-exact2",
+        &[
+            (
+                "app.contract",
+                b"use Badge from \"./ui/badge.contract\"\ncomponent App:\n  view:\n    Badge()\n",
+            ),
+            ("ui/badge.contract", child),
+        ],
+    );
+    assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+    let path = scratch.0.join("ui/badge.contract");
+    assert_eq!(std::fs::read(&path).unwrap(), child);
+    let rewrite = || {
+        exact_cli::run(
+            &[
+                "migrate".into(),
+                "ui/badge.contract".into(),
+                "--write".into(),
+            ],
+            &scratch.0,
+        )
+    };
+    let wrote = rewrite();
+    assert_eq!(wrote.exit_code, 0, "{:?}", wrote.findings);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "type Note = {\n  id: string,\n}\ncomponent Badge:\n  view:\n    text \"Badge\"\n"
+    );
+    assert_eq!(rewrite().exit_code, 0);
+    let scan = exact_cli::run(&["migrate".into(), "--from-exact2".into()], &scratch.0);
+    assert!(scan.result["checklist"]
+        .to_string()
+        .contains("ui/badge.contract: unchanged"));
+    let invalid = exact_cli::run(&["migrate".into(), "--write".into()], &scratch.0);
+    assert_ne!(invalid.exit_code, 0);
+}
+
+#[test]
+fn migration_distinguishes_beta_support_from_syntax_edits() {
+    let music = b"shape Clock\n  bpm: number\ncomponent App\n  resource beat = exactTransport() as shape Clock\n  view\n    text beat.bpm\n";
+    let (out, dir) = super::run(
+        "exact migrate --from-exact2",
+        &[
+            ("app.json", br#"{"app":{"id":"org.example.recipe","name":"Recipe"},"packages":["@exact/clipboard"],"grants":["clipboard.write"]}"#),
+            ("beat.contract", music),
+            ("app.contract", b"shape Title\n  title: string\ncomponent App\n  resource info = playSound() as shape Title\n  view\n    text info.title\n"),
+            ("app.ts", b"export function playSound() { return { title: 'Song title' }; }\n"),
+            ("midi.contract", b"component App:\n  action connect:\n    requestMIDIAccess()\n  view:\n    button \"Connect\" press=connect\n"),
+            ("sequence.contract", b"component App\n  state on = false\n  sequence groove when on\n    play([], bpm=120)\n  view\n    text \"Drums\"\n"),
+            ("hit.contract", b"component App:\n  action hit(src: string):\n    playSound(src, at=performanceNow() + 100)\n  view:\n    button \"Kick\" press=hit(\"assets/kick.wav\")\n"),
+            ("timed.contract", b"component App\n  action hit\n    playSound(\"assets/kick.wav\", at=performanceNow() + 100)\n  view\n    button \"Kick\" press=hit\n"),
+            ("capture.contract", b"use pcmTap from \"@exact/media-capture\"\ncomponent App\n  view\n    text \"Live\"\n"),
+            ("stream.contract", b"use pcmTap from \"@exact/media\"\ncomponent App:\n  view:\n    text \"Live\"\n"),
+            ("copy.contract", b"use writeText from \"@exact/clipboard\"\ncomponent App:\n  action copy:\n    writeText(text=\"Hello\")\n  view:\n    button \"Copy\" press=copy\n"),
+            ("alias.contract", b"use writeText as playSound from \"@exact/clipboard\"\ncomponent App:\n  action copy:\n    playSound(text=\"Hello\")\n  view:\n    button \"Copy\" press=copy\n"),
+            ("local.contract", br#"fn playSound(title: string) -> string = title
+component playSound:
+  state title = "Start"
+  action playSound:
+    title = "Pressed"
+  view:
+    button playSound(title) press=playSound
+"#),
+            ("text.contract", b"shape Entry\n  value: string\ncomponent App\n  view\n    text \"exactMIDI() and sequence\"\n"),
+        ],
+    );
+    assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+    let steps = out.result["checklist"].as_array().unwrap();
+    for (file, reason) in [
+        ("beat", "transport"),
+        ("app", "ready"),
+        ("midi", "MIDI"),
+        ("sequence", "sequence playback"),
+        ("timed", "sampler"),
+        ("hit", "sampler"),
+        ("capture", "@exact/media-capture"),
+        ("stream", "pcmTap"),
+        ("copy", "unchanged"),
+        ("alias", "unchanged"),
+        ("local", "unchanged"),
+        ("text", "ready"),
+    ] {
+        let step = steps
+            .iter()
+            .filter_map(|s| s.as_str())
+            .find(|s| s.starts_with(&format!("{file}.contract:")))
+            .unwrap();
+        assert!(step.contains(reason), "{step}");
+        if !matches!(reason, "ready" | "unchanged") {
+            assert!(
+                step.contains("unavailable in the beta") && !step.contains("ready"),
+                "{step}"
+            );
+        }
+    }
+    assert_eq!(std::fs::read(dir.0.join("beat.contract")).unwrap(), music);
 }

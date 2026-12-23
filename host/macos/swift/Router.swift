@@ -5,12 +5,8 @@ import Foundation
 /// paint, so AppKit can hide every descendant while retaining local state.
 final class AppRouteRoots {
   private var nodes = Set<UInt32>()
-  private struct ReturnFocus {
-    let page: UInt32
-    let generation: UInt32
-    let target: UInt32
-    let targetGeneration: UInt32
-  }
+  private typealias Mount = (id: UInt32, generation: UInt32)
+  private typealias ReturnFocus = (page: Mount, target: Mount)
   private var coveredFocus: [UInt32: ReturnFocus] = [:]
   private var returning: ReturnFocus?
 
@@ -21,20 +17,21 @@ final class AppRouteRoots {
       return
     }
     returning = nil
-    guard let snapshot = host.snapshot, visible.contains(focus.page),
-      snapshot.node(focus.page)?.generation == focus.generation,
-      snapshot.node(focus.target)?.generation == focus.targetGeneration,
-      let root = host.views[focus.page], let view = host.views[focus.target],
+    guard let snapshot = host.snapshot, visible.contains(focus.page.id),
+      snapshot.node(focus.page.id)?.generation == focus.page.generation,
+      snapshot.node(focus.target.id)?.generation == focus.target.generation,
+      let root = host.views[focus.page.id], let view = host.views[focus.target.id],
       view.isDescendant(of: root), let owner = root.window,
       owner === macInputWindow(host),
       owner.firstResponder === owner || owner.firstResponder === host
     else { return }
-    host.focusMacNodeById(focus.target, notifyEngine: false)
+    host.focusMacNodeById(focus.target.id, notifyEngine: false)
   }
 
   private(set) var visible = Set<UInt32>()
   private(set) var toolbarRoutes = Set<UInt32>()
   private(set) var showBack = false
+  private(set) var backAllowed = true
   private(set) var backRoute: UInt32?
 
   func contains(_ node: UInt32) -> Bool { nodes.contains(node) }
@@ -70,21 +67,23 @@ final class AppRouteRoots {
         view.isDescendant(of: root), let node = snapshot.node(target),
         let parent = snapshot.node(page)
       else { return }
-      coveredFocus[page] = ReturnFocus(
-        page: page, generation: parent.generation, target: target, targetGeneration: node.generation
-      )
-    }
-    for page in visible where !before.contains(page) {
-      if let focus = coveredFocus.removeValue(forKey: page) { returning = focus }
+      saveMacFieldEdit(view)
+      if host.fieldFocus?.node == target { host.fieldFocus = nil }
+      coveredFocus[page] = (page: (page, parent.generation), target: (target, node.generation))
     }
     host.routeOwners.retainMounted(snapshot)
     let next = Set(entries.map(\.node).filter { $0 != 0 })
-    let changed = nodes.symmetricDifference(next)
+    var changed = nodes.symmetricDifference(next)
     nodes = next
     for id in changed where !next.contains(id) {
       coveredFocus[id] = nil
     }
-    // A push or tab switch can change visibility without changing either node.
+    // An edit can reach an inert field on the worker without changing its frame on return.
+    for page in visible where !before.contains(page) {
+      guard let focus = coveredFocus.removeValue(forKey: page) else { continue }
+      returning = focus
+      changed.insert(focus.target.id)
+    }
     return changed.union(before.symmetricDifference(visible))
   }
 
@@ -97,19 +96,20 @@ final class AppRouteRoots {
       let outlet: UInt32
       let column: UInt32
     }
-    struct Stack {
-      let top: UInt32
-      let pushed: Bool
-    }
+    backAllowed = !entries.contains(where: entryBackWithheld)
     let tabbed = entries.contains { entryPresentedStack($0) != 0 }
     var columns: [SlotKey: UInt32] = [:]
-    var stacks: [UInt32: Stack] = [:]
+    var stacks: [UInt32: (top: UInt32, pushed: Bool)] = [:]
     var modals: [UInt32: [ExactSceneEntry]] = [:]
     for e in entries where !tabbed || entryPresentedStack(e) != 0 {
       if e.modal_group == 0 {
-        columns[SlotKey(outlet: e.outlet, column: e.column)] = e.node
+        // On collapse, a retained detail covers the page before it in the same column.
+        let key = SlotKey(outlet: e.outlet, column: e.column)
+        if let page = columns.updateValue(e.node, forKey: key), nodes.contains(e.node) {
+          covering(page)
+        }
         if e.column != 3 {
-          stacks[e.outlet] = Stack(top: e.node, pushed: stacks[e.outlet] != nil)
+          stacks[e.outlet] = (e.node, stacks[e.outlet] != nil)
         }
       } else {
         modals[e.modal_group, default: []].append(e)
@@ -133,7 +133,7 @@ final class AppRouteRoots {
         }
       }
       if inDocument {
-        stacks = [root.modal_group: Stack(top: top.node, pushed: pages.count > 1)]
+        stacks = [root.modal_group: (top.node, pages.count > 1)]
       }
       visible.insert(top.node)
       previous = top.node
@@ -148,11 +148,11 @@ final class AppRouteRoots {
 
 extension SessionView {
   func performNavigationBack() -> Bool {
-    guard let session, !routeSheets.transitioning else { return false }
+    guard let session, routeRoots.backAllowed, !routeSheets.transitioning else { return false }
     let button = appToolbarBack(self)
     let generation = button.flatMap { snapshot?.node($0.id)?.generation }
     flushPendingFocusOut()
-    guard self.session == session else { return false }
+    guard self.session == session, routeRoots.backAllowed else { return false }
     if let button {
       guard let generation, let current = appToolbarBack(self), current.id == button.id,
         current.enabled, snapshot?.node(button.id)?.generation == generation

@@ -75,6 +75,28 @@ export function blurRedirectTests(page,once){
    expect(lost).toEqual(['/','/','kept',null,0,[[false],0,'/',true],['Uncaught InvalidStateError: stamp refused']]);
   });
  }
+ test('embedded links navigate only the current frame for same-tab targets',async()=>{
+  await page('blur-embed-change',async e=>{
+   const result=await e(`(()=>{
+    const app=mountEmbed(host,{shadow:true});
+    const link=host.shadowRoot.querySelector('a');
+    const follow=target=>{
+     link.target=target;
+     let handled;
+     document.addEventListener('click',event=>{
+      handled=event.defaultPrevented;
+      event.preventDefault();
+     },{once:true});
+     link.click();
+     return [handled,app.url];
+    };
+    const results=['_blank','other','_top','_SeLf'].map(follow);
+    app.destroy();
+    return results;
+   })()`);
+   expect(result).toEqual([[false,'/'],[false,'/'],[false,'/'],[true,'/detail']]);
+  },undefined,'typeof window.mountEmbed==="function"');
+ });
  for(const kind of ['change','blur']){
   const name='blur-embed-'+kind;
   test(name+' delivers only the mounted field on public navigation',async()=>{
@@ -703,6 +725,24 @@ export function blurRedirectTests(page,once){
   });
  }
 
+ test('a settled guard replaces the held visit in release',async()=>{
+  const name='blur-guard-reader-release';
+  const entries=await page(name,async evaluate=>{
+   await evaluate("document.body.style.minHeight='2400px';click('visit')");
+   await fixtureReady({evaluate},name,"!!get('waiting')");
+   await frame(evaluate);
+   const read=()=>evaluate("[scrollY,navigation.currentEntry.getState().router.stack.map(e=>e[1]),pageErrors]");
+   await evaluate('scrollTo(0,600)');
+   const held=await read();
+   await evaluate('reply.resolve(Response.json({ok:false}))');
+   await fixtureReady({evaluate},name,"!!get('login')");
+   await frame(evaluate);
+   return [held,await read()];
+  },undefined,"!!document.querySelector('[data-testid=home]')",
+   "window.reply=Promise.withResolvers();window.fetch=()=>reply.promise");
+  expect(entries).toEqual([[600,['home','detail'],[]],[0,['home','login'],[]]]);
+ });
+
  test('an intercepted link places the scroller only after a held redirect commits',async()=>{
   const name='blur-scroll-release';
   const run=mutate=>heldRoutes(name,async(e,release)=>{
@@ -725,7 +765,7 @@ export function blurRedirectTests(page,once){
   expect(await run()).toEqual([before(230),after(0)]);
   const early=await run(s=>once(s,"regionWait(p,slot,token);","regionWait(p,slot,token);routeScrollRestore(false);"));
   expect(early).toEqual([before(0),after(0)]);
-  const stale=await run(s=>once(s,"if(changed&&traversing==='link')routeScrollRestore(false);",""));
+  const stale=await run(s=>once(s,"routeScrollRestore(!published&&!foreign);","if(traversing!=='link')routeScrollRestore(!published&&!foreign);"));
   expect(stale).toEqual([before(230),after(180)]);
  });
  test('a stalled import releases each superseded field edit and its outer action',async()=>{
@@ -868,7 +908,7 @@ export function blurRedirectTests(page,once){
    const field=['modal-blur'],held=['/','/detail','0',['/detail'],[],field,[]];
    const settled=['/redirect','/redirect','1',['/detail','/redirect'],[['/redirect','redirect']],field,[]];
    expect(await run()).toEqual([held,[settled,true]]);
-   const lost=await run(s=>once(s,'if(changed)turn.waits=null;', 'if(prev!==top)turn.waits=null;'));
+   const lost=await run(s=>once(s,'if(prev?.[0]!==top[0])turn.waits=null;', 'if(prev!==top)turn.waits=null;'));
    expect(lost).toEqual([held,[held,true]]);
   });
   test(name+' keeps the arrived Back until one of two suspended redirects commits',async()=>{

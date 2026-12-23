@@ -1,6 +1,36 @@
 use super::*;
 
 #[test]
+fn a_hidden_label_must_have_its_own_frame_at_every_call() {
+    use exact_apple_stamp::classify::uikit_style_refusals;
+    use exact_schema::NodeType;
+
+    let mut plan = contract::compile(
+        r#"component App:
+  view:
+    column:
+      Reserved()
+      view:
+        Reserved()
+component Reserved:
+  view:
+    text "Reserved" visibility="hidden"
+"#,
+    )
+    .unwrap();
+    assert_eq!(plan.component_uses.len(), 2);
+    assert!(uikit_style_refusals(&plan).is_empty());
+    let parent = plan.component_uses[1].parent.unwrap();
+    plan.nodes.to_mut()[parent.0 as usize].node_type = NodeType::Text as u8;
+    let nested = exact_plan::Plan::decode(&plan.encode()).unwrap();
+    let refused = uikit_style_refusals(&nested);
+    assert!(
+        matches!(refused.as_slice(), [(_, "visibility")]),
+        "{refused:?}"
+    );
+}
+
+#[test]
 fn seeded_unpresented_kinds_block_both_uikit_templates() {
     let app = TempDir::new().unwrap();
     write_hello_app(
@@ -23,6 +53,17 @@ fn seeded_unpresented_kinds_block_both_uikit_templates() {
         for (view, name) in [
             (r#"iframe "data:text/html,Hello" sandbox="""#, "iframe"),
             (r#"input type="checkbox" aria-label="Agree""#, "checkbox"),
+            (
+                r#"column
+      Panel(shown=false)
+component Panel(shown: bool)
+  view
+    if shown:
+      input type="checkbox" aria-label="Agree"
+    else:
+      text "Ready""#,
+                "checkbox",
+            ),
         ] {
             fs::write(
                 app.path().join("app.contract"),

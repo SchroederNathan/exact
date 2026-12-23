@@ -1,61 +1,35 @@
-//! Little-endian readers shared by the canvas records. The enclosing decoder
-//! decides whether a following block is allowed and which flags are legal.
+//! Checked reads for Android scene delta tails.
+use exact_plan::bytes::Reader;
 
-pub(crate) struct Reader<'a> {
-    rest: &'a [u8],
+pub(super) fn tagged(bytes: &[u8], magic: u32) -> Option<Reader<'_>> {
+    let mut reader = Reader::new(bytes);
+    (reader.u32().ok()? == magic).then_some(reader)
 }
 
-impl<'a> Reader<'a> {
-    pub(crate) fn new(bytes: &'a [u8]) -> Self {
-        Self { rest: bytes }
-    }
+// Android strings use a u32 byte count without the plan codec's size limit.
+#[cfg(all(exact_native, any(exact_native_views, exact_video, exact_dialogs)))]
+pub(super) fn string(reader: &mut Reader<'_>) -> Option<String> {
+    let len = reader.u32().ok()? as usize;
+    std::str::from_utf8(reader.bytes(len).ok()?)
+        .ok()
+        .map(str::to_owned)
+}
 
-    #[cfg(all(exact_native, any(exact_dialogs, exact_native_views, exact_video)))]
-    pub(crate) fn block(bytes: &'a [u8], magic: u32) -> Option<Self> {
-        let mut reader = Self::new(bytes);
-        (reader.word()? == magic).then_some(reader)
+/// Check that the fixed part of every row fits before reserving space.
+/// The reservation limit never caps the number of decoded rows.
+pub(super) fn rows<T>(
+    reader: &mut Reader<'_>,
+    min_bytes: usize,
+    reserve_limit: usize,
+    mut read: impl FnMut(&mut Reader<'_>) -> Option<T>,
+) -> Option<Vec<T>> {
+    let count = reader.u32().ok()? as usize;
+    if reader.reserve(count, min_bytes) < count {
+        return None;
     }
-
-    pub(crate) fn remaining(&self) -> usize {
-        self.rest.len()
+    let mut rows = Vec::with_capacity(count.min(reserve_limit));
+    for _ in 0..count {
+        rows.push(read(reader)?);
     }
-
-    fn take(&mut self, len: usize) -> Option<&'a [u8]> {
-        self.rest.split_off(..len)
-    }
-
-    pub(crate) fn byte(&mut self) -> Option<u8> {
-        self.rest.split_off_first().copied()
-    }
-
-    pub(crate) fn word(&mut self) -> Option<u32> {
-        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
-    }
-
-    pub(crate) fn float(&mut self) -> Option<f32> {
-        self.word().map(f32::from_bits)
-    }
-
-    pub(crate) fn text(&mut self) -> Option<String> {
-        let len = self.word()? as usize;
-        std::str::from_utf8(self.take(len)?).ok().map(str::to_owned)
-    }
-
-    /// Bound the count by the remaining bytes before reserving any row storage.
-    pub(crate) fn rows<T>(
-        &mut self,
-        minimum: usize,
-        reserve_limit: usize,
-        mut read: impl FnMut(&mut Self) -> Option<T>,
-    ) -> Option<Vec<T>> {
-        let count = self.word()? as usize;
-        if count > self.remaining() / minimum {
-            return None;
-        }
-        let mut rows = Vec::with_capacity(count.min(reserve_limit));
-        for _ in 0..count {
-            rows.push(read(self)?);
-        }
-        Some(rows)
-    }
+    Some(rows)
 }

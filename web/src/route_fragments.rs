@@ -103,166 +103,81 @@ fn fragment_sources(
 ) -> Option<FragmentSources> {
     use exact_plan::{Opcode as O, Stdlib as F, StrId};
     let mut output = FragmentSources::default();
-    let mut stack = Some(FragmentStack::default());
-    let mut joins = BTreeMap::<usize, FragmentStack>::new();
-    for op in exact_plan::bytecode::instructions(plan.code(code)) {
-        let op = op.ok()?;
-        if let Some(incoming) = joins.remove(&op.pc) {
-            if let Some(stack) = &mut stack {
-                stack.join(incoming)?;
-            } else {
-                stack = Some(incoming);
-            }
-        }
-        let Some(current) = &mut stack else { continue };
+    let ops = exact_plan::bytecode::instructions(plan.code(code)).map(Result::ok);
+    let complete = super::forward(ops, FragmentStack::join, |current, op| {
         let id = op.args[0] as u32;
         let values = &mut current.values;
-        let (arity, result) = match op.op {
-            O::Str => (
-                0,
-                Some(FragmentSources::raw(plan.str(StrId(id)).contains('#'))),
-            ),
-            O::LoadSlot => (
-                0,
-                Some(FragmentSources {
-                    slots: BTreeSet::from([id]),
-                    ..Default::default()
-                }),
-            ),
-            O::LoadDerive => (
-                0,
-                Some(FragmentSources {
-                    derives: BTreeSet::from([id]),
-                    ..Default::default()
-                }),
-            ),
+        let (arity, produces) = plan.stack_effect(op)?;
+        let result = match op.op {
+            O::Str => Some(FragmentSources::raw(plan.str(StrId(id)).contains('#'))),
+            O::LoadSlot => Some(FragmentSources {
+                slots: BTreeSet::from([id]),
+                ..Default::default()
+            }),
+            O::LoadDerive => Some(FragmentSources {
+                derives: BTreeSet::from([id]),
+                ..Default::default()
+            }),
             O::LoadResource
             | O::LoadParam
             | O::LoadItem
             | O::LoadBound
             | O::FailureResource
             | O::FailureMoreResource
-            | O::FailureMutation => (0, Some(FragmentSources::raw(true))),
-            O::Number
-            | O::Bool
-            | O::None
-            | O::Unit
-            | O::LoadIndex
-            | O::PendingResource
-            | O::FailedResource
-            | O::CurrentResource
-            | O::HasMoreResource
-            | O::CappedResource
-            | O::FailedMoreResource
-            | O::PendingMoreResource
-            | O::PendingMutation
-            | O::FailedMutation => (0, Some(FragmentSources::default())),
+            | O::FailureMutation
+            | O::Map => Some(FragmentSources::raw(true)),
             O::BindLocal => {
                 current.locals.push(values.pop()?);
-                continue;
+                return Some(());
             }
             O::DropLocal => {
                 current.locals.pop()?;
-                continue;
+                return Some(());
             }
-            O::LoadLocal => (0, Some(current.locals.get(id as usize)?.clone())),
+            O::LoadLocal => Some(current.locals.get(id as usize)?.clone()),
             O::StoreSlot => {
                 let value = values.pop()?;
                 if destination == Some(id) {
                     output.extend(value);
                 }
-                continue;
+                return Some(());
             }
             O::Return => {
                 if destination.is_none() {
                     output.extend(values.pop()?);
                 }
-                stack = None;
-                continue;
+                return Some(());
             }
-            O::Call => {
-                let function = F::from_wire(id as u8)?;
-                (
-                    function.arity(),
-                    match function {
-                        F::EncodeURIComponent | F::EncodeRouteSegment => {
-                            Some(FragmentSources::default())
-                        }
-                        F::SearchParam | F::Fragment | F::T => Some(FragmentSources::raw(true)),
-                        _ => None,
-                    },
-                )
-            }
-            O::Map => (1, Some(FragmentSources::raw(true))),
-            O::Field | O::Some | O::Unwrap | O::Filter => (1, None),
-            O::Neg | O::Not => (1, Some(FragmentSources::default())),
-            O::Concat => (2, None),
-            O::Add
-            | O::Sub
-            | O::Mul
-            | O::Div
-            | O::Rem
-            | O::Eq
-            | O::Ne
-            | O::Lt
-            | O::Le
-            | O::Gt
-            | O::Ge => (2, Some(FragmentSources::default())),
-            O::Record => (
-                plan.type_(exact_plan::TypesId(id)).fields.len as usize,
-                None,
-            ),
-            O::List => (id as usize, None),
-            O::NativeProps => (id as usize * 2, None),
-            O::JumpIfFalse | O::Pop | O::Send | O::Command => {
-                let arity = match op.op {
-                    O::Send => op.args[2],
-                    O::Command => op.args[1],
-                    _ => 1,
-                };
-                values.truncate(values.len().checked_sub(arity as usize)?);
-                (0, None)
-            }
-            O::Jump | O::JumpIfNone | O::Refresh | O::MoreResource | O::RetryResource => (0, None),
+            O::Call => match F::from_wire(id as u8)? {
+                F::EncodeURIComponent | F::EncodeRouteSegment => Some(FragmentSources::default()),
+                F::SearchParam | F::Fragment | F::T => Some(FragmentSources::raw(true)),
+                _ => None,
+            },
+            // The result can carry characters from any of its operands.
+            O::Field
+            | O::Some
+            | O::Unwrap
+            | O::Filter
+            | O::Concat
+            | O::Record
+            | O::List
+            | O::NativeProps => None,
+            _ => Some(FragmentSources::default()),
         };
         let first = values.len().checked_sub(arity)?;
-        if let Some(result) = result {
+        if !produces {
+            values.truncate(first);
+        } else if let Some(result) = result {
             values.truncate(first);
             values.push(result);
-        } else if matches!(
-            op.op,
-            O::Call | O::Concat | O::Record | O::List | O::NativeProps
-        ) {
+        } else if arity != 1 {
             let mut result = FragmentSources::default();
             for value in values.drain(first..) {
                 result.extend(value);
             }
             values.push(result);
         }
-        if matches!(
-            op.op,
-            O::Jump | O::JumpIfFalse | O::JumpIfNone | O::Map | O::Filter
-        ) {
-            let target = id as usize;
-            if target <= op.pc {
-                return None;
-            }
-            if let Some(incoming) = joins.get_mut(&target) {
-                incoming.join(current.clone())?;
-            } else {
-                joins.insert(target, current.clone());
-            }
-        }
-        if matches!(op.op, O::Jump | O::Map | O::Filter) {
-            stack = None;
-        }
-    }
-    if !joins.is_empty() {
-        return None;
-    }
-    Some(output)
-}
-
-pub(super) fn fragment_href(source: &str) -> Result<String, String> {
-    crate::sanitize::wrap_fragment_href(source)
+        Some(())
+    })?;
+    complete.then_some(output)
 }

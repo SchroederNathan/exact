@@ -91,6 +91,10 @@ fn preview_and_product_select_layout_pan_listeners() {
                 .env("profile", if product { "release" } else { "host-dev" })
                 .env("has_native_views", "1")
                 .env("has_local_calls", "0")
+                .env("has_ibc", "0")
+                .env("has_markdown", "0")
+                .env("text_root", "0")
+                .env("gestures", "0")
                 .env("installed", "1")
                 .env("export_kit", "")
                 .env("rustflags", "")
@@ -202,15 +206,20 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     full_kt.push(root.join("android/hybrid/app/src/main/java/exact/android/ExactProtocolStub.kt"));
     full_kt.push(root.join("modules/packages/clipboard/android/ClipboardText.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/AndroidHybridRegressionTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/HttpTransportTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/PressAndPriorityTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/OwnerSettleWaitersTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/SplashExitTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/url/Grants.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/GeometryProjectionTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/MotionPositionsTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/GrowingFieldTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/ListRevealsTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/ScrollSnapTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/Wave3AccessibilityTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/DatePickerTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/ImageEventsTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/FontWeightAxisTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/VideoCanvasTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/ListPlacementTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/WallClockTest.kt"));
@@ -282,7 +291,10 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
         let p = entry.unwrap().path();
         if p.extension().and_then(|s| s.to_str()) == Some("kt") {
             let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            if name != "Tier2Shaper.kt" {
+            if !matches!(
+                name,
+                "Tier2Shaper.kt" | "InputEditText.kt" | "GestureController.kt"
+            ) {
                 stub_kt.push(p);
             }
         } else if p.is_dir() {
@@ -325,9 +337,16 @@ object PlainStubParityTest {
         check(!LAYOUT_PANS)
         check(!EXACT_NATIVE_VIEWS_ENABLED) { "stub build must compile with EXACT_NATIVE_VIEWS_ENABLED=false" }
         check(!EXACT_FIELD_SIZING_ENABLED) { "stub build must compile with EXACT_FIELD_SIZING_ENABLED=false" }
+        check(!EXACT_PAGE)
         check(!EXACT_WALL_CLOCK) { "stub build must compile with EXACT_WALL_CLOCK=false" }
         check(!SCROLL_SNAP)
         check(!LIST_REVEALS && !FIELD_COMMANDS)
+        val measurer = TextMeasurer(1f)
+        val price = SceneNode(1).apply { kind = KIND_TEXT }
+        val plain = measurer.drawPaintFor(price, -1)
+        price.textFlags = 12
+        check(measurer.drawPaintFor(price, -1) === plain)
+        check(!plain.isStrikeThruText && !plain.isUnderlineText)
         val s = SceneState()
         val empty = java.nio.ByteBuffer.allocate(45).order(java.nio.ByteOrder.LITTLE_ENDIAN)
         check(s.applyDelta(empty.putLong(1L).putInt(1).put(1.toByte()).array()) == null)
@@ -342,7 +361,7 @@ object PlainStubParityTest {
         // A plain canvas defers quiet samples without allocating a pending map.
         rail.flags = FLAG_SCROLLS or FLAG_DIALOG_ROOT
         rail.height = 60f
-        rail.reportsScrollX = true
+        rail.scrollFlags = 2
         rail.quietLo = 0f
         rail.quietHi = 240f
         val sheet = SceneState().apply { nodes[rail.id] = rail }
@@ -481,22 +500,31 @@ object PlainStubParityTest {
     );
     fs::remove_file(stub_classes.join("exact/android/ExactPickerHostStubKt.class")).unwrap();
     fs::remove_file(stub_classes.join("exact/android/ListRevealsStubKt.class")).unwrap();
+    fs::remove_file(stub_classes.join("exact/android/SceneOverflowStubKt.class")).unwrap();
+    fs::remove_file(stub_classes.join("exact/android/ChildOrderStubKt.class")).unwrap();
     for class in ["PlacementStubKt", "PlacementStub", "PlacementNative"] {
         fs::remove_file(stub_classes.join(format!("exact/android/{class}.class"))).unwrap();
     }
     fs::remove_file(stub_classes.join("exact/android/FieldCommandsStubKt.class")).unwrap();
     let android = stub_classes.join("exact/android");
+    fs::remove_file(android.join("RoundedClipsStubKt.class")).unwrap();
     fs::remove_file(android.join("SceneCommandsKt.class")).unwrap();
     fs::remove_file(android.join("SettingsStubKt.class")).unwrap();
     fs::remove_file(android.join("OpenUrlStubKt.class")).unwrap();
     fs::remove_file(android.join("ExactGradientsStubKt.class")).unwrap();
     fs::remove_file(android.join("ScrollSnapStubKt.class")).unwrap();
+    fs::remove_file(android.join("TextDecorationStubKt.class")).unwrap();
     assert!(!android.join("SettingsNative.class").exists());
     // D8 keeps unused methods and the callbacks Kotlin generates for them.
+    let mut keyboard_callers = Vec::new();
     for entry in fs::read_dir(&android).unwrap() {
         let file = entry.unwrap().path();
         if file.extension().is_some_and(|ext| ext == "class") {
             let bytes = fs::read(&file).unwrap();
+            let contains = |name: &str| bytes.windows(name.len()).any(|w| w == name.as_bytes());
+            if contains("showSoftInput") {
+                keyboard_callers.push(file.clone());
+            }
             for name in [
                 "readSceneCommands",
                 "applyFieldCommand",
@@ -504,19 +532,39 @@ object PlainStubParityTest {
                 "ExactGradientsStubKt",
                 "FieldCommandsStubKt",
                 "ListRevealsStubKt",
+                "RoundedClipsStubKt",
+                "outsideRoundedClip",
+                "clipRadii",
+                "exact/android/SceneNodes",
+                "TRACK_OVERFLOW",
+                "SceneOverflowStubKt",
+                "SceneOverflowIndex",
+                "windowedScroll",
             ] {
-                assert!(
-                    !bytes
-                        .windows(name.len())
-                        .any(|part| part == name.as_bytes()),
-                    "plain host retained {name} in {file:?}"
-                );
+                assert!(!contains(name), "plain host retained {name} in {file:?}");
             }
         }
     }
+    assert_eq!(
+        keyboard_callers.len(),
+        1,
+        "only autofocus should show the keyboard in a plain host: {keyboard_callers:?}"
+    );
     for (classes, selected) in [(&full_classes, true), (&stub_classes, false)] {
         let host = classes.join("exact/android");
-        for name in ["GrowingEditText.class", "OpenUrlNative.class"] {
+        let controller = fs::read(host.join("GestureController.class")).unwrap();
+        let create = b"gestureCreate";
+        assert_eq!(
+            controller.windows(create.len()).any(|w| w == create),
+            selected
+        );
+        for name in [
+            "GestureController$ScaleSlot.class",
+            "ChildOrder.class",
+            "GrowingEditText.class",
+            "OpenUrlNative.class",
+            "PageNative.class",
+        ] {
             assert_eq!(host.join(name).exists(), selected, "{name} in {classes:?}");
         }
         // Source maps name the inline stub even when no instruction calls it.
@@ -528,6 +576,10 @@ object PlainStubParityTest {
         );
         assert_eq!(activity.contains("OpenUrlKt.drainOpenUrls:"), selected);
         assert!(!activity.contains("OpenUrlStubKt."));
+        assert_eq!(activity.contains("exact.android.PageActivity"), selected);
+        assert_eq!(activity.contains("Method bindPage"), selected);
+        assert!(!activity.contains("ExactPageStubKt."));
+        assert!(!activity.contains("java.lang.Object page;"));
         let app = fs::read(host.join("ExactApplication.class")).unwrap();
         for name in ["SettingsKt", "createApp", "getSharedPreferences"] {
             let present = app.windows(name.len()).any(|part| part == name.as_bytes());
@@ -536,7 +588,10 @@ object PlainStubParityTest {
     }
     for facade in [
         "exact/android/ExactNativeViewHostStubKt.class",
+        "exact/android/InlineControlsStubKt.class",
+        "exact/android/VirtualHitTestStubKt.class",
         "exact/android/ExactWallClockStubKt.class",
+        "exact/android/ExactPageStubKt.class",
         "exact/android/GrowingFieldStubKt.class",
     ] {
         let path = stub_classes.join(facade);
@@ -549,10 +604,21 @@ object PlainStubParityTest {
     let mut image_kt = stub_kt.clone();
     image_kt.retain(|p| !p.ends_with("ImageStoreStub.kt") && !p.ends_with("ExactSymbolStub.kt"));
     image_kt.push(java.join("symbols/ExactSymbolRenderer.kt"));
+    image_kt.retain(|p| {
+        !p.ends_with("ExactTransformsStub.kt") && !p.ends_with("VirtualHitTestStub.kt")
+    });
+    image_kt.push(java.join("transforms/ExactTransforms.kt"));
+    image_kt.push(java.join("geometry/VirtualHitTest.kt"));
     image_kt.push(java.join("images/AppFiles.kt"));
+    image_kt.retain(|p| !p.ends_with("ImageSizesStub.kt"));
+    // This app reads the clock but no UTC offset.
+    image_kt.retain(|p| !p.ends_with("ExactWallClockStub.kt"));
+    image_kt.push(java.join("clock/ExactWallClock.kt"));
+    image_kt.push(java.join("images/ImageSizes.kt"));
     image_kt.push(java.join("images/ImageStore.kt"));
     image_kt.push(java.join("images/ImageDiskCache.kt"));
     image_kt.push(root.join("android/hybrid/compile/ImageResultsStub.kt"));
+    image_kt.push(root.join("android/hybrid/tests/jvm/ImageSizesTest.kt"));
     run_checked(
         kotlinc()
             .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
@@ -563,6 +629,25 @@ object PlainStubParityTest {
         "kotlinc images without handlers",
     );
     fs::remove_file(image_classes.join("exact/android/images/ImageResultsStubKt.class")).unwrap();
+    let clock = run_checked(
+        jdk.command("javap")
+            .args(["-p", "-c"])
+            .arg(image_classes.join("exact/android/ExactWallClock.class")),
+        "javap ExactWallClock",
+    );
+    for absent in ["OffsetWake", "Offset(", "WallClockSnapshot.copy"] {
+        assert!(!clock.contains(absent), "{absent} in {clock}");
+    }
+    let image_cp =
+        std::env::join_paths([&stub_android_classes, &image_classes, &android_jar, &stdlib])
+            .unwrap();
+    run_checked(
+        jdk.command("java")
+            .arg("-cp")
+            .arg(image_cp)
+            .arg("exact.android.ImageSizesTest"),
+        "java ImageSizesTest (images without handlers)",
+    );
     for classes in [&stub_classes, &image_classes] {
         fs::remove_file(classes.join("exact/android/ImageEventsStubKt.class")).unwrap();
         fs::remove_file(classes.join("exact/android/LayoutPanStubKt.class")).unwrap();
@@ -675,6 +760,8 @@ object PlainStubParityTest {
     );
     fs::remove_file(stub_video_classes.join("exact/android/ExactPickerHostStubKt.class")).unwrap();
     fs::remove_file(stub_video_classes.join("exact/android/ListRevealsStubKt.class")).unwrap();
+    fs::remove_file(stub_video_classes.join("exact/android/SceneOverflowStubKt.class")).unwrap();
+    fs::remove_file(stub_video_classes.join("exact/android/ChildOrderStubKt.class")).unwrap();
     fs::remove_file(stub_video_classes.join("exact/android/FieldCommandsStubKt.class")).unwrap();
     fs::remove_file(stub_video_classes.join("exact/android/SceneCommandsKt.class")).unwrap();
     fs::remove_file(stub_video_classes.join("exact/android/LayoutPanStubKt.class")).unwrap();
@@ -727,13 +814,15 @@ object PlainStubParityTest {
         stdout.contains("AndroidHybridRegressionTest passed"),
         "unexpected JVM output: {stdout}"
     );
-    run_checked(
-        jdk.command("java")
-            .arg("-cp")
-            .arg(&run_cp)
-            .arg("exact.android.ListPlacementTest"),
-        "java ListPlacementTest",
-    );
+    for suite in ["HttpTransportTest", "ListPlacementTest"] {
+        run_checked(
+            jdk.command("java")
+                .arg("-cp")
+                .arg(&run_cp)
+                .arg(format!("exact.android.{suite}")),
+            suite,
+        );
+    }
     let video_stdout = run_checked(
         jdk.command("java")
             .arg("-cp")
@@ -777,6 +866,17 @@ object PlainStubParityTest {
     assert!(
         video_controls_stdout.contains("VideoControlsTest: all 13 suites passed"),
         "unexpected VideoControlsTest output: {video_controls_stdout}"
+    );
+    let http_stdout = run_checked(
+        jdk.command("java")
+            .arg("-cp")
+            .arg(&run_cp)
+            .arg("exact.android.HttpTransportTest"),
+        "java HttpTransportTest",
+    );
+    assert!(
+        http_stdout.contains("HttpTransportTest: all cases passed"),
+        "unexpected HttpTransportTest output: {http_stdout}"
     );
 }
 

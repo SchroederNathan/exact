@@ -80,6 +80,32 @@ pub struct Tables {
 }
 
 impl Tables {
+    /// A scene's node items and side rows, and the bytes they hold: what comparing or copying
+    /// it visits. Development builds read it for the table-work counters.
+    #[cfg(debug_assertions)]
+    pub fn extent(&self) -> (u64, u64) {
+        struct Rows<'a>(&'a crate::Sides, u64, u64);
+        impl crate::Visit for Rows<'_> {
+            fn side<R: crate::Side>(&mut self) {
+                for (_, text) in R::of(self.0).values() {
+                    self.1 += 1;
+                    self.2 += (core::mem::size_of::<(u64, R, String)>() + text.len()) as u64;
+                }
+            }
+        }
+        let mut rows = Rows(&self.sides, 0, 0);
+        crate::each_side(&mut rows);
+        let items = self.items.len() as u64;
+        let children: usize = self.items.iter().map(|i| i.children.len()).sum();
+        let bytes = items * core::mem::size_of::<Item>() as u64 + 4 * children as u64;
+        (items + rows.1, bytes + rows.2)
+    }
+
+    #[cfg(not(debug_assertions))]
+    pub fn extent(&self) -> (u64, u64) {
+        (0, 0)
+    }
+
     /// The tables a whole snapshot carries.
     pub fn of(whole: &Revision) -> Refused<Self> {
         if whole.header.whole == 0 {
@@ -97,17 +123,17 @@ fn len32(n: usize) -> Refused<u32> {
 #[cfg(test)]
 fn entry_order(n: usize) -> Refused<u32> {
     let order = len32(n)?;
-    if order >= Entry::BACK_GUARDED {
-        return Err("a navigation stack order exceeds 31 bits; split the stack".into());
+    if order >= Entry::PRESENTER_LIVE {
+        return Err("a navigation stack order exceeds 30 bits; split the stack".into());
     }
     Ok(order)
 }
 
 #[cfg(test)]
 #[test]
-fn dimensions_entry_order_leaves_room_for_the_back_guard() {
-    assert_eq!(entry_order((1 << 31) - 1), Ok((1 << 31) - 1));
-    assert!(entry_order(1 << 31).is_err(), "the order consumes the guard bit");
+fn dimensions_entry_order_leaves_room_for_both_flags() {
+    assert_eq!(entry_order((1 << 30) - 1), Ok((1 << 30) - 1));
+    assert!(entry_order(1 << 30).is_err(), "the order consumes a flag bit");
 }
 
 /// Pack header, roots, nodes, and initial removals without side tables.
@@ -152,7 +178,13 @@ pub fn encode_iter<'a>(
 ) -> Refused<Revision> {
     let mut r = encode_nodes_only(header, roots, items, removals)?;
     let mut feed = sides::Feed(&mut r, sides, Ok(()));
-    each_side(&mut feed);
+    if cfg!(exact_text_root) {
+        feed.side::<Text>();
+        #[cfg(exact_android_canvas)]
+        feed.side::<Font>();
+    } else {
+        each_side(&mut feed);
+    }
     feed.2?;
     Ok(r)
 }

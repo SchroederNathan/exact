@@ -4,18 +4,125 @@
 //! emit `dN(...)` calls without recursively unfolding the derive's entire DAG,
 //! while value-position derives unfold on demand to prove finite literal alternatives.
 
-use super::{capture_thunk, entry, known, lower_checked, Checked, Condition, Entry, Scope};
+use super::{capture_thunk, entry, known, lower_checked, Checked, Entry, Scope};
 use crate::plan::Plan;
-use exact_plan::bytecode::instructions;
-use exact_plan::{Code, Opcode, TypeKind, Value};
+use exact_plan::bytecode::{instructions, Instruction};
+use exact_plan::{Code, Opcode, Stdlib, TypeKind, TypesId, Value};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 
-pub(super) fn concat_choices(left: &Entry, right: &Entry) -> Option<Entry> {
+#[derive(Default)]
+pub(crate) struct StyleFacts {
+    const_derives: OnceCell<Vec<Cell<Option<bool>>>>,
+    subjects: RefCell<HashMap<exact_plan::RegionsId, Option<StyleType>>>,
+}
+
+/// Lists and options expose the same payload through a row, a match
+/// or a selection. A map takes its payload from the callback result.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum StyleType {
+    Record(TypesId),
+    Text,
+    Number,
+    // A selection from a proven empty list has no possible payload.
+    Absent,
+}
+
+fn payload(plan: &Plan, mut ty: TypesId) -> Option<StyleType> {
+    while let Some(inner) = plan.type_(ty).elem {
+        ty = inner;
+    }
+    match plan.type_(ty).kind {
+        TypeKind::Record => Some(StyleType::Record(ty)),
+        TypeKind::String => Some(StyleType::Text),
+        TypeKind::Number => Some(StyleType::Number),
+        _ => None,
+    }
+}
+
+impl Entry {
+    pub(super) fn selected_type(&self) -> Option<StyleType> {
+        self.empty.then_some(StyleType::Absent).or(self.style_type)
+    }
+
+    pub(super) fn join_type(&self, other: &Self) -> Option<StyleType> {
+        match self.style_type {
+            Some(StyleType::Absent) => other.style_type.or(self.style_type),
+            ty => ty.or(other.style_type),
+        }
+    }
+
+    // Compare repeated conditions on the path to a possibly empty list.
+    pub(super) fn arm(&self, taken: bool) -> (&str, bool) {
+        match &self.negates {
+            Some(test) => (test.key(), !taken),
+            None => (self.condition_identity(), taken),
+        }
+    }
+
+    pub(super) fn project(&self, plan: &Plan, id: u32) -> Self {
+        let mut field = entry(format!("{}[{id}]", self.js), false);
+        field.projection = Some((self.js.clone(), id));
+        field.style_type = match self.style_type {
+            Some(StyleType::Record(ty)) => plan
+                .field_type(ty, id as usize)
+                .and_then(|t| payload(plan, t)),
+            Some(StyleType::Absent) => Some(StyleType::Absent),
+            _ => None,
+        };
+        field
+    }
+
+    pub(super) fn style_input(&mut self, plan: &Plan, scope: &Scope, op: &Instruction) {
+        use Opcode as O;
+        let id = op.args[0] as usize;
+        self.style_type = match op.op {
+            O::LoadResource => payload(plan, plan.resources[id].ty),
+            O::LoadSlot => payload(plan, plan.slots[id].ty),
+            O::LoadDerive => payload(plan, plan.derives[id].ty),
+            O::Record => Some(StyleType::Record(TypesId(id as u32))),
+            O::LoadItem | O::LoadBound => subject_type(plan, scope, op.args[0]),
+            O::Number | O::LoadIndex | O::Add | O::Sub | O::Mul | O::Div | O::Rem | O::Neg => {
+                Some(StyleType::Number)
+            }
+            O::Str | O::Concat => Some(StyleType::Text),
+            O::Call if id == Stdlib::Stack as usize || id == Stdlib::Top as usize => {
+                plan.route_entry_type().map(StyleType::Record)
+            }
+            _ => return,
+        };
+    }
+}
+
+fn subject_type(plan: &Plan, scope: &Scope, depth: u64) -> Option<StyleType> {
+    let region = scope.frame_region(depth)?;
+    let cache = &plan.facts.styles.subjects;
+    if let Some(ty) = cache.borrow().get(&region) {
+        return *ty;
+    }
+    // Read the subject in its outer scope. Its helpers belong only to the
+    // real emission, and repeated reads of an outer row share this probe.
+    let mut probe = plan.unselected();
+    probe.facts.styles.clone_from(&plan.facts.styles);
+    probe.facts.derive_cache.set(plan.facts.derive_cache.get());
+    let mut outer = scope.clone().probe();
+    outer.shift += depth as u32 + 1;
+    outer.range_reads = None;
+    let code = plan.region(region).subject;
+    let ty = lower_checked(&probe, code, &outer, None, &mut false, None)
+        .ok()
+        .and_then(|v| v.selected_type());
+    cache.borrow_mut().insert(region, ty);
+    ty
+}
+
+pub(super) fn concat_choices(left: &Entry, right: &Entry, scope: &Scope) -> Checked<Option<Entry>> {
     fn join<'a>(
         left: &'a Entry,
         right: &'a Entry,
         path: &mut BTreeMap<&'a str, bool>,
-    ) -> Option<Entry> {
+        scope: &Scope,
+    ) -> Checked<Option<Entry>> {
         let selected = |mut entry: &'a Entry| {
             while let Some((condition, yes, no)) = entry.choice.as_deref() {
                 entry = match path.get(condition.key()) {
@@ -31,27 +138,36 @@ pub(super) fn concat_choices(left: &Entry, right: &Entry) -> Option<Entry> {
         if let Some((condition, ..)) = choice {
             let mut branch = |taken| {
                 if condition.taken.is_some_and(|known| known != taken) {
-                    return Some(Entry::default());
+                    return Ok(Some(Entry::default()));
                 }
                 path.insert(condition.key(), taken);
-                let joined = join(left, right, path);
+                let joined = join(left, right, path, scope);
                 path.remove(condition.key());
                 joined
             };
-            let (yes, no) = (branch(true)?, branch(false)?);
-            let mut result = entry(
-                Condition::select(&condition.js, condition.taken, &yes.js, &no.js),
-                true,
-            );
+            let Some(yes) = branch(true)? else {
+                return Ok(None);
+            };
+            let Some(no) = branch(false)? else {
+                return Ok(None);
+            };
+            // Two small templates can produce a large cross product in a single opcode.
+            scope.spend(condition.printed_len() + yes.js.len() + no.js.len())?;
+            let mut result = entry(condition.select(&yes.js, &no.js), true);
             result.choice = Some(std::rc::Rc::new((condition.clone(), yes, no)));
-            Some(result)
+            Ok(Some(result))
         } else {
-            let left = left.value.as_ref()?.as_str()?;
-            let right = right.value.as_ref()?.as_str()?;
-            known(Value::str(&format!("{left}{right}")))
+            let (Some(left), Some(right)) = (
+                left.value.as_ref().and_then(Value::as_str),
+                right.value.as_ref().and_then(Value::as_str),
+            ) else {
+                return Ok(None);
+            };
+            scope.spend(left.len() + right.len())?;
+            Ok(known(Value::str(&format!("{left}{right}"))))
         }
     }
-    join(left, right, &mut BTreeMap::new())
+    join(left, right, &mut BTreeMap::new(), scope)
 }
 
 /// Preserve the literal parts of interpolations. Only numeric holes may reach CSS.
@@ -59,17 +175,21 @@ pub(super) fn concat_choices(left: &Entry, right: &Entry) -> Option<Entry> {
 pub(super) struct Template {
     shape: String,
     slots: Vec<String>,
+    untyped: bool,
 }
 
 impl Template {
-    pub(super) fn slot(js: String) -> Entry {
-        Entry {
-            template: Some(Box::new(Self {
+    pub(super) fn slot(arg: Entry) -> Entry {
+        let mut value = entry(format!("String({})", arg.js), true);
+        value.style_type = Some(StyleType::Text);
+        if arg.style_type != Some(StyleType::Text) {
+            value.template = Some(Box::new(Self {
                 shape: "#".into(),
-                slots: vec![js.clone()],
-            })),
-            ..super::entry(format!("String({js})"), true)
+                slots: vec![arg.js],
+                untyped: arg.style_type.is_none(),
+            }));
         }
+        value
     }
 
     pub(super) fn join(left: &Entry, right: &Entry) -> Option<Box<Self>> {
@@ -82,6 +202,7 @@ impl Template {
                 Box::new(Self {
                     shape: text.into(),
                     slots: vec![],
+                    untyped: false,
                 })
             })
         };
@@ -89,18 +210,58 @@ impl Template {
         let next = part(right)?;
         result.shape.push_str(&next.shape);
         result.slots.extend(next.slots);
+        result.untyped |= next.untyped;
         Some(result)
+    }
+
+    fn percent_share(&self) -> Option<(u32, &str)> {
+        let n = self
+            .shape
+            .strip_prefix("calc(")?
+            .strip_suffix("% / #)")?
+            .parse()
+            .ok()?;
+        Some((n, &self.slots[0]))
+    }
+
+    fn whole_slots(&self, math: bool) -> bool {
+        // A digit or decimal point joined to the probe could make a
+        // different number or invalid CSS when the slot becomes fractional.
+        self.shape.match_indices('#').all(|(at, _)| {
+            let before = &self.shape[..at];
+            let start = before.strip_suffix(['+', '-']).unwrap_or(before);
+            let after = &self.shape[at + 1..];
+            (start.is_empty() || start.ends_with(['(', ',', ' ', ']', '*', '/']))
+                && (after.starts_with("px")
+                    || math && after.starts_with(['%', ' ', ')', ',', '*', '/']))
+        })
+    }
+
+    // Checking the slots separately cannot rule out zero in a computed divisor.
+    fn direct_divisors(&self) -> bool {
+        self.shape.split('/').skip(1).all(|rhs| {
+            let divisor = rhs.trim_start().split([' ', '*', ')', ',']).next().unwrap();
+            matches!(divisor, "#" | "+#" | "-#")
+                || divisor
+                    .parse::<f64>()
+                    .is_ok_and(|n| n.is_finite() && n != 0.0)
+        })
     }
 }
 
-fn checked_number(js: &str, prop: &str, signed: bool) -> String {
-    let domain = if signed { "" } else { "||v<0" };
-    format!(
-        "((v)=>{{if(!Number.isFinite(v){domain})throw Error('Invalid {prop}');return v}})({js})"
-    )
+fn checked_in(plan: &Plan, value: &Entry, js: &str, prop: &str, domain: &str) -> String {
+    let failure =
+        if value.style_type.is_none() || value.template.as_ref().is_some_and(|t| t.untyped) {
+            super::Helper::InvalidLength.require(plan);
+            format!("$invalidLength('{prop}');")
+        } else {
+            format!("throw Error('Invalid {prop}');")
+        };
+    format!("((v)=>{{if(!Number.isFinite(v){domain}){failure}return v}})({js})")
 }
 
 fn numeric_css(
+    plan: &Plan,
     id: exact_kernel_style::StyleId,
     value: &Entry,
     length: bool,
@@ -108,29 +269,58 @@ fn numeric_css(
 ) -> Checked<String> {
     use exact_kernel_style::StyleId::*;
     let prop = crate::projection::styles::css_name(id);
-    let checked = |js: &str, signed: bool| checked_number(js, prop, signed);
+    let checked =
+        |js: &str, signed| checked_in(plan, value, js, prop, if signed { "" } else { "||v<0" });
     let mut css = format!("'{prop}:'");
-    let comparison = length
-        && value.template.as_ref().is_some_and(|t| {
-            ["min(", "max(", "clamp("]
-                .iter()
-                .any(|prefix| t.shape.starts_with(prefix))
-        });
-    if comparison || matches!(id, Translate | GridTemplateColumns | GridTemplateRows) {
+    let length_template = value
+        .template
+        .as_deref()
+        .filter(|_| length || id == LineHeight);
+    if id == LineHeight && length_template.is_some_and(|t| t.shape != "#px") {
+        return Err("line-height needs a number or one numeric slot followed by px".into());
+    }
+    if let Some((n, slot)) = length_template.and_then(Template::percent_share) {
+        map(&Value::str("1%"))?;
+        let divisor = checked(slot, false);
+        let percent = checked(&format!("{n}/({divisor})"), false);
+        return Ok(format!("({css}+{percent}+'%;')"));
+    }
+    let math = length_template.is_some_and(|t| {
+        ["min(", "max(", "clamp(", "calc("]
+            .iter()
+            .any(|prefix| t.shape.starts_with(prefix))
+    });
+    let signed = matches!(id, Translate | TransformOrigin);
+    let grid = matches!(id, GridTemplateColumns | GridTemplateRows);
+    if math || signed || grid || id == AspectRatio && value.template.is_some() {
         let error = || format!("{prop} needs numeric slots in a fixed template");
         let template = value.template.as_ref().ok_or_else(error)?;
-        let signed = id == Translate;
         let valid = |number: &str| {
-            number == "#"
-                || number
-                    .parse::<f64>()
-                    .is_ok_and(|v| v.is_finite() && (signed || v >= 0.0))
+            if number == "#" {
+                return true;
+            }
+            let mut input = cssparser::ParserInput::new(number);
+            let mut parser = cssparser::Parser::new(&mut input);
+            let Ok(cssparser::Token::Number { value, .. }) =
+                parser.next_including_whitespace_and_comments()
+            else {
+                return false;
+            };
+            value.is_finite()
+                && (signed || *value >= 0.0)
+                && parser.position().byte_index() == number.len()
         };
         let px = |part: &str| part.strip_suffix("px").is_some_and(valid);
         let shape = template.shape.as_str();
         let parts = shape.split_ascii_whitespace().collect::<Vec<_>>();
         let accepted = match id {
-            Translate => (1..=2).contains(&parts.len()) && parts.iter().all(|s| px(s)),
+            Translate | TransformOrigin => {
+                (1..=2).contains(&parts.len()) && parts.iter().all(|s| px(s))
+            }
+            AspectRatio => match shape.split_once('/') {
+                Some((width, height)) => valid(width.trim_ascii()) && valid(height.trim_ascii()),
+                None => valid(shape.trim_ascii()),
+            },
             _ => {
                 (1..=16).contains(&parts.len())
                     && parts
@@ -139,175 +329,134 @@ fn numeric_css(
             }
         };
         if !accepted {
-            // The style parser checks named tracks and comparisons. Only
-            // finite pixel counts may replace the probe in the same grammar.
-            if signed
+            if !(math || grid)
                 || template.slots.is_empty()
-                || !shape
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b" #,%.[]()+-".contains(&b))
-                || !shape
-                    .split('#')
-                    .skip(1)
-                    .all(|suffix| suffix.starts_with("px"))
+                || !template.whole_slots(math)
+                || shape.contains("/*")
+                || !shape.bytes().all(|b| {
+                    b.is_ascii_alphanumeric()
+                        || b" #,%.[]()+-".contains(&b)
+                        || math && b"*/".contains(&b)
+                })
             {
                 return Err(error());
             }
+            if !template.direct_divisors() {
+                return Err(format!(
+                    "{prop} needs a nonzero number or a single numeric slot as each divisor"
+                ));
+            }
             map(&Value::str(&shape.replace('#', "100")))?;
         }
+        let shape = if math {
+            crate::projection::styles::length_template(shape).ok_or_else(error)?
+        } else {
+            shape.into()
+        };
         let mut parts = shape.split('#');
-        css.push_str(&format!(
-            "+{}",
-            crate::resource::quote(parts.next().unwrap())
-        ));
-        for (slot, suffix) in template.slots.iter().zip(parts) {
-            css.push_str(&format!(
-                "+{}+{}",
-                checked(slot, signed),
-                crate::resource::quote(suffix)
-            ));
+        for (slot, prefix) in template.slots.iter().zip(&mut parts) {
+            let before = prefix.strip_suffix(['+', '-']).unwrap_or(prefix);
+            let number = if math && before.trim_end().ends_with('/') {
+                checked_in(plan, value, slot, prop, "||v<=0")
+            } else {
+                checked(slot, signed)
+            };
+            css.push_str(&format!("+{}+{number}", crate::resource::quote(prefix)));
         }
-        Ok(format!("({css}+';')"))
+        let tail = crate::resource::quote(parts.next().unwrap());
+        Ok(format!("({css}+{tail}+';')"))
     } else {
-        let signed = matches!(id, Left | Right | Top | Bottom | Scale | Order | Rotate)
-            || crate::bindings::styles::margin(id);
-        let (number, unit) = match value.template.as_deref() {
-            Some(template) if length => {
-                if let Some(n) = template
-                    .shape
-                    .strip_prefix("calc(")
-                    .and_then(|s| s.strip_suffix("% / #)"))
-                    .and_then(|s| s.parse::<u32>().ok())
-                {
-                    map(&Value::str("1%"))?;
-                    let divisor = checked(&template.slots[0], false);
-                    let percent = checked(&format!("{n}/({divisor})"), false);
-                    return Ok(format!("({css}+{percent}+'%;')"));
-                }
-                let unit = match template.shape.as_str() {
-                    "#%" => {
-                        // A percent alternative on the document root selects its viewport basis.
-                        map(&Value::str("1%"))?;
-                        "%"
+        let signed = matches!(
+            id,
+            Left | Right | Top | Bottom | Scale | Order | Rotate | X | Y | Cx | Cy
+        ) || crate::bindings::styles::margin(id);
+        let (number, unit) = match (id, length_template) {
+            (_, Some(template)) => {
+                let unit = match template.shape.strip_prefix('#') {
+                    Some("px") => "px",
+                    // The row checks one probe in the unit, as for a literal: a percent
+                    // alternative on the document root selects its viewport basis.
+                    Some(unit)
+                        if ["%", "em", "rem"].contains(&unit)
+                            || exact_kernel_style::ViewportUnit::ALL
+                                .iter()
+                                .any(|u| u.name() == unit) =>
+                    {
+                        map(&Value::str(&format!("1{unit}")))?;
+                        unit
                     }
-                    "#px" => "px",
                     _ => {
                         return Err(format!(
-                            "{prop} needs a number or a numeric slot followed by px or %"
+                            "{prop} needs a number or a numeric slot followed by px, %, em, rem or a viewport unit"
                         ))
                     }
                 };
                 (template.slots[0].as_str(), unit)
             }
-            _ if matches!(id, FlexGrow | FlexShrink | Scale | Order) => (value.js.as_str(), ""),
-            _ if id == Rotate => (value.js.as_str(), "deg"),
+            (FlexGrow | FlexShrink | Scale | Order | LineHeight | AspectRatio, _) => {
+                (value.js.as_str(), "")
+            }
+            (Rotate, _) => (value.js.as_str(), "deg"),
             _ => (value.js.as_str(), "px"),
         };
         Ok(format!("({css}+{}+'{unit};')", checked(number, signed)))
     }
 }
 
-/// Precomputed per-plan derive facts used by `expr::finite()` lazy unfolding.
-#[derive(Default)]
-pub(crate) struct DeriveFacts {
-    pub(crate) const_derives: Vec<bool>,
-}
-
-impl DeriveFacts {
-    pub(crate) fn compute(plan: &Plan) -> Self {
-        let n = plan.derives.len();
-        let mut const_derives = vec![false; n];
-        let mut visiting = vec![0u8; n]; // 0 = unvisited, 1 = visiting, 2 = done
-        for i in 0..n {
-            is_const_derive(plan, i, &mut const_derives, &mut visiting);
-        }
-        Self { const_derives }
-    }
-}
-
-fn is_const_derive(plan: &Plan, id: usize, memo: &mut [bool], state: &mut [u8]) -> bool {
-    if state[id] == 2 {
-        return memo[id];
-    }
-    if state[id] == 1 {
+// Subject probes need only the derives they reach. Mark a cycle nonconstant.
+fn is_const_derive(plan: &Plan, id: usize) -> bool {
+    let facts = plan
+        .facts
+        .styles
+        .const_derives
+        .get_or_init(|| vec![Default::default(); plan.derives.len()]);
+    let Some(fact) = facts.get(id) else {
         return false;
+    };
+    if let Some(known) = fact.get() {
+        return known;
     }
-    state[id] = 1;
+    fact.set(Some(false));
     let d = &plan.derives[id];
-    if d.owner.is_some() {
-        memo[id] = false;
-        state[id] = 2;
-        return false;
-    }
-    let mut is_const = true;
-    for op in instructions(plan.code(d.body)) {
-        let Ok(inst) = op else {
-            is_const = false;
-            break;
-        };
-        match inst.op {
-            Opcode::LoadSlot
-            | Opcode::LoadResource
-            | Opcode::PendingResource
-            | Opcode::FailedResource
-            | Opcode::FailureResource
-            | Opcode::CurrentResource
-            | Opcode::HasMoreResource
-            | Opcode::CappedResource
-            | Opcode::PendingMoreResource
-            | Opcode::FailedMoreResource
-            | Opcode::FailureMoreResource
-            | Opcode::PendingMutation
-            | Opcode::FailedMutation
-            | Opcode::FailureMutation
-            | Opcode::LoadItem
-            | Opcode::LoadIndex
-            | Opcode::LoadBound
-            | Opcode::LoadParam
-            | Opcode::Command
-            | Opcode::NativeProps => {
-                is_const = false;
-                break;
+    let is_const = d.owner.is_none()
+        && instructions(plan.code(d.body)).all(|op| {
+            let Ok(inst) = op else { return false };
+            match inst.op {
+                Opcode::LoadSlot
+                | Opcode::LoadItem
+                | Opcode::LoadIndex
+                | Opcode::LoadBound
+                | Opcode::LoadParam
+                | Opcode::Command
+                | Opcode::NativeProps => false,
+                Opcode::Call => inst.args[0] as u32 != exact_plan::Stdlib::PerformanceNow as u32,
+                Opcode::LoadDerive => is_const_derive(plan, inst.args[0] as usize),
+                op => !crate::active::reads_request_state(op),
             }
-            Opcode::Call if inst.args[0] as u32 == exact_plan::Stdlib::PerformanceNow as u32 => {
-                is_const = false;
-                break;
-            }
-            Opcode::LoadDerive => {
-                let child = inst.args[0] as usize;
-                if child >= memo.len() || !is_const_derive(plan, child, memo, state) {
-                    is_const = false;
-                    break;
-                }
-            }
-            _ => {}
-        }
-    }
-    memo[id] = is_const;
-    state[id] = 2;
+        });
+    fact.set(Some(is_const));
     is_const
 }
 
-/// Unfold a lazy derive entry on demand when it is consumed in a value position
-/// (`Concat` under `string_choices`, `Field`, `Unwrap`, or a leaf of `finite::visit`).
-pub(super) fn unfold_lazy_entry(
+/// Read a derive's evidence without inlining its JavaScript.
+pub(super) fn unfold(
     plan: &Plan,
-    entry: &Entry,
+    value: &mut Entry,
     scope: &Scope,
     traps: &mut bool,
-) -> Checked<Option<Entry>> {
-    let Some((id, owner)) = entry.lazy_derive else {
-        return Ok(None);
-    };
-    let d = &plan.derives[id as usize];
-    let owner_scope = scope.owner(plan, owner)?;
-    let mut unfolded = lower_checked(plan, d.body, &owner_scope, None, traps, None)?;
-    unfolded.js = entry.js.clone();
-    if scope.string_choices && unfolded.condition_key.is_none() {
-        unfolded.condition_key = Some(entry.js.clone());
+) -> Checked<()> {
+    if let Some((id, owner)) = value.lazy_derive {
+        let scope = scope.owner(plan, owner)?;
+        let body = plan.derives[id as usize].body;
+        let mut expanded = lower_checked(plan, body, &scope, None, traps, None)?;
+        expanded.js = std::mem::take(&mut value.js);
+        expanded
+            .condition_key
+            .get_or_insert_with(|| expanded.js.clone());
+        expanded.option = value.option;
+        *value = expanded;
     }
-    unfolded.option = entry.option;
-    Ok(Some(unfolded))
+    Ok(())
 }
 
 /// Evaluate `expr::finite()` with on-demand lazy derive unfolding for value leaves
@@ -337,27 +486,28 @@ pub(super) fn finite_lower(
         cx: &mut VisitCx<'_, '_>,
         map: &mut impl FnMut(&Value) -> Checked<String>,
     ) -> Checked<String> {
+        let numeric = value.style_type != Some(StyleType::Text) || value.template.is_some();
         if let Some((condition, yes, no)) = value.choice.as_deref() {
-            let cond_key = condition.key().to_owned();
+            let cond_key = condition.key();
             if let Some(taken) = condition.taken {
                 let chosen = visit(if taken { yes } else { no }, dimension, path, cx, map)?;
-                return Ok(format!("({},{chosen})", condition.js));
+                return Ok(condition.select(&chosen, &chosen));
             }
             if dimension {
-                if let Some(&test) = path.get(&cond_key) {
+                if let Some(&test) = path.get(cond_key) {
                     return visit(if test { yes } else { no }, dimension, path, cx, map);
                 }
-                path.insert(cond_key.clone(), true);
+                path.insert(cond_key.into(), true);
             }
             let yes = visit(yes, dimension, path, cx, map)?;
             if dimension {
-                path.insert(cond_key.clone(), false);
+                path.insert(cond_key.into(), false);
             }
             let no = visit(no, dimension, path, cx, map)?;
             if dimension {
-                path.remove(&cond_key);
+                path.remove(cond_key);
             }
-            Ok(format!("({}?{yes}:{no})", condition.js))
+            Ok(condition.select(&yes, &no))
         } else if let Some(value) = &value.value {
             map(value)
         } else if let Some((id, owner)) = value.lazy_derive {
@@ -373,20 +523,30 @@ pub(super) fn finite_lower(
                 u
             };
             visit(&unfolded, dimension, path, cx, map)
-        } else if let Some(id) = cx.scope.svg_length {
+        } else if let Some(slot) = value.slot.filter(|_| cx.scope.validate_only) {
+            // No CSS is emitted, so a mutable slot needs only a check of its possible strings.
+            let names = crate::option_color::literals(cx.plan, slot)
+                .ok_or("choose between literal strings for this style")?;
+            for &name in names.iter() {
+                map(&Value::str(cx.plan.str(name)))?;
+            }
+            Ok(String::new())
+        } else if let Some(id) = cx.scope.svg_length.filter(|_| numeric) {
             use exact_kernel_style::StyleId::{X, Y};
             *cx.traps = true;
-            Ok(checked_number(
+            Ok(checked_in(
+                cx.plan,
+                value,
                 &value.js,
                 crate::projection::styles::css_name(id),
-                matches!(id, X | Y),
+                if matches!(id, X | Y) { "" } else { "||v<0" },
             ))
-        } else if let Some(id) = cx.scope.numeric_style {
+        } else if let Some(id) = cx.scope.numeric_style.filter(|_| numeric) {
             *cx.traps = true;
-            numeric_css(id, value, dimension, map)
-        } else if let Some(id) = cx.scope.swatch {
+            numeric_css(cx.plan, id, value, dimension, map)
+        } else if let Some((id, reset)) = &cx.scope.swatch {
             *cx.traps = true;
-            let name = crate::projection::styles::css_name(id);
+            let name = crate::projection::styles::css_name(*id);
             let mut tokens = String::new();
             if let Some(slot) = value.slot.filter(|_| !cx.plan.theme.is_empty()) {
                 for token in crate::option_color::tokens(cx.plan, slot) {
@@ -396,7 +556,7 @@ pub(super) fn finite_lower(
                 }
             }
             Ok(format!(
-                "((v)=>{{{tokens}if(typeof v!=='string'||!/^#[0-9a-fA-F]{{6}}$/.test(v))throw Error('Expected #RRGGBB');return '{name}:'+v+';'}})({})",
+                "((v)=>{{{tokens}if(typeof v!=='string'||!/^#[0-9a-fA-F]{{6}}$/.test(v))throw Error('Expected #RRGGBB');return '{name}:'+v+';{reset}'}})({})",
                 value.js
             ))
         } else {
@@ -406,6 +566,9 @@ pub(super) fn finite_lower(
 
     let mut scope = scope.clone();
     scope.alternatives = true;
+    if scope.string_choices {
+        scope.budget.get_or_insert_default();
+    }
     #[cfg(test)]
     let use_lazy = !plan.facts.inline_finite_conditions_seed.get();
     #[cfg(not(test))]
@@ -456,17 +619,7 @@ pub(super) fn lazy_derive_entry(
     {
         return Ok(None);
     }
-    let facts = plan
-        .facts
-        .derive_facts
-        .get_or_init(|| DeriveFacts::compute(plan));
-    if (scope.string_choices || scope.finite_items)
-        && facts
-            .const_derives
-            .get(id as usize)
-            .copied()
-            .unwrap_or(false)
-    {
+    if (scope.string_choices || scope.finite_items) && is_const_derive(plan, id as usize) {
         return Ok(None);
     }
     let d = &plan.derives[id as usize];
@@ -482,13 +635,8 @@ pub(super) fn lazy_derive_entry(
         return Ok(None);
     }
     let js = crate::derive::call(plan, id, scope)?;
-    let t = plan.type_(d.ty);
-    let payload = t
-        .elem
-        .filter(|_| t.kind == TypeKind::Option)
-        .unwrap_or(d.ty);
     *traps |= crate::derive::read_may_refuse(plan, id)
-        || (plan.type_(payload).kind == TypeKind::Number && crate::resource::guarded(plan, None));
+        || (crate::active::numeric(plan, d.ty) && crate::resource::guarded(plan, None));
     Ok(Some(Entry {
         condition_key: scope.string_choices.then(|| js.clone()),
         option,

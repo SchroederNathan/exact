@@ -1,12 +1,12 @@
 //! What a game gives the window's host to start a world: its identity, its args,
 //! its seed and the producers that draw it.
-use crate::{held, Consumer, DirectoryStore, Reader, Seed};
+use crate::{held, Consumer, DirectoryStore, Reader, Seed, Wake, World};
 use exact_game_asset::Shelf;
 use exact_game_core::{Game, Identity};
 use exact_game_durable::Store;
 use exact_game_render_core::Renderer;
-use exact_game_session::{NativeProducers, Origin, Session};
-use std::path::PathBuf;
+use exact_game_session::{NativeProducers, Origin, Refusal, Session};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub(crate) const SAVE: &str = "whole-save";
@@ -28,6 +28,8 @@ pub enum Run {
 /// What adds the producers that draw pictures from a shelf.
 type Add = fn(&mut Renderer, &Shelf);
 
+type AttachConsumer = dyn Fn(&mut World, Run, Option<Wake>) -> Result<(), String> + Send + Sync;
+
 /// A world of game `G` to start: the game's identity, its args, its seed and the
 /// producers that draw it.
 pub struct Start<G: Game> {
@@ -35,11 +37,14 @@ pub struct Start<G: Game> {
     args: G::Args,
     seed: u64,
     producers: NativeProducers,
-    consumer: Option<fn(Run, Reader) -> Consumer>,
+    consumer: Option<Arc<AttachConsumer>>,
     surface: Option<fn() -> Box<dyn crate::Surface>>,
-    store: Option<PathBuf>,
+    store: Option<Box<Path>>,
+    stops_on_refused_save: bool,
     pictures: Option<(PathBuf, Add)>,
     shaders: Option<std::sync::Arc<[u8]>>,
+    #[cfg(all(unix, any(test, feature = "save-on-signals")))]
+    pub(crate) watch: Option<Arc<crate::signals::Watched>>,
 }
 
 impl<G: Game> Clone for Start<G> {
@@ -49,11 +54,14 @@ impl<G: Game> Clone for Start<G> {
             args: self.args.clone(),
             seed: self.seed,
             producers: self.producers.clone(),
-            consumer: self.consumer,
+            consumer: self.consumer.clone(),
             surface: self.surface,
             store: self.store.clone(),
+            stops_on_refused_save: self.stops_on_refused_save,
             pictures: self.pictures.clone(),
             shaders: self.shaders.clone(),
+            #[cfg(all(unix, any(test, feature = "save-on-signals")))]
+            watch: self.watch.clone(),
         }
     }
 }
@@ -71,8 +79,11 @@ impl<G: Game> Start<G> {
             consumer: None,
             surface: None,
             store: None,
+            stops_on_refused_save: false,
             pictures: None,
             shaders: None,
+            #[cfg(all(unix, any(test, feature = "save-on-signals")))]
+            watch: None,
         }
     }
 
@@ -115,12 +126,25 @@ impl<G: Game> Start<G> {
         }
     }
 
-    /// What the world's loop hands what leaves the world each turn, made on the
-    /// world's thread by `make`, with its reader. A start with none keeps no
-    /// deliveries.
-    pub fn consumer(self, make: fn(Run, Reader) -> Consumer) -> Self {
-        let consumer = Some(make);
-        Start { consumer, ..self }
+    /// Makes a consumer for the world's deliveries once per run, on the world's
+    /// thread. Clones of this start share the closure and its captures. Use a
+    /// fresh recorder for each recording. Without a consumer the world keeps
+    /// no deliveries.
+    pub fn consumer(self, make: impl Fn(Run, Reader) -> Consumer + Send + Sync + 'static) -> Self {
+        // Only games that install a consumer link its setup and session guard.
+        let attach = move |world: &mut World, run, wake: Option<Wake>| {
+            let reader = world.reader();
+            let mut consumer = world.session.read(|_| make(run, reader.clone()))?;
+            if let Some(wake) = wake {
+                consumer.wake_by(wake);
+            }
+            world.consume(reader, consumer);
+            Ok(())
+        };
+        Start {
+            consumer: Some(Arc::new(attach)),
+            ..self
+        }
     }
 
     /// Installs a surface-record producer for an overlay UI (e.g. Contract HUD).
@@ -132,7 +156,7 @@ impl<G: Game> Start<G> {
     /// Keeps a whole save and its player settings in one blob in `directory`.
     pub fn store(self, directory: impl Into<PathBuf>) -> Self {
         Start {
-            store: Some(directory.into()),
+            store: Some(directory.into().into_boxed_path()),
             ..self
         }
     }
@@ -140,6 +164,17 @@ impl<G: Game> Start<G> {
     /// Keeps data in the platform application-data directory for `application`.
     pub fn store_default(self, application: &str) -> Result<Self, String> {
         Ok(self.store(default_store(application)?))
+    }
+
+    /// Stops launch if this build cannot restore the save in [`Self::store`] or
+    /// [`Self::store_default`]. The host reports the cause and leaves the world
+    /// and settings in place, even when a held run requests `--load FILE`.
+    /// By default the host discards a refused save and starts a new world.
+    pub fn stop_on_refused_save(self) -> Self {
+        Start {
+            stops_on_refused_save: true,
+            ..self
+        }
     }
 
     pub(crate) fn keeps_saves(&self) -> bool {
@@ -154,14 +189,18 @@ impl<G: Game> Start<G> {
         (self.identity, self.seed, &self.producers)
     }
 
-    /// Whether the world starts from content it was supplied (its pictures'
-    /// facts), which a save it loads names by digest.
-    pub(crate) fn supplies(&self) -> bool {
-        self.pictures.is_some()
+    /// Both the store and `--save` keep a plain save. A game with pictures
+    /// needs the session's facts to resolve the digests in that save.
+    pub(crate) fn load_save(&self, session: &mut Session, save: &[u8]) -> Result<(), Refusal> {
+        if self.pictures.is_some() {
+            session.load(&session.with_content(save))
+        } else {
+            session.load(save)
+        }
     }
 
-    pub(crate) fn consumes(&self) -> Option<fn(Run, Reader) -> Consumer> {
-        self.consumer
+    pub(crate) fn consumer_setup(&self) -> Option<&AttachConsumer> {
+        self.consumer.as_deref()
     }
 
     pub(crate) fn surfaces(&self) -> Option<fn() -> Box<dyn crate::Surface>> {
@@ -206,27 +245,42 @@ impl<G: Game> Start<G> {
         let mut store = DirectoryStore::open(directory).map_err(|e| e.to_string())?;
         let (bindings, refusal) = match store.get(SAVE).map_err(|e| e.to_string())? {
             Some(blob) => match (|| {
-                let (save, settings) = held::kept_parts(&blob)?;
-                let settings = exact_game_session::PlayerSettings::decode(settings)?;
-                let bindings = settings.bindings().cloned();
+                let (save, settings) = held::kept_parts(&blob).map_err(|error| {
+                    if self.stops_on_refused_save {
+                        format!("E0743: {error}")
+                    } else {
+                        format!("E0743: stored data is malformed ({error}); fix: reset it and keep a new save")
+                    }
+                })?;
+                let mut settings = exact_game_session::PlayerSettings::decode(settings)?;
                 if !save.is_empty() {
-                    session.load(save)?;
+                    self.load_save(session, save)?;
                 }
+                // The next settings write commits the merged table.
+                let conflicts = defaults
+                    .as_ref()
+                    .map(|stated| settings.add_stated(stated))
+                    .unwrap_or_default();
+                let bindings = settings.bindings().cloned();
                 session.restore_settings(settings)?;
+                for line in conflicts {
+                    eprintln!("{line}");
+                }
                 Ok::<_, String>(bindings)
             })() {
                 Ok(bindings) => (bindings, None),
-                Err(error) => {
+                Err(reason) if self.stops_on_refused_save => {
+                    let cause = reason
+                        .rsplit_once("; fix: ")
+                        .map_or(reason.as_str(), |(why, _)| why);
+                    return Err(format!(
+                        "{cause}; the stored save is kept; fix: open it with a build that reads it, or \
+                         start without Start::stop_on_refused_save to discard it with its settings"
+                    ));
+                }
+                Err(reason) => {
                     store.drop(SAVE).map_err(|e| e.to_string())?;
                     *session = self.session(None)?;
-                    let coded = error.as_bytes().get(0..5).is_some_and(|code| {
-                        code[0] == b'E' && code[1..].iter().all(u8::is_ascii_digit)
-                    });
-                    let reason = if coded {
-                        error
-                    } else {
-                        format!("E0743: stored data is malformed ({error}); fix: reset it and keep a new save")
-                    };
                     (defaults, Some(reason))
                 }
             },

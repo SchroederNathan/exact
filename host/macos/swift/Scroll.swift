@@ -51,13 +51,16 @@ final class FlippedDocumentView: NSView {
         !row.headerFace.pinned, !row.isPressable, !row.isFocusableNode, !row.listensKey,
         !row.pointerTarget.listens,
         row.hitSlop.top <= 0, row.hitSlop.bottom <= 0,
-        row.layer?.zPosition == 0, row.layer?.shadowOpacity == 0,
-        row.frame.minY >= bottom,
-        row.subviews.allSatisfy({
-          ($0 is SceneTextView || macClippedRowImage($0)) && row.bounds.contains($0.frame)
-        })
+        let layer = row.layer, layer.zPosition == 0, layer.shadowOpacity == 0
       else { return false }
-      bottom = row.frame.maxY
+      let frame = row.frame
+      guard frame.minY >= bottom else { return false }
+      let rowBounds = row.bounds
+      for sub in row.subviews {
+        guard (sub is SceneTextView || macClippedRowImage(sub)) && rowBounds.contains(sub.frame)
+        else { return false }
+      }
+      bottom = frame.maxY
     }
     pendingOrder = desired
     host.scrollReports.deferredDocuments[ObjectIdentifier(self)] = self
@@ -97,16 +100,22 @@ final class FlippedDocumentView: NSView {
 
 extension NSClipView {
   // Core and snap offsets start at rest, where AppKit includes the leading insets.
-  var scrollRange: CGRect { measuredScrollRange.range }
+  var scrollRange: CGRect { scrollMetrics().range }
+  var scrollPixel: CGFloat { 1 / macRasterScale(self, window?.backingScaleFactor ?? 2) }
 
-  fileprivate var measuredScrollRange: (range: CGRect, valid: Bool) {
-    let edges = contentInsets
-    let doc = documentRect
-    let width = doc.width - bounds.width + edges.left + edges.right
-    let height = doc.height - bounds.height + edges.top + edges.bottom
-    let range = CGRect(
-      x: -edges.left, y: -edges.top, width: max(0, width), height: max(0, height))
-    return (range, width.isFinite && height.isFinite)
+  func scrollMetrics(insets: NSEdgeInsets? = nil) -> (
+    position: CGPoint, range: CGRect, port: CGSize, valid: Bool
+  ) {
+    let (edges, doc, b) = (insets ?? contentInsets, documentRect, bounds)
+    let (width, height) = (
+      doc.width - b.width + edges.left + edges.right,
+      doc.height - b.height + edges.top + edges.bottom
+    )
+    return (
+      CGPoint(x: b.minX + edges.left, y: b.minY + edges.top),
+      CGRect(x: -edges.left, y: -edges.top, width: max(0, width), height: max(0, height)),
+      b.size, width.isFinite && height.isFinite
+    )
   }
 
   var scrollPosition: CGPoint {
@@ -119,10 +128,10 @@ extension NSClipView {
 }
 
 /// Clamp only subpixel drift at either native limit, preserving elastic overscroll.
-final class RangeClipView: NSClipView {
+final class RangeClipView: MacGeometryClip {
   override func scroll(to newOrigin: NSPoint) {
     guard documentView != nil else { return super.scroll(to: newOrigin) }
-    let eps = 1 / macRasterScale(self, window?.backingScaleFactor ?? 2)
+    let eps = scrollPixel
     let range = scrollRange
     var p = newOrigin
     if p.x < range.minX && p.x > range.minX - eps { p.x = range.minX }
@@ -156,12 +165,11 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
         setAppScrollActive(session, isLiveScrolling)
       }
       rowImages?.active = isLiveScrolling
-      if isLiveScrolling {
-        inspectorReader = MacInspectorReader()
-        stripReader.cancel()
-      } else {
+      if !isLiveScrolling {
         wheelLive = false
+        pendingRest = nil
         settleTimer?.invalidate()
+        settleTimer = nil
         knob = nil
         pendingPosition = nil
         listAnchor?.liveStart = nil
@@ -221,10 +229,12 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
   private var canRestoreKnob: Bool { pendingPosition == nil && placement?.end != .held }
   private var nodeGeneration: UInt32? { host?.snapshot?.node(nodeId)?.generation }
 
+  var pull: MacPull?
   var wheelState = MacWheelState()
   private var quietReveal = false
   private var wheelLive = false
   private var settleTimer: Timer?
+  private var pendingRest: (generation: UInt32, scripted: Bool)?
   var deferredDisplays: NSHashTable<NSView>?
   var preparedBand = CGRect.null
   fileprivate var measuredPort: CGSize = .zero
@@ -251,21 +261,29 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     }
   }
   private var listAnchor: ListAnchor?
-  private var placement: MacAppliedPlacement?
+  private final class MacPlacement: AppliedPlacement {
+    enum DeferredEnd { case none, held, left }
+    var end = DeferredEnd.none
+    var deferred: (run: UInt32, keepStart: Bool)?
+  }
+  private var placement: MacPlacement?
   /// A movement outside a gesture sent its epoch notice and awaits its report.
   fileprivate var movementNoticed = false
   private var roundedClip: (mask: CAShapeLayer, radius: CGFloat, border: NSEdgeInsets)?
+  var fill: (light: UInt32, dark: UInt32) = (0, 0) {
+    didSet { if fill != oldValue { needsDisplay = true } }
+  }
   var axHidden = false {
     didSet { if axHidden != oldValue { setAccessibilityElement(!axHidden) } }
   }
-  private var axLabel = ""
+  private var axLabel = "", axIdentifier = ""
+
+  deinit { settleTimer?.invalidate() }
 
   init(nodeId: UInt32, frame: NSRect = .zero) {
     self.nodeId = nodeId
     super.init(frame: frame)
-    let clip = RangeClipView()
-    clip.drawsBackground = false
-    contentView = clip
+    contentView = RangeClipView()
     wantsLayer = true
     drawsBackground = false
     borderType = .noBorder
@@ -282,7 +300,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     let center = NotificationCenter.default
     center.addObserver(
       self, selector: #selector(handleBoundsDidChange), name: NSView.boundsDidChangeNotification,
-      object: clip)
+      object: contentView)
     center.addObserver(
       self, selector: #selector(handleWillStartLiveScroll),
       name: NSScrollView.willStartLiveScrollNotification, object: self)
@@ -295,17 +313,25 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     preconditionFailure("create SceneScrollView programmatically")
   }
 
+  override func viewDidHide() {
+    super.viewDidHide()
+    pull?.cancel()
+    rowImages = nil
+  }
+  override var wantsUpdateLayer: Bool { true }
   override class var isCompatibleWithResponsiveScrolling: Bool { true }
 
+  override func setAccessibilityIdentifier(_ value: String?) {
+    axIdentifier = value ?? ""
+    super.setAccessibilityIdentifier(value)
+  }
   func syncAccessibility(label: String, identifier: String, hidden: Bool) {
     if axHidden != hidden { axHidden = hidden }
     if !axLabel.utf8.elementsEqual(label.utf8) {
       axLabel = label
       setAccessibilityLabel(label.isEmpty ? nil : label)
     }
-    if !identifier.isEmpty || !accessibilityIdentifier().isEmpty {
-      setAccessibilityIdentifier(identifier)
-    }
+    if !axIdentifier.utf8.elementsEqual(identifier.utf8) { setAccessibilityIdentifier(identifier) }
   }
 
   // An ignored scroll area can still expose its document and native scrollers.
@@ -351,13 +377,14 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
   override func scrollWheel(with event: NSEvent) {
     let phase = event.phase
     let momentum = event.momentumPhase
+    if !momentum.isEmpty || phase == .began { pull?.cancel() }
     if phase.isEmpty && momentum.isEmpty {
       // A mouse wheel has no gesture lifetime and can interleave with a trackpad.
       if let target = wheelParent(dx: event.scrollingDeltaX, dy: event.scrollingDeltaY) {
         target.scrollWheel(with: event)
         return
       }
-      if !isLiveScrolling { handleWillStartLiveScroll(nil) }
+      if !isLiveScrolling || pendingRest != nil { handleWillStartLiveScroll(nil) }
       super.scrollWheel(with: event)
       if wheelLive { scheduleDeferredSettle(0.12) }
       return
@@ -377,7 +404,8 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
         if phase == .began { wheelState = MacWheelState(unsentBegan: event) }
         return
       }
-      let target = wheelParent(dx: dx, dy: dy)
+      let captures = dy > abs(dx) && pull?.begin() == true
+      let target = captures ? nil : wheelParent(dx: dx, dy: dy)
       wheelState = MacWheelState(
         dragging: true, parent: target, parentIncarnation: target?.incarnation)
       if let began { target?.scrollWheel(with: began) ?? super.scrollWheel(with: began) }
@@ -398,35 +426,41 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
       return
     }
     super.scrollWheel(with: event)
+    pull?.update(event)
+  }
+
+  func canConsumeWheel(dx: CGFloat, dy: CGFloat) -> Bool {
+    let (m, vertical) = (contentView.scrollMetrics(), abs(dy) >= abs(dx))
+    let (delta, origin, limit) =
+      vertical ? (dy, m.position.y, m.range.height) : (dx, m.position.x, m.range.width)
+    let tolerance = contentView.scrollPixel / 2
+    return limit > tolerance && (delta > 0 ? origin : limit - origin) > tolerance
   }
 
   private func wheelParent(dx: CGFloat, dy: CGFloat) -> SceneScrollView? {
-    let vertical = abs(dy) >= abs(dx)
-    let delta = vertical ? dy : dx
-    let origin = vertical ? contentView.scrollPosition.y : contentView.scrollPosition.x
-    let limit = vertical ? contentView.scrollRange.height : contentView.scrollRange.width
-    let atEdge = (delta > 0 && origin <= 0.5) || (delta < 0 && origin >= limit - 0.5)
-    return limit > 0.5 && !atEdge ? nil : macScrollOwner(self)
+    canConsumeWheel(dx: dx, dy: dy) ? nil : macScrollOwner(self)
   }
 
   // Keep the document's toolbar credit independent of authored indicator margins.
   private var scrollPolicy: MacScrollPolicy?
-  private var policyPending = false
+  private enum PolicyChange { case none, tracks, content }
+  private var pendingPolicy = PolicyChange.none
   private var policyCredit: NSEdgeInsets?
   var documentCredit: NSEdgeInsets { policyCredit ?? scrollerInsets }
 
   func setScrollPolicy(_ next: MacScrollPolicy?, placing: Bool = false) {
-    guard next != scrollPolicy || (!placing && policyPending) else { return }
-    // Wait for primary padding so a smaller inset cannot clamp the old document.
-    policyPending =
-      placing && primary
-      && !NSEdgeInsetsEqual(
+    guard next != scrollPolicy || (!placing && pendingPolicy != .none) else { return }
+    // Wait for the matching padding. Only content changes rebase the reader.
+    let contentChanged =
+      pendingPolicy == .content || (scrollPolicy?.manual == true) != (next?.manual == true)
+      || !NSEdgeInsetsEqual(
         scrollPolicy?.content ?? NSEdgeInsets(), next?.content ?? NSEdgeInsets())
     scrollPolicy = next
-    if policyPending { return }
+    pendingPolicy = placing && primary ? (contentChanged ? .content : .tracks) : .none
+    if pendingPolicy != .none { return }
     geometryDepth += 1
     defer { geometryDepth -= 1 }
-    applyNavigationInsets(previous: documentPadding, replacingPolicy: true)
+    applyNavigationInsets(previous: documentPadding, replacingPolicy: contentChanged)
     refreshReportedRange()
   }
 
@@ -483,13 +517,14 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
       origin = clip.bounds.origin
       let range = clip.scrollRange
       offsetY = origin.y - range.minY
-      left = origin.x <= range.minX + 0.5
-      right = origin.x >= range.maxX - 0.5
+      let tolerance = clip.scrollPixel / 2
+      left = origin.x <= range.minX + tolerance
+      right = origin.x >= range.maxX - tolerance
       // A short list touches both edges. A pending append decides which edge wins.
       let remaining = range.maxY - origin.y
       let follow = following ?? (scroll.listAnchor?.follows(remaining: remaining) == true)
-      top = !follow && origin.y <= range.minY + 0.5
-      bottom = follow || (following == nil && remaining <= 0.5)
+      top = !follow && origin.y <= range.minY + tolerance
+      bottom = follow || (following == nil && remaining <= tolerance)
     }
   }
   private var beforeResize: ClipPosition?
@@ -519,7 +554,8 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
       y: self.creditLimit.top != creditLimit.top || self.creditLimit.bottom != creditLimit.bottom
     )
     guard
-      policyPending || self.primary != primary || self.readsInset != readsInset || creditChanged.x
+      pendingPolicy != .none || self.primary != primary || self.readsInset != readsInset
+        || creditChanged.x
         || creditChanged.y
         || (beforeResize != nil && !automaticallyAdjustsContentInsets)
         || !NSEdgeInsetsEqual(documentPadding, padding)
@@ -530,8 +566,8 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     self.readsInset = readsInset
     self.creditLimit = creditLimit
     documentPadding = padding
-    let replacing = policyPending
-    policyPending = false
+    let replacing = pendingPolicy == .content
+    pendingPolicy = .none
     applyNavigationInsets(
       previous: previous, replacingPolicy: replacing, creditChanged: creditChanged)
     refreshReportedRange()
@@ -543,6 +579,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     // Attachment can reset automatic insets. Restore only an existing primary reader.
     let previous = primary && !automaticallyAdjustsContentInsets ? documentPadding : nil
     super.viewDidMoveToWindow()
+    if window == nil { pull?.cancel() }
     if window == nil && isLiveScrolling { isLiveScrolling = false }
     fitRoundedClip()
     applyNavigationInsets(previous: previous)
@@ -558,14 +595,15 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
   override func layout() {
     geometryDepth += 1
     defer { geometryDepth -= 1 }
-    if primary, geometryDepth == 1, beforeResize == nil, automaticallyAdjustsContentInsets {
-      inspectorReader.beforeInsetChange(self)
+    let automatic = primary && automaticallyAdjustsContentInsets
+    let fixed = automatic && pendingPolicy == .none && scrollPolicy?.automaticIndicators == false
+    let safe = fixed ? safeAreaInsets : nil
+    if automatic, geometryDepth == 1, beforeResize == nil {
+      inspectorReader.beforeInsetChange(self, to: safe)
     }
     // Compensate for automatic insets before AppKit tiles a fixed track.
-    if !policyPending, primary, automaticallyAdjustsContentInsets, let authored = scrollPolicy,
-      !authored.automaticIndicators
-    {
-      let tracks = authored.offsets(safe: safeAreaInsets, inset: safeAreaInsets)
+    if let safe, let authored = scrollPolicy {
+      let tracks = authored.offsets(safe: safe, inset: safe)
       if !NSEdgeInsetsEqual(scrollerInsets, tracks) { scrollerInsets = tracks }
     }
     super.layout()
@@ -607,7 +645,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     previous: NSEdgeInsets?, replacingPolicy: Bool = false,
     creditChanged: (x: Bool, y: Bool) = (false, false)
   ) {
-    guard !policyPending else { return }
+    guard pendingPolicy == .none else { return }
     defer { sectionHeaders.position(self) }
     // Keep manual control while padding reads an inset, even at zero.
     let extra = scrollPolicy?.content ?? NSEdgeInsets()
@@ -723,10 +761,17 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
       guard host?.views[nodeId] === self else { return }
     }
     settleTimer?.invalidate()
+    settleTimer = nil
     if !wheelLive { beginScrollGesture() }
     wheelLive = notification == nil
     let event = NSApp.currentEvent
     knob = event?.type == .leftMouseDown ? KnobPosition(self, event: event) : nil
+  }
+
+  // A request selects the specified position even when AppKit already clamped to it.
+  func acceptScrollRequest(_ axes: UInt32) {
+    if axes & 1 != 0 { stripReader.cancel() }
+    if axes & 2 != 0 { inspectorReader = MacInspectorReader() }
   }
 
   // Key repeat and wheel steps have no matching live-scroll end notification.
@@ -750,8 +795,13 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     }
     let timer = Timer(fire: due, interval: 0, repeats: false) { [weak self] _ in
       MainActor.assumeIsolated {
-        guard let self, let host = self.host, host.views[self.nodeId] === self else { return }
-        if self.wheelLive {
+        guard let self else { return }
+        // A firing one-shot timer cannot be rescheduled from its callback.
+        self.settleTimer = nil
+        guard let host = self.host, host.views[self.nodeId] === self else { return }
+        if let rest = self.pendingRest {
+          self.finishScrollSettle(scripted: rest.scripted)
+        } else if self.wheelLive {
           self.handleDidEndLiveScroll(nil)
         } else if !self.isLiveScrolling, host.scrollReports.due[self.nodeId] == .quiet {
           host.flushMacScrollSettled(self)
@@ -795,8 +845,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     if !adjustingGeometry {
       pendingPosition = nil
       if !isLiveScrolling {
-        // Wheel and key events can move the reader outside a live scroll.
-        inspectorReader = MacInspectorReader()
+        inspectorReader.moved(contentView)
         if !quietReveal && !movementNoticed {
           movementNoticed = beginScrollGesture(live: false)
         }
@@ -830,8 +879,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
   }
 
   func leavesMeasuredEnd(at offset: CGFloat) -> Bool {
-    let pixel = 1 / (window?.backingScaleFactor ?? 2)
-    return contentView.scrollRange.height - offset > pixel + 1e-6
+    contentView.scrollRange.height - offset > (1 + 1e-6) * contentView.scrollPixel
   }
 
   func discardDeferredPlacement(leavingEnd: Bool) {
@@ -881,6 +929,35 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
 
   /// A scripted settlement can request alignment even without a live gesture.
   func finishScrollSettle(scripted: Bool = true) {
+    if isLiveScrolling, let host, let state = placement,
+      state.deferred != nil || pendingRest != nil
+        || (state.gesture && !macEditsSettled(host, includingModules: false))
+    {
+      let generation = pendingRest?.generation ?? state.generation
+      let reports = host.scrollReports
+      // Core knows where the edit began. Report the final position, including
+      // any quiet clip movement after mouse-up, before taking its displacement.
+      let moved = reports.due[nodeId] == .quiet && mainAxis().offset != lastReportedOffset
+      if pendingRest == nil || moved {
+        pendingRest = (generation, scripted)
+        wheelLive = false
+        settleTimer?.invalidate()
+        host.enqueueMacScroll(self, allowQuiet: false, interactive: true)
+        host.flushMacScrollReports()
+        guard pendingRest != nil else { return }
+      }
+      guard host.views[nodeId] === self, host.session != nil, generation == nodeGeneration else {
+        isLiveScrolling = false
+        return
+      }
+      guard reports.pending[nodeId] == nil, !reports.answers.contains(where: { $0.node == nodeId }),
+        macEditsSettled(host, includingModules: false)
+      else {
+        // A quiet take has no wake. Check again without blocking the main thread.
+        scheduleDeferredSettle(1.0 / 60)
+        return
+      }
+    }
     let placed = takePlacement(resting: true)
     let shift = readingShift(placed.shift)
     let align = scripted || movedGeneration != nil || shift != 0
@@ -895,12 +972,15 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
         moveToMeasuredEnd()
       }
     } else if original != nil || shift != 0 {
-      shiftReadingRow(contentView.scrollPosition, by: shift, from: original?.offset)
+      let position = contentView.scrollPosition
+      moveReadingRow(x: position.x, y: (original?.offset ?? position.y) + shift)
     }
     if align && macosHasSnap && snapAxis != 0, let host {
       let cur = contentView.scrollPosition
       let snapped = snapMacScrollTarget(host, nodeId, self, cur)
-      if abs(snapped.x - cur.x) > 0.5 || abs(snapped.y - cur.y) > 0.5 {
+      if snapped != cur,
+        max(abs(snapped.x - cur.x), abs(snapped.y - cur.y)) > contentView.scrollPixel / 2
+      {
         contentView.scrollToPosition(snapped)
         reflectScrolledClipView(contentView)
         host.enqueueMacScroll(self, allowQuiet: false, interactive: true)
@@ -912,23 +992,23 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
 
   func mainAxis() -> (offset: Double, maximum: Double, across: Bool, position: CGPoint, valid: Bool)
   {
-    let docSize = flippedDoc.frame.size
-    let port = contentView.bounds.size
-    let position = contentView.scrollPosition
-    let (range, valid) = contentView.measuredScrollRange
+    let m = contentView.scrollMetrics()
+    let (position, range) = (m.position, m.range)
     // Safe edges can make an otherwise fitting strip scroll. Keyed lists stay vertical.
-    let strip = docSize.width > port.width + 0.5 && docSize.height <= port.height + 0.5
-    let across =
-      reportAxis == 0
-      ? listAnchor == nil && (strip || (range.width > 0.5 && range.height <= 0.5))
-      : reportAxis == 1
+    var across = reportAxis == 1
+    if reportAxis == 0, listAnchor == nil, range.width > 0 {
+      let tolerance = contentView.scrollPixel / 2
+      let doc = flippedDoc.frame.size
+      let strip = doc.width > m.port.width + tolerance && doc.height <= m.port.height + tolerance
+      across = strip || (range.width > tolerance && range.height <= tolerance)
+    }
     let maxVal = across ? range.width : range.height
     // Exclude elastic overscroll from the report.
     let clamped = CGPoint(
       x: max(0, min(range.width, position.x)), y: max(0, min(range.height, position.y)))
     return (
       Double(across ? clamped.x : clamped.y), Double(maxVal), across, clamped,
-      valid && position.x.isFinite && position.y.isFinite
+      m.valid && position.x.isFinite && position.y.isFinite
     )
   }
 
@@ -940,73 +1020,54 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
   private func takePlacement(resting: Bool = false, leavingEnd: Bool? = nil) -> (
     shift: Double, end: Bool
   ) {
-    guard var state = placement, state.generation == nodeGeneration else { return (0, false) }
-    defer { placement = state }
+    guard let state = placement, state.generation == nodeGeneration else { return (0, false) }
     if resting && state.gesture {
       state.gesture = false
-      answerPlacement(state)
+      answerPlacement(state.gestureAnswer)
     }
-    guard let row = appListPlacementRow(host?.snapshot, nodeId), row.sequence > state.sequence
+    let row = appListPlacementRow(host?.snapshot, nodeId)
+    if state.deferred?.run != row?.run { state.deferred = nil }
+    guard
+      let placed = state.take(
+        row,
+        live: isLiveScrolling && !resting && leavingEnd == nil,
+        leavingEnd: leavingEnd ?? (state.end == .left))
     else {
-      state.end = .none
-      state.deferred = nil
-      return (0, false)
-    }
-    let stale = row.kind == 0 && row.input_epoch < state.epoch
-    if state.deferred?.run != row.run { state.deferred = nil }
-    if isLiveScrolling && !resting && leavingEnd == nil && !stale {
-      if row.kind != 0 { state.end = .none } else if state.end == .none { state.end = .held }
-      if row.kind == 1, state.deferred == nil {
-        state.deferred = (row.run, contentView.scrollPosition.y)
+      if let row, row.kind == 0, row.sequence > state.sequence {
+        if state.end == .none { state.end = .held }
+      } else {
+        state.end = .none
+      }
+      // A reader already at the start when the rows arrive sees the new first row.
+      if let row, row.kind == 1, row.sequence > state.sequence, state.deferred == nil {
+        state.deferred = (row.run, contentView.scrollPosition.y <= 0)
       }
       return (0, false)
     }
-    // A reader who moved more than a viewport has left the anchor's window.
-    let left = leavingEnd ?? (state.end == .left)
-    let distance = state.deferred.map { abs(contentView.scrollPosition.y - $0.offset) } ?? 0
-    let cancelled = row.kind == 0 ? stale || left : distance > contentView.bounds.height
+    let keepStart = state.deferred?.keepStart == true
     state.deferred = nil
     state.end = .none
-    var shift = 0.0
-    if !cancelled && row.kind != 0 {
-      shift = Double(row.total) - (state.run == row.run ? state.total : 0)
-      (state.run, state.total) = (row.run, Double(row.total))
-    }
-    state.sequence = row.sequence
-    answerPlacement(state, sequence: row.sequence, cancelled: cancelled)
-    return (shift, !cancelled && row.kind == 0)
+    answerPlacement(placed.answer)
+    return (keepStart ? 0 : placed.shift, placed.end)
   }
 
   // Only live gestures need a separate rest notice for their input epoch.
   @discardableResult func beginScrollGesture(live: Bool = true) -> Bool {
+    pendingRest = nil
     if live { isLiveScrolling = true }
-    guard listAnchor != nil, var state = placement, state.generation == nodeGeneration else {
+    guard listAnchor != nil, let state = placement, state.generation == nodeGeneration else {
       return false
     }
-    state.epoch &+= 1
-    state.gesture = live
+    state.beginGesture(live: live)
     state.end = .none
-    placement = state
-    answerPlacement(state)
+    answerPlacement(state.gestureAnswer)
     return true
   }
 
   /// Answer after acceptance of the revision, before reporting the clip it moved.
-  private func answerPlacement(
-    _ state: MacAppliedPlacement, sequence: UInt32 = 0, cancelled: Bool = false
-  ) {
-    host?.scrollReports.answers.append(
-      MacPlacementAnswer(
-        view: self, node: nodeId, generation: state.generation, sequence: sequence,
-        epoch: state.epoch,
-        run: sequence == 0 ? 0 : state.run, applied: sequence == 0 ? 0 : state.total,
-        cancelled: cancelled))
+  private func answerPlacement(_ reply: AppliedPlacement.Answer) {
+    host?.scrollReports.answers.append(MacPlacementAnswer(view: self, node: nodeId, reply: reply))
     host?.armMacScrollFlush()
-  }
-
-  private func shiftReadingRow(_ position: CGPoint, by shift: Double, from offset: CGFloat? = nil) {
-    let y = offset ?? position.y
-    if y > 0 { moveReadingRow(x: position.x, y: y + shift) }
   }
 
   private func moveReadingRow(x: CGFloat, y: CGFloat) {
@@ -1037,7 +1098,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     {
       // The first spacer or row starts at the resolved top padding.
       let first = snapshot.firstChild(nodeId).flatMap { snapshot.node($0) }
-      if placement?.generation != generation { placement = .init(generation: generation) }
+      if placement?.generation != generation { placement = MacPlacement(generation) }
       listAnchor = ListAnchor(
         generation: generation, top: CGFloat(first?.y ?? 0), endSlack: endSlack)
     } else {
@@ -1097,7 +1158,9 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
       if correction != 0 {
         // Keep the unclamped destination and edge flags until navigation settles credit.
         beforeResize?.origin.y += correction
-        if !primary || padding == 0 { shiftReadingRow(position, by: correction) }
+        if position.y > 0, !primary || padding == 0 {
+          moveReadingRow(x: position.x, y: position.y + correction)
+        }
       } else if isLiveScrolling {
         pendingPosition = pendingPosition ?? end
       } else if end != nil {
@@ -1151,22 +1214,29 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     if !queryAppScrollQuiet(session, nodeId, &lo, &hi) { reportResumedClip(viewportChanged: true) }
   }
 
+  override func updateLayer() {
+    super.updateLayer()
+    let rgba = fill.light != fill.dark && macViewIsDark(self) ? fill.dark : fill.light
+    if rgba & 255 == 0 {
+      if layer?.backgroundColor != nil { layer?.backgroundColor = nil }
+    } else {
+      layer?.backgroundColor = packedCGColor(rgba)
+    }
+  }
+
   // Clip at the padding edge.
   func applyRoundedClip(radius: CGFloat, border: NSEdgeInsets) {
     guard radius > 0 else {
-      guard roundedClip != nil else { return }
-      layer?.mask = nil
-      roundedClip = nil
+      if roundedClip != nil {
+        layer?.mask = nil
+        roundedClip = nil
+      }
       return
     }
     if let clip = roundedClip, clip.radius == radius, NSEdgeInsetsEqual(clip.border, border) {
       return
     }
-    let mask = roundedClip?.mask ?? CAShapeLayer()
-    if roundedClip == nil {
-      mask.actions = ["position": NSNull(), "bounds": NSNull(), "path": NSNull()]
-    }
-    roundedClip = (mask, radius, border)
+    roundedClip = (roundedClip?.mask ?? MacBoxBorder.suppress(CAShapeLayer()), radius, border)
     fitRoundedClip(styleChanged: true)
   }
 
@@ -1198,14 +1268,17 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
   }
 
   func resetForRecycle(oldId: UInt32, newId: UInt32, host: SessionView?) {
+    pull?.remove()
+    pull = nil
     deferredDisplays = nil
     placement = nil
     movementNoticed = false
     host?.clearMacScrollReports(for: oldId)
     host?.deferredWrites.remove(self)
     (rowImages, movedGeneration, reportedRange, listAnchor, appearance) = (nil, nil, nil, nil, nil)
-    (sectionHeaders, inspectorReader, stripReader, wheelState) = (
-      MacSectionHeaders(), MacInspectorReader(), MacStripReader(), MacWheelState()
+    sectionHeaders.reset()
+    (inspectorReader, stripReader, wheelState) = (
+      MacInspectorReader(), MacStripReader(), MacWheelState()
     )
     (lastClipOffset, lastReportedOffset, measuredPort, listRowCount) = (.zero, 0, .zero, 0)
     (nodeId, reportAxis, snapAxis, isLiveScrolling) = (newId, 0, 0, false)
@@ -1214,6 +1287,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     setScrollPolicy(nil)
     setNavigationInsets(primary: false, creditLimit: NSEdgeInsets())
     moveClip(to: .zero)
+    fill = (0, 0)
     applyRoundedClip(radius: 0, border: NSEdgeInsets())
   }
 }
@@ -1246,11 +1320,16 @@ extension SessionView {
     // Clip scaling can leave subpixel roundoff at the constrained edge.
     if abs(delta) > 1e-7 && !scroll.adjustingGeometry && scroll.movedGeneration == nil {
       scroll.movedGeneration = node.generation
-      if !axis.across && !scroll.isLiveScrolling { scroll.inspectorReader = MacInspectorReader() }
+      // Relative commands can move the clip outside a live gesture.
+      if axis.across {
+        scroll.stripReader.cancel()
+      } else {
+        scroll.inspectorReader.moved(scroll.contentView)
+      }
     }
     // Keep pending motion live across repeated changes of geometry during a drag.
     let reports = scrollReports
-    let prior = interactive ? nil : reports.pending[id]
+    let prior = interactive || reports.pending.isEmpty ? nil : reports.pending[id]
     let same =
       prior?.view === scroll && prior?.session == header.session
       && prior?.publicationGeneration == header.generation
@@ -1287,7 +1366,7 @@ extension SessionView {
           && (leavingEdge || abs(next - last) >= 0.45 * scroll.contentView.bounds.height)
           && ((delta > 0 && offset >= last && q.hi < axis.maximum)
             || (delta < 0 && offset <= last && q.lo > 0))
-        if !refill && reports.pending[id] == nil {
+        if !refill && (reports.pending.isEmpty || reports.pending[id] == nil) {
           reports.due[id] = .quiet
           reports.quietHitCount += 1
           return
@@ -1326,17 +1405,22 @@ extension SessionView {
         snapshot.node(id)?.generation == report.target.generation
       else { return }
       var (offset, maximum, across) = (report.offset, report.maximum, report.across)
-      // After a revision, send changed ranges and finish reported gestures. Drop stale jumps.
       let revised = snapshot.header.revision != report.target.revision
       let rangeChanged = scroll.reportedRange.map { $0 != (across, maximum) } ?? false
       let owesPosition = rangeChanged || scroll.movementNoticed
-      guard !revised || report.interactive || owesPosition else { return }
       var target = ExactSceneTarget(
         revision: snapshot.header.revision, node: id, generation: report.target.generation)
       // Several resizes can share one revision without moving the clip.
       if revised || rangeChanged || !report.interactive {
         let axis = scroll.mainAxis()
         guard axis.valid else { return }
+        // A new scene can arrive before a relative scroll is reported. Keep a
+        // still-current movement, but never carry its completion across revisions.
+        if revised && !report.interactive && !owesPosition
+          && (axis.across != across || axis.offset != offset || offset == scroll.lastReportedOffset)
+        {
+          return
+        }
         (offset, maximum, across) = (axis.offset, axis.maximum, axis.across)
       }
       setAppScrollInteractive(session, report.interactive)
@@ -1349,7 +1433,7 @@ extension SessionView {
         scroll.lastReportedOffset = offset
         scroll.reportedRange = (across, maximum)
         reports.postedCount += 1
-      } else if macCoreOffMain && (!report.completed || owesPosition) {
+      } else if macCoreOffMain && (!report.completed || owesPosition || revised) {
         // A refused jump may still owe the worker its new range.
         var retry = report
         retry.completed = false

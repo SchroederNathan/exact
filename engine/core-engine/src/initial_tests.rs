@@ -206,22 +206,35 @@ fn select_text_targets_the_newly_presented_field_and_then_the_unchanged_field() 
     assert_eq!(host.engine.take_host_commands(), selection);
 }
 
-#[cfg(exact_host_appkit)]
 #[test]
 fn computed_icon_names_match_literal_symbols_in_the_window_and_its_rows() {
-    use super::failure_tests::grid_engine;
+    use super::failure_tests::{Host, Op};
     use super::*;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
-    std::fs::write(
-        path.join("app.json"),
+    let write = |file: &str, contents| std::fs::write(path.join(file), contents).unwrap();
+    write(
+        "app.json",
         r#"{"app":{"id":"dev.test.icons","name":"Icons"},"host":{"macos":{}}}"#,
-    )
-    .unwrap();
-    std::fs::write(path.join("app.forma"), "forma t\n\ntheme\n  ink = #000000\n\nicons\n  icon.reply = icon(sf \"bubble.left\")\n  icon.saved = icon(sf \"star.fill\")\n").unwrap();
-    let source = path.join("app.contract");
-    std::fs::write(
-        &source,
+    );
+    write(
+        "app.forma",
+        r#"forma t
+theme
+  ink = #000000
+icons
+  icon.reply = icon(sf "bubble.left")
+  icon.saved = icon(sf "star.fill")
+  icon.cutout = icon(svg "mark.svg")
+"#,
+    );
+    std::fs::create_dir(path.join("assets")).unwrap();
+    write(
+        "assets/mark.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><path fill="currentColor" fill-rule="evenodd" d="M0 0H8V8H0Z M2 2H6V6H2Z"/></svg>"#,
+    );
+    write(
+        "app.contract",
         r#"component App
   state name = "reply"
   action save
@@ -230,53 +243,58 @@ fn computed_icon_names_match_literal_symbols_in_the_window_and_its_rows() {
     column
       button press=save testId="save"
         text "Save"
-      image "symbol:icon.reply"
-      image `symbol:icon.${name}`
+      image "symbol:icon.reply" testId="fixed"
+      image `symbol:icon.${name}` testId="window"
       for i in range(2) key=i
-        image `symbol:icon.${i == 0 ? name : "saved"}`
+        image `symbol:icon.${i == 0 ? name : "cutout"}` testId=`row:${i}`
 "#,
-    )
-    .unwrap();
-    let plan = contract::compile_path(&source).unwrap();
-    assert_eq!(plan.icons.len(), 2);
-    let mut host = grid_engine(&plan, 7, 480.);
-    host.open("/").unwrap();
-    let h = host.take_revision().unwrap().unwrap().header;
+    );
+    let plan = contract::compile_path(&path.join("app.contract")).unwrap();
+    assert_eq!(plan.icons.len(), 3);
+
+    let mut host = Host::new(&plan);
+    host.engine.open("/").unwrap();
+    host.apply(&Op::Take);
     assert_eq!(
-        host.acknowledge(Acknowledgement::new(7, h.revision, h.generation)),
+        host.engine.acknowledge(host.last.take().unwrap()),
         Verdict::Accepted
     );
-    let sources = |host: &CoreEngine| {
-        let mut icons: Vec<_> = host
-            .image_and_vector_rows()
-            .unwrap()
-            .0
-            .into_iter()
-            .map(|im| im.source)
-            .collect();
-        icons.sort();
-        icons
+
+    let check = |h: &mut Host, selected: &str| {
+        let (images, _) = h.engine.image_and_vector_rows().unwrap();
+        assert_eq!(images.len(), 4);
+        for (slot, expected) in [
+            ("fixed", "bubble.left"),
+            ("window", selected),
+            ("row:0", selected),
+            ("row:1", "mark.svg"),
+        ] {
+            let id = h.node(slot);
+            let image = images
+                .iter()
+                .find(|im| im.node == id)
+                .unwrap_or_else(|| panic!("missing {slot} image"));
+            assert_eq!(image.source, expected, "{slot}");
+        }
     };
-    assert_eq!(
-        sources(&host),
-        ["bubble.left", "bubble.left", "bubble.left", "star.fill"]
-    );
-    let Answered::Node(Some(node)) = host
-        .sync(Question::Find {
-            test_id: "save".into(),
-        })
-        .unwrap()
-    else {
-        panic!("missing Save")
-    };
-    assert_eq!(host.post(Event::Press { node }), Verdict::Queued);
-    assert_eq!(host.run(), Verdict::Accepted);
+    check(&mut host, "bubble.left");
+
+    let node = host.node("save");
+    assert_eq!(host.engine.post(Event::Press { node }), Verdict::Queued);
+    assert_eq!(host.engine.run(), Verdict::Accepted);
     #[cfg(exact_canvas_images)]
-    assert!(host.take_revision().unwrap().is_some());
-    assert_eq!(
-        sources(&host),
-        ["bubble.left", "star.fill", "star.fill", "star.fill"]
-    );
+    assert!(host.engine.take_revision().unwrap().is_some());
+    check(&mut host, "star.fill");
+
+    #[cfg(exact_canvas_images)]
+    {
+        host.engine.set_portable_symbols(true);
+        let id = host.node("row:1");
+        let (images, _) = host.engine.image_and_vector_rows().unwrap();
+        let mark = images.iter().find(|im| im.node == id).expect("second row");
+        let cutout = exact_schema::Icon::parse(&mark.source).expect("portable mark after Save");
+        assert!(cutout.even_odd && !cutout.path.is_empty());
+    }
 }
 
 #[cfg(any(exact_host_appkit, target_os = "ios"))]
@@ -291,6 +309,7 @@ fn ordered_range_replacement_resolves_the_newly_mounted_editor() {
   action show:
     visible = true
     focus("note")
+    setSelectionRange("note", 1, 3)
     setRangeText("note", "x", 1, 3, "end")
     setRangeText("missing", "skip")
     setRangeText("note", "backwards", 2, 1)
@@ -313,6 +332,15 @@ fn ordered_range_replacement_resolves_the_newly_mounted_editor() {
     let id = host.node("editor");
     let expected = [
         HostCommand::Focus(id),
+        HostCommand::TextRange(
+            id,
+            Box::new(TextRange {
+                offsets: [1, 3],
+                generation: host.scene.item(id).unwrap().node.generation,
+                revision: host.scene.header.revision,
+                mode: RangeMode::None,
+            }),
+        ),
         HostCommand::ReplaceText(
             id,
             Box::new(TextReplacement {
@@ -358,11 +386,7 @@ fn keyboard_policy_reads_the_plan_once_including_an_absent_declaration() {
             assert_eq!(engine.keyboard_policy(), expected);
         }
         assert_eq!(engine.tests.policy_scans.get(), 1, "{decl:?}");
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
+        #[cfg(exact_engine_development)]
         {
             use exact_engine_api::Engine;
             let mut engine = engine;
@@ -706,4 +730,70 @@ fn world_canvas_sites_are_independent_of_accessible_names() {
         let surface = plan.node(exact_plan::NodesId(site)).surface.unwrap();
         assert_eq!(plan.str(plan.surface(surface).name), name);
     }
+}
+
+#[test]
+fn sheet_opener_follows_the_control_through_a_list_window() {
+    use super::*;
+    use crate::failure_tests::{Host, Op};
+
+    let plan = contract::compile(
+        r#"component App:
+  state count = 200
+  action remove:
+    count = 0
+  view:
+    column:
+      button "Remove" press=remove testId="remove"
+      list listStyle="none" virtualized=true estimated-item-height=48 width=320 height=160:
+        for i in range(4) key=i:
+          row height=48:
+            button "Details"
+            button "Details"
+      list listStyle="none" virtualized=true estimated-item-height=48 width=320 height=160 testId="feed":
+        for i in range(count) key=i:
+          row height=48:
+            button "Details"
+            button "Details" testId=`open-${i}`
+"#,
+    ).unwrap();
+    let mut host = Host::new(&plan);
+    host.engine.open("/").unwrap();
+    host.apply(&Op::Present);
+    let button = host.node("open-1");
+    let generation = host.scene.item(button).unwrap().node.generation;
+    let original = Target::new(host.scene.header.revision, button, generation);
+    let anchor = host.engine.list_anchor(original).unwrap();
+    assert_eq!(
+        host.engine.resolve_list_anchor(&anchor),
+        Some((original, None))
+    );
+    host.apply(&Op::Scroll("feed"));
+    host.apply(&Op::Present);
+    let list = host.node("feed");
+    let (owner, top) = host.engine.resolve_list_anchor(&anchor).unwrap();
+    assert_eq!(owner.node, list);
+    assert_eq!(top, Some(48.));
+    host.engine.post(Event::Scroll {
+        node: list,
+        motion: ScrollMotion::Start,
+        position: None,
+    });
+    host.engine.run();
+    host.apply(&Op::Present);
+    let current = host.node("open-1");
+    let remount = Target::new(
+        host.scene.header.revision,
+        current,
+        host.scene.item(current).unwrap().node.generation,
+    );
+    assert_ne!((button, generation), (current, remount.generation));
+    assert_eq!(
+        host.engine.resolve_list_anchor(&anchor),
+        Some((remount, None))
+    );
+    assert!(host.engine.list_anchor(original).is_none());
+    host.apply(&Op::Press("remove"));
+    host.apply(&Op::Present);
+    assert!(host.engine.resolve_list_anchor(&anchor).is_none());
 }

@@ -2,6 +2,8 @@
 use exact_core_engine::HostInputs;
 use exact_core_plan::StyleColumn;
 use exact_engine_api::{StyledPlatform, Viewport};
+use exact_plan::input::{PlanInput, PlanRef};
+#[cfg(not(exact_core_product))]
 use exact_plan::Plan;
 
 #[cfg(exact_core_product)]
@@ -11,6 +13,17 @@ const LINKS: exact_core_plan::Links = include!(env!("EXACT_CORE_LINKS"));
 pub(crate) const SNAP: bool = matches!(LINKS.native, Some(tables) if tables.snap.is_some());
 #[cfg(all(exact_native, not(exact_core_product)))]
 pub(crate) const SNAP: bool = true;
+
+// A role requires a property word. A projected tab bar also needs tab routes.
+#[cfg(all(exact_native, exact_core_product))]
+pub(crate) const TABS: bool = LINKS.property_mask & exact_core_plan::TABS != 0;
+#[cfg(all(exact_native, not(exact_core_product)))]
+pub(crate) const TABS: bool = true;
+
+#[cfg(all(exact_native, exact_core_product))]
+pub(crate) const CHOICES: bool = LINKS.property_mask & exact_core_plan::PROPERTY_WORDS != 0;
+#[cfg(all(exact_native, not(exact_core_product)))]
+pub(crate) const CHOICES: bool = true;
 
 #[cfg(exact_core_product)]
 pub(crate) type CoreEngine = exact_core_engine::CoreEngine<
@@ -49,31 +62,50 @@ pub fn check_colour_boot_admission(
     Ok(())
 }
 
+#[cfg(all(target_os = "android", not(exact_no_markdown)))]
+#[no_mangle]
+pub static EXACT_MARKDOWN: u8 = 1;
+
+pub(crate) fn decode(bytes: &[u8]) -> Result<PlanInput, String> {
+    decode_with_markdown(bytes, !cfg!(exact_no_markdown))
+}
+
+pub(crate) fn decode_with_markdown(bytes: &[u8], markdown: bool) -> Result<PlanInput, String> {
+    #[cfg(exact_core_product)]
+    let decode =
+        PlanInput::decode_product::<{ LINKS.admitted_tables_mask() }, { LINKS.paged_code() }>;
+    #[cfg(not(exact_core_product))]
+    let decode = PlanInput::decode_product::<{ exact_plan::table_id::ALL_MASK }, false>;
+    let input = decode(bytes).map_err(|e| e.to_string())?;
+    if !markdown {
+        use exact_core_plan::{
+            native_tables,
+            vocab::{NodeType, PropId},
+        };
+        if native_tables::node_has(input.plan(), NodeType::Text, PropId::Markup) {
+            return Err("Rebuild the Android host with Markdown for this plan.".into());
+        }
+    }
+    Ok(input)
+}
+
 pub(crate) fn boot_with_plan(
     bytes: &[u8],
     session_id: u64,
     platform: Box<dyn StyledPlatform>,
     viewport: Viewport,
-) -> Result<(CoreEngine, Plan), String> {
-    #[cfg(exact_core_product)]
-    let decode = Plan::decode_product::<{ LINKS.admitted_tables_mask() }, { LINKS.paged_code() }>;
-    #[cfg(not(exact_core_product))]
-    let decode = Plan::decode;
-    let plan = decode(bytes).map_err(|e| e.to_string())?;
-    let engine = from_plan(&plan, session_id, platform, viewport)?;
-    Ok((engine, plan))
+) -> Result<(CoreEngine, PlanRef), String> {
+    let input = decode(bytes)?;
+    let engine = from_plan(&input, session_id, platform, viewport)?;
+    Ok((engine, input.plan().clone()))
 }
 
 // Product links handle admission. Check the same presenters for dynamic plans.
 #[cfg(not(exact_core_product))]
 fn check_presenters(plan: &Plan) -> Result<(), String> {
     use exact_core_link as link;
-    use exact_core_plan::{any_command, needs_date_picker, open_url_required, presentation};
+    use exact_core_plan::{needs_date_picker, open_url_required, presentation};
     let native = cfg!(exact_native);
-    let missing = |command, arity, linked: bool| {
-        any_command(plan, |name, n| name == command && (!linked || n != arity))
-    };
-    let fields = cfg!(exact_field_commands);
     let reason = if !cfg!(exact_android_open_url) && open_url_required(plan) {
         "Android openURL requires --cfg exact_android_open_url"
     } else if !cfg!(exact_canvas_images) && link::plan_uses_images(plan) {
@@ -84,10 +116,10 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
         "Android node.Video requires --cfg exact_video"
     } else if !(native && cfg!(exact_date_input)) && needs_date_picker(plan) {
         "date inputs require --cfg exact_native --cfg exact_date_input"
-    } else if missing("focus", 1, fields) || missing("blur", 0, fields) {
-        "Use focus(id) and blur() with --cfg exact_field_commands"
-    } else if missing("scrollIntoView", 7, cfg!(exact_list_reveals)) {
-        "Use only keyed scrollIntoView with --cfg exact_list_reveals"
+    } else if let Err(error) =
+        link::check_android_commands(plan, cfg!(exact_field_commands), cfg!(exact_list_reveals))
+    {
+        error
     } else if !cfg!(exact_dialogs) && link::plan_uses_dialogs(plan) {
         "Android dialogs require --cfg exact_native --cfg exact_dialogs"
     } else if !cfg!(exact_vectors) && link::plan_uses_vectors(plan) {
@@ -119,11 +151,12 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
 }
 
 fn from_plan(
-    plan: &Plan,
+    input: &PlanInput,
     session_id: u64,
     platform: Box<dyn StyledPlatform>,
     viewport: Viewport,
 ) -> Result<CoreEngine, String> {
+    let plan = input.plan();
     #[cfg(not(exact_core_product))]
     check_presenters(plan)?;
     #[cfg(not(exact_local_calls))]
@@ -140,18 +173,25 @@ fn from_plan(
         column: StyleColumn::Web,
     };
     #[cfg(exact_core_product)]
-    let mut engine = CoreEngine::product(plan.clone(), session_id, host, LINKS)?;
+    let mut engine = CoreEngine::product(input.clone(), session_id, host, LINKS)?;
     #[cfg(not(exact_core_product))]
     let mut engine = {
         let mut links = exact_core_link::dynamic(host.column)
             .with_clipboard_writer(cfg!(feature = "clipboard-writer"))
             .with_wakelock(cfg!(exact_wakelock));
+        #[cfg(exact_local_calls)]
+        {
+            links = exact_core_link::android_accounts(links, plan);
+        }
         links.property_mask =
             links.property_mask & !exact_core_plan::TABS | exact_core_plan::tabs(plan);
-        CoreEngine::selected(plan.clone(), session_id, host, links)?
+        CoreEngine::selected(input.clone(), session_id, host, links)?
     };
     #[cfg(all(exact_native, exact_android_placement))]
     engine.set_list_placement(true, 0.);
+    // Launch tasks run before the activity receives window focus.
+    #[cfg(any(exact_page, not(exact_core_product)))]
+    engine.set_window_focus(false);
     engine.set_native_button_sizing(true);
     engine.set_portable_symbols(true);
     engine.set_drawn_bars(true);
@@ -182,7 +222,7 @@ pub(crate) fn boot_in_app(
     viewport: Viewport,
     wake: impl Fn() + Send + Sync + 'static,
 ) -> Result<CoreEngine, String> {
-    let mut engine = from_plan(app.plan(), session_id, platform, viewport)?;
+    let mut engine = from_plan(&app.plan_input(), session_id, platform, viewport)?;
     engine.set_rooted(rooted);
     engine.attach_app(app, is_primary, wake);
     Ok(engine)

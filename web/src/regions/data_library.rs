@@ -46,16 +46,6 @@ pub(super) struct Statement {
     pub(super) live: bool,
 }
 
-/// A conditional whose first arm calls a top-level function.
-pub(super) struct Dispatch {
-    /// The test's text.
-    pub(super) test: String,
-    /// The function the first arm calls.
-    pub(super) callee: String,
-    /// Where the call names it.
-    pub(super) at: usize,
-}
-
 /// One route module, with disjoint top-level statements in source order.
 pub(super) struct Activation {
     pub(super) source: String,
@@ -64,7 +54,8 @@ pub(super) struct Activation {
     pub(super) bound: BTreeMap<String, Vec<Use>>,
     pub(super) globals: Vec<(String, usize)>,
     /// Each conditional that calls a top-level function as its first arm, `test?arm(…):…`.
-    pub(super) dispatches: Vec<Dispatch>,
+    /// The test and top-level callee of each conditional's first arm.
+    pub(super) dispatches: Vec<(String, String)>,
     /// The name of every binding in the module, at any depth.
     pub(super) symbols: BTreeSet<String>,
 }
@@ -88,20 +79,16 @@ impl Activation {
         declarations: &BTreeMap<&str, usize>,
         context: &BTreeMap<String, bool>,
     ) -> String {
-        context
-            .iter()
-            .map(|(name, written)| {
-                let hoisted = declarations
-                    .get(name.as_str())
-                    .is_some_and(|&i| self.statements[i].hoisted);
-                if hoisted && !self.bound[name].iter().any(|u| u.write) {
-                    name.clone()
-                } else {
-                    accessor((name, written))
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(",")
+        crate::resource::comma(context.iter().map(|(name, written)| {
+            let hoisted = declarations
+                .get(name.as_str())
+                .is_some_and(|&i| self.statements[i].hoisted);
+            if hoisted && !self.bound[name].iter().any(|u| u.write) {
+                name.clone()
+            } else {
+                accessor((name, written))
+            }
+        }))
     }
 
     fn within(&self, at: usize) -> Option<usize> {
@@ -289,11 +276,10 @@ pub(super) fn read(source: &str) -> Result<Activation, String> {
             .is_some_and(|symbol| scoping.symbol_scope_id(symbol) == scope);
         if top {
             let test = c.test.span();
-            dispatches.push(Dispatch {
-                test: source[test.start as usize..test.end as usize].to_owned(),
-                callee: callee.name.to_string(),
-                at: callee.span.start as usize,
-            });
+            dispatches.push((
+                source[test.start as usize..test.end as usize].to_owned(),
+                callee.name.to_string(),
+            ));
         }
     }
     Ok(Activation {
@@ -444,7 +430,7 @@ pub(super) fn share<'a>(
         for (name, w) in &written {
             *accessors.entry(name.clone()).or_insert(false) |= w;
         }
-        let names = stable.into_iter().collect::<Vec<_>>().join(",");
+        let names = crate::resource::comma(stable);
         let head = match (names.is_empty(), written.is_empty()) {
             (true, true) => String::new(),
             (false, true) => format!("const{{{names}}}={binding};"),
@@ -488,17 +474,6 @@ pub(super) fn share<'a>(
     library.push_str(&format!("return{{{}}}}}", returned.join(",")));
     read(&format!("export default function(){{{library}}}"))?;
     Ok(Some((library, split)))
-}
-
-/// The text of each top-level statement of a route module's activation.
-#[cfg(test)]
-pub(super) fn statement_texts(module: &str) -> Result<Vec<String>, String> {
-    let activation = read(module)?;
-    let texts = activation
-        .statements
-        .iter()
-        .map(|s| activation.text(s).to_owned());
-    Ok(texts.collect())
 }
 
 /// What reads `name` through `handle` at a use, inserted around it. A call through a handle

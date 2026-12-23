@@ -1,13 +1,12 @@
 //! The presentation work owed by an authored test without a native view.
 use super::*;
-use exact_core::SlotId;
 use exact_core_plan::native_tables::scroll_edges;
 use exact_plan::Value;
 
 #[derive(Clone, Default)]
 pub(super) struct Sizes {
     epoch: Option<u64>,
-    reported: BTreeMap<SlotId, (u32, [f64; 2])>,
+    reported: BTreeMap<Mount, [f64; 2]>,
 }
 
 fn aligned(
@@ -40,6 +39,23 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
+    /// An authored engine leaves editor and window focus requests in action
+    /// order. Window opens, including links, have already become intents.
+    pub fn unpresented_command(&self) -> Option<&str> {
+        let session = self.session.as_ref().filter(|_| self.authored_test())?;
+        for (name, args) in session.commands() {
+            match name.as_str() {
+                "focus" if args.is_empty() => return Some("focus()"),
+                method if exact_core_plan::text_method(method).is_some() => return Some(method),
+                _ => {}
+            }
+        }
+        self.window.intents.iter().find_map(|intent| match intent {
+            WindowIntent::Open { .. } => Some("openWindow"),
+            WindowIntent::Close { .. } => None,
+        })
+    }
+
     /// Resize, scroll and focus handlers can mount more listeners. Settle their
     /// writes and outgoing work before recording the turn so they replay together.
     pub(crate) fn present_authored(
@@ -50,45 +66,39 @@ where
         if verdict != Verdict::Accepted || self.session.is_none() || !self.authored_test() {
             return verdict;
         }
+        let refusal = self.settle_authored(writes).err();
+        refusal.unwrap_or(Verdict::Accepted)
+    }
+
+    fn settle_authored(&mut self, writes: &mut Vec<Write>) -> Result<(), Verdict> {
         let mut image_rounds = 0;
         // Allow even a chain that mounts one listener at each level. A cyclic
         // size binding must fail the test instead of hanging the test worker.
         for _ in 0..=exact_core::layout_seam::MAX_LAYOUT_DEPTH {
-            let verdict = self.settle_offline_images(writes, &mut image_rounds);
-            if verdict != Verdict::Accepted {
-                return verdict;
-            }
+            self.settle_offline_images(writes, &mut image_rounds)?;
             self.apply_authored_offsets();
             if let Some(mut sizes) = self.inspect.dev.as_mut().unwrap().sizes.take() {
                 let resized = self.resize_listeners(&mut sizes, writes);
                 self.inspect.dev.as_mut().unwrap().sizes = Some(sizes);
-                match resized {
-                    Ok(true) => continue,
-                    Err(reason) => return reason,
-                    Ok(false) => {}
+                if resized? {
+                    continue;
                 }
             }
             let session = self.session.as_mut().expect("open test");
             let commands =
                 session.drain_command_overloads(|name, n| name == "scrollIntoView" && n == 4);
-            if commands.is_empty() {
-                match self.settle_focus(writes) {
-                    Ok(true) => continue,
-                    Ok(false) => return Verdict::Accepted,
-                    Err(reason) => return reason,
-                }
+            if commands.is_empty() && !self.settle_focus(writes)? {
+                return Ok(());
             }
             for (_, args) in commands {
-                if let Err(reason) = self.reveal_element(&args, writes) {
-                    return reason;
-                }
+                self.reveal_element(&args, writes)?;
             }
         }
         self.log.refused.push((
             self.recorded(),
             refusal::Reason::Named("resize, scroll and focus handlers did not settle"),
         ));
-        Verdict::AppRefused
+        Err(Verdict::AppRefused)
     }
 
     fn resize_listeners(
@@ -130,13 +140,10 @@ where
                 .map(|bits| f64::from(f32::from_bits(bits)));
             let w = (width - l - r - bl - br).max(0.);
             let h = (height - t - b - bt - bb).max(0.);
-            let mount = session
-                .style_reader()
-                .list_generation(id)
-                .unwrap_or(row.mount_generation);
-            let size = (mount, [w, h]);
-            next.insert(id, size);
-            if sizes.reported.get(&id) == Some(&size) {
+            let target = mount(&row, &session.style_reader());
+            let size = [w, h];
+            next.insert(target, size);
+            if sizes.reported.get(&target) == Some(&size) {
                 continue;
             }
             let mut args = vec![Value::Number(w), Value::Number(h)];
@@ -146,15 +153,15 @@ where
                     [l, t, w, h, t, l + w, t + h, l].map(Value::Number).into(),
                 ));
             }
-            changes.push((id, row.number, mount, args));
+            changes.push((target, row.number, args));
         }
         sizes.epoch = Some(reader.epoch());
         sizes.reported = next;
         let changed = !changes.is_empty();
-        for (id, node, mount, args) in changes {
+        for ((id, generation), node, args) in changes {
             // An earlier listener can remove or replace a later one.
             let session = self.session.as_ref().unwrap();
-            if session.shown_target(&self.view.numbers, node, mount) != Some(id) {
+            if session.shown_target(&self.view.numbers, node, generation) != Some(id) {
                 continue;
             }
             let verdict = self.deliver_action_args(id, EventKind::Resize, &args, writes);

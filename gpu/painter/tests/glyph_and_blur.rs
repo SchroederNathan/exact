@@ -380,6 +380,7 @@ fn overlay_replay_matches_the_full_frame_and_refuses_unsupported_commands() {
         assert!(begin(&mut readback, list).is_err());
         let mut next = empty();
         assert!(readback.step(&mut painter, 1, &mut next).is_err());
+        assert!(readback.pending());
         painter
             .observe_embedded_replies(&[Reply {
                 submission: SubmissionId(100),
@@ -406,6 +407,32 @@ fn overlay_replay_matches_the_full_frame_and_refuses_unsupported_commands() {
     assert_ne!(expected, changed);
     assert_eq!(cached(&recolored), changed.1);
 
+    // Lose the device after submitting the last batch, before its readback.
+    let mut recovered = painter();
+    begin(&mut readback, &list).unwrap();
+    assert!(readback.step(&mut recovered, 1, &mut empty()).unwrap());
+    let loss = Reply {
+        submission: SubmissionId(100),
+        generation: 1,
+        body: ReplyBody::DeviceLost { generation: 1 },
+    };
+    recovered.observe_embedded_replies(&[loss]).unwrap_err();
+    recovered.reset_for_generation();
+    let mut out = empty();
+    let err = readback.step(&mut recovered, 2, &mut out).unwrap_err();
+    assert!(err.contains("stale canvas generation"));
+    assert_eq!(out, empty());
+    readback
+        .begin(
+            Handle::new(1, 2),
+            Handle::new(1, 2),
+            [180, 96],
+            &list,
+            &mut SyntheticRasterizer,
+        )
+        .unwrap();
+    assert!(readback.step(&mut recovered, 2, &mut out).unwrap());
+
     let refuses = |list: &PaintList| {
         let (result, frame) = encode(list, true);
         assert!(result.unwrap_err().contains("new_with_rasterizer"));
@@ -413,6 +440,7 @@ fn overlay_replay_matches_the_full_frame_and_refuses_unsupported_commands() {
         begin(&mut readback, list).unwrap();
         let mut out = empty();
         assert!(readback.step(&mut painter(), 1, &mut out).is_err());
+        assert!(!readback.pending());
         assert_eq!(out, empty());
         assert!(frame.commands.is_empty() && frame.bytes.is_empty());
     };
@@ -563,10 +591,11 @@ fn lru_shelf_eviction_stress_with_two_in_flight_slots_preserves_every_pixel() {
     let (expected_a, expected_b) = (render_ref(&list_a), render_ref(&list_b));
 
     // Tiny 48x48 atlas (only 4 glyphs fit simultaneously!) across 2 concurrent replays.
-    fn run_eviction_pair(
-        d: &mut impl Device,
+    fn run_eviction_pair<D: Device>(
+        d: &mut D,
         list_a: &PaintList,
         list_b: &PaintList,
+        start: impl FnOnce(&mut D, &mut Painter, &mut Replay, &mut Replay),
     ) -> (Vec<u8>, Vec<u8>) {
         run(
             d,
@@ -596,6 +625,7 @@ fn lru_shelf_eviction_stress_with_two_in_flight_slots_preserves_every_pixel() {
             list_b,
             &mut rast,
         );
+        start(d, &mut painter, &mut ra, &mut rb);
         let (mut done_a, mut done_b) = (false, false);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !done_a || !done_b {
@@ -617,74 +647,29 @@ fn lru_shelf_eviction_stress_with_two_in_flight_slots_preserves_every_pixel() {
         (px_a, px_b)
     }
 
-    let (got_a, got_b) = run_eviction_pair(&mut wgpu_device(), &list_a, &list_b);
-    assert_eq!((got_a, got_b), (expected_a.clone(), expected_b.clone()));
+    let (got_a, got_b) = run_eviction_pair(&mut wgpu_device(), &list_a, &list_b, |_, _, _, _| {});
+    assert_eq!((&got_a, &got_b), (&expected_a, &expected_b));
 
     #[cfg(target_os = "macos")]
     {
-        let mut d = metal_device();
-        run(
-            &mut d,
-            SubmissionId(1),
-            &canvas_fmt(1, 128, 80, Format::Bgra8Unorm),
-        );
-        run(
-            &mut d,
-            SubmissionId(2),
-            &canvas_fmt(2, 128, 80, Format::Bgra8Unorm),
-        );
-        let mut painter = make_painter(Format::Bgra8Unorm).with_glyph_atlas_dim(48);
-        let mut rast = SyntheticRasterizer;
-        let mut ra = Replay::new_with_rasterizer(
-            Handle::new(1, 1),
-            Handle::new(1, 1),
-            128,
-            80,
-            &list_a,
-            &mut rast,
-        );
-        let mut rb = Replay::new_with_rasterizer(
-            Handle::new(2, 1),
-            Handle::new(2, 1),
-            128,
-            80,
-            &list_b,
-            &mut rast,
-        );
-        #[cfg(debug_assertions)]
-        d.hold_completion_at(Some(0));
-        assert_eq!(painter.step(&mut d, &mut ra).unwrap(), Progress::Submitted);
-        let mut saw_pending = false;
-        for _ in 0..3 {
-            if painter.step(&mut d, &mut rb).unwrap() == Progress::Pending {
-                saw_pending = true;
+        let pair = run_eviction_pair(&mut metal_device(), &list_a, &list_b, |d, painter, a, b| {
+            #[cfg(debug_assertions)]
+            d.hold_completion_at(Some(0));
+            assert_eq!(painter.step(d, a).unwrap(), Progress::Submitted);
+            let mut saw_pending = false;
+            for _ in 0..3 {
+                saw_pending |= painter.step(d, b).unwrap() == Progress::Pending;
             }
-        }
-        assert!(
-            saw_pending,
-            "held completion must trigger in-flight eviction backpressure"
-        );
-        #[cfg(debug_assertions)]
-        d.hold_completion_at(None);
-        let (mut done_a, mut done_b) = (false, false);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !done_a || !done_b {
-            if !done_a {
-                done_a = painter.step(&mut d, &mut ra).unwrap() == Progress::Complete;
+            if cfg!(debug_assertions) {
+                assert!(
+                    saw_pending,
+                    "held completion must trigger in-flight eviction backpressure"
+                );
             }
-            if !done_b {
-                done_b = painter.step(&mut d, &mut rb).unwrap() == Progress::Complete;
-            }
-            assert!(
-                done_a && done_b || std::time::Instant::now() < deadline,
-                "Metal eviction stress failed to complete"
-            );
-            std::thread::yield_now();
-        }
-        let got_a_m = run(&mut d, SubmissionId(3), &read_canvas(1));
-        let got_b_m = run(&mut d, SubmissionId(4), &read_canvas(2));
-        painter.trim(&mut d).unwrap();
-        assert_eq!((got_a_m, got_b_m), (expected_a, expected_b));
+            #[cfg(debug_assertions)]
+            d.hold_completion_at(None);
+        });
+        assert_eq!(pair, (expected_a, expected_b));
     }
 }
 
@@ -864,6 +849,7 @@ fn real_metal_memory_with_glyphs_blur_and_two_active_slots_stays_within_12_mib()
         &canvas_fmt(2, 128, 128, Format::Bgra8Unorm),
     );
     let _ = run(&mut d, SubmissionId(3), &read_canvas(2));
+    #[cfg(debug_assertions)]
     let base_mem = d.memory();
 
     let mut list = glyph_scene();
@@ -909,10 +895,11 @@ fn real_metal_memory_with_glyphs_blur_and_two_active_slots_stays_within_12_mib()
     );
     assert_eq!(painter.step(&mut d, &mut r1).unwrap(), Progress::Submitted);
     assert_eq!(painter.step(&mut d, &mut r2).unwrap(), Progress::Submitted);
-    assert_eq!(painter.step(&mut d, &mut r1).unwrap(), Progress::Pending);
+    assert!(painter.charged_bytes() <= PAINTER_MEMORY_CAP_BYTES);
 
     #[cfg(debug_assertions)]
     {
+        assert_eq!(painter.step(&mut d, &mut r1).unwrap(), Progress::Pending);
         let mem = d.memory();
         let textures = mem.textures.saturating_sub(base_mem.textures);
         let buffers = mem.buffers.saturating_sub(base_mem.buffers);
@@ -928,7 +915,6 @@ fn real_metal_memory_with_glyphs_blur_and_two_active_slots_stays_within_12_mib()
             mem.device / 1024,
         );
         assert!(painter_total <= PAINTER_MEMORY_CAP_BYTES);
-        assert!(painter.charged_bytes() <= PAINTER_MEMORY_CAP_BYTES);
         d.hold_completion_at(None);
     }
 

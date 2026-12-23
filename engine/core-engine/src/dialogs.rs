@@ -6,6 +6,8 @@ use super::*;
 pub(super) struct DialogState {
     pub(super) selected: bool,
     pending: Vec<DialogCommand>,
+    #[cfg(exact_invokers)]
+    pub(super) openers: Vec<(u32, u32)>,
     pub(super) in_flight: Option<(Acknowledgement, Vec<DialogCommand>)>,
     pub(super) presented: Vec<Node>,
     #[cfg(all(exact_canvas_pans, exact_dialogs))]
@@ -19,6 +21,8 @@ pub(super) struct DialogState {
 impl DialogState {
     pub(super) fn clear_open(&mut self) {
         self.pending.clear();
+        #[cfg(exact_invokers)]
+        self.openers.clear();
         self.in_flight = None;
         self.presented.clear();
         #[cfg(all(exact_canvas_pans, exact_dialogs))]
@@ -60,6 +64,21 @@ where
         if let Some(session) = self.session.as_mut().filter(|_| self.view.dialogs.selected) {
             session.set_validate_dialog_commands(true);
         }
+    }
+
+    // Only a button without an invocation at activation can acquire one on this press.
+    #[cfg(exact_invokers)]
+    pub(super) fn idle_invoker(&self, id: exact_core::SlotId) -> Option<(u32, u32)> {
+        if !self.view.sites.invokers {
+            return None;
+        }
+        let node = self.view.numbers.held(id)?;
+        self.view.last.as_ref()?.dialogs.invoker(node)?;
+        let scene = self.view.scene.snapshot();
+        if scene.row::<exact_scene::Invocation>(node).is_some() {
+            return None;
+        }
+        Some((node, scene.item(node)?.node.generation))
     }
 
     pub(super) fn collect_dialog_commands(&mut self) {
@@ -110,6 +129,35 @@ where
     pub(super) fn resolve_dialog_commands(&mut self) {
         use DialogAction::{Close, Hide, Show};
         self.collect_dialog_commands();
+        #[cfg(exact_invokers)]
+        if !self.view.dialogs.openers.is_empty() {
+            use DialogAction::{ShowModal, Toggle};
+            let scene = self.view.scene.snapshot();
+            let dialogs = &mut self.view.dialogs;
+            for source in dialogs.openers.drain(..) {
+                let Some((inv, _)) = scene.row::<exact_scene::Invocation>(source.0) else {
+                    continue;
+                };
+                let is = |action| inv.command == exact_scene::dialog_command(action);
+                if !(is(ShowModal) || is(Show) || is(Toggle))
+                    || scene.item(source.0).map(|s| s.node.generation) != Some(source.1)
+                    || dialogs.pending.iter().any(|c| c.target == inv.target)
+                {
+                    continue;
+                }
+                let Some(target) = scene.item(inv.target) else {
+                    continue;
+                };
+                dialogs.pending.push(DialogCommand {
+                    target: inv.target,
+                    action: if is(ShowModal) { ShowModal } else { Show },
+                    popover: (!is(ShowModal)).then_some(PopoverTarget {
+                        generation: target.node.generation,
+                        source: Some(source),
+                    }),
+                });
+            }
+        }
         if !self.has_pending_dialog_commands() {
             return;
         }
@@ -242,7 +290,8 @@ where
         }
         let d = &mut self.view.dialogs;
         let keep = |c: &DialogCommand| {
-            c.action != DialogAction::ShowModal || !d.presented.contains(&c.target)
+            !matches!(c.action, DialogAction::ShowModal | DialogAction::Show)
+                || !d.presented.contains(&c.target)
         };
         if let Some((_, commands)) = &mut d.in_flight {
             commands.retain(keep);
@@ -261,7 +310,10 @@ where
         let changes = |c: DialogCommand, projected| {
             let open = d.presented.contains(&c.target);
             match c.action {
-                DialogAction::ShowModal => !open && self.dialog_can_open(c.target, projected),
+                DialogAction::ShowModal | DialogAction::Show => {
+                    !open && self.dialog_can_open(c.target, projected)
+                }
+                DialogAction::Toggle => open || self.dialog_can_open(c.target, projected),
                 _ => open,
             }
         };

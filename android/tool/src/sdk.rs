@@ -1,12 +1,12 @@
 use crate::{Result, MIN_SDK};
 pub(super) use exact_toolchain_api::android_sdk::resolve_platform_jar;
-use std::ffi::{CString, OsString};
+use exact_toolchain_api::android_sdk::NDK;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::{env, fs, process::Command};
 
 pub(crate) const RUST_TARGET: &str = "aarch64-linux-android";
 const BUILD_TOOLS: &str = "37.0.0";
-const NDK: &str = "27.1.12297006";
 
 pub(crate) struct Sdk {
     java_home: PathBuf,
@@ -22,6 +22,7 @@ pub(crate) struct Sdk {
     pub ar: PathBuf,
     pub strip: PathBuf,
     pub nm: PathBuf,
+    pub readelf: PathBuf,
     pub zip: PathBuf,
     pub rust: Option<RustTools>,
 }
@@ -51,6 +52,12 @@ fn only_a_source_build_or_world_verification_requires_cargo() {
 
 impl Sdk {
     pub fn resolve(workspace: &Path, needs_rust_src: bool) -> Result<Self> {
+        if cfg!(windows) {
+            return Err(
+                "Hello and game tooling requires Linux or macOS. On Windows use build reference."
+                    .into(),
+            );
+        }
         Self::resolve_with_platform(Some((workspace, needs_rust_src)), false)
     }
 
@@ -64,20 +71,23 @@ impl Sdk {
     ) -> Result<Self> {
         let sdk = exact_toolchain_api::android_sdk::root()
             .ok_or("Android SDK is missing; set ANDROID_HOME to the SDK directory")?;
-        let sdk = sdk.canonicalize().map_err(|_| {
-            format!(
+        if !sdk.is_dir() {
+            return Err(format!(
                 "Android SDK is missing at {}; set ANDROID_HOME to the SDK directory",
                 sdk.display()
-            )
-        })?;
+            ));
+        }
+        // Java 21 cannot load JARs through the Windows \\?\ prefix added by canonicalize.
+        let sdk = std::path::absolute(&sdk).map_err(|e| format!("resolve Android SDK: {e}"))?;
+        let sdk = tool_path(&sdk)?;
         let jar = resolve_platform_jar(&sdk, allow_newer_platform)?;
         let tools = sdk.join("build-tools").join(BUILD_TOOLS);
         let build_tools = format!("run sdkmanager 'build-tools;{BUILD_TOOLS}'");
         let ndk = format!("run sdkmanager 'ndk;{NDK}'");
-        let host = if cfg!(target_os = "macos") {
-            "darwin-x86_64"
-        } else {
-            "linux-x86_64"
+        let host = match env::consts::OS {
+            "windows" => "windows-x86_64",
+            "macos" => "darwin-x86_64",
+            _ => "linux-x86_64",
         };
         let ndk_bin = sdk.join(format!("ndk/{NDK}/toolchains/llvm/prebuilt/{host}/bin"));
         let java_home = java_home()?;
@@ -104,42 +114,121 @@ impl Sdk {
             ar: executable(ndk_bin.join("llvm-ar"), &ndk)?,
             strip: executable(ndk_bin.join("llvm-strip"), &ndk)?,
             nm: executable(ndk_bin.join("llvm-nm"), &ndk)?,
-            zip: on_path(&paths, "zip")?,
+            readelf: executable(ndk_bin.join("llvm-readelf"), &ndk)?,
+            zip: if cfg!(windows) {
+                executable(tools.join("aapt"), &build_tools)?
+            } else {
+                on_path(&paths, "zip")?
+            },
             rust: rust_tools(&paths, source)?,
         })
     }
 
+    pub fn dex(&self, dir: &Path, api: u32, output: &str) -> Command {
+        let mut cmd = self.command(&self.d8);
+        cmd.current_dir(dir)
+            .args(["--release", "--min-api", &api.to_string(), "--lib"])
+            .arg(&self.jar)
+            .args(["--output", output]);
+        cmd
+    }
+
+    pub fn dynamic_exports(&self, library: &Path, step: &str) -> Result<String> {
+        run(
+            self.command(&self.nm)
+                .args(["--dynamic", "--defined-only", "--format=posix"])
+                .arg(library),
+            step,
+        )
+    }
+
+    pub fn dynamic_section(&self, library: &Path, step: &str) -> Result<String> {
+        run(
+            self.command(&self.readelf).arg("--dynamic").arg(library),
+            step,
+        )
+    }
+
     pub fn command(&self, executable: &Path) -> Command {
-        let mut command = Command::new(executable);
+        // Pass paths directly to Java. The SDK batch files reinterpret command arguments.
+        let mut command =
+            if cfg!(windows) && (executable == self.d8 || executable == self.apksigner) {
+                let mut java = Command::new(self.java_home.join("bin/java.exe"));
+                if executable == self.d8 {
+                    java.arg("-cp")
+                        .arg(executable)
+                        .arg("com.android.tools.r8.D8");
+                } else {
+                    java.arg("-jar").arg(executable);
+                }
+                java
+            } else {
+                Command::new(executable)
+            };
         command.env("JAVA_HOME", &self.java_home);
         command.env("PATH", &self.child_path);
         command
     }
 }
 
+// Java 21 loses characters outside the system code page in arguments. AAPT can
+// silently omit the payload even when only its working directory has such a name.
+pub(crate) fn tool_path(path: &Path) -> Result<PathBuf> {
+    #[cfg(windows)]
+    if !path.as_os_str().is_ascii() {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+        let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+        let mut buf = vec![0; 32768];
+        // The input is terminated and the output capacity is in UTF-16 code units.
+        let len = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) }
+            as usize;
+        if len == 0 || len >= buf.len() || !buf[..len].iter().all(|&c| c < 128) {
+            return Err(format!(
+                "Use an ASCII directory for Android tools. No short path for {}.",
+                path.display()
+            ));
+        }
+        return Ok(OsString::from_wide(&buf[..len]).into());
+    }
+    Ok(path.into())
+}
+
+#[cfg(windows)]
 fn can_execute(path: &Path) -> bool {
     path.is_file()
-        && CString::new(path.as_os_str().as_encoded_bytes()).is_ok_and(|path| {
+}
+
+#[cfg(unix)]
+fn can_execute(path: &Path) -> bool {
+    path.is_file()
+        && std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).is_ok_and(|path| {
             // The terminated path stays live for the permission query.
             unsafe { libc::access(path.as_ptr(), libc::X_OK) == 0 }
         })
 }
 
-fn executable(path: PathBuf, fix: &str) -> Result<PathBuf> {
-    if can_execute(&path) {
-        Ok(path)
-    } else {
-        Err(format!(
+pub(crate) fn executable(path: PathBuf, fix: &str) -> Result<PathBuf> {
+    #[cfg(windows)]
+    let path = match path.file_name().and_then(|s| s.to_str()) {
+        Some(name @ ("apksigner" | "d8")) => path.with_file_name("lib").join(format!("{name}.jar")),
+        Some(name) if name.ends_with("-clang") => path.with_extension("cmd"),
+        _ => path.with_extension("exe"),
+    };
+    if !can_execute(&path) {
+        return Err(format!(
             "{} is missing or not executable; {fix}",
             path.display()
-        ))
+        ));
     }
+    Ok(path)
 }
 
 fn on_path(paths: &[PathBuf], name: &str) -> Result<PathBuf> {
+    let file = format!("{name}{}", env::consts::EXE_SUFFIX);
     paths
         .iter()
-        .map(|dir| dir.join(name))
+        .map(|dir| dir.join(&file))
         .find(|path| can_execute(path))
         .ok_or_else(|| {
             format!("{name} is missing or not executable; install {name} and add it to PATH")
@@ -160,10 +249,10 @@ fn rust_channel(workspace: &Path, needs_rust_src: bool) -> Result<String> {
         .map(PathBuf::from)
         .or_else(|| env::home_dir().map(|home| home.join(".rustup")))
         .ok_or("Rust toolchains are missing; set RUSTUP_HOME to the rustup directory")?;
-    let host = if cfg!(target_os = "macos") {
-        "apple-darwin"
-    } else {
-        "unknown-linux-gnu"
+    let host = match env::consts::OS {
+        "windows" => "pc-windows-msvc",
+        "macos" => "apple-darwin",
+        _ => "unknown-linux-gnu",
     };
     let toolchain = workspace
         .join(rustup)
@@ -212,7 +301,7 @@ pub(super) fn check_rust_src_with(
     Ok(())
 }
 
-fn java_home() -> Result<PathBuf> {
+pub(super) fn java_home() -> Result<PathBuf> {
     let fix = "Java JDK 17 or newer is missing; set JAVA_HOME to a JDK 17 or newer";
     let mut candidates = Vec::new();
     if let Some(path) = env::var_os("JAVA_HOME") {
@@ -230,7 +319,7 @@ fn java_home() -> Result<PathBuf> {
         for directory in directories {
             candidates.extend(installations(&directory).map(|root| root.join("Contents/Home")));
         }
-    } else {
+    } else if !cfg!(windows) {
         candidates.extend(installations(Path::new("/usr/lib/jvm")));
     }
     candidates

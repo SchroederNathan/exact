@@ -13,6 +13,51 @@ fn migrate(file: &std::path::Path) {
 }
 
 #[test]
+fn migration_distinguishes_a_conditional_mutation_from_a_misplaced_task() {
+    let app = App::new("migrate-child-tasks");
+    let source = r#"component App:
+  view:
+    if true:
+      Field()
+
+component Field:
+  mutation saved as shape string
+  task reveal mount:
+    after(10, selectField)
+  action selectField:
+    focus("entry")
+  action save:
+    send saved = store()
+  view:
+    column:
+      input(id="entry")
+      button("Save", press=save)
+      for row in [1, 2] key=row:
+        Result()
+
+component Result:
+  resource label = load() as shape string
+  view:
+    column:
+      text(label)
+      Clock()
+
+component Clock:
+  state ticks = 0
+  task refresh mount:
+    every(1000, tick)
+  action tick:
+    ticks = ticks + 1
+  view:
+    text(ticks.toString())
+"#;
+    let path = app.write("app.contract", source);
+    let warnings = contract::CompileSession::new().migration_task_warnings(&path, []);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("`task refresh`"), "{warnings:?}");
+}
+
+#[test]
 fn migrate_resolves_nested_record_copies_in_the_named_file() {
     let app = App::new("migrate-records");
     app.write("model.contract", "type Entry = { label: string }\n");
@@ -252,6 +297,25 @@ fn migration_preserves_compound_receivers_multiline_arguments_and_utf8_templates
         contract::compile(&after).unwrap().encode(),
         contract::compile(expected).unwrap().encode()
     );
+}
+
+#[test]
+fn check_fixes_both_method_calls_without_losing_the_comment_or_receiver() {
+    let src = r#"component App
+  state a = " a "
+  derive v = (trim // receiver
+    (a))
+  derive w = trim(a)
+  view
+    text `${v} ${w}`
+"#;
+    let app = App::new("method-trivia");
+    let path = app.write("app.contract", src);
+    let (report, _) = contract::check_and_fix_path(&path).unwrap();
+    assert!(report.ok, "{:?}", report.diagnostics);
+    let fixed = std::fs::read_to_string(&path).unwrap();
+    assert!(fixed.contains("// receiver"));
+    assert_eq!(fixed.matches(".trim()").count(), 2, "{fixed}");
 }
 
 #[test]
@@ -530,4 +594,68 @@ fn press_feedback_keeps_block_children_and_trailing_attributes() {
         assert_eq!(contract::migrate_source(&after).unwrap(), after);
         assert_eq!(contract::compile(&after).unwrap().encode(), expected);
     }
+}
+
+#[test]
+fn migration_reports_each_inset_capture_at_its_original_declaration() {
+    let source = r#"shape Place
+  title: string
+
+component App
+  view
+    main --top="var(--exact-safe-area-inset-top, 0px)"
+      Child()
+      column --top="var(--exact-safe-area-inset-top)" --right="var(--exact-safe-area-inset-right)"
+        --left="var(--exact-safe-area-inset-left)" --bottom="max(0px, var(--exact-safe-area-inset-bottom))"
+        --ink="red" --resolved="var(--ink, var(--exact-safe-area-inset-top))"
+        text "Corner" top="var(--top)" color="var(--resolved)"
+
+component Child
+  view
+    text "Title"
+"#;
+    let errors = contract::migrate_source(source).unwrap_err();
+    let expected = [
+        (6, "top"),
+        (8, "top"),
+        (8, "right"),
+        (9, "left"),
+        (9, "bottom"),
+    ];
+    assert_eq!(errors.len(), expected.len(), "{errors:?}");
+    for (issue, (line, edge)) in errors.iter().zip(expected) {
+        let row = source.lines().nth(line - 1).unwrap();
+        let col = row.find(&format!("--{edge}=")).unwrap() + 1;
+        assert_eq!(issue.id, "migrate-scoped-property");
+        assert!(issue.message.contains(&format!("--{edge}")));
+        assert_eq!(
+            (issue.span.line as usize, issue.span.col as usize),
+            (line, col)
+        );
+        assert!(issue
+            .message
+            .contains(&format!("env(safe-area-inset-{edge})")));
+    }
+}
+
+#[test]
+fn migration_limits_inset_diagnostics_and_keeps_the_original_file() {
+    let app = App::new("inset-captures");
+    let mut source = String::from("component App\n  view\n    column --ink=\"red\"\n");
+    for _ in 0..=contract::MAX_DIAGNOSTICS {
+        source.push_str("      column --gap=\"var(--exact-safe-area-inset-bottom)\"\n");
+    }
+    let path = app.write("app.contract", &source);
+    let output = Command::new(env!("CARGO_BIN_EXE_contract"))
+        .arg("migrate")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(
+        errors.matches("[migrate-scoped-property]").count(),
+        contract::MAX_DIAGNOSTICS
+    );
+    assert_eq!(std::fs::read_to_string(path).unwrap(), source);
 }

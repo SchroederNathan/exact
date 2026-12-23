@@ -14,6 +14,10 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_native)', 'cfg(exact
 bench = false
 
 [dependencies]
+exact-linux-api = { path = "api", optional = true }
+serde_json = { version = "1", optional = true }
+ureq = { version = "=3.5.2", default-features = false, optional = true }
+exact-js-ibex = { path = "../../js/ibex", optional = true }
 exact-pkg-clipboard = { path = "../../modules/packages/clipboard", optional = true }
 url = { version = "2", optional = true }
 exact-auth-door = { path = "../../auth/door", optional = true }
@@ -31,6 +35,9 @@ exact-scene = { path = "../../scene" }
 exact-schema = { path = "../../kernel/schema" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+unicode-segmentation = { version = "1.14", optional = true }
+accesskit = { version = "=0.25.2", optional = true }
+accesskit_unix = { version = "=0.24.1", optional = true }
 exact-delivery = { path = "../../delivery", optional = true }
 exact-canvas = { path = "../../canvas", optional = true }
 exact-canvas-painter = { path = "../../canvas-painter", optional = true }
@@ -56,11 +63,9 @@ exact-partition-writer = { path = "../../engine/partition-writer", optional = tr
 exact-store-file-host = { path = "../../store/file-host", optional = true }
 exact-collection-door = { path = "../../engine/api/collections", optional = true }
 getrandom = { version = "0.4", optional = true }
-exact-linux-api = { path = "api", optional = true }
 exact-image-api = { path = "../../engine/api/images", optional = true }
 exact-store-api = { path = "../../store/api", optional = true }
 exact-store-sqlite = { path = "../../store/sqlite", optional = true }
-serde_json = { version = "1", optional = true }
 webkit6 = { version = "=0.5.0", optional = true }
 tempfile = { version = "3", optional = true }
 scraper = { version = "0.29", default-features = false, optional = true }
@@ -68,11 +73,11 @@ exact-markdown = { path = "../../markdown", optional = true }
 gtk4 = { version = "0.10", optional = true }
 memmap2 = { version = "0.9", optional = true }
 pangocairo = { version = "0.21", optional = true }
-ureq = { version = "=3.5.2", default-features = false, features = ["rustls", "platform-verifier"], optional = true }
 futures-channel = { version = "0.3", optional = true }
 futures-util = { version = "0.3", default-features = false, optional = true }
 rustix = { version = "1.1", features = ["event", "fs", "time"] }
 wayland-client = "0.31"
+xcursor = "0.3.12"
 # `staging` and `unstable` hold the protocol that gives the pointer its image.
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 
@@ -101,8 +106,17 @@ serde_json = "1"
 
 # Only Linux desktop builds link GTK (LLP 1231.000).
 [features]
+smooth-pictures = []
+smooth-view-pictures = ["smooth-pictures"]
+paired-arrows = []
+follow-end = []
+list-seek = ["exact-core-engine/display-list-seek"]
+shortcut-menu = ["exact-core-engine/shortcut-menu"]
+desktop-audio = ["exact-core-engine/desktop-audio"]
+slider = ["exact-core-engine/painted-range"]
+reorder-steps = []
 signed-updates = ["desktop", "exact-linux-api/signed-updates", "facts", "dep:exact-delivery", "dep:serde_json", "rustix/process", "dep:sha2"]
-signed-network = ["signed-updates", "dep:ureq"]
+signed-network = ["signed-updates", "http-tls"]
 signed-live = ["signed-updates", "exact-linux-api/signed-live"]
 activities = ["query-clock", "dep:serde_json", "exact-linux-api/activities"]
 activity-queries = ["activities", "exact-linux-api/activity-queries"]
@@ -118,6 +132,9 @@ vulkan-canvas = [
 ]
 drawing-activities = ["commands", "canvas-trial", "activity-queries", "exact-linux-api/drawing-activities"]
 activity-trial = ["activity-queries", "dep:contract", "exact-linux-api/activity-compiler"]
+copy-output = []
+text-export = ["exact-core-plan/text-export"]
+range-text = ["exact-core-plan/range-text"]
 clipboard = ["providers", "dep:exact-pkg-clipboard"]
 camera = ["providers", "dep:gstreamer", "dep:gstreamer-app"]
 providers = ["desktop", "dep:qrcodegen", "exact-linux-api/providers", "dep:exact-module-door", "dep:exact-module-schema", "dep:serde_json", "exact-core-engine/app-modules"]
@@ -128,9 +145,10 @@ query-clock = ["wall-clock", "queries", "exact-linux-api/query-clock"]
 commands = ["desktop", "exact-linux-api/commands", "dep:tempfile", "dep:exact-markdown", "exact-core-engine/form-controls"]
 showcase = ["desktop", "dep:exact-core", "dep:exact-sdui-host", "dep:exact-sdui-server", "dep:exact-sdui-wire"]
 region-provider = ["showcase", "dep:sha2", "dep:serde_json"]
+drag-source = ["exact-core-engine/typed-drag"]
 drag-trial = ["transfers"]
 glass-trial = ["desktop"]
-transfers = ["rustix/process", "dep:tempfile", "dep:scraper", "commands", "exact-linux-api/transfers", "exact-core-engine/typed-drag"]
+transfers = ["rustix/process", "dep:tempfile", "dep:scraper", "commands", "exact-linux-api/transfers", "drag-source"]
 reader-trial = ["desktop", "exact-core-engine/document-reader", "dep:tempfile", "dep:webkit6"]
 guest-trial = ["reader-trial", "dep:getrandom", "exact-linux-api/bundled-page"]
 page-activities = ["vulkan-canvas", "guest-trial", "exact-linux-api/page-activities"]
@@ -139,12 +157,23 @@ canvas-trial = ["query-clock", "exact-core-engine/canvas-draw"]
 world-provider = ["world-trial"]
 swarm-trial = ["world-trial"]
 plant-trial = ["world-trial"]
-script = ["commands", "exact-linux-api/script"]
+script-worker = ["dep:exact-js-ibex"]
+script = ["commands", "exact-linux-api/script", "script-worker"]
 documents = ["script", "dep:sha2"]
 account = ["exact-linux-api/account", "exact-secrets/linux-service", "dep:url", "origin", "reads", "dep:exact-auth-door", "dep:exact-auth-oauth", "dep:exact-secrets"]
 origin = ["desktop", "dep:exact-store-api", "dep:exact-engine-origin", "dep:exact-origin-start", "dep:exact-origin-state", "dep:exact-partition-writer", "dep:exact-store-file-host", "dep:exact-collection-door", "dep:getrandom"]
+wayland-routes = ["wayland-desktop"]
+wayland-fields = ["wayland-desktop"]
+wayland-desktop = ["desktop", "dep:accesskit", "dep:accesskit_unix", "dep:unicode-segmentation"]
 desktop = ["dep:memmap2", "dep:exact-image-api", "dep:exact-vector", "gtk4", "gtk4/v4_14", "dep:pangocairo", "dep:exact-linux-api"]
-reads = ["desktop", "dep:ureq"]
+http-tls = ["dep:ureq", "ureq/rustls", "ureq/platform-verifier"]
+loopback = ["dep:ureq"]
+# The read carrier without a desktop presenter (LLP 1197 D1).
+web-reads = ["http-tls", "dep:exact-linux-api"]
+loopback-post = ["loopback"]
+post-attention = ["loopback-post"]
+loopback-stream = ["loopback-post", "dep:serde_json"]
+reads = ["desktop", "http-tls"]
 sends = ["reads", "dep:exact-store-sqlite", "dep:exact-store-api", "dep:serde_json"]
 local = ["desktop", "dep:exact-store-sqlite", "dep:exact-store-api", "dep:serde_json"]
 gtk4 = ["dep:gtk4", "dep:futures-channel", "dep:futures-util"]

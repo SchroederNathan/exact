@@ -6,7 +6,8 @@ use crate::{build::resident::Publication, simulator, Failure, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::BTreeSet,
+    borrow::Cow,
+    collections::{BTreeSet, HashMap},
     fs,
     path::Path,
     process::{Child, Command, Stdio},
@@ -90,52 +91,64 @@ pub fn sort_candidates(
     out
 }
 
+#[derive(Deserialize)]
+struct SimctlInventory<'a> {
+    #[serde(borrow, default)]
+    devices: Option<HashMap<Cow<'a, str>, Vec<SimctlRow<'a>>>>,
+}
+
+#[derive(Deserialize)]
+struct Text<'a>(#[serde(borrow)] Cow<'a, str>);
+
+#[derive(Deserialize)]
+struct SimctlRow<'a> {
+    #[serde(borrow, default)]
+    udid: Option<Text<'a>>,
+    #[serde(borrow, default)]
+    name: Option<Text<'a>>,
+    #[serde(borrow, default)]
+    state: Option<Text<'a>>,
+    #[serde(rename = "deviceTypeIdentifier", borrow, default)]
+    device_type: Option<Text<'a>>,
+    #[serde(rename = "isAvailable", default)]
+    is_available: Option<bool>,
+}
+
 /// Parse `xcrun simctl list devices available -j`, keeping eligible iOS 16+ simulators
 /// while excluding pool-owned UDIDs and all `exact3-*` harness/pool devices.
 pub fn parse_available_simulators(
     inventory_json: &str,
     pool_udids: &BTreeSet<String>,
 ) -> Result<Vec<HumanSimulator>> {
-    let root: Value = serde_json::from_str(inventory_json)
+    let inv: SimctlInventory<'_> = serde_json::from_str(inventory_json)
         .map_err(|e| format!("simctl device inventory is not JSON: {e}"))?;
-    let Some(devices) = root["devices"].as_object() else {
-        return Err("simctl device inventory has no devices object".into());
-    };
+    let_or_return!(Some(devices) = inv.devices =>
+        Err("simctl device inventory has no devices object".into()));
     let mut out = Vec::new();
     for (runtime, rows) in devices {
-        let Some((major, _, _)) = parse_ios_version(runtime) else {
-            continue;
-        };
-        if major < MIN_IOS_MAJOR {
+        if parse_ios_version(&runtime).is_none_or(|(major, _, _)| major < MIN_IOS_MAJOR) {
             continue;
         }
-        let Some(rows) = rows.as_array() else {
-            continue;
-        };
         for row in rows {
-            if row.get("isAvailable").and_then(Value::as_bool) == Some(false) {
+            if row.is_available == Some(false) {
                 continue;
             }
-            let Some(udid) = row["udid"].as_str() else {
+            let (Some(Text(udid)), Some(Text(name))) = (row.udid, row.name) else {
                 continue;
             };
-            let Some(name) = row["name"].as_str() else {
-                continue;
-            };
-            if pool_udids.contains(udid) || name.starts_with("exact3-") {
+            if pool_udids.contains(udid.as_ref()) || name.starts_with("exact3-") {
                 continue;
             }
-            let state = row["state"].as_str().unwrap_or("Shutdown").to_string();
-            let device_type = row["deviceTypeIdentifier"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string();
             out.push(HumanSimulator {
-                udid: udid.to_string(),
-                name: name.to_string(),
-                runtime: runtime.clone(),
-                state,
-                device_type,
+                udid: udid.into_owned(),
+                name: name.into_owned(),
+                runtime: runtime.as_ref().to_owned(),
+                state: row
+                    .state
+                    .map_or_else(|| "Shutdown".into(), |t| t.0.into_owned()),
+                device_type: row
+                    .device_type
+                    .map_or_else(String::new, |t| t.0.into_owned()),
             });
         }
     }
@@ -156,33 +169,29 @@ pub fn select_simulator(
                 .into(),
         );
     }
+    let chosen = |device: &HumanSimulator, matched_by_substring| Selection::Chosen {
+        device: device.clone(),
+        matched_by_substring,
+    };
     if let Some(raw) = query.map(str::trim).filter(|q| !q.is_empty()) {
         if let Some(exact) = candidates.iter().find(|d| d.udid == raw) {
-            return Selection::Chosen {
-                device: exact.clone(),
-                matched_by_substring: false,
-            };
+            return chosen(exact, false);
         }
-        let mut exact_name: Vec<HumanSimulator> = candidates
+        if let Some(best) = candidates
             .iter()
             .filter(|d| d.name == raw)
-            .cloned()
-            .collect();
-        if !exact_name.is_empty() {
-            exact_name.sort_by(|a, b| cmp_human(a, b, remembered));
-            return Selection::Chosen {
-                device: exact_name.remove(0),
-                matched_by_substring: false,
-            };
+            .min_by(|a, b| cmp_human(a, b, remembered))
+        {
+            return chosen(best, false);
         }
-        let needle = raw.to_ascii_lowercase();
-        let mut sub: Vec<HumanSimulator> = candidates
+        let needle = raw.as_bytes();
+        let matches = |s: &[u8]| s.eq_ignore_ascii_case(needle);
+        let mut sub: Vec<_> = candidates
             .iter()
             .filter(|d| {
-                d.name.to_ascii_lowercase().contains(&needle)
-                    || d.udid.to_ascii_lowercase().starts_with(&needle)
+                d.udid.as_bytes().get(..needle.len()).is_some_and(matches)
+                    || d.name.as_bytes().windows(needle.len()).any(matches)
             })
-            .cloned()
             .collect();
         if sub.is_empty() {
             return Selection::NotFound(format!(
@@ -190,79 +199,45 @@ pub fn select_simulator(
             ));
         }
         sub.sort_by(|a, b| cmp_human(a, b, remembered));
-        let distinct_names: BTreeSet<&str> = sub.iter().map(|d| d.name.as_str()).collect();
-        if distinct_names.len() > 1 {
-            return Selection::Ambiguous(sub);
-        }
-        return Selection::Chosen {
-            device: sub.remove(0),
-            matched_by_substring: true,
-        };
+        let first_name = sub[0].name.as_str();
+        return_if!(sub[1..].iter().any(|d| d.name != first_name) =>
+            Selection::Ambiguous(sub.into_iter().cloned().collect()));
+        return chosen(sub[0], true);
     }
 
-    let iphones: Vec<HumanSimulator> = candidates
-        .iter()
-        .filter(|d| d.is_iphone())
-        .cloned()
-        .collect();
-    let pool = if iphones.is_empty() {
-        candidates.to_vec()
-    } else {
-        iphones
-    };
-    let booted: Vec<HumanSimulator> = pool.iter().filter(|d| d.is_booted()).cloned().collect();
-    if booted.len() == 1 {
-        return Selection::Chosen {
-            device: booted[0].clone(),
-            matched_by_substring: false,
-        };
-    }
+    let any_iphone = candidates.iter().any(HumanSimulator::is_iphone);
+    let pool = candidates.iter().filter(|d| !any_iphone || d.is_iphone());
+    let booted: Vec<_> = pool.clone().filter(|d| d.is_booted()).collect();
+    return_if!(booted.len() == 1 => chosen(booted[0], false));
     if booted.len() > 1 {
-        let with_app: Vec<HumanSimulator> = booted
+        let mut with_app = booted
             .iter()
-            .filter(|d| installed_udids.contains(&d.udid))
-            .cloned()
-            .collect();
-        if with_app.len() == 1 {
-            return Selection::Chosen {
-                device: with_app[0].clone(),
-                matched_by_substring: false,
-            };
+            .copied()
+            .filter(|d| installed_udids.contains(&d.udid));
+        let first_app = with_app.next();
+        if let (Some(only), None) = (first_app, with_app.next()) {
+            return chosen(only, false);
         }
-        let tie_pool = if with_app.is_empty() {
-            &booted
-        } else {
-            &with_app
-        };
         if let Some(last) = remembered {
-            if let Some(found) = tie_pool.iter().find(|d| d.udid == last) {
-                return Selection::Chosen {
-                    device: found.clone(),
-                    matched_by_substring: false,
-                };
+            if let Some(found) = booted.iter().copied().find(|d| {
+                d.udid == last && (first_app.is_none() || installed_udids.contains(&d.udid))
+            }) {
+                return chosen(found, false);
             }
         }
-        return Selection::Ambiguous(sort_candidates(&booted, remembered));
+        let mut sorted: Vec<_> = booted.into_iter().cloned().collect();
+        sorted.sort_by(|a, b| cmp_human(a, b, remembered));
+        return Selection::Ambiguous(sorted);
     }
 
-    // Zero booted: prefer remembered if eligible, else newest iOS Pro model, else newest available.
-    if let Some(last) = remembered {
-        if let Some(found) = pool.iter().find(|d| d.udid == last) {
-            return Selection::Chosen {
-                device: found.clone(),
-                matched_by_substring: false,
-            };
-        }
-    }
-    let sorted = sort_candidates(&pool, None);
-    let best = sorted
-        .iter()
-        .find(|d| d.device_type.ends_with("-Pro") || d.name.ends_with(" Pro"))
-        .unwrap_or(&sorted[0]);
-    Selection::Chosen {
-        device: best.clone(),
-        matched_by_substring: false,
-    }
+    let pro = |d: &HumanSimulator| d.device_type.ends_with("-Pro") || d.name.ends_with(" Pro");
+    let best = pool.min_by(|a, b| {
+        let preferred = |d: &HumanSimulator| (remembered == Some(&d.udid), pro(d));
+        preferred(b)
+            .cmp(&preferred(a))
+            .then_with(|| cmp_human(a, b, None))
+    });
+    chosen(best.expect("the pool has at least one candidate"), false)
 }
 
 /// Read the app's remembered human simulator UDID from `<app>/.exact/simulator`.
@@ -304,13 +279,9 @@ pub fn log_predicate(pid: Option<u32>) -> String {
 /// Read pool-owned simulator UDIDs from the user cache directory (`.cache/exact3/simulator-pool-v1`) if present.
 pub fn read_pool_udids() -> BTreeSet<String> {
     let mut ids = BTreeSet::new();
-    let Some(home) = std::env::var_os("HOME") else {
-        return ids;
-    };
+    let_or_return!(Some(home) = std::env::var_os("HOME") => ids);
     let root = Path::new(&home).join(".cache/exact3/simulator-pool-v1");
-    let Ok(entries) = fs::read_dir(root) else {
-        return ids;
-    };
+    let_or_return!(Ok(entries) = fs::read_dir(root) => ids);
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|s| s.to_str()) != Some("json") {
@@ -322,22 +293,13 @@ pub fn read_pool_udids() -> BTreeSet<String> {
         let Ok(value) = serde_json::from_str::<Value>(&text) else {
             continue;
         };
-        if let Some(id) = value
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        {
-            ids.insert(id.to_string());
-        }
-        if let Some(rows) = value.as_array() {
-            for row in rows {
-                if let Some(id) = row
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    ids.insert(id.to_string());
-                }
+        let rows = match &value {
+            Value::Array(rows) => rows.as_slice(),
+            row => std::slice::from_ref(row),
+        };
+        for id in rows.iter().filter_map(|row| row["id"].as_str()) {
+            if !id.is_empty() {
+                ids.insert(id.to_owned());
             }
         }
     }
@@ -346,11 +308,8 @@ pub fn read_pool_udids() -> BTreeSet<String> {
 
 /// Enumerate eligible human iOS 16+ simulators on this Mac.
 pub fn list_available() -> Result<Vec<HumanSimulator>> {
-    if !cfg!(target_os = "macos") {
-        return Err(Failure::environment(
-            "iOS Simulator launches require macOS with Xcode installed",
-        ));
-    }
+    reject_if!(!cfg!(target_os = "macos") =>
+        Failure::environment("iOS Simulator launches require macOS with Xcode installed"));
     let json = simulator::simctl(&["list", "devices", "available", "-j"])?;
     parse_available_simulators(&json, &read_pool_udids())
 }
@@ -358,9 +317,7 @@ pub fn list_available() -> Result<Vec<HumanSimulator>> {
 /// Check which booted candidates currently have `bundle_id` installed.
 pub fn installed_on(booted: &[HumanSimulator], bundle_id: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    if !cfg!(target_os = "macos") {
-        return out;
-    }
+    return_if!(!cfg!(target_os = "macos") => out);
     for sim in booted {
         if simulator::simctl(&["get_app_container", &sim.udid, bundle_id]).is_ok() {
             out.insert(sim.udid.clone());
@@ -373,9 +330,7 @@ pub fn installed_on(booted: &[HumanSimulator], bundle_id: &str) -> BTreeSet<Stri
 pub fn boot_and_raise(sim: &HumanSimulator) -> Result<()> {
     if !sim.is_booted() {
         if let Err(err) = simulator::simctl(&["boot", &sim.udid]) {
-            if !err.to_string().contains("current state: Booted") {
-                return Err(err);
-            }
+            reject_if!(!err.to_string().contains("current state: Booted") => err);
         }
         simulator::simctl(&["bootstatus", &sim.udid, "-b"])?;
     }
@@ -423,18 +378,8 @@ pub fn launch_interactive(
 /// Spawn a PID-scoped simulator log stream forwarding lines to stderr.
 pub fn spawn_log_stream(udid: &str, pid: Option<u32>) -> Result<Child> {
     let predicate = log_predicate(pid);
-    crate::tool_command("xcrun")
-        .args([
-            "simctl",
-            "spawn",
-            udid,
-            "log",
-            "stream",
-            "--style",
-            "compact",
-            "--predicate",
-            &predicate,
-        ])
+    simulator::log_stream(udid, "compact")
+        .args(["--predicate", &predicate])
         .stdin(Stdio::null())
         .stdout(Stdio::from(std::io::stderr()))
         .stderr(Stdio::inherit())
@@ -488,95 +433,55 @@ mod interactive_tests {
         let pool_ids = BTreeSet::from(["OWNED-RENAMED".to_string()]);
         let sims = parse_available_simulators(&sample_inventory(), &pool_ids).unwrap();
         let none = BTreeSet::new();
+        let select = |query| select_simulator(&sims, query, &none, None);
+        let chosen = |udid: &str, matched_by_substring| Selection::Chosen {
+            device: sims.iter().find(|d| d.udid == udid).unwrap().clone(),
+            matched_by_substring,
+        };
 
         // Exact UDID wins.
-        assert_eq!(
-            select_simulator(&sims, Some("U-17-9"), &none, None),
-            Selection::Chosen {
-                device: sims.iter().find(|d| d.udid == "U-17-9").unwrap().clone(),
-                matched_by_substring: false
-            }
-        );
+        assert_eq!(select(Some("U-17-9")), chosen("U-17-9", false));
         // Substring unique match.
-        assert_eq!(
-            select_simulator(&sims, Some("air"), &none, None),
-            Selection::Chosen {
-                device: sims.iter().find(|d| d.udid == "U-AIR").unwrap().clone(),
-                matched_by_substring: true
-            }
-        );
+        assert_eq!(select(Some("air")), chosen("U-AIR", true));
         // Same-name duplicate across 17.9 and 17.10 picks 17.10 (tuple ordering).
-        assert_eq!(
-            select_simulator(&sims, Some("16 pro"), &none, None),
-            Selection::Chosen {
-                device: sims.iter().find(|d| d.udid == "U-17-10").unwrap().clone(),
-                matched_by_substring: true
-            }
-        );
+        assert_eq!(select(Some("16 pro")), chosen("U-17-10", true));
         // Distinct names matching substring return Ambiguous.
-        match select_simulator(&sims, Some("17"), &none, None) {
+        match select(Some("17")) {
             Selection::Ambiguous(list) => assert_eq!(list.len(), 2),
             other => panic!("expected Ambiguous, got {other:?}"),
         }
         // Single booted iPhone chosen by default.
-        assert_eq!(
-            select_simulator(&sims, None, &none, None),
-            Selection::Chosen {
-                device: sims.iter().find(|d| d.udid == "U-PRO").unwrap().clone(),
-                matched_by_substring: false
-            }
-        );
+        assert_eq!(select(None), chosen("U-PRO", false));
     }
 
     #[test]
     fn interactive_multi_booted_breaks_ties_by_install_then_remembered_else_ambiguous() {
-        let sims = vec![
-            HumanSimulator {
-                udid: "A".into(),
-                name: "iPhone 17 Pro".into(),
-                runtime: "com.apple.CoreSimulator.SimRuntime.iOS-26-5".into(),
-                state: "Booted".into(),
-                device_type: "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro".into(),
-            },
-            HumanSimulator {
-                udid: "B".into(),
-                name: "iPhone 17 Air".into(),
-                runtime: "com.apple.CoreSimulator.SimRuntime.iOS-26-5".into(),
-                state: "Booted".into(),
-                device_type: "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Air".into(),
-            },
-        ];
+        let booted = |udid: &str, model: &str| HumanSimulator {
+            udid: udid.into(),
+            name: format!("iPhone 17 {model}"),
+            runtime: "com.apple.CoreSimulator.SimRuntime.iOS-26-5".into(),
+            state: "Booted".into(),
+            device_type: format!("com.apple.CoreSimulator.SimDeviceType.iPhone-17-{model}"),
+        };
+        let sims = [booted("A", "Pro"), booted("B", "Air")];
         let empty = BTreeSet::new();
-        assert!(matches!(
-            select_simulator(&sims, None, &empty, None),
-            Selection::Ambiguous(_)
-        ));
-        assert_eq!(
-            select_simulator(&sims, None, &empty, Some("B")),
-            Selection::Chosen {
-                device: sims[1].clone(),
-                matched_by_substring: false
-            }
-        );
+        let select = |installed, remembered| select_simulator(&sims, None, installed, remembered);
+        let chosen = |device: &HumanSimulator| Selection::Chosen {
+            device: device.clone(),
+            matched_by_substring: false,
+        };
+        assert!(matches!(select(&empty, None), Selection::Ambiguous(_)));
+        assert_eq!(select(&empty, Some("B")), chosen(&sims[1]));
         let on_a = BTreeSet::from(["A".to_string()]);
-        assert_eq!(
-            select_simulator(&sims, None, &on_a, Some("B")),
-            Selection::Chosen {
-                device: sims[0].clone(),
-                matched_by_substring: false
-            }
-        );
+        assert_eq!(select(&on_a, Some("B")), chosen(&sims[0]));
     }
 
     #[test]
     fn interactive_persists_remembered_and_parses_launch_pid() {
-        let dir = std::env::temp_dir().join(format!("exact3-sim-rem-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        assert_eq!(read_remembered(&dir), None);
-        write_remembered(&dir, "UDID-42").unwrap();
-        assert_eq!(read_remembered(&dir).as_deref(), Some("UDID-42"));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(read_remembered(dir.path()), None);
+        write_remembered(dir.path(), "UDID-42").unwrap();
+        assert_eq!(read_remembered(dir.path()).as_deref(), Some("UDID-42"));
 
         assert_eq!(
             parse_launch_pid("org.exact.skeleton.demo.development.dev-interactive: 9876\n"),

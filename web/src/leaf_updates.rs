@@ -1,5 +1,6 @@
 //! Scalar leaves update through the same prepared rows and DOM patcher.
 use crate::active::events::replace_once as hook;
+use crate::events::Template;
 use crate::{active, plan::Plan, projection::props};
 use exact_kernel_style::PropId;
 use exact_plan::{BindingKind, NodesId, Opcode, TypeKind};
@@ -102,20 +103,8 @@ pub(crate) fn slots<'a>(plan: &'a Plan) -> &'a BTreeSet<u32> {
                     props::has_prop(plan, parent.0 as usize, PropId::Virtualized)
                 });
             let leaf = matches!(plan.children(Some(NodesId(id as u32)), node.arm), ([], []));
-            let mut arm = node.arm;
-            let mut repeated = false;
-            while let Some(current) = arm {
-                let region = plan.region(plan.arm(current).region);
-                repeated |= region.kind == exact_plan::RegionKind::Each;
-                arm = region.arm;
-                let mut parent = region.parent;
-                while let Some(id) = parent {
-                    let node = plan.node(id);
-                    parent = node.parent;
-                    arm = node.arm;
-                }
-            }
-            for binding in node.bindings.iter().map(|id| plan.binding(id)) {
+            let repeated = plan.repeated(node.arm);
+            for binding in crate::plan::bindings(plan, &node) {
                 let reads = active::access(plan, binding.expr, Opcode::LoadSlot);
                 if repeated {
                     observed.extend(reads.iter().copied());
@@ -220,7 +209,7 @@ const WORK: &[&str] = &[
 fn instrument(source: &str) -> Result<String, String> {
     let mut source = source.to_owned();
     for from in WORK {
-        source = hook(&source, from, &format!("{from}$work.leafWork++;"))?;
+        source.after(from, "$work.leafWork++;")?;
     }
     Ok(source)
 }
@@ -241,16 +230,12 @@ pub(crate) fn runtime(plan: &Plan, bindings: String) -> Result<String, String> {
     if !enabled(plan) {
         return Ok(bindings);
     }
-    let inputs = slots(plan)
-        .iter()
-        .map(|id| {
-            crate::resource::slots(plan)
-                .binary_search(id)
-                .unwrap()
-                .to_string()
-        })
-        .collect::<Vec<_>>()
-        .join(",");
+    let reached = crate::resource::slots(plan);
+    let inputs = crate::resource::comma(
+        slots(plan)
+            .iter()
+            .map(|id| reached.binary_search(id).unwrap()),
+    );
     let source = include_str!("leaf-updates.js");
     let helper = if crate::mode::changing(plan) {
         const UNLINK: &str = "for(const link of leafOwners.get(owner)||[]){leafParents.get(link.value)?.delete(owner);}";
@@ -299,8 +284,7 @@ pub(crate) fn runtime(plan: &Plan, bindings: String) -> Result<String, String> {
         helper = journal(&helper)?;
         if plan.facts.route_blur.get() {
             // Restoring a reused parent skips leaves painted directly on their mounted nodes.
-            helper = hook(
-                &helper,
+            helper.patch(
                 "patch({children:[node],firstElementChild:node},[row]);",
                 "{
   const group={children:[node],firstElementChild:node};

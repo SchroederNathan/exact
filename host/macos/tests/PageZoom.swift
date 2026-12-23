@@ -22,6 +22,14 @@ final class SessionView: NSView {
   func containerView(_ view: NSView) -> NSView { view }
   var views: [UInt32: NSView] = [:]
   let dialogHostStorage: AnyObject? = MacDialogHost()
+  var frameReads = 0
+  override var frame: NSRect {
+    get {
+      frameReads += 1
+      return super.frame
+    }
+    set { super.frame = newValue }
+  }
   var changes = 0
   override func setBoundsSize(_ newSize: NSSize) {
     changes += 1
@@ -46,7 +54,52 @@ final class SessionView: NSView {
 }
 
 final class SceneLinkTextView: NSView { let textView = NSView() }
-final class ExactWindow: NSWindow { weak var sessionView: SessionView? }
+
+// AppKit wraps the two Objective-C rectangles as optional values in Swift.
+final class CameraScreen: NSScreen {
+  var origin = CGPoint(x: -1512, y: -234)
+  override var frame: CGRect { CGRect(origin: origin, size: CGSize(width: 1512, height: 982)) }
+  override var safeAreaInsets: NSEdgeInsets { NSEdgeInsets(top: 32, left: 0, bottom: 0, right: 0) }
+  override var __auxiliaryTopLeftArea: CGRect {
+    CGRect(x: frame.minX, y: frame.maxY - 32, width: 670.5, height: 32)
+  }
+  override var __auxiliaryTopRightArea: CGRect {
+    CGRect(x: frame.maxX - 662.5, y: frame.maxY - 32, width: 662.5, height: 32)
+  }
+}
+
+class SampleWindow: NSWindow {
+  let camera = CameraScreen()
+  private var reading = false
+  override var screen: NSScreen? { reading ? camera : super.screen }
+
+  // AppKit still needs the actual display when it moves a window.
+  func onCameraScreen<T>(_ sample: () -> T) -> T {
+    reading = true
+    defer { reading = false }
+    return sample()
+  }
+}
+
+@MainActor private func checkAreas(_ sample: WindowSample, in owner: NSView) {
+  guard let window = owner.window as? SampleWindow,
+    let left = window.camera.auxiliaryTopLeftArea, let right = window.camera.auxiliaryTopRightArea,
+    let frames = sample.frames
+  else { fatalError("missing camera areas") }
+  let bounds = window.convertToScreen(owner.convert(owner.bounds, to: nil))
+  precondition(sample.screen == SIMD4<Float>(32, 0, 0, 0))
+  for (area, local) in [(left, frames.left), (right, frames.right)] {
+    precondition(local.size == area.size, "camera area size changed")
+    precondition(abs(local.minX - (area.minX - bounds.minX)) < 0.001, "camera area x")
+    precondition(abs(local.minY - (bounds.maxY - area.maxY)) < 0.001, "camera area y")
+  }
+}
+
+final class ExactWindow: SampleWindow {
+  weak var sessionView: SessionView?
+  var presented: [NSWindow] = []
+  override var sheets: [NSWindow] { presented }
+}
 let macAccessory = false
 func showMacWindow(_ window: ExactWindow) {}
 func hideMacWindowIfKept(_ window: ExactWindow) -> Bool { false }
@@ -62,14 +115,23 @@ let readsWindowContent = true
 let readsScreen = true
 let readsNativeChain = true
 struct ExactWindowRect { var x, y, width, height: Float }
+let readsAuxiliary = true
 struct ExactWindowFrames {
   var session, content, display: ExactWindowRect
   var content_safe: ExactSafeAreaInsets
+  let page_zoom: Double
+  let auxiliary: (ExactWindowRect, ExactWindowRect)
+  let reads_auxiliary: Bool
 }
 func reportWindowInsets(
-  _: UnsafeMutableRawPointer, _: Float, _: Float, _: Float, _: ExactSafeAreaInsets, _: Bool,
-  _: ExactSafeAreaInsets, _: Bool, _: ExactSafeAreaInsets, _: UnsafePointer<ExactWindowFrames>?
-) -> Int32 { 0 }
+  _ raw: UnsafeMutableRawPointer, _: Float, _: Float, _: Float, _: ExactSafeAreaInsets, _: Bool,
+  _ content: ExactSafeAreaInsets, _: Bool, _: ExactSafeAreaInsets,
+  _ frames: UnsafePointer<ExactWindowFrames>?
+) -> Int32 {
+  guard let frames else { return -1 }
+  let expected = raw.assumingMemoryBound(to: Double.self).pointee
+  return frames.pointee.page_zoom == expected && content.top > 0 ? 1 : -1
+}
 
 @MainActor func openWindow() -> (ExactWindow, SessionView) {
   let frame = NSMakeRect(100, 100, 800, 600)
@@ -155,21 +217,90 @@ MainActor.assumeIsolated {
   view.zoom(.nan)
   precondition(view.refused && view.changes == 2 && view.pageZoom.factor == 1)
   precondition(other.contentView === sibling && sibling.pageZoom.factor == 0.5)
-  // The window reports both bands in points; a zoomed session reads them in
-  // logical points, also when the session is not the window's content view.
+  // Hierarchy readers keep the original window measurements at every zoom.
   for nested in [false, true] {
     let (window, view) = openWindow()
     if nested {
       let content = NSView(frame: view.frame)
       window.contentView = content
       content.addSubview(view)
+      view.additionalSafeAreaInsets = NSEdgeInsets(top: 17, left: 0, bottom: 0, right: 0)
     }
+    let split = NSSplitView(frame: NSMakeRect(21, 13, 250, 170))
+    let inspector = AppRoutePane(frame: split.bounds)
+    view.addSubview(split)
+    split.addSubview(inspector)
+    inspector.split = split
+    let column = SheetSource()
+    let sheet = SheetWindow(
+      contentRect: NSMakeRect(210, 190, 400, 260), styleMask: [.titled],
+      backing: .buffered, defer: false)
+    let pane = AppRoutePane(frame: .zero)
+    sheet.contentView = pane
+    sheet.presenter = window
+    window.presented = [sheet]
+    let child = SheetWindow(
+      contentRect: NSMakeRect(260, 210, 250, 120), styleMask: [.titled],
+      backing: .buffered, defer: false)
+    child.presenter = sheet
+    sheet.presented = [child]
+    let detail = AppRoutePane(frame: .zero)
+    child.contentView = detail
+    var callbacks: [String] = []
+    pane.onLayout = { callbacks.append("sheet") }
+    detail.onLayout = { callbacks.append("child") }
+    let reader = SheetSource()
+    column.changed(inspector, view)
+    precondition(callbacks.isEmpty, "An inspector change refreshed a document sheet")
+    reader.changed(pane, view)
+    precondition(callbacks == ["child"], "A changed presenter must refresh its immediate child")
+    @MainActor func readSheet() -> SheetSource.Sample {
+      sheet.onCameraScreen { reader.sample(pane, view, safe: pane.safeAreaInsets)! }
+    }
+    sheet.camera.origin = CGPoint(x: 0, y: 0)
+    let original = readSheet()
+    checkAreas(original.window, in: pane)
+    let expectedFrame = CGRect(
+      x: window.frame.minX - sheet.frame.minX, y: sheet.frame.maxY - window.frame.maxY,
+      width: window.frame.width, height: window.frame.height)
+    precondition(!original.embedded && original.session == original.parent)
+    precondition(original.session == expectedFrame)
     let source = WindowSource()
-    let plain = source.sample(view, safe: view.windowInsets, view.pageZoom)
+    @MainActor func readWindow() -> WindowSample {
+      window.onCameraScreen { source.sample(view, safe: view.windowInsets, view.pageZoom) }
+    }
+    let plain = readWindow()
     precondition(plain.content!.x > 0 && plain.screen != nil)
-    view.zoom(2)
-    let zoomed = source.sample(view, safe: view.windowInsets, view.pageZoom)
-    precondition(zoomed.content! == plain.content! / 2 && zoomed.screen! == plain.screen! / 2)
-    precondition(zoomed.frames == plain.frames)
+    for factor in [1.5, 1.1, 2, 0.75, 1] {
+      view.zoom(factor)
+      let zoomed = readWindow()
+      precondition(zoomed.content == plain.content && zoomed.screen == plain.screen)
+      precondition(zoomed.frames == plain.frames)
+      checkAreas(zoomed, in: view)
+      let presented = readSheet()
+      precondition(presented == original, "Sheet moved at \(factor) to \(presented.session)")
+      let paneSafe = inspector.safeAreaInsets
+      view.frameReads = 0
+      let embedded = window.onCameraScreen { column.sample(inspector, view, safe: paneSafe)! }
+      precondition(view.frameReads == 1, "Session frame read \(view.frameReads) times")
+      checkAreas(embedded.window, in: inspector)
+      precondition(embedded.sessionSafe.x == Float(view.windowInsets.top))
+      precondition((embedded.sessionSafe != embedded.window.frames!.safe) == nested)
+      precondition(
+        embedded.embedded && embedded.session == plain.frames!.session,
+        "Inspector at \(factor) reports \(embedded.session), document \(plain.frames!.session)")
+      precondition(
+        embedded.parent == source.topDown(view.convert(split.frame, to: nil), in: window))
+      var expected = factor
+      let status = zoomed.report(
+        &expected, Float(view.bounds.width), Float(view.bounds.height),
+        16, zoomed.edges(plain.frames?.safe))
+      precondition(status == 1)
+    }
+    window.setFrameOrigin(CGPoint(x: window.frame.minX + 11, y: window.frame.minY - 7))
+    let moved = readWindow()
+    checkAreas(moved, in: view)
+    precondition(moved.frames?.left == plain.frames?.left.offsetBy(dx: -11, dy: -7))
+    precondition(readSheet().window == original.window)
   }
 }

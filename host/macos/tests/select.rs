@@ -6,17 +6,179 @@ use exact_macos::{
 use std::path::Path;
 
 #[test]
-fn seeded_popup_is_linked_only_for_a_plan_with_choices() {
+fn seeded_reorder_links_require_a_grip_and_a_drop_handler() {
+    let config = MacosAppConfig::defaults_for("tasks");
+    let grip = r#"reorderFor="tasks""#;
+    let drop = "reorderdrop=moveTask";
+    for (handle, listener, enabled) in [
+        (grip, drop, true),
+        (grip, "", false),
+        (r#"cursor="grab""#, drop, false),
+        ("", "", false),
+        (grip, r#"reorderGroup="board" reorderdrop=moveTask"#, false),
+        (
+            grip,
+            r#"reorderGroup=(tasks.length > 1 ? "board" : "") reorderdrop=moveTask"#,
+            true,
+        ),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state tasks = ["a", "b"]
+  action moveTask(item: string, before: string?):
+    tasks = [item]
+  view:
+    list id="tasks" virtualized=true {listener} height=80 estimated-item-height=40:
+      for item in tasks key=item:
+        row height=40:
+          box {handle} touch-action="none" width=20 height=20
+          text item
+"#
+        ))
+        .unwrap();
+        for release in [false, true] {
+            let selected = select_for_plan(&plan, &config, release);
+            let (header, swift) = emit_links(&selected);
+            assert_eq!(selected.archive_plan.gestures, enabled);
+            assert_eq!(
+                swift.contains("typealias AppPointerInput = GestureSessionHost"),
+                enabled
+            );
+            assert_eq!(
+                header.contains("exact_gesture_reorder_step_pointer"),
+                enabled
+            );
+            assert_eq!(
+                swift.contains("exact_gesture_reorder_step_pointer"),
+                enabled
+            );
+            if enabled {
+                assert!(selected.scroll && selected.pointer && selected.native_hints);
+                assert!(selected.captured.is_some_and(|c| c.shown));
+            }
+        }
+    }
+}
+
+#[test]
+fn single_archive_links_paint_order_and_its_matching_session_constructor() {
+    let config = MacosAppConfig::defaults_for("badge");
+    for (style, stacking) in [
+        ("", false),
+        (r#" position="absolute" top=0 left=0"#, true),
+        (" opacity=0.5", true),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  view:
+    column position="relative":
+      box height=80
+      column height=40:
+        text "Badge"{style}
+"#
+        ))
+        .unwrap();
+        let (selected, args) =
+            exact_macos::build::preview_recipe_args(&plan, &config, true).unwrap();
+        let (_, swift) = emit_links(&selected);
+        assert_eq!(
+            args.iter().any(|arg| arg.contains("exact_core_no_std")),
+            !stacking,
+            "{style}"
+        );
+        assert_eq!(
+            swift.contains("exact_session_create_styled("),
+            stacking,
+            "{style}"
+        );
+    }
+}
+
+#[test]
+fn macos_field_submit_links_on_every_archive_piece() {
+    let config = MacosAppConfig::defaults_for("composer");
+    let scroll = "\n      scroll height=40:\n        text \"Log\"";
+    let hinted_scroll = format!(r#" title="Send"{scroll}"#);
+    // Without a handler, only the inputs piece keeps the site, as before,
+    // so a plan update can add one there.
+    for (handler, extra, piece, post, install) in [
+        (" submit=send", "", "shown", true, true),
+        (" submit=send", r#" title="Send""#, "shown", true, true),
+        (" submit=send", scroll, "inputs", true, true),
+        ("", "", "shown", false, false),
+        ("", r#" title="Send""#, "shown", true, false),
+        ("", scroll, "inputs", false, false),
+        ("", &hinted_scroll, "inputs", true, true),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state draft = ""
+  state count = 0
+  action send:
+    count = count + 1
+  view:
+    column:
+      input bind=draft{handler} aria-label="Draft"{extra}
+      text `Count ${{count}}`
+"#
+        ))
+        .unwrap();
+        for release in [false, true] {
+            let case = format!("{handler:?} {extra:?} release={release}");
+            let selected = select_for_plan(&plan, &config, release);
+            assert_eq!(selected.archive_plan.piece, piece, "{case}");
+            let (header, links) = emit_links(&selected);
+            assert_eq!(
+                header.contains("install_field_submit(void *)"),
+                install,
+                "{case}"
+            );
+            assert_eq!(
+                links.contains("install_field_submit(session)"),
+                install,
+                "{case}"
+            );
+            assert_eq!(
+                links.contains("@inline(__always) func postAppFieldSubmit("),
+                !post,
+                "{case}"
+            );
+        }
+    }
+}
+
+#[test]
+fn seeded_popup_measurement_is_linked_only_for_a_select() {
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/select");
     let (plan, _) = compile_app_plan(&app).unwrap();
     admit_plan(&plan, &app, false).unwrap();
     let plain = contract::compile("component App:\n  view:\n    text \"Hi\"\n").unwrap();
+    let slider = contract::compile(
+        "component App:\n  view:\n    input type=\"range\" aria-label=\"Level\"\n",
+    )
+    .unwrap();
     let config = MacosAppConfig::load(&app).unwrap();
     for release in [false, true] {
-        for (plan, expected) in [(&plan, true), (&plain, false)] {
+        for (plan, controls, popup) in [
+            (&plan, true, true),
+            (&plain, false, false),
+            (&slider, true, false),
+        ] {
             let selected = select_for_plan(plan, &config, release);
             let (_, links) = emit_links(&selected);
-            assert_eq!(links.contains("SceneSelectView("), expected);
+            assert_eq!(links.contains("SceneSelectView("), controls);
+            for path in [None, Some("links.rs")] {
+                let args = exact_apple_tool::build::core_archive_recipe(
+                    "target",
+                    &selected.archive_plan,
+                    path,
+                )
+                .unwrap();
+                assert_eq!(
+                    args.iter().any(|a| a.contains("exact_select_control")),
+                    popup
+                );
+            }
         }
     }
 }
@@ -303,19 +465,26 @@ fn mac_scale_pivot_uses_the_native_transform_and_only_links_when_needed() {
             admission.missing
         );
     }
-    // AppKit reads closed planar choices from the scene; the Android canvas keeps literals.
     let chevron = contract::compile(
         "component App:\n  state on = false\n  view:\n    view rotate=(on ? \"90deg\" : \"none\")\n",
     )
     .unwrap();
-    let android = exact_core_link::dynamic(exact_core_plan::StyleColumn::Web)
-        .admit_on(
-            exact_core_plan::AdmissionHost::AndroidCanvas,
-            &chevron,
-            |_, _| {},
-        )
-        .unwrap();
-    assert!(android.missing.contains_key("value.style.rotate"));
+    let android = |plan| {
+        exact_core_link::dynamic(exact_core_plan::StyleColumn::Web)
+            .admit_on(
+                exact_core_plan::AdmissionHost::AndroidCanvas,
+                plan,
+                |_, _| {},
+            )
+            .unwrap()
+            .missing
+    };
+    assert!(android(&chevron).is_empty());
+    let free = contract::compile(
+        "component App:\n  state angle = \"45deg\"\n  view:\n    view rotate=angle\n",
+    )
+    .unwrap();
+    assert!(android(&free).contains_key("value.style.rotate"));
     let product = exact_core_link::emit_appkit(&chevron, false, false, true, true).unwrap();
     assert!(product.contains(".with_rotation::<true, false>()"));
 }
@@ -494,12 +663,28 @@ fn textarea_selection_links_only_for_an_observed_editor() {
 #[test]
 fn selectable_paragraph_only_links_the_native_reader_when_needed() {
     let config = MacosAppConfig::defaults_for("Reader");
-    for (view, on) in [
-        ("text \"Read\" user-select=\"none\"", false),
-        ("text \"Read\" user-select=\"text\"", true),
-        ("text \"Read\" tabindex=0 user-select=\"none\"", false),
+    for (view, on, linked) in [
+        (
+            r#"text "Read" markup="markdown" user-select="text" data-markdown-links="true""#,
+            true,
+            true,
+        ),
+        (
+            r#"text "Read" markup="markdown" user-select="text" data-markdown-links="false""#,
+            true,
+            false,
+        ),
+        (
+            r#"text "Read" markup="markdown" user-select="text" data-topic="map""#,
+            true,
+            false,
+        ),
+        (r#"text "Read" user-select="none""#, false, false),
+        (r#"text "Read" user-select="text""#, true, false),
+        (r#"text "Read" tabindex=0 user-select="none""#, false, false),
         (
             "column user-select=\"none\":\n      button:\n        text \"Go\"",
+            false,
             false,
         ),
     ] {
@@ -516,6 +701,13 @@ fn selectable_paragraph_only_links_the_native_reader_when_needed() {
                 "{view}"
             );
             assert_eq!(links.contains("text.enabledTextCheckingTypes = 0"), on);
+            assert_eq!(links.contains("func replaceParagraph("), on, "{view}");
+            assert_eq!(links.contains("struct ParagraphLinks:"), on, "{view}");
+            assert_eq!(
+                links.contains("SceneTable.paragraphlinks"),
+                linked,
+                "{view}"
+            );
             assert_eq!(links.contains("content.textStorage = NSTextStorage("), on);
             if on {
                 assert!(features.native_hints);
@@ -543,11 +735,15 @@ fn mac_inline_runs_link_for_text_containers_and_markdown_readers() {
             let features = select_for_plan(&plan, &config, release);
             assert_eq!(features.inline_paragraphs, expected);
             let reader = view.contains("markdown");
-            assert_eq!(features.archive_plan.mac_markdown, reader);
+            assert_eq!(features.archive_plan.markdown_runs, reader);
             if reader {
                 assert!(features.native_hints && features.font_families && !features.no_std);
             }
             let (_, links) = emit_links(&features);
+            assert_eq!(
+                links.contains(include_str!("../../../apple/scene/MarkdownWire.swift")),
+                reader
+            );
             assert_eq!(
                 links.contains(include_str!("../swift/MarkdownRuns.swift")),
                 reader
@@ -613,12 +809,21 @@ fn image_results_link_only_the_events_the_image_reads() {
 fn seeded_bound_vector_shapes_select_bound_path_only_when_used() {
     let vectors = include_str!("../swift/Vectors.swift");
     assert!(vectors.contains("guard key != drawing else { return }"));
+    let outline = vectors
+        .split_once("func setOutline(")
+        .unwrap()
+        .1
+        .split("func setPath(")
+        .next()
+        .unwrap();
+    assert!(outline.contains("bindings[node, default: BoundShape()].path = path"));
+    assert!(outline.contains("(shapeLayers[node] as? CAShapeLayer)?.path = path"));
     let path = vectors.split_once("func setPath(").unwrap().1;
     assert!(path
         .split("func setRadius(")
         .next()
         .unwrap()
-        .contains("layer.path = CGMutablePath()"));
+        .contains("setOutline(node, CGMutablePath())"));
     let cfg = MacosAppConfig::defaults_for("Icons");
     let dir = tempfile::tempdir().unwrap();
 
@@ -843,4 +1048,80 @@ fn dialog_owner_does_not_require_a_router_or_programmatic_commands() {
         assert!(!links.contains("class MacRouteSheet"));
         assert!(!links.contains("func attachRoute("));
     }
+}
+
+#[test]
+fn only_a_callable_text_export_links_the_panel_and_the_native_press() {
+    let config = MacosAppConfig::defaults_for("Exporter");
+    let action = r#"  action save:
+    saveFile("note", text="Tea", suggestedName="Tea.md")
+"#;
+    for (declaration, view, selected) in [
+        ("", r#"text "saveFile""#, false),
+        (action, r#"text "Draft""#, false),
+        (action, r#"button "Save" press=save"#, true),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n{declaration}  view:\n    {view}\n"
+        ))
+        .unwrap();
+        for release in [false, true] {
+            let (links, args) =
+                exact_macos::build::preview_recipe_args(&plan, &config, release).unwrap();
+            let (_, swift) = emit_links(&links);
+            assert_eq!(links.archive_plan.mac_text_export, selected);
+            assert_eq!(
+                args.iter().any(|s| s.contains("exact_mac_export_check")),
+                !declaration.is_empty(),
+                "the bundled plan checker must recognize even unbound actions"
+            );
+            assert_eq!(links.host_commands, selected);
+            assert_eq!(
+                args.iter().any(|s| s.contains("exact_mac_text_export")),
+                selected
+            );
+            assert_eq!(swift.contains("NSSavePanel()"), selected);
+            if selected {
+                assert!(links.native_events && links.captured.is_some_and(|c| c.shown));
+                assert!(exact_core_link::admit_ios(&plan, false).is_err());
+            }
+        }
+    }
+}
+
+#[test]
+fn admit_appkit_matches_emit_appkit_and_tracks_svg_rect_dimensions() {
+    let gradient = contract::compile(
+        r##"component App:
+  view:
+    view width=80 height=40 background-image="linear-gradient(#ff0000, #0000ff)"
+"##,
+    )
+    .unwrap();
+    for native in [false, true] {
+        assert_eq!(
+            exact_core_link::admit_appkit(&gradient, false, native, false),
+            exact_core_link::emit_appkit(&gradient, false, false, native, false).map(drop)
+        );
+    }
+    assert!(exact_core_link::admit_appkit(&gradient, false, false, false).is_err());
+    let svg = contract::compile(
+        r##"component App:
+  state wide = false
+  view:
+    svg width=100 height=40 viewBox="0 0 100 40":
+      rect x=0 y=0 width=(wide ? 80 : 40) height=(wide ? 30 : 20) fill="#336699"
+"##,
+    )
+    .unwrap();
+    let emitted = exact_core_link::emit_appkit(&svg, true, false, true, false).unwrap();
+    assert!(exact_core_link::admit_appkit(&svg, true, true, false).is_ok());
+    let (w, h) = (
+        exact_schema::StyleId::Width as u16,
+        exact_schema::StyleId::Height as u16,
+    );
+    assert!(
+        emitted.contains(&format!("bound_edges: &[{w}, {h}]"))
+            || emitted.contains(&format!("bound_edges: &[{h}, {w}]"))
+    );
 }

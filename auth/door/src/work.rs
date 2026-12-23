@@ -188,16 +188,16 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'_, B,
         let Some(engine) = crate::door::current(&mut self.stage) else {
             return Err(Verdict::StaleGeneration);
         };
-        let seal = engine.account_seal().unwrap_or_default().to_string();
+        let seal = engine.account_seal().unwrap_or_default();
         let granted = |name: &str| grants.iter().any(|g| g == name);
         // A busy store, at either reader, or a login another session refreshed since this
         // door read it, keeps the work for a later pump. An expired OAuth credential waits on
         // a refresh.
         let (busy, expired) = (Cell::new(false), Cell::new(false));
-        let refreshable = controller.refresh().is_some();
+        let refreshable = controller.can_refresh();
         let read = |name: &str| {
             match name == oauth {
-                true => controller.try_read_secret_for_header(name),
+                true => controller.try_read_for_url(name, &work.work.url),
                 false => backend.read_typed(name).map_err(AuthError::from),
             }
             .inspect_err(|error| {
@@ -207,7 +207,7 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'_, B,
             })
         };
         let (turn, resend) = (controller.turn(), work.capability.resend.as_ref());
-        match headers::fill(work.work.headers.clone(), &seal, granted, read) {
+        match headers::fill(work.work.headers.clone(), seal, granted, read) {
             Ok(headers) => {
                 let (mut send, mut sent) = (Some(send), None);
                 let out = Outgoing {

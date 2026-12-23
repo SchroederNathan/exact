@@ -1,13 +1,34 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
+#[cfg(all(feature = "note-search", any(windows, test)))]
+mod collection;
 #[cfg(any(windows, test))]
 mod delivery;
 #[cfg(windows)]
 mod desktop;
+#[cfg(all(windows, feature = "documents"))]
+mod files;
+
+#[cfg(all(windows, feature = "documents"))]
+fn companion() -> Result<Option<exact_windows_form::FormPlan>, String> {
+    let path = std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .with_extension("plan");
+    match std::fs::read(&path) {
+        Ok(bytes) => exact_windows_form::FormPlan::decode(&bytes).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
 
 #[cfg(windows)]
 fn launch() -> Result<(), String> {
     use exact_windows_form::{AppPlan, FormPlan};
+
+    #[cfg(feature = "documents")]
+    if let Some(plan) = companion()? {
+        return files::launch(plan);
+    }
 
     const APPS: bool = cfg!(feature = "apps");
     let mut args = std::env::args_os().skip(1);
@@ -32,26 +53,33 @@ fn launch() -> Result<(), String> {
     };
     unsafe {
         exact_windows::with_window(Some(desktop::root), |hwnd| {
-            desktop::run(windows::Win32::Foundation::HWND(hwnd), plan)
+            desktop::run(
+                windows::Win32::Foundation::HWND(hwnd),
+                plan,
+                #[cfg(feature = "documents")]
+                None,
+            )
         })
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "note-search"))]
+fn main() -> Result<(), String> {
+    exact_windows::run_desktop("Notes", launch)
+}
+
+#[cfg(all(windows, not(feature = "note-search")))]
 fn main() -> Result<(), String> {
     use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR};
-    use windows_core::{w, PCWSTR};
+    use windows_core::{w, HSTRING};
 
-    launch().inspect_err(|error| {
-        let message: Vec<_> = error.encode_utf16().chain([0]).collect();
-        unsafe {
-            MessageBoxW(
-                None,
-                PCWSTR(message.as_ptr()),
-                w!("Exact preview error"),
-                MB_ICONERROR,
-            );
-        }
+    launch().inspect_err(|error| unsafe {
+        MessageBoxW(
+            None,
+            &HSTRING::from(error.as_str()),
+            w!("Exact preview error"),
+            MB_ICONERROR,
+        );
     })
 }
 

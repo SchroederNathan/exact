@@ -747,8 +747,7 @@ fn the_fixture_is_generated_from_the_table() {
     );
 }
 
-fn reached(source: &str) -> Vec<exact_plan::bytecode::Instruction> {
-    let plan = contract::compile(source).unwrap_or_else(|e| panic!("the fixture compiles: {e:?}"));
+fn reached(plan: exact_plan::Plan) -> Vec<exact_plan::bytecode::Instruction> {
     let plan = crate::plan::Plan::new(&plan);
     crate::active::walk(
         &plan,
@@ -765,10 +764,13 @@ fn reached(source: &str) -> Vec<exact_plan::bytecode::Instruction> {
 fn every_lowered_row_presents_what_the_runner_presents() {
     let source = source();
     let mut failures = vec![];
-    let mut instructions = reached(&source);
-    instructions.extend(reached(&days::source()));
-    instructions.extend(reached(days::TIMESTAMP_BUTTON));
-    instructions.extend(reached(crate::regressions_tests::DECIMAL_COUNTER));
+    let texts = repository().join("apps/web-fixture/texts/app.contract");
+    let mut instructions = reached(contract::compile_path(&texts).unwrap());
+    let mut add = |fixture: &str| instructions.extend(reached(contract::compile(fixture).unwrap()));
+    add(&source);
+    add(&days::source());
+    add(days::TIMESTAMP_BUTTON);
+    add(crate::regressions_tests::DECIMAL_COUNTER);
     let ops: Vec<_> = Opcode::ALL
         .iter()
         .map(|o| O(*o))
@@ -901,7 +903,7 @@ fn seeded_wrong_lowerings_and_an_unused_helper_are_refused() {
     );
 }
 
-fn helper_rows() -> [(&'static str, &'static str); 12] {
+fn helper_rows() -> [(&'static str, &'static str); 13] {
     use super::expr::Helper::*;
     [
         ("equal", Equal),
@@ -910,6 +912,7 @@ fn helper_rows() -> [(&'static str, &'static str); 12] {
         ("$parsed", Parsed),
         ("$fixed", Fixed),
         ("$decimal", Decimal),
+        ("$styled", Styled),
         ("$range", Range),
         ("$time", Time),
         ("$date", Date),
@@ -988,7 +991,7 @@ fn expr_cases_for_the_browser() {
 
 /// The fixture page's bytes against its row in `web/ratchets/`: growth
 /// fails, so a lowering or helper that grows every page that reaches it is seen.
-fn bytes(fixture: &str, html: &str) -> Vec<String> {
+pub(crate) fn bytes(fixture: &str, html: &str) -> Vec<String> {
     use std::io::Write;
     let script: String = html
         .split("<script>")
@@ -1178,9 +1181,9 @@ fn only_state_access_needs_the_page_slot_numbers() {
     let label = texts.next().unwrap().expr;
     let value = texts.next().unwrap().expr;
     assert_eq!(crate::expr::expr(&plan, label).unwrap(), r#""Counter""#);
-    assert!(plan.facts.slots.get().is_none());
+    assert!(plan.facts.reached.get().is_none());
     assert!(crate::expr::expr(&plan, value).unwrap().contains("s0"));
-    assert_eq!(plan.facts.slots.get().unwrap(), &[0]);
+    assert_eq!(plan.facts.reached.get().unwrap().slots, [0]);
 }
 
 #[test]
@@ -1205,7 +1208,7 @@ fn slot_numbers_follow_shared_initializers_and_skip_unread_state() {
     builder.derive("total", number, body);
     let compiled = builder.finish().unwrap();
     let plan = crate::plan::Plan::new(&compiled);
-    assert_eq!(crate::active::reached(&plan), [seed.0, left.0, right.0]);
+    assert_eq!(crate::resource::slots(&plan), [seed.0, left.0, right.0]);
 }
 
 #[test]
@@ -1343,6 +1346,9 @@ fn seeded_fixed_buttons_share_only_a_root_press_on_the_rendered_page() {
             r#"<html><body>{}<script>(()=>{{const r=document.currentScript.parentElement;let coldPatch=false;const label="press:j";coldPatch=true;}})();</script></body></html>"#,
             format!(r#"<button data-k="n{id}"></button>"#).repeat(count),
         );
+        census
+            .boots
+            .insert(name.to_owned(), crate::tx_lazy::fixture_boot(&html));
         files.insert(name.to_owned(), html.into_bytes());
     }
     let pages = files.keys().cloned().collect();
@@ -1366,11 +1372,14 @@ fn seeded_mapped_range_builds_only_the_result() {
         .split_once("};")
         .unwrap()
         .0;
+    let (_, small) = page.split_once("((p0)=>{").unwrap();
+    let (load, _) = small.split_once("(p0);})(10)").unwrap();
+    assert!(page.contains(&format!("((p0)=>{{{load}(p0);}})(1000)")));
     let rows = page
-        .split_once("((p0)=>{")
+        .split_once(&format!("function {load}(p0){{"))
         .unwrap()
         .1
-        .split_once("})(10)")
+        .split_once("}function ")
         .unwrap()
         .0;
     let script = r#"

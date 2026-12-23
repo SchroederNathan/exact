@@ -32,6 +32,9 @@ pub struct Server {
     thread: Option<thread::JoinHandle<()>>,
 }
 pub fn png(width: u32, height: u32) -> Vec<u8> {
+    image_png(width, height, None)
+}
+fn image_png(width: u32, height: u32, solid: Option<[u8; 3]>) -> Vec<u8> {
     let mut bytes = vec![];
     {
         let mut encoder = png::Encoder::new(&mut bytes, width, height);
@@ -39,7 +42,9 @@ pub fn png(width: u32, height: u32) -> Vec<u8> {
         let mut writer = encoder.write_header().unwrap();
         let pixels: Vec<u8> = (0..width * height)
             .flat_map(|i| {
-                if i % width < width / 4 {
+                if let Some(color) = solid {
+                    color
+                } else if i % width < width / 4 {
                     [0, 0, 255]
                 } else if i % width >= width * 3 / 4 {
                     [0, 255, 0]
@@ -116,6 +121,32 @@ impl Server {
                         *count += 1;
                         *count
                     };
+                    if path.starts_with("/redisplay/") {
+                        if path.ends_with("/release") {
+                            let _ = socket.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+                            return;
+                        }
+                        let first = attempt == 1;
+                        let color = if first { [0, 120, 230] } else { [238, 112, 15] };
+                        let mut body = image_png(40, 20, Some(color));
+                        body.resize(2048, 0);
+                        let policy = if path.contains("/control/") { "max-age=600" } else { "No-Store" };
+                        let header = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: image/png\r\nCache-Control: private, {policy}\r\nConnection: close\r\n\r\n", body.len());
+                        let mut response = [header.as_bytes(), &body].concat();
+                        if first && !path.ends_with("/visible") {
+                            if !path.ends_with("/headers") {
+                                let _ = socket.write_all(&response[..header.len()+1024]);
+                                response.drain(..header.len()+1024);
+                            }
+                            let release = format!("{path}/release");
+                            let limit = std::time::Instant::now() + Duration::from_secs(15);
+                            while !seen.lock().unwrap().contains_key(&release) && std::time::Instant::now() < limit {
+                                thread::sleep(Duration::from_millis(10));
+                            }
+                        }
+                        let _ = socket.write_all(&response);
+                        return;
+                    }
                     if path.ends_with("/slow") || (reuse.is_some() && path.ends_with("/abort") && attempt == 2) {
                         thread::sleep(Duration::from_millis(700));
                     } else if reuse.is_none() {
@@ -157,11 +188,18 @@ impl Server {
                     };
                     let status = if path.ends_with("/fail") || path.ends_with("/status-image") { "503 Unavailable" } else { "200 OK" };
                     let content = if path.ends_with("/rows") {"application/json"}else{"image/png"};
-                    let cache = if path.contains("/same-turn/") || path.starts_with("/mount/") {
+                    let cache = if path == "/slow" || path.contains("/same-turn/") || path.starts_with("/mount/") {
                         "Cache-Control: no-store".into()
                     } else if reuse.is_some() {
-                        let age = if path.contains("/fresh-control/") { 60 } else { 1 };
-                        format!("Date: {}\r\nCache-Control: public, max-age={age}", http_date())
+                        let policy = if path.contains("/fresh-control/") {
+                            "max-age=60"
+                        } else if path.contains("/fresh/") {
+                            // Only HTTP freshness can satisfy this revisit, even in the same session.
+                            "max-age=60, must-revalidate"
+                        } else {
+                            "max-age=1"
+                        };
+                        format!("Date: {}\r\nCache-Control: public, {policy}", http_date())
                     } else {
                         "Cache-Control: max-age=60".into()
                     };

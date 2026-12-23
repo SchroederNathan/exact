@@ -1,6 +1,13 @@
 //! The list chooses its sheet once, after class expansion (LLP 1245.000 S3).
 
-use super::{err, m, n, s, style, Attr, LowerError, Span};
+use super::{err, m, mv, n, s, style, Attr, Expr, LowerError, Span, StyleId};
+
+// UIKit leaves space after the final footer, outside the section margins.
+// An omitted class value takes the same metric as a list without a class.
+pub(crate) fn list_bottom(style: Option<&str>, span: Span) -> Option<(StyleId, Expr)> {
+    matches!(style, Some("grouped" | "inset-grouped"))
+        .then(|| (StyleId::PaddingBottom, mv("list-bottom", span)))
+}
 
 pub(crate) const CARD_INSET: &str = "cardInset";
 
@@ -21,12 +28,15 @@ pub(crate) fn sheet(tag: &str, attrs: &[Attr]) -> Result<Option<Sheet>, LowerErr
                 a.span,
             );
         }
+        if matches!(&a.value, Expr::Str(value, _) if value == "automatic") {
+            return Ok(style.map(|style| Sheet { style, inset: None }));
+        }
         let Some(value) =
             crate::values::numeric_literal(&a.value).filter(|v| *v >= 0. && v.is_finite())
         else {
             return err(
                 "lower-grouped-list",
-                "Write a nonnegative number literal such as `cardInset=8`, or omit `cardInset` for automatic margins.",
+                "Write a nonnegative number literal such as `cardInset=8`, or use `cardInset=\"automatic\"` for platform margins.",
                 a.span,
             );
         };

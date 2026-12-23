@@ -66,6 +66,22 @@ pub struct GestureDsl {
     pub relations: Vec<DslRelation>,
 }
 
+impl GestureDsl {
+    pub(super) fn shares_transform(&self, i: usize) -> bool {
+        self.relations.iter().any(|rel| {
+            let other = match *rel {
+                DslRelation::Simultaneous(a, b) if a == i => b,
+                DslRelation::Simultaneous(a, b) if b == i => a,
+                _ => return false,
+            };
+            matches!(
+                self.clauses.get(other),
+                Some(GestureClause::Program(GestureProgram::TransformPair(_)))
+            )
+        })
+    }
+}
+
 /// Parses and validates a declarative `gesture="..."` string (`LLP 1215.002` D1).
 ///
 /// Clauses are separated by `;` (or top-level commas outside parentheses).
@@ -82,29 +98,34 @@ pub struct GestureDsl {
 /// - Combinators: `simultaneous(i, j)`, `exclusive(i, j)`, `sequence(i, j [, gap=0.25])`,
 ///   `require-failure(i, j)`.
 pub fn parse_gesture_dsl(input: &str) -> Result<GestureDsl, GestureError> {
+    let parsed = parse_clauses(input)?;
+    if !parsed.relations.is_empty() {
+        // Validate combinators against the same recognizer groups the runtime installs.
+        super::GestureRuntime::new().register_clauses(1, &parsed)?;
+    }
+    Ok(parsed)
+}
+
+pub(super) fn parse_clauses<'a>(input: &'a str) -> Result<GestureDsl, GestureError> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Err(GestureError::InvalidSpec(
             "gesture declaration must not be empty",
         ));
     }
-    let raw_items = split_top_level(trimmed)?;
-    if raw_items.is_empty() {
-        return Err(GestureError::InvalidSpec(
-            "gesture declaration must contain at least one clause",
-        ));
-    }
-
     let mut clauses = Vec::new();
     let mut relations = Vec::new();
-    for raw in raw_items {
+    let mut args: Vec<&'a str> = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    let mut parse_item = |raw: &'a str| -> Result<(), GestureError> {
         let item = raw.trim();
         if item.is_empty() {
             return Err(GestureError::InvalidSpec(
                 "empty clause in gesture declaration",
             ));
         }
-        let (name, args) = split_call(item)?;
+        let name = split_call_into(item, &mut args)?;
         match name {
             "swipe" => clauses.push(GestureClause::Program(parse_swipe(&args)?)),
             "detents" => clauses.push(GestureClause::Program(parse_detents(&args)?)),
@@ -133,64 +154,73 @@ pub fn parse_gesture_dsl(input: &str) -> Result<GestureDsl, GestureError> {
                 ));
             }
         }
+        Ok(())
+    };
+    for (idx, ch) in trimmed.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return Err(GestureError::InvalidSpec(
+                        "unmatched ')' in gesture declaration",
+                    ));
+                }
+            }
+            ';' | ',' if depth == 0 => {
+                parse_item(&trimmed[start..idx])?;
+                start = idx + 1;
+            }
+            _ => {}
+        }
     }
+    if depth != 0 {
+        return Err(GestureError::InvalidSpec(
+            "unclosed '(' in gesture declaration",
+        ));
+    }
+    parse_item(&trimmed[start..])?;
 
     if clauses.is_empty() {
         return Err(GestureError::InvalidSpec(
             "gesture declaration must contain at least one recognizer or program",
         ));
     }
+    if clauses.len() > crate::gesture::types::MAX_RECOGNIZERS {
+        return Err(GestureError::RecognizerLimitExceeded);
+    }
 
-    // Dry-run validate every program and build a temporary GestureArena to enforce
-    // all spec limits, scroll policies, and DAG cycle/depth invariants fail-closed!
-    let mut arena = GestureArena::new();
-    let mut clause_gids: Vec<GestureId> = Vec::with_capacity(clauses.len());
     for clause in &clauses {
         match clause {
-            GestureClause::Program(prog) => {
-                prog.validate()?;
-                let gid = match prog {
-                    GestureProgram::Single(s) => arena.register(
-                        1,
-                        GestureSpec::pan(match s.channel {
-                            crate::gesture::program::InputChannel::PanX => PanAxes::Horizontal,
-                            crate::gesture::program::InputChannel::PanY => PanAxes::Vertical,
-                            _ => PanAxes::Any,
-                        }),
-                        s.scroll,
-                    )?,
-                    GestureProgram::TransformPair(t) => {
-                        arena.register(1, GestureSpec::pinch(), t.scroll)?
-                    }
-                };
-                clause_gids.push(gid);
-            }
-            GestureClause::Recognizer { spec, scroll } => {
-                let gid = arena.register(1, spec.clone(), *scroll)?;
-                clause_gids.push(gid);
-            }
+            GestureClause::Program(prog) => prog.validate()?,
+            GestureClause::Recognizer { spec, .. } => spec.validate()?,
         }
     }
-    add_relations(&mut arena, &relations, &clause_gids)?;
     Ok(GestureDsl { clauses, relations })
 }
 
 pub(super) fn add_relations(
     arena: &mut GestureArena,
     relations: &[DslRelation],
-    clause_gids: &[GestureId],
+    groups: &[std::ops::RangeInclusive<u32>],
 ) -> Result<(), GestureError> {
+    let group = |idx: usize| {
+        groups.get(idx).ok_or(GestureError::InvalidSpec(
+            "combinator clause index out of bounds",
+        ))
+    };
+    let lookup = |idx: usize| group(idx).map(|g| GestureId(*g.start()));
     for rel in relations {
-        let lookup = |idx: usize| -> Result<GestureId, GestureError> {
-            clause_gids
-                .get(idx)
-                .copied()
-                .ok_or(GestureError::InvalidSpec(
-                    "combinator clause index out of bounds",
-                ))
-        };
         let arena_rel = match *rel {
-            DslRelation::Simultaneous(a, b) => Relation::Simultaneous(lookup(a)?, lookup(b)?),
+            DslRelation::Simultaneous(a, b) => {
+                // A photo's pinch and rotation coexist with the other clause just as its pan does.
+                for x in group(a)?.clone() {
+                    for y in group(b)?.clone() {
+                        arena.add_relation(Relation::Simultaneous(GestureId(x), GestureId(y)))?;
+                    }
+                }
+                continue;
+            }
             DslRelation::Exclusive { winner, loser } => Relation::Exclusive {
                 winner: lookup(winner)?,
                 loser: lookup(loser)?,
@@ -215,38 +245,8 @@ pub(super) fn add_relations(
     Ok(())
 }
 
-fn split_top_level(input: &str) -> Result<Vec<&str>, GestureError> {
-    let mut out = Vec::new();
-    let mut depth = 0i32;
-    let mut start = 0usize;
-    for (idx, ch) in input.char_indices() {
-        match ch {
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth < 0 {
-                    return Err(GestureError::InvalidSpec(
-                        "unmatched ')' in gesture declaration",
-                    ));
-                }
-            }
-            ';' | ',' if depth == 0 => {
-                out.push(&input[start..idx]);
-                start = idx + 1;
-            }
-            _ => {}
-        }
-    }
-    if depth != 0 {
-        return Err(GestureError::InvalidSpec(
-            "unclosed '(' in gesture declaration",
-        ));
-    }
-    out.push(&input[start..]);
-    Ok(out)
-}
-
-fn split_call(item: &str) -> Result<(&str, Vec<&str>), GestureError> {
+fn split_call_into<'a>(item: &'a str, args: &mut Vec<&'a str>) -> Result<&'a str, GestureError> {
+    args.clear();
     if let Some(open) = item.find('(') {
         if !item.ends_with(')') {
             return Err(GestureError::InvalidSpec(
@@ -255,14 +255,12 @@ fn split_call(item: &str) -> Result<(&str, Vec<&str>), GestureError> {
         }
         let name = item[..open].trim();
         let inner = item[open + 1..item.len() - 1].trim();
-        let args = if inner.is_empty() {
-            Vec::new()
-        } else {
-            inner.split(',').map(str::trim).collect()
-        };
-        Ok((name, args))
+        if !inner.is_empty() {
+            args.extend(inner.split(',').map(str::trim));
+        }
+        Ok(name)
     } else {
-        Ok((item.trim(), Vec::new()))
+        Ok(item.trim())
     }
 }
 
@@ -294,6 +292,28 @@ fn parse_scroll(raw: &str) -> Result<ScrollPolicy, GestureError> {
             "scroll policy must be yield, block, simultaneous, directional, or handoff",
         )),
     }
+}
+
+fn for_each_kv(
+    args: &[&str],
+    expect: &'static str,
+    mut f: impl FnMut(&str, &str) -> Result<(), GestureError>,
+) -> Result<(), GestureError> {
+    for &arg in args {
+        let Some((k, v)) = arg.split_once('=') else {
+            return Err(GestureError::InvalidSpec(expect));
+        };
+        f(k.trim(), v.trim())?;
+    }
+    Ok(())
+}
+
+fn with_scroll(mut prog: GestureProgram, scroll: ScrollPolicy) -> GestureProgram {
+    match &mut prog {
+        GestureProgram::Single(s) => s.scroll = scroll,
+        GestureProgram::TransformPair(t) => t.scroll = scroll,
+    }
+    prog
 }
 
 fn parse_swipe(args: &[&str]) -> Result<GestureProgram, GestureError> {
@@ -329,11 +349,10 @@ fn parse_swipe(args: &[&str]) -> Result<GestureProgram, GestureError> {
             ));
         }
     }
-    let mut prog = GestureProgram::swipe(0, dir, knee, resistance, committed_target);
-    if let GestureProgram::Single(ref mut s) = prog {
-        s.scroll = scroll;
-    }
-    Ok(prog)
+    Ok(with_scroll(
+        GestureProgram::swipe(0, dir, knee, resistance, committed_target),
+        scroll,
+    ))
 }
 
 fn parse_detents(args: &[&str]) -> Result<GestureProgram, GestureError> {
@@ -347,20 +366,13 @@ fn parse_detents(args: &[&str]) -> Result<GestureProgram, GestureError> {
     let mut resistance = SWIPE_RESISTANCE;
     let mut scroll = ScrollPolicy::DirectionalLock;
     let mut start_idx = 0usize;
-    if let Some(&first) = args.first() {
-        if !first.contains('=') {
-            match first {
-                "translate" => {
-                    prop = Property::Translate;
-                    start_idx = 1;
-                }
-                "height" => {
-                    prop = Property::Height;
-                    start_idx = 1;
-                }
-                _ => {}
-            }
+    match args.first().copied() {
+        Some("translate") => start_idx = 1,
+        Some("height") => {
+            prop = Property::Height;
+            start_idx = 1;
         }
+        _ => {}
     }
     for &arg in &args[start_idx..] {
         if let Some((k, v)) = arg.split_once('=') {
@@ -373,101 +385,81 @@ fn parse_detents(args: &[&str]) -> Result<GestureProgram, GestureError> {
             detents.push(parse_f64(arg)?);
         }
     }
-    let mut prog = GestureProgram::sheet_detents(0, prop, detents, resistance);
-    if let GestureProgram::Single(ref mut s) = prog {
-        s.scroll = scroll;
-    }
-    Ok(prog)
+    Ok(with_scroll(
+        GestureProgram::sheet_detents(0, prop, detents, resistance),
+        scroll,
+    ))
 }
 
 fn parse_height_drag(args: &[&str]) -> Result<GestureProgram, GestureError> {
-    let mut min_h = 0.0;
-    let mut max_h = 600.0;
-    let mut detents = Vec::new();
-    let mut scroll = ScrollPolicy::BlockScroll;
-    for &arg in args {
-        let Some((k, v)) = arg.split_once('=') else {
-            return Err(GestureError::InvalidSpec(
-                "height-drag() expects key=value arguments",
-            ));
-        };
-        match k.trim() {
-            "min" => min_h = parse_f64(v.trim())?,
-            "max" => max_h = parse_f64(v.trim())?,
+    let (mut min_h, mut max_h, mut detents, mut scroll) =
+        (0.0, 600.0, Vec::new(), ScrollPolicy::BlockScroll);
+    for_each_kv(args, "height-drag() expects key=value arguments", |k, v| {
+        match k {
+            "min" => min_h = parse_f64(v)?,
+            "max" => max_h = parse_f64(v)?,
             "detents" => {
                 for tok in v.split_whitespace() {
                     detents.push(parse_f64(tok)?);
                 }
             }
-            "scroll" => scroll = parse_scroll(v.trim())?,
+            "scroll" => scroll = parse_scroll(v)?,
             _ => return Err(GestureError::InvalidSpec("unknown height-drag parameter")),
         }
-    }
-    let mut prog = GestureProgram::height_drag(0, min_h, max_h, detents);
-    if let GestureProgram::Single(ref mut s) = prog {
-        s.scroll = scroll;
-    }
-    Ok(prog)
+        Ok(())
+    })?;
+    Ok(with_scroll(
+        GestureProgram::height_drag(0, min_h, max_h, detents),
+        scroll,
+    ))
 }
 
 fn parse_photo_transform(args: &[&str]) -> Result<GestureProgram, GestureError> {
-    let mut min_scale = 1.0;
-    let mut max_scale = 4.0;
-    let mut cx = 0.0;
-    let mut cy = 0.0;
-    let mut scroll = ScrollPolicy::BlockScroll;
-    for &arg in args {
-        let Some((k, v)) = arg.split_once('=') else {
-            return Err(GestureError::InvalidSpec(
-                "photo-transform() expects key=value arguments",
-            ));
-        };
-        match k.trim() {
-            "min-scale" => min_scale = parse_f64(v.trim())?,
-            "max-scale" => max_scale = parse_f64(v.trim())?,
-            "cx" => cx = parse_f64(v.trim())?,
-            "cy" => cy = parse_f64(v.trim())?,
-            "scroll" => scroll = parse_scroll(v.trim())?,
-            _ => {
-                return Err(GestureError::InvalidSpec(
-                    "unknown photo-transform parameter",
-                ))
+    let (mut min_scale, mut max_scale, mut cx, mut cy, mut scroll) =
+        (1.0, 4.0, 0.0, 0.0, ScrollPolicy::BlockScroll);
+    for_each_kv(
+        args,
+        "photo-transform() expects key=value arguments",
+        |k, v| {
+            match k {
+                "min-scale" => min_scale = parse_f64(v)?,
+                "max-scale" => max_scale = parse_f64(v)?,
+                "cx" => cx = parse_f64(v)?,
+                "cy" => cy = parse_f64(v)?,
+                "scroll" => scroll = parse_scroll(v)?,
+                _ => {
+                    return Err(GestureError::InvalidSpec(
+                        "unknown photo-transform parameter",
+                    ))
+                }
             }
-        }
-    }
-    let mut prog = GestureProgram::photo_transform(0, [cx, cy], min_scale, max_scale);
-    if let GestureProgram::TransformPair(ref mut t) = prog {
-        t.scroll = scroll;
-    }
-    Ok(prog)
+            Ok(())
+        },
+    )?;
+    Ok(with_scroll(
+        GestureProgram::photo_transform(0, [cx, cy], min_scale, max_scale),
+        scroll,
+    ))
 }
 
 fn parse_tap(args: &[&str]) -> Result<GestureClause, GestureError> {
-    let mut required_taps = 1u8;
-    let mut max_slop = SLOP;
-    let mut max_duration_s = 0.35;
-    let mut max_tap_gap_s = 0.30;
-    let mut scroll = ScrollPolicy::DirectionalLock;
-    for &arg in args {
-        let Some((k, v)) = arg.split_once('=') else {
-            return Err(GestureError::InvalidSpec(
-                "tap() expects key=value arguments",
-            ));
-        };
-        match k.trim() {
+    let (mut required_taps, mut max_slop, mut max_duration_s, mut max_tap_gap_s, mut scroll) =
+        (1u8, SLOP, 0.35, 0.30, ScrollPolicy::DirectionalLock);
+    for_each_kv(args, "tap() expects key=value arguments", |k, v| {
+        match k {
             "taps" => {
                 required_taps = v
-                    .trim()
                     .parse::<u8>()
                     .map_err(|_| GestureError::InvalidSpec("taps must be an integer 1..=5"))?;
             }
-            "slop" => max_slop = parse_f64(v.trim())?,
-            "max-duration" => max_duration_s = parse_f64(v.trim())?,
-            "gap" => max_tap_gap_s = parse_f64(v.trim())?,
-            "scroll" => scroll = parse_scroll(v.trim())?,
+            "slop" => max_slop = parse_f64(v)?,
+            "max-duration" => max_duration_s = parse_f64(v)?,
+            "gap" => max_tap_gap_s = parse_f64(v)?,
+            "scroll" => scroll = parse_scroll(v)?,
             _ => return Err(GestureError::InvalidSpec("unknown tap parameter")),
         }
-    }
+        Ok(())
+    })?;
     Ok(GestureClause::Recognizer {
         spec: GestureSpec::Tap {
             max_slop,
@@ -481,22 +473,16 @@ fn parse_tap(args: &[&str]) -> Result<GestureClause, GestureError> {
 }
 
 fn parse_long_press(args: &[&str]) -> Result<GestureClause, GestureError> {
-    let mut min_duration_s = 0.40;
-    let mut max_slop = 10.0;
-    let mut scroll = ScrollPolicy::BlockScroll;
-    for &arg in args {
-        let Some((k, v)) = arg.split_once('=') else {
-            return Err(GestureError::InvalidSpec(
-                "long-press() expects key=value arguments",
-            ));
-        };
-        match k.trim() {
-            "duration" => min_duration_s = parse_f64(v.trim())?,
-            "slop" => max_slop = parse_f64(v.trim())?,
-            "scroll" => scroll = parse_scroll(v.trim())?,
+    let (mut min_duration_s, mut max_slop, mut scroll) = (0.40, 10.0, ScrollPolicy::BlockScroll);
+    for_each_kv(args, "long-press() expects key=value arguments", |k, v| {
+        match k {
+            "duration" => min_duration_s = parse_f64(v)?,
+            "slop" => max_slop = parse_f64(v)?,
+            "scroll" => scroll = parse_scroll(v)?,
             _ => return Err(GestureError::InvalidSpec("unknown long-press parameter")),
         }
-    }
+        Ok(())
+    })?;
     Ok(GestureClause::Recognizer {
         spec: GestureSpec::LongPress {
             min_duration_s,
@@ -568,20 +554,15 @@ fn parse_pan(args: &[&str]) -> Result<GestureClause, GestureError> {
 }
 
 fn parse_pinch(args: &[&str]) -> Result<GestureClause, GestureError> {
-    let mut min_scale_delta = 0.05;
-    let mut scroll = ScrollPolicy::BlockScroll;
-    for &arg in args {
-        let Some((k, v)) = arg.split_once('=') else {
-            return Err(GestureError::InvalidSpec(
-                "pinch() expects key=value arguments",
-            ));
-        };
-        match k.trim() {
-            "min-delta" => min_scale_delta = parse_f64(v.trim())?,
-            "scroll" => scroll = parse_scroll(v.trim())?,
+    let (mut min_scale_delta, mut scroll) = (0.05, ScrollPolicy::BlockScroll);
+    for_each_kv(args, "pinch() expects key=value arguments", |k, v| {
+        match k {
+            "min-delta" => min_scale_delta = parse_f64(v)?,
+            "scroll" => scroll = parse_scroll(v)?,
             _ => return Err(GestureError::InvalidSpec("unknown pinch parameter")),
         }
-    }
+        Ok(())
+    })?;
     Ok(GestureClause::Recognizer {
         spec: GestureSpec::Pinch { min_scale_delta },
         scroll,
@@ -589,20 +570,15 @@ fn parse_pinch(args: &[&str]) -> Result<GestureClause, GestureError> {
 }
 
 fn parse_rotate(args: &[&str]) -> Result<GestureClause, GestureError> {
-    let mut min_angle_rad = 5.0_f64.to_radians();
-    let mut scroll = ScrollPolicy::BlockScroll;
-    for &arg in args {
-        let Some((k, v)) = arg.split_once('=') else {
-            return Err(GestureError::InvalidSpec(
-                "rotate() expects key=value arguments",
-            ));
-        };
-        match k.trim() {
-            "min-deg" => min_angle_rad = parse_f64(v.trim())?.to_radians(),
-            "scroll" => scroll = parse_scroll(v.trim())?,
+    let (mut min_angle_rad, mut scroll) = (5.0_f64.to_radians(), ScrollPolicy::BlockScroll);
+    for_each_kv(args, "rotate() expects key=value arguments", |k, v| {
+        match k {
+            "min-deg" => min_angle_rad = parse_f64(v)?.to_radians(),
+            "scroll" => scroll = parse_scroll(v)?,
             _ => return Err(GestureError::InvalidSpec("unknown rotate parameter")),
         }
-    }
+        Ok(())
+    })?;
     Ok(GestureClause::Recognizer {
         spec: GestureSpec::Rotate { min_angle_rad },
         scroll,

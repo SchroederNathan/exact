@@ -341,6 +341,10 @@ pub(super) fn populate_all_sides_for_node(
             .native_views
             .insert(key, (NativeViewData { node, ..NativeViewData::default() }, String::new()));
         sides.materials.insert(key, (Material { node, ..Material::default() }, String::new()));
+        sides.button_faces.insert(
+            key,
+            (ButtonFace { node, control_size: 2, ..ButtonFace::default() }, String::new()),
+        );
         sides.tab_bars.insert(key, (TabBar { node, outlet, ..TabBar::default() }, String::new()));
         sides
             .tab_bar_accessories
@@ -350,13 +354,18 @@ pub(super) fn populate_all_sides_for_node(
             (TabBarItem { node, bar: outlet, ..TabBarItem::default() }, String::new()),
         );
         sides.shadows.insert(key, (BoxShadow { node, ..BoxShadow::default() }, String::new()));
-        sides.pointer_targets.insert(key, (PointerTarget::new(node, 1, 0, 0), "pointer".into()));
+        sides
+            .pointer_targets
+            .insert(key, (PointerTarget::new(node, 1, 0, 0, 0, 0, 0), "pointer".into()));
         sides.drag_offers.insert(
             key,
             (DragOffer::new(node, 4, 4, 4, 4, 4, 0, 1, 1, 1, 2., 6., 2), "Link".into()),
         );
         sides.drop_targets.insert(key, (DropTarget::new(node, 4, 1, 1, 1), "link".into()));
         sides.press_cues.insert(key, (PressCue::new(node, 1), String::new()));
+        sides
+            .paragraph_links
+            .insert(key, (ParagraphLinks::new(node), "0:1:https://example.org/".into()));
         sides.text_selections.insert(key, (TextSelection::new(node, 1), String::new()));
         let mut ramp = GradientRamp { count: 2, ..Default::default() };
         ramp.stops[0] = GradientStop::new(0., 0xff000000);
@@ -394,7 +403,9 @@ pub(super) fn populate_all_sides_for_node(
                 crate::motion::encode_base64_wire(&[], &[]).unwrap(),
             ),
         );
-        sides.pointer_targets.insert(key, (PointerTarget::new(node, 1, 0, 1), "pointer".into()));
+        sides
+            .pointer_targets
+            .insert(key, (PointerTarget::new(node, 1, 0, 1, 0, 0, 0), "pointer".into()));
         sides.viewports.insert(key, (ViewportFit { node, cover: 0 }, String::new()));
         sides.covered.insert(key, (Covered { node, whole: 0 }, String::new()));
     }
@@ -789,6 +800,56 @@ fn scroll_edge_appends_without_shifting_existing_catalogue_discriminants() {
 
 #[cfg(exact_native)]
 #[test]
+fn disabled_header_search_follows_sheet_coverage_without_accepting_input() {
+    let page = node_item(1, 1, 0., 0, vec![2]);
+    let header = node_item(2, 1, 0., 0, vec![3, 4]);
+    let mut search = node_item(3, 1, 0., flag::EDITABLE | flag::DISABLED, vec![]);
+    search.node.kind = Kind::Field as u32;
+    let mut inert = node_item(4, 1, 0., flag::EDITABLE | flag::AUTHOREDINERT, vec![]);
+    inert.node.kind = Kind::Field as u32;
+    let sheet = node_item(5, 1, 0., 0, vec![]);
+    let mut scene = Snapshot::default();
+    for (revision, live) in [(1, true), (2, false), (3, true)] {
+        let mut sides = Sides::default();
+        let mut entry = Entry::new(5, 5, 1, 1, Presentation::Sheet as u32, 0, 5, 0);
+        entry = entry.with_presenter_live(live);
+        sides.entries.insert(5, (entry, "/sheet".into()));
+        if revision == 1 {
+            let base = Entry::new(1, 1, 1, 0, Presentation::Push as u32, 0, 0, 0);
+            sides.entries.insert(1, (base, "/".into()));
+            sides.chrome.insert(
+                1,
+                (Chrome { node: 1, bar: 1, header: 2, ..Chrome::default() }, String::new()),
+            );
+            sides.covered.insert(2, (Covered::new(2, 1), String::new()));
+            for (id, flags) in [(3, 4 | 2), (4, 4)] {
+                sides
+                    .chrome_items
+                    .insert(u64::from(id), (ChromeItem::new(id, 1, 2, 0, flags, 0), String::new()));
+            }
+        }
+        let head = Header {
+            schema: SCHEMA,
+            session: 1,
+            generation: 1,
+            revision,
+            base: revision - 1,
+            whole: u32::from(revision == 1),
+            ..Header::default()
+        };
+        let items = [&page, &header, &search, &inert, &sheet];
+        let rev = encode(head, &[1, 5], if revision == 1 { &items } else { &[] }, &sides, vec![])
+            .unwrap();
+        scene.apply(&rev).unwrap();
+        assert!(scene.inert(3), "the authored header remains covered");
+        assert_eq!(scene.native_chrome_control_exposed(3), live);
+        assert!(!scene.native_chrome_control_exposed(4));
+        assert!(!scene.accepts_target(&Target::new(revision, 3, 1)));
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
 fn passive_readout_chrome_item_is_refused_by_accepts_target() {
     let route = node_item(1, 1, 0., 0, vec![2]);
     let header = node_item(2, 1, 0., 0, vec![3, 4]);
@@ -968,4 +1029,93 @@ fn direct_side_apply_matches_reference_across_deltas_utf8_unsorted_and_fail_clos
     assert_eq!(direct.header, before_header);
     assert_eq!(direct.items, before_items);
     assert_eq!(direct.sides, before_sides);
+}
+
+#[test]
+fn an_undimmed_sheet_keeps_only_the_exposed_stack_tops_live() {
+    let mut live = Snapshot::default();
+    let mut reference = Snapshot::default();
+    let mut items = vec![node_item(1, 1, 0., 0, (2..=7).collect())];
+    items.extend((2..=7).map(|id| node_item(id, 1, 0., flag::PRESSABLE, vec![])));
+    let refs: Vec<&Item> = items.iter().collect();
+    let mut update = |revision: u64, changes: &[(u32, u32, u32, bool)], active: &[u32]| {
+        let mut sides = Sides::default();
+        for &(node, order, group, live) in changes {
+            let kind = if node == group { Presentation::Sheet } else { Presentation::Push };
+            let mut row = Entry::new(
+                node.into(),
+                node,
+                1,
+                order,
+                kind as u32,
+                0,
+                group,
+                u32::from(node == 4),
+            );
+            row = row.with_presenter_live(live).with_back_guarded(false);
+            sides.entries.insert(node.into(), (row, format!("/{node}")));
+        }
+        let header = Header {
+            schema: SCHEMA,
+            session: 1,
+            generation: 1,
+            revision,
+            base: revision - 1,
+            whole: u32::from(revision == 1),
+            ..Header::default()
+        };
+        let r =
+            encode(header, &[1], if revision == 1 { &refs } else { &[] }, &sides, vec![]).unwrap();
+        live.apply(&r).unwrap();
+        reference.apply_seeded(&r, ApplySeed::CloneReference).unwrap();
+        for id in 2..=changes.last().unwrap().0.max(5) {
+            assert_eq!(live.inert(id), !active.contains(&id), "revision {revision} node {id}");
+        }
+        assert_snapshot_eq(&live, &reference, false, "sheet coverage");
+    };
+    update(1, &[(2, 0, 0, false), (3, 1, 0, false), (4, 2, 0, false), (5, 3, 5, false)], &[5]);
+    update(2, &[(5, 3, 5, true)], &[3, 4, 5]);
+    update(3, &[(5, 3, 5, false)], &[5]);
+    update(4, &[(5, 3, 5, true), (6, 4, 5, true)], &[3, 4, 6]);
+    update(5, &[(7, 5, 7, false)], &[7]);
+    update(6, &[(7, 5, 7, true)], &[3, 4, 6, 7]);
+    update(7, &[(5, 3, 5, false), (6, 4, 5, false), (7, 5, 7, true)], &[6, 7]);
+}
+
+#[cfg(exact_native)]
+#[test]
+fn bottom_item_crosses_only_its_own_toolbar_cover() {
+    let route = node_item(1, 1, 0., 0, vec![2]);
+    let tools = node_item(2, 1, 0., 0, vec![3]);
+    let mut action = node_item(3, 1, 0., flag::PRESSABLE, vec![]);
+    action.node.kind = Kind::Button as u32;
+    let tool = 1 << 6;
+    for (role, flags, enabled) in [
+        (Role::Toolbar, tool, true),
+        (Role::Group, tool, false),
+        (Role::Toolbar, 0, false),
+        (Role::Toolbar, tool | 2, false),
+        (Role::Toolbar, tool | (1 << 7), false),
+    ] {
+        let mut sides = Sides::default();
+        sides.chrome.insert(1, (Chrome { node: 1, bar: 2, ..Chrome::default() }, String::new()));
+        sides.roles.insert(
+            2,
+            (Authored { node: 2, role: role as u32, ..Authored::default() }, String::new()),
+        );
+        sides.covered.insert(2, (Covered::new(2, 1), String::new()));
+        sides.chrome_items.insert(3, (ChromeItem::new(3, 1, 2, 0, flags, 0), String::new()));
+        let h = Header {
+            schema: SCHEMA,
+            session: 1,
+            generation: 1,
+            revision: 1,
+            whole: 1,
+            ..Header::default()
+        };
+        let rev = encode(h, &[1], &[&route, &tools, &action], &sides, vec![]).unwrap();
+        let mut snap = Snapshot::default();
+        snap.apply(&rev).unwrap();
+        assert_eq!(snap.accepts_target(&Target { revision: 1, node: 3, generation: 1 }), enabled);
+    }
 }

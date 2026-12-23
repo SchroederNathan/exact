@@ -79,6 +79,7 @@ public final class MotionEvent {
         secondRawY = ry;
     }
     public void setPointerIdForTest(int id) { pointerId = id; }
+    public int getHistorySize() { return 0; }
     public int getPointerCount() { return secondId < 0 ? 1 : 2; }
     public int getActionMasked() { return action & 0xff; }
     public float getX() { return x; }

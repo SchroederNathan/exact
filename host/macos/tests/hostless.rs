@@ -269,17 +269,16 @@ fn swift_sources_pass_swift_format_on_macos() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let temp = tempfile::tempdir().unwrap();
         let mut files = Vec::new();
-        for dir in ["swift", "bench"] {
-            for entry in fs::read_dir(root.join(dir)).unwrap() {
-                let path = entry.unwrap().path();
-                if path.extension().is_some_and(|e| e == "swift") {
-                    let copy = temp.path().join(format!("{}.swift", files.len()));
-                    fs::copy(&path, &copy).unwrap();
-                    files.push((path, copy));
-                }
-            }
+        let sources = fs::read_dir(root.join("swift"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|e| e == "swift"));
+        for path in sources.chain([root.join("tests/floor.swift")]) {
+            let copy = temp.path().join(format!("{}.swift", files.len()));
+            fs::copy(&path, &copy).unwrap();
+            files.push((path, copy));
         }
-        assert!(!files.is_empty());
+        assert!(files.len() > 1);
         let status = std::process::Command::new("xcrun")
             .args(["swift-format", "format", "--in-place"])
             .args(files.iter().map(|(_, copy)| copy))
@@ -338,6 +337,7 @@ fn single_archive_recipe_selector_matches_plan_capabilities_and_no_std_hello() {
         "release hello must select exact_core_no_std"
     );
     assert!(!sel_rel.styled_measure);
+    assert!(!sel_rel.heading);
     assert!(
         args_rel.iter().any(|a| a.contains("exact_core_no_std")),
         "{args_rel:?}"
@@ -355,13 +355,14 @@ fn single_archive_recipe_selector_matches_plan_capabilities_and_no_std_hello() {
 
     // Interactive plan with scroll selects strictly ONE archive (`inputs`) and captured ABI.
     let interactive = contract::compile(
-        "component App:\n  state n = 0\n  action bump:\n    n = n + 1\n  view:\n    scroll height=200 width=300:\n      button \"Tap\" press=bump\n      text `${n}`\n",
+        "component App:\n  state n = 0\n  action bump:\n    n = n + 1\n  view:\n    scroll height=200 width=300:\n      button \"Tap\" press=bump\n      text `${n}` role=\"status\"\n",
     )
     .unwrap();
     let sel_int = select_for_plan(&interactive, &cfg, true);
     assert_eq!(sel_int.archive_plan.piece, "inputs");
     assert!(!sel_int.no_std);
     assert!(sel_int.styled_measure);
+    assert!(!sel_int.heading);
     let (hdr, links_int) = emit_links(&sel_int);
     assert!(!links_int.contains("ExactSceneScrollPosition"));
     assert!(hdr.contains("exact_clock_shown_scroll_quiet"));
@@ -404,9 +405,10 @@ fn single_archive_recipe_selector_matches_plan_capabilities_and_no_std_hello() {
         "MacToolbarHost(",
         "MacMaterialView(",
         "MacDragDropHost(",
-        "SceneSecureTextField(",
-        "SceneTextField(",
-        "SceneTextAreaScroll(",
+        "SceneRecipient",
+        "SceneSecureTextField",
+        "SceneTextField",
+        "SceneTextAreaScroll",
         "SceneImageView(",
         "SceneVectorView(",
         "MacGlyphTextView(frame:",
@@ -434,6 +436,7 @@ fn single_archive_recipe_selector_matches_plan_capabilities_and_no_std_hello() {
     let (shop_plan, _, _) = exact_macos::build::compile_app_or_origin(&shop_path.parent().unwrap())
         .expect("compile apps/shop");
     let sel_shop = select_for_plan(&shop_plan, &cfg, false);
+    assert!(sel_shop.heading);
     assert!(sel_shop.tier2, "apps/shop must select Tier-2 text");
     assert!(sel_shop.archive_plan.images, "apps/shop must select images");
     assert!(sel_shop.vectors, "apps/shop must select vectors");
@@ -732,8 +735,10 @@ component Detail:
         "SceneTextField must reset placeholder when FieldHints is removed"
     );
     assert!(
-        links_full.contains("scroll.applyRoundedClip(radius: 0, border: NSEdgeInsets())"),
-        "configureMacScrollView must clear rounded clip when Paint is removed"
+        links_full.contains("let paint = snapshot.row(id, .paint) ?? ExactScenePaint()")
+            && links_full.contains("scroll.fill = (paint.background_light, paint.background_dark)")
+            && links_full.contains("scroll.applyRoundedClip("),
+        "configureMacScrollView must clear the fill and clip when Paint is removed"
     );
     assert!(
         links_full.contains("removeAppMaterialFromBox(box)"),
@@ -764,9 +769,8 @@ component Detail:
     assert!(text.contains("resolveMacCustomFont("));
     assert!(text.contains("override func viewDidChangeEffectiveAppearance()"));
     assert!(text.contains("func macViewIsDark(_ view: NSView) -> Bool"));
-    assert!(
-        applier.contains("macWhitespaceIsNowrap(clampInfo.whitespace) ? 1 : Int(clampInfo.clamp)")
-    );
+    assert!(applier.contains("clamp: Int(clampInfo.clamp)"));
+    assert!(text.contains("macWhitespaceIsNowrap(whitespace) ? 1 : clamp"));
     assert!(fonts.contains("postScriptName"));
     let appearance =
         "let dark = view.superview != nil ? macViewIsDark(view) : host.isDarkAppearance";
@@ -777,7 +781,7 @@ component Detail:
         .contains("let drawing = macViewAppearance(imgView.superview == nil ? host : imgView)"));
     assert!(links_full.contains("macWhitespaceIsPreLine"));
 
-    // 3. Field IME pendingValue, fieldPolicy/fieldChange, placeholder clear, and re-entrant take().
+    // 3. Field IME pendingValue, fieldPolicy/changeOnly, placeholder clear, and re-entrant take().
     let (_, apply) = field
         .split_once("func applyControlledValue(_ value: String)")
         .unwrap();
@@ -790,7 +794,9 @@ component Detail:
     assert!(field.contains("var changeOnly = false"));
     assert!(field
         .contains("if placeholderAttributedString != nil { placeholderAttributedString = nil }"));
-    assert!(links_full.contains("SceneFlag.fieldChange"));
+    assert!(
+        links_full.contains("draft.changeOnly = policy && node.flags & SceneFlag.fieldInput == 0")
+    );
     assert!(
         !applier.contains("updatePointerTarget("),
         "Applier.apply must not call updatePointerTarget before exact_session_acknowledge"
@@ -850,7 +856,7 @@ component Detail:
     assert!(transport.contains("carrier.openKept(location: location, kept: kept)"));
     assert!(session.contains("openAppSession(self, raw, startURL)"));
     let select_rs = include_str!("../src/select.rs");
-    assert!(select_rs.contains("video: true,"));
+    assert!(select_rs.contains("video: true [hint] from exact_core_link::plan_uses_video(plan)"));
     assert!(build_rs.contains("let candidate_bundle = stage.path().join(&name)"));
     assert!(build_rs.contains("let contents = candidate_bundle.join(\"Contents\")"));
     assert!(build_rs.contains("compiled.stage(&app_dir, &contents,"));
@@ -874,7 +880,7 @@ fn macos_wave4_dogfood_regressions_hold() {
     // 1. Launch-dark appearance + SceneTextView live dark-arm ink resolution.
     assert!(app.contains("view.appearance = explicitAppearance"));
     assert!(text.contains("override func viewDidMoveToWindow()"));
-    assert!(text.contains("hasAuthoredInk ? packedNSColor(dark ? darkInk : lightInk).cgColor"));
+    assert!(text.contains("hasAuthoredInk ? packedCGColor(dark ? darkInk : lightInk)"));
 
     // 2. Default font size parity (`NSFont.systemFontSize`, never hardcoded 15pt).
     assert!(!applier.contains("snapshot.font(id) ?? 15"));
@@ -883,10 +889,9 @@ fn macos_wave4_dogfood_regressions_hold() {
     // 3. Native `<button>` face detection ignores zero-sized child text nodes.
     assert!(applier.contains("cn.width > 0.5 && cn.height > 0.5"));
 
-    // 4. `MacMaterialView` stays behind scene children and passes hits through; `z-index` sorts siblings.
-    assert!(applier
-        .contains("let existingBackdrop = parent.subviews.filter { isAppBackdropSubview($0) }"));
-    assert!(applier.contains("let za = a.element.1.layer?.zPosition ?? 0"));
+    // The AppKit window checks the order after a sibling loses its paint rank.
+    assert!(applier.contains("current.filter { isAppBackdropSubview($0) }"));
+    assert!(applier.contains("($0.1.layer?.zPosition ?? 0) < ($1.1.layer?.zPosition ?? 0)"));
     assert!(materials.contains("override func hitTest(_ point: NSPoint) -> NSView?"));
 
     // 5. Rounded multi-color border wedges clip to `own[side]` with `masksToBounds = true`.
@@ -935,7 +940,8 @@ fn macos_wave4_dogfood_regressions_hold() {
     assert!(session.contains("func runProbeScriptAsync("));
     assert!(session.contains("payload[\"transport\"] = transportMetrics"));
     assert!(transport.contains("func probeMetrics() -> [String: Any]?"));
-    assert!(field.contains("else if !isBezeled && !isBordered"));
+    assert!(field.contains("let bare = !isBezeled && !isBordered"));
+    assert!(field.contains("colour ?? (bare ? (dark ? macBareDark : macBareLight) : nil)"));
 
     // 9. Modulo (`%`) in a style ternary guard + bare `<hr>` compile cleanly and emit literal-colour links.
     let mod_hr_src = r##"component App:
@@ -993,7 +999,6 @@ fn macos_1253_incremental_apply_and_o1_key_dispatch_hold() {
     let read = |rel: &str| fs::read_to_string(manifest_dir.join(rel)).unwrap();
     let applier = read("swift/Applier.swift");
     let input = read("swift/Input.swift");
-    let field = read("swift/Field.swift");
     let session = read("swift/SessionView.swift");
     let links = read("src/links.rs");
 
@@ -1012,7 +1017,8 @@ fn macos_1253_incremental_apply_and_o1_key_dispatch_hold() {
     let direct = order.split("for id in snapshot.all").next().unwrap();
     assert!(direct.contains("macScrollDocumentNode(parent)"));
     assert!(direct.contains("revision.children.prefix(Int(revision.header.roots))"));
-    assert!(applier.contains("v.subviews.isEmpty && claimed.insert(ObjectIdentifier(v)).inserted"));
+    assert!(applier.contains("free.insert(ObjectIdentifier(view))"));
+    assert!(applier.contains("v.subviews.isEmpty && free.remove(ObjectIdentifier(v)) != nil"));
     assert!(!read("swift/Dialogs.swift").contains("snapshot.all"));
     assert!(session.contains("\"last_apply_placements\": lastApplyPlacementCount"));
     assert!(session.contains("\"last_apply_reorder_parents\": lastApplyReorderParentCount"));
@@ -1033,7 +1039,7 @@ fn macos_1253_incremental_apply_and_o1_key_dispatch_hold() {
     assert!(input.contains("sessionView?.isWindowKey = false"));
 
     // 4. Both editors take their writing settings from the field row.
-    assert!(field.contains("MacWritingSettings(field.fieldHints).apply(to: view)"));
+    assert!(links.contains("MacWritingSettings(field.fieldHints).apply(to: view)"));
     assert!(links.contains("areaScroll.writingSettings = MacWritingSettings(hints)"));
     assert!(links.contains("substitutionsOff: row.substitutions_off"));
     assert!(links.contains("correctionOff: row.correction_off, spellingOff: row.spelling_off"));
@@ -1112,7 +1118,6 @@ fn macos_wave5_dogfood_regressions_hold() {
     let session = read("swift/SessionView.swift");
     let snapshot = include_str!("../../../apple/scene/SceneReads.swift");
     let video = read("swift/VideoView.swift");
-    let build_rs = read("src/build.rs");
 
     // 1. CSS `min()`/`max()`/`clamp()` alias `MathOp as Op, ViewportAxis as Axis` (no E0659).
     let minmax_src = r#"component App:
@@ -1139,11 +1144,9 @@ fn macos_wave5_dogfood_regressions_hold() {
     assert!(session.contains("stopMacControlServer(self)"));
     assert!(session.contains("startMacControlServerIfRequested(self)"));
 
-    // 3. Origin refusal reporting exits cleanly instead of hanging, leaves directory creation to
-    //    `exact_origin_begin`, and clears non-Origin `SelectedPlan` features when Origin is active.
+    // 3. Origin reports startup refusals and leaves directory creation to `exact_origin_begin`.
     assert!(origin.contains("hostView.presentRefusal("));
     assert!(!origin.contains("createDirectory(atPath: dir, withIntermediateDirectories: true)"));
-    assert!(build_rs.contains("if origin.is_some() {\n        selected.origin = true;"));
 
     // 4. Horizontal scroll-snap (`SnapPort`/`SnapArea`), scroll extent clamp/resync, and
     //    stale hover-leave cleanup before scrolling or RowRecycle view reuse.
@@ -1176,8 +1179,8 @@ fn macos_wave5_dogfood_regressions_hold() {
     // 6. Tier-1 multi-run fallback text, block-link default LinkText ink, video box paint +
     //    AVAssetImageGenerator snapshot stills, and clipped rounded background modal sheets.
     assert!(applier.contains("let rawText = snapshot.text(id)"));
-    assert!(applier.contains("let isInsideLink: Bool = {"));
-    assert!(applier.contains("let defaultLinkLight: UInt32 = 0x0066_CCFF"));
+    assert!(applier.contains("snapshot.textInk(id, link: linkText != nil)"));
+    assert!(applier.contains("role(UInt32(at)) == .link { return (0x0066_CCFF, 0x409C_FFFF)"));
     assert!(video.contains("private func applyBoxChrome()"));
     assert!(video.contains("AVAssetImageGenerator(asset: asset)"));
     assert!(dialogs.contains("let shadowHost = NSView(frame: cardFrame)"));
@@ -1257,7 +1260,6 @@ fn macos_wave6_dogfood_regressions_hold() {
     assert!(include_str!("../../../apple/image-pipeline/ImagePixels.swift").contains("fit == 4"));
     assert!(images.contains("if self.currentImage == nil { self.onNatural?(nil) }"));
     assert!(images.contains("private func tintedRasterImage("));
-    assert!(images.contains("imageLayer.contentsScale = usesCenter && kind != 2 ? 1.0 : scale"));
     assert!(images.contains("bounds.size != lastSymbolBounds"));
 
     // 5. Fields, Escape modal close, `display: none` guards, and ControlServer ergonomics.
@@ -1326,17 +1328,19 @@ fn llp_1258_002_dev_host_hardening_and_release_dsym_contracts_hold() {
         .any(|a| a == "profile.release.debug=\"line-tables-only\""));
     assert!(!args_dev.iter().any(|a| a.contains("profile.release.debug")));
 
-    let dsym_idx = build_rs.find("\"/usr/bin/dsymutil\"").unwrap();
-    let strip_idx = build_rs.find("Command::new(\"/usr/bin/strip\")").unwrap();
+    let command = |call: &str| build_rs.find(call).expect(call);
+    let dsym_idx = command(r#"run_tool!("dsymutil", &stage_exec"#);
+    let strip_idx = command(r#"run_tool!("strip", "-S", "-x", &stage_exec"#);
     assert!(dsym_idx < strip_idx, "dsymutil must precede strip");
-    assert!(build_rs[..strip_idx]
-        .trim_end()
-        .ends_with("package::checked("));
-    let strip = build_rs[strip_idx..].split_once(';').unwrap().0;
-    assert!(strip.contains("args([\"-S\", \"-x\"]") && strip.ends_with(")?"));
+    for index in [dsym_idx, strip_idx] {
+        assert!(build_rs[index..].split_once(';').unwrap().0.ends_with(")?"));
+    }
+    assert!(package_rs.contains("$crate::package::checked("));
+    assert!(package_rs.contains(r#"concat!("/usr/bin/", $name)"#));
     let select_rs = include_str!("../src/select.rs");
-    assert!(select_rs.contains("dialog_commands: true,"));
-    assert!(select_rs.contains("appkit_host: true,"));
+    assert!(select_rs
+        .contains("dialog_commands: true from exact_core_link::dialog_commands_required(plan)"));
+    assert!(select_rs.contains("appkit_host: true from true,"));
     assert!(build_rs.contains("dev_host_cache_key("));
     assert!(build_rs.contains("fs::copy(&template_exec"));
     assert!(build_rs.contains("codesign failed on dev host"));

@@ -7,9 +7,7 @@ pub fn rows_plan() -> Vec<u8> {
 pub fn rows_run<E: Engine>(mut e: E, n: usize, turn: usize) -> Sample {
     let body = bodies(n, false);
     let mut snapshot = Snapshot::default();
-    e.open("/").unwrap();
-    let c = work(&mut e, "GET", "/notes");
-    accepted(e.deliver(&c, response(&body)));
+    open_list(&mut e, response_owned(body));
     settle(&mut e, &mut snapshot);
     let mut sample = Sample::default();
     if turn == 1 {
@@ -17,31 +15,18 @@ pub fn rows_run<E: Engine>(mut e: E, n: usize, turn: usize) -> Sample {
         sample.phase("press", || event(&mut e, Event::Press { node }));
     } else {
         press(&mut e, "refresh");
-        let c = work(&mut e, "PATCH", "/refresh");
-        accepted(e.deliver(&c, response(br#"{"id":1,"title":"Note 1"}"#)));
-        let c = work(&mut e, "GET", "/notes");
+        let c = refresh(&mut e, "/refresh");
         settle(&mut e, &mut snapshot);
         let body = if turn == 4 {
-            serde_json::to_vec(
-                &(1..=n)
-                    .map(|id| json!({"id":id,"title":format!("Note {id}x")}))
-                    .collect::<Vec<_>>(),
-            )
-            .unwrap()
+            row_body(n, false, |i| (i + 1, true))
         } else {
             bodies(n, turn == 3)
         };
-        let reply = response(&body);
+        let reply = response_owned(body);
         sample.phase("list-reply", || accepted(e.deliver(&c, reply)));
     }
     present(&mut e, &mut snapshot, &mut sample);
-    sample.texts = snapshot
-        .tables()
-        .sides
-        .texts
-        .values()
-        .map(|(_, t)| t.clone())
-        .collect();
+    sample.texts = texts(&snapshot);
     let expected = if turn == 1 {
         "Note 1 1"
     } else if turn >= 3 {
@@ -53,16 +38,12 @@ pub fn rows_run<E: Engine>(mut e: E, n: usize, turn: usize) -> Sample {
         turn == 2 || sample.texts.iter().any(|t| t == expected),
         "{expected} missing"
     );
-    assert_eq!(
-        sample.changed,
-        if turn == 2 {
-            0
-        } else if turn == 4 {
-            n
-        } else {
-            1
-        }
-    );
+    let changes = match turn {
+        2 => 0,
+        4 => n,
+        _ => 1,
+    };
+    assert_eq!(sample.changed, changes);
     sample
 }
 
@@ -101,10 +82,7 @@ pub(super) fn positioned_press_laws() -> Vec<(String, f64, f64)> {
             for _ in 0..7 {
                 let mut e = core_engine(&plan);
                 let mut snapshot = Snapshot::default();
-                e.open("/").unwrap();
-                let c = work(&mut e, "GET", "/notes");
-                accepted(e.deliver(&c, response(&bodies(n, false))));
-                settle(&mut e, &mut snapshot);
+                listed(&mut e, &mut snapshot, &bodies(n, false));
 
                 let node = find(&mut e, &format!("row-{row}"));
                 let (_, press) = measured(|| event(&mut e, Event::Press { node }));

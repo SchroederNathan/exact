@@ -12,7 +12,7 @@ pub const UIKIT: &[(&str, &str, &str, &str)] = &[
     active = !active
   view:
     column:
-      button "Toggle" press=toggle testId="apply"
+      button "Toggle" press=toggle user-select="none" testId="apply"
       column user-select="text" testId="owner":
         text "Body"
         for name in ["Caption", "Credit"] key=name:
@@ -22,6 +22,33 @@ pub const UIKIT: &[(&str, &str, &str, &str)] = &[
 "#,
         r#" user-select="text""#,
         "",
+    ),
+    (
+        "blur-query",
+        r#"component App:
+  state query = " "
+  state shown = true
+  derive effect = query.trim().isEmpty() ? "blur(4px)" : "none"
+  action change:
+    query = query == " " ? "Lake" : " "
+  action toggle:
+    shown = !shown
+  view:
+    column:
+      button "Change" press=change testId="change"
+      button "Toggle" press=toggle testId="toggle"
+      if shown:
+        for name in ["Lake", "Peak"] key=name:
+          text name testId=name filter=(name == "Lake" ? effect : "none")
+        Panel(label="Fixed", query=" ")
+        Panel(label="Live", query=query)
+component Panel(label: string, query: string):
+  derive effect = query.trim().isEmpty() ? "none" : "blur(3px)"
+  view:
+    text label testId=label filter=effect
+"#,
+        "query.trim().isEmpty()",
+        r#"query == " ""#,
     ),
     (
         "selection-transition",
@@ -41,6 +68,22 @@ pub const UIKIT: &[(&str, &str, &str, &str)] = &[
 "#,
         r#"user-select="none""#,
         r#"user-select="text""#,
+    ),
+    (
+        "rotation-query",
+        r#"component App:
+  state query = " "
+  derive blank = query.trim().isEmpty()
+  action toggle:
+    query = query.trim().isEmpty() ? "South" : " "
+  view:
+    column:
+      button "Toggle" press=toggle testId="toggle"
+      for name in ["North", "South"] key=name:
+        text name testId=name rotate=(blank == (name == "North") ? "90deg" : "none")
+"#,
+        "derive blank = query.trim().isEmpty()",
+        r#"derive blank = query == " ""#,
     ),
 ];
 
@@ -662,6 +705,31 @@ component App:
         " visibility=\"hidden\"",
         "",
     ),
+    (
+        "hidden-slot-text",
+        r##"component App:
+  state shown = true
+  action toggle:
+    shown = !shown
+  view:
+    scroll height=40:
+      column:
+        Panel():
+          if shown:
+            for i in range(2) key=i:
+              text "Reserved" font-size=16 height=24 aria-label="Private" background-color="#ffcccc" visibility="hidden"
+          button "Toggle" testId="apply" press=toggle
+        Panel():
+          text "Footer"
+component Panel:
+  slot
+  view:
+    column:
+      children
+"##,
+        " visibility=\"hidden\"",
+        "",
+    ),
     ("binding", "component App\n  state a = 40\n  action resize\n    a = 50\n  view\n    button \"Size\" press=resize testId=\"apply\" width=a\n", "width=a", "width=40"),
     (
         "display-toggle",
@@ -700,6 +768,17 @@ component App:
     ),
     ("flex", "component App\n  view\n    view display=\"flex\" width=80\n      view height=4\n", "flex", "block"),
     ("grid", "component App\n  view\n    view display=\"grid\" width=80\n      view height=4\n", "grid", "block"),
+    (
+        "grid-rem",
+        r#"component App:
+  view:
+    column font-size=10:
+      view display="grid" width=200 grid-template-columns="min(5rem, 50%)":
+        view height=20 testId="card"
+"#,
+        "5rem",
+        "85px",
+    ),
     (
         "adaptive-grid",
         r#"component App
@@ -945,8 +1024,35 @@ pub fn compile(output: &Path, name: &str, variant: &str, source: &str) -> Plan {
         ),
         _ => None,
     };
-    match forma {
-        Some(design) => themed(output, name, source, design),
-        None => contract::compile(source).unwrap_or_else(|e| panic!("{name}: {e:?}")),
+    if let Some(design) = forma {
+        return themed(output, name, source, design);
+    }
+    let mut plan = contract::compile(source).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    match name {
+        "display-length" | "offset-basis" => {
+            let mut builder = exact_plan::builder::PlanBuilder::from_plan(plan);
+            if name == "display-length" {
+                builder.theme_entry("flex", "", "#123456");
+            } else {
+                // A sibling's token resolves to the relative child's literal inset.
+                builder.theme_token("25%", "", "50%", 1, &[]);
+            }
+            builder.finish().unwrap()
+        }
+        "metric" => {
+            if variant == "with" {
+                let at = plan.strings.iter().position(|s| s == "0.875em").unwrap();
+                plan.strings.set(at, "-exact-grouped-card-inset");
+            }
+            for b in plan.bindings.to_mut().iter_mut() {
+                if b.kind == exact_plan::BindingKind::Style
+                    && b.id == exact_schema::StyleId::MarginLeft as u16
+                {
+                    b.written = false;
+                }
+            }
+            plan
+        }
+        _ => plan,
     }
 }

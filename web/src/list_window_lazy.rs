@@ -1,4 +1,5 @@
 //! Lazy virtualized row materialization and same-frame slot recycling helpers.
+use crate::control_emission::{choose, pick, when};
 use crate::list_window::{Selection, Window};
 use crate::plan::Plan;
 use exact_kernel_style::{NodeType, PropId};
@@ -56,7 +57,8 @@ pub(super) fn classify(
         .into_iter()
         .all(|op| crate::active::access(plan, region.key, op).is_empty())
     };
-    let lazy = !fragments && (composite || pages && item_only_key) && !arm_has_owned(plan, arm);
+    let lazy = (composite && (!fragments || item_only_key) || pages && item_only_key)
+        && !arm_has_owned(plan, arm);
     let has_special = |node: &NodesRow, _: u32| {
         !matches!(
             NodeType::from_wire(node.node_type),
@@ -69,8 +71,7 @@ pub(super) fn classify(
             || crate::active::events::form(plan, node)
             || plan.facts.drawings.admits(plan, node)
             || plan.facts.worlds.admits(plan, node)
-            || node.bindings.iter().any(|b| {
-                let b = plan.binding(b);
+            || crate::plan::bindings(plan, node).any(|b| {
                 b.kind == BindingKind::Prop
                     && (b.id == PropId::Autofocus as u16 || b.id == PropId::Mode as u16)
             })
@@ -82,17 +83,19 @@ pub(super) fn classify(
     (lazy, recycle, item_only_key)
 }
 
+pub(super) fn image(plan: &Plan, node: &NodesRow, _: u32) -> bool {
+    NodeType::from_wire(node.node_type) == Some(NodeType::Image)
+        && crate::plan::bindings(plan, node).any(|b| {
+            b.kind == BindingKind::Prop
+                && b.id == PropId::ImageSource as u16
+                && !exact_plan::bytecode::is_literal(plan, plan.code(b.expr))
+        })
+}
+
 fn arm_has_owned(plan: &Plan, root: exact_plan::ArmsId) -> bool {
-    let under = |mut owner: Option<exact_plan::ArmsId>| {
-        while let Some(id) = owner {
-            if id == root {
-                return true;
-            }
-            owner = plan.region(plan.arm(id).region).arm;
-        }
-        false
-    };
-    plan.slots.iter().any(|s| under(s.owner))
+    plan.slots
+        .iter()
+        .any(|slot| plan.arm_path(slot.owner).any(|(id, _)| id == root))
 }
 
 pub(super) fn lazy_parent(
@@ -115,47 +118,32 @@ pub(super) fn parts(
     retained: bool,
     (scoped, qualified_keys, scoped_ids): (bool, bool, bool),
 ) -> Result<LazyParts, String> {
-    let dev = |body| if development { body } else { "" };
-    let measured = |body| if selection.estimated() { body } else { "" };
+    let dev = when(development);
+    let measured = when(selection.estimated());
+    let lazy = when(selection.lazy);
+    let recycle = when(selection.recycle);
+    let discover = when(!development && selection.lazy);
     let recycle_guard = if mixed_recycle { "state.recycle&&" } else { "" };
-    let lazy_scoped = selection.lazy && scoped;
-    let slot_scope_drop = if lazy_scoped {
-        "if(slot._windowScope){scopeRetire(slot._windowScope,null);slot._windowScope=null;}"
-    } else {
-        ""
-    };
-    let drop_node_scope = if lazy_scoped {
-        "if(node._windowScope){scopeRetire(node._windowScope,null);node._windowScope=null;}"
-    } else {
-        ""
-    };
+    let lazy_scoped = when(selection.lazy && scoped);
+    let slot_scope_drop = lazy_scoped(
+        "if(slot._windowScope){scopeRetire(slot._windowScope,null);slot._windowScope=null;}",
+    );
+    let drop_node_scope = lazy_scoped(
+        "if(node._windowScope){scopeRetire(node._windowScope,null);node._windowScope=null;}",
+    );
     let close_scopes = format!(
         "{}{}",
-        if lazy_scoped {
-            "for(const s of state.slots.values())if(s._windowScope){scopeRetire(s._windowScope,null);s._windowScope=null;}"
-        } else {
-            ""
-        },
-        if selection.recycle {
-            "state.pool.length=0;"
-        } else {
-            ""
-        }
+        lazy_scoped("for(const s of state.slots.values())if(s._windowScope){scopeRetire(s._windowScope,null);s._windowScope=null;}"),
+        recycle("state.pool.length=0;")
     );
-    let clear_stub = if selection.lazy {
-        "windowClearStub(state.rows?.[i]);"
-    } else {
-        ""
-    };
+    let clear_stub = lazy("windowClearStub(state.rows?.[i]);");
     let leave_slot = if selection.recycle {
         let work_leave =
             dev("const work=state.node.windowRowWork;work.positions++;work.removed++;");
         let unobs = measured("state.observer?.unobserve(s);");
-        let s_scope = if lazy_scoped {
-            "if(s._windowScope){scopeRetire(s._windowScope,null);s._windowScope=null;}"
-        } else {
-            ""
-        };
+        let s_scope = lazy_scoped(
+            "if(s._windowScope){scopeRetire(s._windowScope,null);s._windowScope=null;}",
+        );
         format!(
             "const s=slots.get(i);if(s&&{recycle_guard}s.firstElementChild){{{work_leave}{s_scope}{unobs}s.remove();slots.delete(i);s._windowItem=null;windowClearStub(state.rows?.[i]);state.pool.push(s);}}else windowRemoveSlot(state,i,s);"
         )
@@ -172,14 +160,7 @@ pub(super) fn parts(
     let patch_runtime = if selection.patch_items {
         crate::control_emission::parts(
             include_str!("list-window-patch.js"),
-            &[(
-                "patch-resolve",
-                if selection.lazy {
-                    "row=windowResolve(slot,row);"
-                } else {
-                    ""
-                },
-            )],
+            &[("patch-resolve", lazy("row=windowResolve(slot,row);"))],
         )?
     } else {
         String::new()
@@ -197,9 +178,11 @@ pub(super) fn parts(
         slot_children.into()
     };
     let lazy_runtime = if selection.lazy {
+        let scope = when(scoped);
+        let ids = when(scoped_ids);
         let reuse = if selection.recycle {
             // Rebinding changes keys below the slot as well as on the rail.
-            let reset = |body| if retained { body } else { "" };
+            let reset = when(retained);
             crate::control_emission::parts(
                 include_str!("list-window-reuse.js"),
                 &[
@@ -216,11 +199,11 @@ pub(super) fn parts(
         } else {
             "const pre='r'+regionId+':';"
         };
-        let key = if qualified_keys {
-            "nodeKey+pre+JSON.stringify(rk)+']]'"
-        } else {
-            "nodeKey+pre+rk"
-        };
+        let key = choose(
+            qualified_keys,
+            "nodeKey+pre+JSON.stringify(rk)+']]'",
+            "nodeKey+pre+rk",
+        );
         let mut runtime = crate::control_emission::parts(
             include_str!("list-window-lazy.js"),
             &[
@@ -228,47 +211,31 @@ pub(super) fn parts(
                 ("lazy-key", key),
                 (
                     "page-window",
-                    if selection.page_items_indexed.is_some() {
-                        "if(src.chain)return windowPageRows(src,keyFn,emitFn,site,nodeKey,regionId);"
-                    } else {
-                        ""
-                    },
+                    pick(selection.page_items_indexed.is_some(), "if(src.chain)return windowPageRows(src,keyFn,emitFn,site,nodeKey,regionId);"),
                 ),
                 (
                     "lazy-scope-open",
-                    if scoped {
-                        "const prev=routeSeen,scope=scopeNew();routeSeen=scope;"
-                    } else {
-                        ""
-                    },
+                    scope("const prev=routeSeen,scope=scopeNew();routeSeen=scope;"),
                 ),
                 (
                     "lazy-ids-open",
-                    if scoped_ids { "$ids.push(rk);" } else { "" },
+                    ids("$ids.push(rk);"),
                 ),
                 (
                     "lazy-ids-close",
-                    if scoped_ids { "$ids.pop();" } else { "" },
+                    ids("$ids.pop();"),
                 ),
                 (
                     "lazy-scope-close",
-                    if scoped {
-                        "routeSeen=prev;row._scope=scope;"
-                    } else {
-                        ""
-                    },
+                    scope("routeSeen=prev;row._scope=scope;"),
                 ),
                 (
                     "lazy-scope-sync",
-                    if scoped {
-                        "if(slot&&slot._windowScope!==row._scope){scopeRetire(slot._windowScope,row._scope);slot._windowScope=row._scope;}"
-                    } else {
-                        ""
-                    },
+                    scope("if(slot&&slot._windowScope!==row._scope){scopeRetire(slot._windowScope,row._scope);slot._windowScope=row._scope;}"),
                 ),
                 (
                     "lazy-stub-clear",
-                    if scoped { "row._scope=null;" } else { "" },
+                    scope("row._scope=null;"),
                 ),
                 ("lazy-reuse", &reuse),
             ],
@@ -280,15 +247,18 @@ pub(super) fn parts(
                     ("key-budget", &exact_plan::strings::MAX_STRING.to_string()),
                     ("lazy-prefix", prefix),
                     ("lazy-key", key),
-                    (
-                        "page-item",
-                        if indexed {
-                            "[view.at(i),i]"
-                        } else {
-                            "view.at(i)"
-                        },
-                    ),
+                    ("page-item", choose(indexed, "[view.at(i),i]", "view.at(i)")),
                 ],
+            )?);
+        }
+        if selection.images {
+            runtime.push_str(&crate::control_emission::parts(
+                include_str!("list-window-images.js"),
+                &[(
+                    // No slot owns the scope yet, so take and drop its references together.
+                    "release-scope",
+                    scope("scopeRetire(null,row._scope);scopeRetire(row._scope,null);"),
+                )],
             )?);
         }
         runtime
@@ -298,31 +268,17 @@ pub(super) fn parts(
     Ok(LazyParts {
         recycle_selection: if mixed_recycle {
             "recycle:row.windowRecycle,pool:[],"
-        } else if selection.recycle {
-            "pool:[],"
         } else {
-            ""
+            pick(selection.recycle, "pool:[],")
         },
         close_scopes,
-        discover_open: if !development && selection.lazy {
-            "if(!(rows._same&&before._same===rows._same)){"
-        } else {
-            ""
-        },
-        discover_close: if !development && selection.lazy {
-            "}"
-        } else {
-            ""
-        },
+        discover_open: discover("if(!(rows._same&&before._same===rows._same)){"),
+        discover_close: discover("}"),
         slot_scope_drop,
         clear_stub,
         leave_slot,
         enter_slot,
-        pool_drain: if selection.recycle {
-            "while(state.pool.length>6)patch(state.pool.pop(),[]);"
-        } else {
-            ""
-        },
+        pool_drain: recycle("while(state.pool.length>6)patch(state.pool.pop(),[]);"),
         drop_node_scope,
         patch_runtime,
         slot_item,
@@ -538,69 +494,33 @@ component Row:
       button appearance="none" press=onToggle(item.id):
         text (active ? "On" : "Off")
 "##;
-        let compiled = contract::compile(routed).unwrap();
-        let plan = Plan::new(&compiled);
-        let list_id = plan
-            .nodes
-            .iter()
-            .enumerate()
-            .find_map(|(i, _)| {
-                crate::list_window::pitch(&plan, exact_plan::NodesId(i as u32)).map(|w| (i, w))
-            })
-            .expect("window admitted");
-        assert!(
-            list_id.1.lazy,
-            "stateless virtualized list must be lazy (fragments={}, slots={:?}, derives={:?})",
-            list_id.1.fragments,
-            plan.slots.iter().map(|s| s.owner).collect::<Vec<_>>(),
-            plan.derives.iter().map(|d| d.owner).collect::<Vec<_>>(),
-        );
-        assert!(
-            list_id.1.recycle,
-            "control-free row must admit slot recycling"
-        );
-        assert!(list_id.1.item_only_key, "item.id key must be item-only");
+        let window = |source: &str| {
+            let compiled = contract::compile(source).unwrap();
+            let plan = Plan::new(&compiled);
+            (0..plan.nodes.len())
+                .find_map(|i| crate::list_window::pitch(&plan, exact_plan::NodesId(i as u32)))
+                .expect("window admitted")
+        };
+        let targets = routed.replace("text item.title", "text item.title id=item.id");
+        for (source, fragments) in [(routed, false), (targets.as_str(), true)] {
+            let w = window(source);
+            assert_eq!(w.fragments, fragments);
+            assert!(w.lazy, "stateless rows must be lazy");
+            assert!(w.recycle, "control-free rows must admit slot recycling");
+            assert!(w.item_only_key, "item.id key must be item-only");
+        }
 
-        let dir = tempfile::tempdir().unwrap();
-        let app = dir.path().join("app");
-        let out = dir.path().join("out");
-        std::fs::create_dir_all(&app).unwrap();
-        std::fs::write(app.join("app.contract"), routed).unwrap();
-        std::fs::write(
-            app.join("app.json"),
-            r#"{"name":"Lazy","app":{"id":"dev.exact.lazy","name":"Lazy"}}"#,
-        )
-        .unwrap();
-        let env = crate::build(&crate::Build {
-            app,
-            out: out.clone(),
-            development: false,
-            fragment: None,
-        });
-        assert_eq!(env.exit_code, 0, "build failed: {env:?}");
-        let html = std::fs::read_to_string(out.join("index.html")).unwrap();
-        assert!(
-            html.contains("windowEach("),
-            "emitted HTML must use lazy windowEach"
-        );
-        assert!(
-            html.contains("windowTakePool("),
-            "emitted HTML must include slot recycler"
-        );
+        let html = crate::expr_tests::build(routed).unwrap();
+        for helper in ["windowEach(", "windowTakePool("] {
+            assert!(html.contains(helper), "missing {helper}");
+        }
 
         // Seeded check: adding a native checkbox control disables slot recycling while keeping lazy evaluation.
         let with_control = routed.replace(
             "text item.title",
             "input type=\"checkbox\" checked=active aria-label=\"Check\"\n      text item.title",
         );
-        let c2 = contract::compile(&with_control).unwrap();
-        let p2 = Plan::new(&c2);
-        let w2 = p2
-            .nodes
-            .iter()
-            .enumerate()
-            .find_map(|(i, _)| crate::list_window::pitch(&p2, exact_plan::NodesId(i as u32)))
-            .expect("window admitted with control");
+        let w2 = window(&with_control);
         assert!(w2.lazy, "control row still admits lazy evaluation");
         assert!(!w2.recycle, "control row must refuse slot recycling");
     }

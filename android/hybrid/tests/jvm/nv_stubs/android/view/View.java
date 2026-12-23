@@ -151,6 +151,13 @@ public class View {
         screenLoc[1] = y;
     }
     public Runnable frameForTest;
+    public void setWillNotDraw(boolean value) {}
+    public void setPivotX(float value) {}
+    public void setPivotY(float value) {}
+    public void layout(int l, int t, int r, int b) {
+        setPositionForTest(l, t);
+        setSizeForTest(r - l, b - t);
+    }
     public void setFocusable(boolean value) {}
     public void setFocusableInTouchMode(boolean value) {}
     public void postInvalidateOnAnimation() { invalidate(); }

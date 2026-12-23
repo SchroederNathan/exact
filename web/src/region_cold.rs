@@ -1,7 +1,10 @@
 //! The cold activation and its handoff to the continuation.
-use super::{codes, handlers, top};
+use super::{codes, handlers};
 use super::{literal, Document};
+use crate::control_emission::pick;
+use crate::events::Template;
 use crate::routes::codec::{emit_codec, CodecSpec, RouteSpec};
+use crate::routes::{first_root, stack_parent};
 use crate::{active, census::Census, plan::Plan, projection, resource};
 use exact_core_engine::DevStyleSnapshot;
 use exact_plan::Opcode;
@@ -14,7 +17,7 @@ pub(super) fn digest(path: &str) -> &str {
     path.trim_start_matches("regions/").trim_end_matches(".js")
 }
 
-pub(super) fn sri(path: &str) -> String {
+pub(crate) fn sri(path: &str) -> String {
     format!(
         "sha256-{}=",
         digest(path).replace('-', "+").replace('_', "/")
@@ -56,12 +59,27 @@ pub(super) fn module(
     format!("{continuation}{url}export {{{URL_BINDINGS}}};const regionIntegrity={integrity};{verify}{open}")
 }
 
-pub(super) struct Map {
-    pub(super) markup: String,
+pub(super) fn integrity<'a>(
+    paths: impl IntoIterator<Item = &'a str>,
+) -> std::collections::BTreeMap<String, String> {
+    paths
+        .into_iter()
+        .map(|path| (format!("/{path}"), format!("sha256-{}", digest(path))))
+        .collect()
+}
+
+pub(crate) struct Map {
+    pub(crate) markup: String,
     digest: String,
 }
 
 impl Map {
+    pub(crate) fn for_integrity(
+        integrity: &std::collections::BTreeMap<String, String>,
+    ) -> Option<Self> {
+        (!integrity.is_empty()).then(|| Self::new(integrity, None))
+    }
+
     pub(super) fn new(integrity: impl serde::Serialize, url_module: Option<&str>) -> Self {
         let mut imports = serde_json::json!({"regions/": "/regions/"});
         if let Some(module) = url_module {
@@ -76,7 +94,7 @@ impl Map {
         Self { markup, digest }
     }
 
-    pub(super) fn attach(&self, maps: &mut crate::chunk_api::ImportMap, file: &str, start: usize) {
+    pub(crate) fn attach(&self, maps: &mut crate::chunk_api::ImportMap, file: &str, start: usize) {
         maps.insert(
             file.to_owned(),
             (start..start + self.markup.len(), self.digest.clone()),
@@ -179,23 +197,19 @@ pub(super) fn attach_stack(
         }
         let visits = crate::sanitize::escape_inline_script(&visits);
         code.push_str(&format!("regionState.stack=[{visits}];"));
-        if literal {
-            code.push_str("regionState.stack.at(-1)[2]=coldAddress.url;");
-        }
+        code.push_if(literal, "regionState.stack.at(-1)[2]=coldAddress.url;");
         return Ok(());
     }
 
     code.push_str("regionState.stack=[routeTop()];");
     let parents = ancestors(plan, index);
     let contexts = tab_contexts(plan);
-    if contexts {
-        code.push_str("if(d.ctx)regionState.stack.unshift([0,d.ctx.row.name,d.ctx.url,'',regionState.stack[0][4].map(()=>''),'']);else{");
-    }
+    code.push_if(contexts, "if(d.ctx)regionState.stack.unshift([0,d.ctx.row.name,d.ctx.url,'',regionState.stack[0][4].map(()=>''),'']);else{");
     if !parents.is_empty() {
         let bound = parents.iter().any(|&i| captured(plan, i));
         code.push_str("{const stack=regionState.stack,leaf=stack[0];");
         if bound {
-            code.extend(include_str!("route-ancestor.js").lines().map(str::trim));
+            code.push_script(include_str!("route-ancestor.js"));
             code.push_str(
                 "const params=Object.fromEntries(paramNames.map((n,i)=>[n,leaf[4][i]]));",
             );
@@ -222,17 +236,16 @@ pub(super) fn attach_stack(
 
 fn ancestors(plan: &Plan, index: usize) -> Vec<usize> {
     let row = &plan.routes[index];
+    let parent = stack_parent(plan);
     let mut next = if row.notfound {
-        plan.routes
-            .iter()
-            .position(|r| !r.notfound && r.parent.is_none())
+        first_root(plan)
     } else {
-        row.parent.map(|id| id.0 as usize)
+        parent(row).map(|id| id as usize)
     };
     let mut chain = Vec::new();
     while let Some(i) = next {
         chain.push(i);
-        next = plan.routes[i].parent.map(|id| id.0 as usize);
+        next = parent(&plan.routes[i]).map(|id| id as usize);
     }
     chain
 }
@@ -258,10 +271,11 @@ pub(super) fn capture(plan: &Plan) -> Result<String, String> {
     let mut script = format!("const scopeKey={};", resource::quote(&key));
     let tabs = expanded(plan);
     if tabs {
+        let parent = stack_parent(plan);
         let roots: Vec<_> = plan
             .routes
             .iter()
-            .filter(|r| !r.notfound && r.parent.is_none())
+            .filter(|r| !r.notfound && parent(r).is_none())
             .map(|r| {
                 (
                     plan.str(r.name),
@@ -301,16 +315,12 @@ pub(super) fn capture(plan: &Plan) -> Result<String, String> {
     )?;
     let capture = select_template(&capture, "tabs", tabs);
     script.push_str(include_str!("route-path.js").trim());
-    script.extend(capture.lines().map(str::trim));
+    script.push_script(&capture);
     Ok(script)
 }
 
 pub(super) fn cold_entry(press: bool) -> &'static str {
-    if press {
-        ""
-    } else {
-        ",entry:location.pathname+location.search"
-    }
+    pick(!press, ",entry:location.pathname+location.search")
 }
 
 #[derive(Default)]
@@ -390,11 +400,6 @@ pub(super) fn dynamic(
 ) -> Result<(ColdScript, bool), String> {
     let mut cold_plan = plan.select_timers(timers);
     crate::control::admission::hand(plan, &cold_plan);
-    cold_plan.facts.route_arms = plan.facts.route_arms.clone();
-    cold_plan
-        .facts
-        .authored_tab_keys
-        .clone_from(&plan.facts.authored_tab_keys);
     cold_plan.facts.cold_region = Some(crate::plan::ColdRegion {
         prelude: String::new(),
         has_url: dynamic_url || census.literal_regions,
@@ -428,12 +433,8 @@ pub(super) fn dynamic(
     let local_url = local_url.filter(|_| !plan.facts.publication_work.inline_timer_tables);
     let mut prelude = if reads_url {
         let split = crate::routes::split::active(plan, census);
-        let cover = || {
-            crate::output::covering_script_if(
-                crate::routes::joined(plan) && !split,
-                crate::output::plan_has_tabpanel(plan),
-            )
-        };
+        let cover =
+            || crate::output::covering_script_if(plan, crate::routes::joined(plan) && !split);
         if let Some(index) = local_url {
             cover() + &shared_prelude.timer_route(plan, index)
         } else {
@@ -450,20 +451,10 @@ pub(super) fn dynamic(
             prelude
         }
     } else {
-        let mut entry = String::new();
-        exact_data_seam::encoding::value_json(
-            &top(runner.ok_or("Missing cold route settlement")?)?,
-            &mut entry,
-        );
-        let entry = crate::sanitize::escape_inline_script(&entry);
-        if census.literal_regions {
-            format!(
-                "{}const routeEntry={entry};routeEntry[2]=coldAddress.url;const routeTop=()=>routeEntry;let nav;",
-                literal::opening(plan)
-            )
-        } else {
-            format!("const routeEntry={entry};const routeTop=()=>routeEntry;let nav;")
-        }
+        super::fixed_entry(
+            runner.ok_or("Missing cold route settlement")?,
+            census.literal_regions.then(|| literal::opening(plan)),
+        )?
     };
     prelude.push_str(&crate::admission::clock::cold_origin(plan, timers));
     let reached = active::walk(&cold_plan, lowered)
@@ -477,24 +468,16 @@ pub(super) fn dynamic(
     cold.has_url = has_url || census.literal_regions;
     cold.module_url = module_url;
     cold.slots = reached.into_iter().collect();
-    let mut local = Census::default();
-    #[cfg(test)]
-    {
-        local.publication_work = census.publication_work.clone();
-    }
-    local.length_stops = census.length_stops.clone();
+    let mut local = census.region_view();
     local.title.clone_from(&census.title);
     local.literal_regions = census.literal_regions;
     // Both openings share the continuation, so empty route guards have no cold work.
     local.shared_region_url = shared_route.is_some() && reads_url;
-    local.row_markup.clone_from(&census.row_markup);
-    local.scheme_cookie.clone_from(&census.scheme_cookie);
     let mut page = projection::Page::default();
     page.cold = document.cold;
     page.deferred_href = document.deferred_href;
     crate::routes::script(&cold_plan, &mut page, &mut local)?;
     crate::control::activate(&cold_plan, &mut page)?;
-    projection::nodes::runtime(&cold_plan, &mut page.activation)?;
     crate::markup::row::finish(&mut local, &mut page);
     if census.literal_regions && !local.refusals.is_empty() {
         return Err("A literal cold region did not emit".into());
@@ -530,11 +513,7 @@ pub(super) fn dynamic(
         retire.push_str("r.removeEventListener('submit',regionState.submit);");
     }
     let entry = cold_entry(press);
-    let opening = if module_url {
-        ""
-    } else {
-        crate::expr::SCRIPT_START
-    };
+    let opening = pick(!module_url, crate::expr::SCRIPT_START);
     let script = ColdScript {
         reads_url,
         code: format!("{opening}const regionState={{slots:[]{entry}}};{body}{bridge}regionState.retire=()=>{{{retire}}};"),

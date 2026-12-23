@@ -160,6 +160,12 @@ fn seeded_static_redirects_validate_target_and_refuse_invalid() {
         Reason::Type
     );
 
+    // A source captures only path text, so a separator or NUL leaves the URL unmatched.
+    for url in ["/n/%2F", "/n/4%002"] {
+        let refusal = redirects.resolve(url).unwrap_err();
+        assert_eq!(refusal.reason, Reason::UnknownRoute, "{url}");
+    }
+
     // Raw spaces or CRLF header-splitting payloads in query fail closed.
     assert_eq!(
         redirects
@@ -471,5 +477,72 @@ fn declared_tab_contexts_and_redirects_resolve_in_one_table() {
         .unwrap_err()
         .reason,
         Reason::Type
+    );
+}
+
+#[test]
+fn path_query_collisions_precede_type_checks_and_errors_follow_key_order() {
+    let table = Routes::new(notes_routes()).unwrap();
+    let duplicate = table.open("/notes/1?%69d=no").unwrap_err();
+    assert_eq!(
+        (duplicate.reason, duplicate.detail.as_str()),
+        (Reason::Duplicate, "id")
+    );
+    for (url, key) in [
+        ("/notes/no?offset=bad", "id"),
+        ("/notes/1?z=0&offset=bad", "offset"),
+    ] {
+        let error = table.open(url).unwrap_err();
+        assert_eq!(error.reason, Reason::Type);
+        assert_eq!(error.detail, key);
+    }
+}
+
+#[test]
+fn default_context_needing_a_parameter_is_a_table_error() {
+    let mut rows = notes_routes().to_vec();
+    rows[1].places = &[Place::Main, Place::Context];
+    rows[2].contexts = &["note"];
+    rows[2].default_context = Some("note");
+    let error = Routes::new(&rows).unwrap_err();
+    assert_eq!(error.reason, Reason::Table);
+    assert_eq!(error.detail, "newNote");
+}
+
+#[test]
+fn rewriting_with_no_rules_still_checks_path_escapes() {
+    let error = RedirectTable::rewrite(&[], "/%ZZ", |_| unreachable!()).unwrap_err();
+    assert_eq!(error.reason, Reason::Escape);
+}
+
+#[test]
+fn route_overlaps_cross_the_inline_shape_limit() {
+    for len in [64, 65] {
+        let prefix = "/x".repeat(len - 1);
+        let pattern = format!("{prefix}/:id");
+        let path = format!("{prefix}/1");
+        let mut rows = notes_routes().to_vec();
+        rows[1].pattern = &pattern;
+        let table = Routes::new(&rows).unwrap();
+        assert_eq!(table.open(&path).unwrap().destination().route(), "note");
+        rows[2].pattern = &path;
+        assert_eq!(Routes::new(&rows).unwrap_err().reason, Reason::Table);
+    }
+}
+
+#[test]
+fn declared_paths_keep_the_query_codecs_fragment_refusal() {
+    let home = Declared {
+        name: "home",
+        pattern: "/",
+        parent: None,
+        tab: false,
+        notfound: false,
+        pages: None,
+    };
+    let raw = "/#section";
+    assert_eq!(
+        canonical(&[home], &[], &[], Some(raw)).unwrap_err(),
+        Routes::new(notes_routes()).unwrap().open(raw).unwrap_err()
     );
 }

@@ -27,6 +27,7 @@ impl crate::Links {
                 #[cfg(any(not(exact_core_product), exact_vectors))]
                 "style.transform" => false,
                 "style.visibility"
+                | "style.filter"
                 | "style.layout_transition"
                 | "style.press_haptic"
                 | "style.rotate"
@@ -88,7 +89,9 @@ impl crate::Links {
             ) => facts,
             ("send" | "completion", "startActivity" | "updateActivity" | "endActivity") => facts,
             ("resource" | "completion", "exactAccount")
-            | ("send" | "completion", "exactSignIn" | "exactSignOut") => data.accounts,
+            | ("send" | "completion", "exactSignIn" | "exactSignOut") => {
+                data.accounts || data.public_account
+            }
             _ => false,
         }
     }

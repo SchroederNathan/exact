@@ -1,8 +1,5 @@
 //! Shared form controls for desktop presenters (LLP 1258.001 D1, LLP 1231.000 D22).
 use super::*;
-#[cfg(exact_core_no_std)]
-use crate::no_std_prelude::*;
-use exact_plan::Value;
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
@@ -16,15 +13,9 @@ where
     ) -> Option<(Value, Value)> {
         let session = self.session.as_ref()?;
         let node_kind = self.view.sites.site(session.core(), id).map(|(k, _)| k);
-        let (payload, raw_str) = crate::input::controls::payload(node_kind, value, || {
+        crate::input::controls::control_args(node_kind, value, || {
             session.reader().get(id).map(|row| row.properties)
-        })?;
-        let record = Value::record(vec![
-            Value::str(&raw_str),
-            Value::str(""),
-            Value::Bool(false),
-        ]);
-        Some((payload, record))
+        })
     }
 }
 
@@ -55,7 +46,6 @@ mod desktop {
     impl Picker {
         pub fn accepts(&self, text: &str) -> bool {
             use crate::input::controls::{accepts_time, time_units};
-            use exact_core_plan::vocab::PropId;
             accepts_time(self.kind, text, |id| {
                 let limit = if id == PropId::Min {
                     &self.min
@@ -74,8 +64,7 @@ mod desktop {
     {
         pub fn picker(&self, node: u32) -> Option<Picker> {
             use crate::input::controls::time_units;
-            use exact_core::scene_delta::{columns::Value, StringProperty};
-            use exact_core_plan::vocab::PropId;
+            use exact_core::scene_delta::columns::Value;
             let target = self.form_target(node)?;
             let session = self.session.as_ref()?;
             let slot = session.shown_target(&self.view.numbers, node, target.generation)?;
@@ -187,7 +176,6 @@ mod desktop {
             };
             // The engine retains topology. The displayed text lives in
             // the presenter's scene, so compare it to the live option.
-            use exact_core::scene_delta::StringProperty;
             let reader = self.session.as_ref().unwrap().reader();
             let Some(row) = reader.get(slot) else {
                 return Ok(None);
@@ -237,7 +225,13 @@ mod desktop {
             };
             self.change_control(target, &choice.value, true)
         }
+    }
 
+    impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
+        CoreEngine<DATA, EDITS, ROUTES, SELECT>
+    where
+        Self: DataPath,
+    {
         pub(super) fn change_control(
             &mut self,
             target: Target,
@@ -332,10 +326,7 @@ where
             _ => None,
         }
     }
-}
 
-#[cfg(all(feature = "form-controls", not(exact_core_no_std)))]
-impl CoreEngine {
     pub fn edit_control(&mut self, node: u32, edit: ControlEdit) -> Result<bool, String> {
         let Some(target) = self.form_target(node) else {
             return Ok(false);
@@ -352,8 +343,7 @@ impl FormState {
         kind: Kind,
         properties: &exact_core::scene_delta::Properties,
     ) -> Option<Self> {
-        use exact_core::scene_delta::{columns::Value, StringProperty};
-        use exact_core_plan::vocab::PropId;
+        use exact_core::scene_delta::columns::Value;
         match kind {
             exact_scene::Kind::Checkbox | exact_scene::Kind::Switch => {
                 let set = properties.carried();

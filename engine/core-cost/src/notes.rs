@@ -2,10 +2,10 @@
 //! released and cancelled request and URL as a line, and every applied frame from the
 //! first, so that the core's run is compared with the current engine's line for line and
 //! frame by frame in the ledgers' classes.
-use crate::classes::{Class, Frames};
+use crate::classes::Class;
 use exact_engine_api::*;
+use exact_engine_cost::{response, texts, title, ONE, ONE_X};
 use exact_scene::{Snapshot, Tables};
-use serde_json::json;
 
 /// What one schedule observed on one engine.
 #[derive(Default)]
@@ -85,14 +85,14 @@ impl<E: Engine> Driver<E> {
         self.note(format!("open {url}: {v:?}"));
         self.settle();
     }
-    fn node(&mut self, id: &str) -> Option<u32> {
+    fn input(&mut self, id: &str, action: &str, make: impl FnOnce(u32) -> Event) {
+        let name = format!("{action} {id}");
         match self.e.sync(Question::Find { test_id: id.into() }) {
-            Ok(Answered::Node(n)) => n,
-            v => {
-                self.note(format!("find {id}: {v:?}"));
-                None
-            }
+            Ok(Answered::Node(Some(node))) => return self.event(&name, make(node)),
+            Ok(Answered::Node(None)) => {}
+            v => self.note(format!("find {id}: {v:?}")),
         }
+        self.note(format!("{name}: no node"));
     }
     fn event(&mut self, what: &str, v: Event) {
         let posted = self.e.post(v);
@@ -102,19 +102,10 @@ impl<E: Engine> Driver<E> {
         self.settle();
     }
     pub fn press(&mut self, id: &str) {
-        match self.node(id) {
-            Some(node) => self.event(&format!("press {id}"), Event::Press { node }),
-            None => self.note(format!("press {id}: no node")),
-        }
+        self.input(id, "press", |node| Event::Press { node });
     }
     pub fn type_into(&mut self, id: &str, text: &str) {
-        match self.node(id) {
-            Some(node) => {
-                let text = text.into();
-                self.event(&format!("type {id}"), Event::Text { node, text })
-            }
-            None => self.note(format!("type {id}: no node")),
-        }
+        self.input(id, "type", |node| title(node, text));
     }
     pub fn back(&mut self) {
         self.event("back", Event::Back);
@@ -127,11 +118,7 @@ impl<E: Engine> Driver<E> {
             return;
         };
         let reply = match answer {
-            Answer::Ok(body) => Reply::Response {
-                status: 200,
-                headers: vec![],
-                body: body.to_vec(),
-            },
+            Answer::Ok(body) => response(body),
             Answer::Status(status) => Reply::Response {
                 status,
                 headers: vec![],
@@ -154,38 +141,26 @@ impl<E: Engine> Driver<E> {
         self.note(format!("reply {label} {named}: {v:?}"));
         self.settle();
     }
-    /// The visible texts of the applied scene, sorted.
-    fn texts(&self) -> Vec<String> {
-        let mut t: Vec<_> = self
-            .scene
-            .tables()
-            .sides
-            .texts
-            .values()
-            .map(|(_, t)| t.clone())
-            .collect();
-        t.sort();
-        t
+    fn listed(&mut self, n: usize) {
+        self.open("/");
+        self.reply("/notes", Answer::Ok(&list(n, false)), false);
     }
+    fn detail(&mut self, n: usize) {
+        self.listed(n);
+        self.press("row-1");
+        self.reply("/notes/1", Answer::Ok(ONE), false);
+    }
+    /// The visible texts of the applied scene, sorted.
     pub fn finish(mut self) -> Run {
-        let texts = self.texts();
+        let mut texts = texts(&self.scene);
+        texts.sort();
         self.note(format!("texts {texts:?}"));
         self.run
     }
 }
 
 /// A list of `n` notes, the first renamed when `changed`.
-pub fn list(n: usize, changed: bool) -> Vec<u8> {
-    let rows: Vec<_> = (1..=n)
-        .map(|id| {
-            let x = if changed && id == 1 { "x" } else { "" };
-            json!({"id": id, "title": format!("Note {id}{x}")})
-        })
-        .collect();
-    serde_json::to_vec(&rows).unwrap()
-}
-const ONE: &[u8] = br#"{"id":1,"title":"Note 1"}"#;
-const ONE_X: &[u8] = br#"{"id":1,"title":"Note 1x"}"#;
+pub use exact_engine_cost::bodies as list;
 
 /// Every schedule's name: the matrix's turns, then the reply schedules.
 pub const SCHEDULES: [&str; 16] = [
@@ -207,46 +182,40 @@ pub const SCHEDULES: [&str; 16] = [
     "list-mistyped",
 ];
 
-fn listed<E: Engine>(d: &mut Driver<E>, n: usize) {
-    d.open("/");
-    d.reply("/notes", Answer::Ok(&list(n, false)), false);
-}
-fn detail<E: Engine>(d: &mut Driver<E>, n: usize) {
-    listed(d, n);
-    d.press("row-1");
-    d.reply("/notes/1", Answer::Ok(ONE), false);
-}
-fn saved<E: Engine>(d: &mut Driver<E>, n: usize, changed: bool) {
-    detail(d, n);
-    d.press("save");
-    d.reply("/notes/1", Answer::Ok(ONE), false);
-    d.back();
-    d.reply("/notes", Answer::Ok(&list(n, changed)), false);
-}
-
 /// Runs the named schedule at `n` notes on `e`.
 pub fn schedule<E: Engine>(e: E, name: &str, n: usize) -> Run {
     let mut d = Driver::new(e);
     match name {
-        "cold-open" => listed(&mut d, n),
-        "list-reply-changed" => saved(&mut d, n, true),
-        "list-reply-equal" => saved(&mut d, n, false),
-        "press-to-detail" => detail(&mut d, n),
-        "type" => {
-            detail(&mut d, n);
-            d.type_into("title", "Note 1x");
-        }
-        "back" => {
-            detail(&mut d, n);
-            d.type_into("title", "Note 1x");
-            d.back();
-        }
-        "save-and-refresh" => {
-            detail(&mut d, n);
-            d.type_into("title", "Note 1x");
+        "cold-open" => d.listed(n),
+        "list-reply-changed" | "list-reply-equal" => {
+            d.detail(n);
             d.press("save");
-            d.reply("/notes/1", Answer::Ok(ONE_X), false);
-            d.reply("/notes", Answer::Ok(&list(n, true)), false);
+            d.reply("/notes/1", Answer::Ok(ONE), false);
+            d.back();
+            d.reply(
+                "/notes",
+                Answer::Ok(&list(n, name == "list-reply-changed")),
+                false,
+            );
+        }
+        "press-to-detail" => d.detail(n),
+        "type" | "back" | "save-and-refresh" | "save-failed" => {
+            d.detail(n);
+            d.type_into("title", "Note 1x");
+            match name {
+                "back" => d.back(),
+                "save-and-refresh" => {
+                    d.press("save");
+                    d.reply("/notes/1", Answer::Ok(ONE_X), false);
+                    d.reply("/notes", Answer::Ok(&list(n, true)), false);
+                }
+                "save-failed" => {
+                    d.press("save");
+                    d.reply("/notes/1", Answer::Status(500), false);
+                    d.back();
+                }
+                _ => {}
+            }
         }
         "not-found-and-home" => {
             d.open("/nowhere");
@@ -266,7 +235,7 @@ pub fn schedule<E: Engine>(e: E, name: &str, n: usize) -> Run {
             d.back();
         }
         "detail-after-back" => {
-            listed(&mut d, n);
+            d.listed(n);
             d.press("row-1");
             d.back();
             d.reply("/notes/1", Answer::Ok(ONE), false);
@@ -278,22 +247,15 @@ pub fn schedule<E: Engine>(e: E, name: &str, n: usize) -> Run {
             );
         }
         "detail-status" => {
-            listed(&mut d, n);
+            d.listed(n);
             d.press("row-1");
             d.reply("/notes/1", Answer::Status(503), false);
         }
         "detail-failed" => {
-            listed(&mut d, n);
+            d.listed(n);
             d.press("row-1");
             d.reply("/notes/1", Answer::Failed(FailureKind::Network), false);
             d.type_into("title", "Typed");
-        }
-        "save-failed" => {
-            detail(&mut d, n);
-            d.type_into("title", "Note 1x");
-            d.press("save");
-            d.reply("/notes/1", Answer::Status(500), false);
-            d.back();
         }
         "list-duplicate" => {
             d.open("/");
@@ -321,20 +283,5 @@ pub fn compare(reference: &Run, core: &Run) -> Result<Class, String> {
         let (a, b) = (reference.lines.len(), core.lines.len());
         return Err(format!("{a} and {b} lines"));
     }
-    if reference.frames.len() != core.frames.len() {
-        let (a, b) = (reference.frames.len(), core.frames.len());
-        return Err(format!("{a} and {b} frames"));
-    }
-    let mut frames = Frames::default();
-    let mut worst = Class::Equal;
-    for (i, (x, y)) in reference.frames.iter().zip(&core.frames).enumerate() {
-        if x.1 != y.1 {
-            return Err(format!("frame {i}: URL {} and {}", x.1, y.1));
-        }
-        match frames.compare(&x.0, &y.0) {
-            (Class::Differs, why) => return Err(format!("frame {i}: {why}")),
-            (class, _) => worst = worst.max(class),
-        }
-    }
-    Ok(worst)
+    crate::drive::compare_frames(&reference.frames, &core.frames)
 }

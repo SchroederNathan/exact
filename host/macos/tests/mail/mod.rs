@@ -4,9 +4,11 @@ mod dialog;
 mod load;
 mod network;
 mod placement;
+mod probe;
 mod retained;
 mod selection;
 mod store;
+mod unbound;
 mod video;
 mod zoom;
 
@@ -250,7 +252,7 @@ fn exercise_scroll_actions(worker: bool) {
   action paged(x: number, y: number, e: ScrollEvent)
     page = `${x}:${y}:${e.scrollLeft}:${e.scrollWidth}:${e.clientWidth}`
   view
-    column width="100%" height="100%" keydown=step
+    column width="100%" height="100%" keydown=step background-color="blue"
       text `${starts}:${count}:${moves}:${position}` testId="status"
       list id="inbox" virtualized=true listStyle="none" width=320 height=200 flex-shrink=0 box-sizing="border-box" padding-top=inset padding-bottom=(inset == 0 ? 0 : 72 - inset) scroll-padding-top=12 scroll-padding-bottom=28 estimated-item-height=40 testId="rows" reach-margin="40px" reachstart=started reachend=more(10) scroll=moved("row")
         for i in range(count + older) key=`r${i - older}`
@@ -267,6 +269,7 @@ fn exercise_scroll_actions(worker: bool) {
         text position testId="reading"
       text page testId="page"
       scroll id="strip" width=240 height=60 border-radius=12 overflow-x="auto" overflow-y="hidden" scroll=paged testId="strip" scroll-padding-right=20
+        background-color=(page == "-" ? "light-dark(#ff0000, #00ff00)" : "transparent")
         row width=720 height=40 flex-shrink=0
           text "Pages" width=540
           column id="page-end" scroll-margin-right=8 width=40 height=40
@@ -282,6 +285,7 @@ fn exercise_scroll_actions(worker: bool) {
         button "Reveal" press=reveal testId="reveal"
         button "Nudge" press=nudge testId="nudge"
       scroll width=240 height=40 flex-shrink=0 display="flex" overflow-x="auto" overflow-y="auto" flex-direction=(stage == 1 ? "column" : "row") scroll=paged testId="inset-strip"
+        background-color=(stage == 0 ? "rgba(255, 0, 0, 0.5)" : "transparent") border-radius=(stage == 0 ? 8 : 0)
         -exact-scroll-content-inset="10px 84px 10px 16px"
         column width=220 height=40 flex-shrink=0
       button "Change targets" press=advance testId="advance"
@@ -435,7 +439,11 @@ fn exercise_inspector(worker: bool) {
     let source = include_str!("inspector.contract");
     let plain = source
         .lines()
-        .filter(|line| !line.contains("exactNativeChain(") && !line.contains("firstTop(chain)"))
+        .filter(|line| {
+            !line.contains("exactNativeChain(")
+                && !line.contains("exactGeometry(")
+                && !line.contains("firstTop(chain)")
+        })
         .collect::<Vec<_>>()
         .join("\n");
     let padded = source.replace(
@@ -530,7 +538,10 @@ type ScrollReading = { adjustedContentInset: Insets, frameLayoutGuide: Rect, con
 fn describeRect(r: Rect) -> string = `${round(r.x)},${round(r.y)},${round(r.width)},${round(r.height)}`
 type ScrollBox = { scroll: ScrollReading? }
 fn describe(e: Insets) -> string = `${e.top},${e.right},${e.bottom},${e.left}`
-type Box = { available: bool, generation: number, frame: Rect? }
+type Areas = { auxiliaryTopLeftArea: Rect?, auxiliaryTopRightArea: Rect? }
+type Box = { available: bool, generation: number, frame: Rect?, chrome: Areas? }
+fn area(r: Rect?) -> string = match r { case some(f) => describeRect(f), case none => "missing" }
+fn areas(b: Box) -> string = match b.chrome { case some(c) => area(c.auxiliaryTopLeftArea) + "/" + area(c.auxiliaryTopRightArea), case none => "absent" }
 fn heightOf(b: Box) -> number = match b.frame { case some(r) => r.height, case none => -1 }
 component App
   resource port = exactGeometry("measured") as shape ScrollBox
@@ -554,6 +565,7 @@ component App
       column id="sa-mac-screen" height="var(--exact-screen-safe-area-inset-top, 1px)" testId="screen"
       text `${round(heightOf(content))},${round(heightOf(screen))}` testId="readout"
       text `${round(relationTop(chain, "window-content"))},${round(relationTop(chain, "screen"))},${round(firstTop(chain))},${round(relationTop(chain, "root"))}` testId="native"
+      text areas(content) testId="areas"
       column height="env(safe-area-inset-top)" testId="view"
       column width=100 height=80 scale=0.5 translate="10% 25%"
         column id="badge" width=40 height=20 translate="6px 4px" rotate="90deg" testId="badge"
@@ -813,7 +825,7 @@ fn authored_positions(worker: bool) {
     );
 }
 
-fn exercise_list_fixture(
+pub(super) fn exercise_list_fixture(
     worker: bool,
     case: &str,
     contract: &str,
@@ -839,8 +851,9 @@ fn exercise_list_fixture(
     fs::write(
         dir.join("app.json"),
         serde_json::json!({
+            "data": if case == "Collection" { vec!["markdown-links"] } else { vec![] },
             "app":{"name":name,"id":format!("org.example.{}",name.to_lowercase())},
-            "host":{"macos":{"workerEngine":worker,"window":{"keepRunning":case == "Windows", "compactToolbar":compact_toolbar}}}
+            "host":{"macos":{"workerEngine":worker,"window":{"keepRunning":matches!(case, "Windows" | "RenameRetirement"), "compactToolbar":compact_toolbar}}}
         })
         .to_string(),
     )
@@ -910,18 +923,7 @@ fn exercise_mail(ibex: bool) {
         ),
         visible,
     );
-    // Each step depends on the preceding local turn, including the app reply to Tab.
-    let probe = run_with_probe_and_script(
-        &out.join("MailBench.app/Contents/MacOS/MailBench"),
-        &home.path().join("script.json"),
-        Some("key:Tab:48;key:j:38;key:s:1;range:batch:50"),
-    );
-    assert_eq!(probe["script"]["missed"], serde_json::json!([]));
-    assert_eq!(probe["script"]["steps"], 4);
-    let texts = probe["texts"].as_array().unwrap();
-    for text in ["Updates", "Thread 50001", "later unread 50"] {
-        assert!(texts.iter().any(|value| value == text), "missing {text}");
-    }
+    probe::check_script(&out, home.path());
     let bytes = fs::read(home.path().join("report.json")).unwrap();
     let report: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     fs::write(
@@ -1251,7 +1253,9 @@ component Cards:
       view width=80 height=40 background-color="red" testId="slide" scale=(step == 1 ? 1 : 0.5) translate=(step == 1 ? "60px 0px" : "0px 0px") transition=(still ? "none" : "scale 350ms ease, translate 700ms linear")
       view width=60 height=40 testId="color" background-color=(step == 1 ? "blue" : "red") transition=(still ? "none" : "background-color 350ms linear")
       view width=64 height=80 testId="shade" background-color="white" background-image=(step == 1 ? "none" : "linear-gradient(to top, rgba(0,0,0,0.8) 0%, transparent 50%)")
-      text (step == 1 ? "Two lakes" : "One mountain") width=140 height=48 user-select="text" white-space="pre-line" line-height=1.294 testId="reader"
+      text (step == 1 ? "Two lakes" : visible ? "One [mountain](https://example.org/cafe\u0301)" : "One [mountain](https://example.org/caf\u00e9)")
+        markup="markdown" data-markdown-links=(swapped ? "false" : "true")
+        width=140 height=48 user-select="text" white-space="pre-line" line-height=1.294 testId="reader"
       text "A long line followed by several more words" width=80 height=64 user-select="text" line-clamp=1 text-overflow="ellipsis" pointer-events="none" testId="clamped-reader"
       button "Stop" press=stop testId="stop"
       button "Resize" press=resize testId="resize"

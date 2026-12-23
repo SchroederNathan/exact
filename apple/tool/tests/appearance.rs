@@ -1,4 +1,6 @@
 //! Authored alpha, inherited pointer gates, disabled ink and content-position snapping.
+#[path = "appearance/bounds_clip.rs"]
+mod bounds_clip;
 #[path = "hourly/mod.rs"]
 mod hourly;
 #[path = "appearance/solid_direct_corner_radius.rs"]
@@ -98,9 +100,13 @@ fn authored_appearance_matches_native_controls_and_refuses_mutations() -> Result
                         let wrong = format!("stage 0 page at {destination}.0 expected 200.0");
                         assert!(failures.iter().any(|failure| failure == &wrong), "{row}");
                     }
+                    for stop in [100, 200] {
+                        let wrong = format!("stage 0 interrupted flick advances past {stop}.0");
+                        assert!(failures.iter().any(|failure| failure == &wrong), "{row}");
+                    }
                 }
                 if expected.is_empty() {
-                    assert_eq!(row["comparisons"], 141, "{row}");
+                    assert_eq!(row["comparisons"], 165, "{row}");
                     assert!(failures.is_empty(), "{row}");
                 } else {
                     assert!(
@@ -265,7 +271,18 @@ const uint8_t *exact_snapshot_side_text(const void *s, uint32_t t, uint64_t k, s
 "#;
     let stubs_c = r#"#include "HitProbe.h"
 const uint8_t *exact_snapshot_side_text(const void *s, uint32_t t, uint64_t k, size_t *n) {
-    (void)s; (void)t; (void)k; *n = 0; return (const uint8_t *)"";
+    (void)t;
+    if (k == 90 && *(const uint8_t *)s == 1) {
+        static const uint8_t links[] = "4:8:https://example.org/peak\n0:3:file:///tmp\n3:9876543210:https://example.org/\n";
+        *n = sizeof(links) - 1;
+        return links;
+    }
+    if (k == 90 && *(const uint8_t *)s == 2) {
+        static const uint8_t next[] = "4:8:https://example.org/trail\n";
+        *n = sizeof(next) - 1;
+        return next;
+    }
+    *n = 0; return (const uint8_t *)"";
 }
 "#;
     let id = "org.exact.scene-content-hit-probe".to_string();
@@ -315,11 +332,11 @@ func bindLinkDestination(_: SessionView, _: UIView) {}
     return ScrollPolicyPan(target: nil, action: nil)
 }
 @MainActor func outerShadowLayers(_ view: SessionView, _ id: UInt32) -> [CALayer] {
-    if CommandLine.arguments.contains("--omit-fade-shadow") { return [] }
+    if view.fault == "omit-fade-shadow" { return [] }
     return view.shadows[id] ?? []
 }
 @MainActor func syncBoxShadowTransformHook(_ view: SessionView, _ id: UInt32, _ matrix: CATransform3D) {
-    if matrix.m43 != 0 && CommandLine.arguments.contains("--omit-translation-shadow") { return }
+    if matrix.m43 != 0 && view.fault == "omit-translation-shadow" { return }
     for shadow in view.shadows[id] ?? [] { shadow.transform = matrix }
 }
 final class TranslationLayer: CALayer {
@@ -349,8 +366,9 @@ func floatingSearchEditor(_ controller: UINavigationController) -> UIView? {
 func hasGestureBridge(_ view: UIView) -> Bool { false }
 func applyTextAreaGate(_: SessionView, _: UIView, enabled: Bool, node: ExactSceneNode) {}
 
-func isSceneScrollSurface(_ view: UIView) -> Bool {
-    view is SceneScroll && !CommandLine.arguments.contains("--scroll-surface-occludes")
+@MainActor func isSceneScrollSurface(_ view: UIView) -> Bool {
+    guard let scroll = view as? SceneScroll else { return false }
+    return scroll.host?.fault != "scroll-surface-occludes"
 }
 @MainActor func hasMenuInteraction(_ view: UIView) -> Bool {
     view.interactions.contains { $0 is UIContextMenuInteraction || $0 is UIEditMenuInteraction }
@@ -372,7 +390,12 @@ final class HoverEvent: UIEvent {
 }
 
 final class Snapshot {
-    let entries: [ExactSceneEntry] = []
+    var mounts: [UInt32: ExactSceneEntry] = [:]
+    var entryReads = 0
+    var entries: [ExactSceneEntry] {
+        entryReads += 1
+        return Array(mounts.values)
+    }
     let raw = UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1)
     deinit { raw.deallocate() }
     var nodesMap: [UInt32: ExactSceneNode] = [:]
@@ -392,6 +415,8 @@ final class Snapshot {
     func children(_ id: UInt32) -> [UInt32] { childrenMap[id] ?? [] }
     func role(_ id: UInt32) -> SceneRole { .none }
     func name(_ id: UInt32) -> String { "" }
+    var link: UInt32?
+    var styledPress = false
     var reader: ExactSceneText?
     var readerText = "One mountain"
     func text(_ id: UInt32) -> String { id == reader?.node ? readerText : "" }
@@ -405,6 +430,8 @@ final class Snapshot {
         nodesMap[id].map { NativeTarget(target: ExactSceneTarget(revision: 1, node: id, generation: $0.generation)) }
     }
     func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
+        if table == .href, id == link { return ExactSceneHref() as? T }
+        if table == .pressfeedback, styledPress { return ExactScenePressFeedback() as? T }
         if table == .text, id == reader?.node { return reader as? T }
         if table == .lineargradient, id == gradient?.node { return gradient as? T }
         if table == .effect { return effects[id] as? T }
@@ -427,11 +454,10 @@ final class Snapshot {
     }
 }
 
-// The fixture presents the sheet directly, outside the route stack.
-struct ProbeSheets {
+final class ProbeSheets {
     func group(of nav: UINavigationController) -> UInt32? { nil }
     let dismissalOwners: [UInt32: (UInt64, UInt32, UInt32)] = [:]
-    let navigation: [UInt32: UINavigationController] = [:]
+    var navigation: [UInt32: UINavigationController] = [:]
 }
 
 final class DialogStub {
@@ -440,7 +466,7 @@ final class DialogStub {
 }
 
 typealias LaunchAppDelegate = UIResponder
-typealias LaunchScreen = UIViewController
+typealias WindowScreen = UIViewController
 func prepareAppTransport(_ screen: ScreenController) {}
 func installAppTransport(_ screen: ScreenController, _ view: SessionView) {}
 func observeLaunchForeground(_ screen: ScreenController) {}
@@ -457,7 +483,7 @@ final class SessionView: UIView {
     var inkCache: [UInt64: UIColor] = [:]
     var paintOrderNodes = Set<UInt32>()
     func isNonInteractiveTextView(_ view: UIView) -> Bool {
-        if CommandLine.arguments.contains("--unconditional-label-gate") { return view is UILabel }
+        if fault == "unconditional-label-gate" { return view is UILabel }
         return view is UILabel && !hasMenuInteraction(view)
     }
     func takePooledLayer() -> CALayer? { nil }
@@ -469,10 +495,13 @@ final class SessionView: UIView {
     var navigation: [UInt32: UINavigationController] = [:]
     let dialogues = DialogStub()
     let modals = ProbeSheets()
+    var controllers = [UInt64: UIViewController]()
+    var entryByNode: [UInt32: ExactSceneEntry] { snapshot?.mounts ?? [:] }
     func finishSheetDismissal(_ group: UInt32, _ owner: (UInt64, UInt32, UInt32)) {
         fatalError("unexpected sheet dismissal")
     }
     var started = false
+    var fault = ""
 
     func dispose() {}
     func isWindowAtURL(_ url: String) -> Bool { false }
@@ -495,16 +524,36 @@ final class SessionView: UIView {
     func accessibleContent(_ root: UInt32?, forAutomation: Bool = false) -> [Any] { [] }
     func refuse(_ message: String) {}
     func notifyExternalHrefCompleted(_ destination: String, _ opened: Bool) {}
+    func controlFace(_ id: UInt32) { buttonFace(id) }
     func textStyle(_ id: UInt32) -> ExactSceneTextStyle? { nil }
     func platformFont(_ id: UInt32) -> UIFont { .preferredFont(forTextStyle: .body) }
-    func styleText(_ label: UILabel, _ id: UInt32) {}
+    func applyLabel(_ label: UILabel, _ id: UInt32) {}
     func packedControlColour(_ light: UInt32, _ dark: UInt32) -> UIColor { packedColour(light, dark) }
     @discardableResult func nativeInput(_ target: NativeTarget, _ event: SceneNativeEvent, value: String = "") -> Bool { true }
 
     func open(_ location: String, launching: Bool = false) {
         guard !started else { return }
         started = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { self.runHitChecks() }
+        // Each fault owns its scene and controllers. Never race a relaunch against app exit.
+        var cases = argument("--hit-cases")!.split(separator: ",").makeIterator()
+        var reports: [String: [String]] = [:]
+        func next() {
+            guard let name = cases.next() else {
+                let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                let data = try! JSONEncoder().encode(reports)
+                try! data.write(to: docs.appendingPathComponent("result.json"), options: .atomic)
+                return
+            }
+            let probe = SessionView(frame: frame, identity: identity, exactApp: nil, isPrimary: true, rooted: true)
+            probe.fault = String(name)
+            superview!.addSubview(probe)
+            probe.runHitChecks { failures in
+                reports[probe.fault] = failures
+                probe.removeFromSuperview()
+                DispatchQueue.main.async { next() }
+            }
+        }
+        DispatchQueue.main.async { next() }
     }
 
     private func center(of view: UIView, in window: UIWindow) -> CGPoint {
@@ -538,6 +587,40 @@ final class SessionView: UIView {
         check(window.hitTest(overlap, with: nil) === rearControl, "front scroller hides overflowing control behind it")
         check(window.hitTest(background, with: nil) === front, "unoccupied front scroller loses its touch surface")
         front.addSubview(frontControl)
+        if fault == "baseline" {
+            let layer = frontControl.layer
+            func feedback() -> CABasicAnimation? { layer.animation(forKey: "exact.link") as? CABasicAnimation }
+            s.link = 34
+            frontControl.alpha = 0.8
+            hrefFace(34)
+            frontControl.isHighlighted = true
+            let dim = feedback()
+            check(dim?.isAdditive == true && abs((dim?.fromValue as? Float ?? 0) + 0.28) < 0.001,
+                  "a pressed link did not dim relative to its opacity")
+            frontControl.isHighlighted = false
+            check(feedback()?.duration == 0.2 && layer.opacity == 0.8
+                  && (feedback()?.beginTime ?? 0) >= (dim?.beginTime ?? 0) + 0.099,
+                  "a quick tap lost its release or changed the model opacity")
+            frontControl.isHighlighted = true
+            frontControl.cancelTracking(with: nil)
+            frontControl.isHighlighted = false
+            check(feedback() == nil, "a cancelled link stayed dim")
+            frontControl.isHighlighted = true
+            s.styledPress = true
+            hrefFace(34)
+            check(feedback() == nil, "authored feedback inherited a held dim")
+            frontControl.isHighlighted = false
+            frontControl.isHighlighted = true
+            check(feedback() == nil, "link dim took over authored press feedback")
+            frontControl.isHighlighted = false
+            s.styledPress = false
+            s.link = nil
+            hrefFace(34)
+            frontControl.isHighlighted = true
+            check(feedback() == nil, "reused control inherited a link's dim")
+            frontControl.isHighlighted = false
+            frontControl.alpha = 1
+        }
         check(window.hitTest(overlap, with: nil) === frontControl, "front scroller's control loses to the control behind it")
         frontControl.removeFromSuperview()
 
@@ -563,7 +646,7 @@ final class SessionView: UIView {
         check(window.hitTest(overlap, with: HoverEvent()) === front, "front scroller with hover yields to rear control")
     }
 
-    private func mountControls(in content: SceneContent, base: UInt32, s: Snapshot) -> (SceneButton, UITextField, LinkTextControl, SceneButton, UILabel, SceneBox, SceneButton) {
+    private func mountControls(in content: SceneContent, base: UInt32, s: Snapshot) -> (SceneButton, UITextField, TextControl, SceneButton, UILabel, SceneBox, SceneButton) {
         let btn = SceneButton(type: .system)
         btn.host = self; btn.tag = Int(base + 1)
         btn.frame = CGRect(x: 20, y: 120, width: 200, height: 44)
@@ -580,7 +663,7 @@ final class SessionView: UIView {
         content.addSubview(field)
         applyNativeAppearance(base + 2)
 
-        let link = LinkTextControl(frame: CGRect(x: 20, y: 240, width: 200, height: 44))
+        let link = TextControl(frame: CGRect(x: 20, y: 240, width: 200, height: 44))
         link.tag = Int(base + 3)
         link.label.text = "Hidden Link"
         s.add(base + 3, parent: Int64(base), kind: .text, flags: SceneFlag.pressable, frame: link.frame, opacity: 0, interactive: 1)
@@ -643,13 +726,30 @@ final class SessionView: UIView {
             s.reader = nil
             views.removeValue(forKey: id)
         }
-        style(id)
+        func showLinks(_ revision: UInt8) {
+            s.raw.storeBytes(of: revision, as: UInt8.self)
+            style(id)
+        }
+        func destination() -> String? {
+            (reader.textStorage.attribute(.link, at: 4, effectiveRange: nil) as? URL)?.absoluteString
+        }
+        showLinks(1)
         check(!reader.isEditable && reader.isSelectable && !reader.isScrollEnabled, "unexpected editor or scroll owner")
         check(reader.contentInsetAdjustmentBehavior == .never && reader.textContainerInset == .zero
               && reader.textContainer.lineFragmentPadding == 0, "reader inset its own lines")
+        check(destination() == "https://example.org/peak", "missing reader link")
+        check(reader.textStorage.attribute(.link, at: 0, effectiveRange: nil) == nil, "unsafe reader link")
         reader.selectedRange = NSRange(location: 4, length: 8)
         style(id)
         check(reader.selectedTextRange.flatMap { reader.text(in: $0) } == "mountain", "restyle dropped the selected word")
+        showLinks(2)
+        check(destination() == "https://example.org/trail", "reader kept the old destination")
+        check(reader.selectedRange == NSRange(location: 4, length: 8), "changing the link lost selection")
+        showLinks(0)
+        check(destination() == nil, "reader kept a link after opt-out")
+        check(reader.selectedRange == NSRange(location: 4, length: 8), "opting out lost selection")
+        showLinks(1)
+        check(destination() == "https://example.org/peak", "reader did not restore the link")
         reader.isAccessibilityElement = false
         reader.accessibilityTraits = []
         resetRecycledParagraph(self, reader)
@@ -659,66 +759,9 @@ final class SessionView: UIView {
         reader.selectedRange = NSRange(location: 4, length: 8)
         s.readerText = "Two lakes"
         style(id)
+        check(reader.textStorage.attribute(.link, at: 4, effectiveRange: nil) == nil, "stale link")
         check(reader.text == "Two lakes" && reader.selectedRange.length == 0 && reader.frame == frame,
               "replacing text kept the old range or moved the reader")
-    }
-
-    private func checkGradient(_ s: Snapshot, _ check: (Bool, String) -> Void) {
-        let id: UInt32 = 89
-        let initial = CGRect(x: 12, y: 8, width: 64, height: 80)
-        let box = SceneBox(frame: .zero)
-        let stale = CommandLine.arguments.contains("--stale-gradient")
-        s.add(id, parent: -1, kind: .box, flags: 0, frame: stale ? box.frame : initial)
-        views[id] = box
-        let parent = UIView(frame: initial)
-        addSubview(parent)
-        parent.addSubview(box)
-        defer {
-            views.removeValue(forKey: id)
-            parent.removeFromSuperview()
-        }
-        var row = ExactSceneLinearGradient()
-        row.node = id
-        row.start_x = 0.5
-        row.end_x = 0.5
-        row.start_y = 1
-        row.light.count = 3
-        row.light.stops.0 = ExactSceneGradientStop(at: 0, rgba: 204)
-        row.light.stops.1 = ExactSceneGradientStop(at: 0.5, rgba: 0)
-        row.light.stops.2 = ExactSceneGradientStop(at: 1, rgba: 0)
-        row.dark = row.light
-        row.dark.stops.0.rgba = 255
-        s.gradient = row
-        parent.overrideUserInterfaceStyle = .light
-        style(id)
-        guard let gradient = box.layer.sublayers?.first as? CAGradientLayer else {
-            check(false, "missing gradient layer")
-            return
-        }
-        box.frame = initial
-        check(gradient.frame == box.bounds && gradient.startPoint.y == 1 && gradient.endPoint.y == 0,
-              "the gradient reversed or missed the box")
-        check(gradient.locations == [0,0.5,1], "the transparent half lost its stop")
-        let colors = gradient.colors as? [CGColor]
-        check(abs((colors?.first?.alpha ?? 0) - 0.8) < 0.01 && colors?.last?.alpha == 0,
-              "the alpha ramp changed")
-        parent.overrideUserInterfaceStyle = .dark
-        if #available(iOS 17, *) {
-            parent.updateTraitsIfNeeded()
-            box.updateTraitsIfNeeded()
-        }
-        check(box.traitCollection.userInterfaceStyle == .dark, "the box did not inherit dark mode")
-        check((gradient.colors as? [CGColor])?.first?.alpha == 1, "the gradient missed inherited appearance")
-        let wider = CGRect(x: 14, y: 11, width: 120, height: 88)
-        s.add(id, parent: -1, kind: .box, flags: 0, frame: wider)
-        style(id)
-        box.frame = wider
-        check(box.layer.sublayers?.count == 1 && gradient.frame == box.bounds,
-              "resize replaced the gradient or left it behind")
-        check((gradient.colors as? [CGColor])?.first?.alpha == 1, "the gradient ignored the local appearance")
-        s.gradient = nil
-        style(id)
-        check(gradient.superlayer == nil, "none retained the gradient")
     }
 
     private struct PoseDelta: SceneRevision {
@@ -888,6 +931,7 @@ final class SessionView: UIView {
         s.transform = nil
         layers[id] = CALayer()
         let gesture = GestureProbe(self, id)
+        gesture.omitShadow = fault == "omit-gesture-shadow"
         let shadow = gesture.hostSession.shadow
         shadow.frame = box.bounds
         layer.addSublayer(shadow)
@@ -895,7 +939,7 @@ final class SessionView: UIView {
         CATransaction.flush()
         shadow.draws = 0
         gesture.sampleAndApply(now: 1)
-        if CommandLine.arguments.contains("--flush-gesture") { CATransaction.flush() }
+        if fault == "flush-gesture" { CATransaction.flush() }
         check(shadow.draws == 0, "gesture drew before the rest of the frame")
         check(CATransaction.disableActions() == disabled, "gesture changed animation policy")
         let pose = CGAffineTransform(rotationAngle: -.pi / 4).scaledBy(x: 2, y: 2)
@@ -1015,19 +1059,24 @@ final class SessionView: UIView {
         check(moves == [1, 2, 5], "a recycled view lost its new pan")
     }
 
-    private func runHitChecks() {
+    private func runHitChecks(_ report: @escaping ([String]) -> Void) {
         var failures: [String] = []
         func check(_ cond: Bool, _ msg: String) { if !cond { failures.append(msg) } }
         guard let window = self.window, let s = self.snapshot,
               let rootVC = window.rootViewController else {
-            writeResult(["window or root controller missing"])
+            report(["window or root controller missing"])
             return
         }
 
         checkTranslation(check)
         checkParagraph(s, check)
         checkGradient(s, check)
-        if CommandLine.arguments.count == 1 { checkVoice(s, check) }
+        if fault == "baseline" {
+            let rect = CGRect(x: 0, y: 0, width: 8, height: 8)
+            let host = SessionView(frame: rect, identity: 1, exactApp: nil, isPrimary: true, rooted: true)
+            GestureInput().checkLift(in: host, check)
+            checkVoice(s, check)
+        }
         checkScalePivot(s, check)
         checkScrollHits(window, s, check)
 
@@ -1122,7 +1171,7 @@ final class SessionView: UIView {
               "route opacity=0 UITextField unhittable: got \(String(describing: hitRouteField))")
         let hitRouteLink = window.hitTest(center(of: rLink, in: window), with: nil)
         check(hitRouteLink === rLink || hitRouteLink?.isDescendant(of: rLink) == true,
-              "route opacity=0 LinkTextControl unhittable: got \(String(describing: hitRouteLink))")
+              "route opacity=0 TextControl unhittable: got \(String(describing: hitRouteLink))")
         let hitRouteUnder = window.hitTest(center(of: rHover, in: window), with: nil)
         check(hitRouteUnder === rUnder || hitRouteUnder?.isDescendant(of: rUnder) == true,
               "route hover UILabel swallowed touch instead of hitting button behind: got \(String(describing: hitRouteUnder))")
@@ -1186,12 +1235,37 @@ final class SessionView: UIView {
         sheetContent.tag = 20
         sheetContent.backgroundColor = .systemBackground
         sheetVC.view = sheetContent
-        sheetVC.modalPresentationStyle = .pageSheet
+        let sheet = UINavigationController(rootViewController: sheetVC)
+        sheet.setNavigationBarHidden(true, animated: false)
+        sheet.modalPresentationStyle = .pageSheet
+        modals.navigation[1] = sheet
+        var entry = ExactSceneEntry()
+        entry.node = 20
+        entry.visit = 2
+        entry.modal_group = 1
+        s.mounts[20] = entry
+        controllers[2] = sheetVC
         s.add(20, parent: -1, kind: .box, flags: 0, frame: bounds)
         let (sBtn, sField, sLink, sUnder, sHover, _, sRestored) = mountControls(in: sheetContent, base: 20, s: s)
 
-        rootVC.present(sheetVC, animated: false) {
+        check(published().contains(rBtn), "an unpresented sheet hid the route")
+        rootVC.present(sheet, animated: false) {
             window.layoutIfNeeded()
+            check(published().isEmpty, "the sheet exposed its presenter to accessibility")
+            s.mounts[20]!.order = 1 << 30
+            let caption = UIAccessibilityElement(accessibilityContainer: sheetContent)
+            let route = self.rootAccessibility { [rBtn, sBtn, caption] }
+            check(route.contains { $0 as? UIView === rBtn }, "an undimmed sheet hid the presenter")
+            check(!route.contains { $0 as? UIView === sBtn || $0 as? UIAccessibilityElement === caption },
+                  "the presenter repeated a sheet control or caption")
+            sheetContent.tag = 21
+            check(published().isEmpty, "a replaced sheet node exposed the route")
+            sheetContent.tag = 20
+            s.mounts[20]!.visit = 3
+            check(published().isEmpty, "a stale sheet exposed the presenter")
+            s.mounts[20]!.visit = 2
+            s.mounts[20]!.order = 0
+            check(published().isEmpty, "a raised sheet left the presenter accessible")
             check(!sheetContent.isDescendant(of: self), "sheet setup: expected sheet outside SessionView")
             let hitSheetBtn = window.hitTest(self.center(of: sBtn, in: window), with: nil)
             check(hitSheetBtn === sBtn || hitSheetBtn?.isDescendant(of: sBtn) == true,
@@ -1201,21 +1275,80 @@ final class SessionView: UIView {
                   "sheet opacity=0 UITextField unhittable: got \(String(describing: hitSheetField))")
             let hitSheetLink = window.hitTest(self.center(of: sLink, in: window), with: nil)
             check(hitSheetLink === sLink || hitSheetLink?.isDescendant(of: sLink) == true,
-                  "sheet opacity=0 LinkTextControl unhittable: got \(String(describing: hitSheetLink))")
+                  "sheet opacity=0 TextControl unhittable: got \(String(describing: hitSheetLink))")
             let hitSheetUnder = window.hitTest(self.center(of: sHover, in: window), with: nil)
             check(hitSheetUnder === sUnder || hitSheetUnder?.isDescendant(of: sUnder) == true,
                   "sheet hover UILabel swallowed touch instead of hitting button behind: got \(String(describing: hitSheetUnder))")
             let hitSheetRestored = window.hitTest(self.center(of: sRestored, in: window), with: nil)
             check(hitSheetRestored === sRestored || hitSheetRestored?.isDescendant(of: sRestored) == true,
                   "sheet pointer-events:auto child unhittable: got \(String(describing: hitSheetRestored))")
-            self.writeResult(failures)
-        }
-    }
+            if #available(iOS 17, *), let owner = sheetContent.window,
+               let presentation = sheet.presentationController {
+                let original = owner.overrideUserInterfaceStyle
+                defer { owner.overrideUserInterfaceStyle = original }
+                owner.overrideUserInterfaceStyle = .light
+                owner.updateTraitsIfNeeded()
+                sheetContent.updateTraitsIfNeeded()
+                owner.overrideUserInterfaceStyle = .dark
+                check(gradientIsDark(sheetContent), "the sheet gradient missed the pending window override")
+                owner.updateTraitsIfNeeded()
+                sheetContent.updateTraitsIfNeeded()
+                check(sheetContent.traitCollection.userInterfaceStyle == .dark, "the sheet did not inherit dark")
+                presentation.traitOverrides.userInterfaceStyle = .light
+                let dark = gradientIsDark(sheetContent)
+                sheetContent.updateTraitsIfNeeded()
+                check(dark == (sheetContent.traitCollection.userInterfaceStyle == .dark),
+                      "the sheet gradient disagreed with UIKit’s presentation override")
+                if owner === window { check(!dark, "the window overrode the sheet gradient") }
+            }
+            func finish() {
+                sheet.dismiss(animated: false) {
+                    check(published().contains(rBtn), "the dismissed sheet hid the route")
+                    nav.willMove(toParent: nil)
+                    nav.view.removeFromSuperview()
+                    nav.removeFromParent()
+                    report(failures)
+                }
+            }
+            guard self.fault == "baseline" || self.fault == "only-top-sheet" else { return finish() }
 
-    private func writeResult(_ failures: [String]) {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let data = try! JSONSerialization.data(withJSONObject: ["failures": failures])
-        try! data.write(to: docs.appendingPathComponent("result.json"), options: .atomic)
+            let page = UIViewController()
+            let inner = UINavigationController(rootViewController: page)
+            inner.modalPresentationStyle = .pageSheet
+            let button = UIButton()
+            page.view.addSubview(button)
+            var innerEntry = ExactSceneEntry()
+            innerEntry.node = 30
+            innerEntry.visit = 3
+            innerEntry.modal_group = 2
+            innerEntry.order = 1 << 30
+            page.view.tag = 30
+            s.mounts[30] = innerEntry
+            self.controllers[3] = page
+            self.modals.navigation[2] = inner
+            sheet.present(inner, animated: false) {
+                // A live upper sheet cannot expose a route blocked by the lower sheet.
+                if self.fault == "only-top-sheet" { self.modals.navigation[1] = nil }
+                check(published().isEmpty, "the inner sheet bypassed the outer sheet")
+                self.modals.navigation[1] = sheet
+                s.mounts[20]!.order = 1 << 30
+                let innerCaption = UIAccessibilityElement(accessibilityContainer: button)
+                let reads = s.entryReads
+                let elements = self.rootAccessibility { [rBtn, sBtn, caption, button, innerCaption] }
+                check(s.entryReads == reads, "reading sheets copied the route table")
+                check(elements.filter { $0 as? UIView === rBtn }.count == 1,
+                      "two undimmed sheets lost or repeated the route")
+                check(!elements.contains { $0 as? UIView === sBtn || $0 as? UIView === button ||
+                    $0 as? UIAccessibilityElement === caption || $0 as? UIAccessibilityElement === innerCaption },
+                    "the route repeated an element from a nested sheet")
+                s.mounts[30]!.order = 0
+                check(published().isEmpty, "a blocking inner sheet exposed the route")
+                inner.dismiss(animated: false) {
+                    check(published().contains(rBtn), "the detached inner sheet still covered the route")
+                    finish()
+                }
+            }
+        }
     }
 }
 "#;
@@ -1245,6 +1378,7 @@ final class SessionView: UIView {
         ],
     )?;
 
+    let source = |path: &str| root().join("apple").join(path).display().to_string();
     let executable = bundle.join("HitProbe");
     exact_apple_tool::run_swift(
         &[
@@ -1279,66 +1413,32 @@ final class SessionView: UIView {
             "-import-objc-header".into(),
             dir.join("HitProbe.h").display().to_string(),
             dir.join("Scene.swift").display().to_string(),
-            root().join("apple/swift/App.swift").display().to_string(),
-            root()
-                .join("apple/swift/NoTestIdentifiers.swift")
-                .display()
-                .to_string(),
-            root()
-                .join("apple/swift/ScrollTouch.swift")
-                .display()
-                .to_string(),
-            root()
-                .join("apple/swift/ScrollButton.swift")
-                .display()
-                .to_string(),
-            root()
-                .join("apple/selection/SelectableParagraph.swift")
-                .display()
-                .to_string(),
-            root().join("apple/swift/Style.swift").display().to_string(),
-            root()
-                .join("apple/gradient/NativeGradient.swift")
-                .display()
-                .to_string(),
-            root()
-                .join("apple/gradient/UIKitGradient.swift")
-                .display()
-                .to_string(),
-            root()
-                .join("apple/swift/NativeAppearance.swift")
-                .display()
-                .to_string(),
-            root().join("apple/swift/Hover.swift").display().to_string(),
-            root()
-                .join("apple/swift/ButtonCaption.swift")
-                .display()
-                .to_string(),
-            root()
-                .join("apple/swift/Button.swift")
-                .display()
-                .to_string(),
-            root().join("apple/swift/Href.swift").display().to_string(),
-            root()
-                .join("apple/transform/TransitionTiming.swift")
-                .display()
-                .to_string(),
-            root()
-                .join("apple/transform/TransformHost.swift")
-                .display()
-                .to_string(),
-            root()
-                .join("apple/transform/LayoutPan.swift")
-                .display()
-                .to_string(),
-            root()
-                .join("apple/swift/GestureScroll.swift")
-                .display()
-                .to_string(),
-            root()
-                .join("apple/tool/tests/appearance/TransitionChoices.swift")
-                .display()
-                .to_string(),
+            source("swift/App.swift"),
+            source("swift/NoTestIdentifiers.swift"),
+            source("swift/ScrollTouch.swift"),
+            source("swift/ScrollButton.swift"),
+            source("selection/ParagraphStorage.swift"),
+            source("selection/ParagraphLinks.swift"),
+            source("selection/SelectableParagraph.swift"),
+            source("swift/Style.swift"),
+            source("gradient/NativeGradient.swift"),
+            source("gradient/UIKitGradient.swift"),
+            source("swift/NativeAppearance.swift"),
+            source("swift/Hover.swift"),
+            source("swift/ButtonCaption.swift"),
+            source("glass/ButtonConfiguration.swift"),
+            source("swift/Button.swift"),
+            source("swift/Href.swift"),
+            source("controls/LinkFeedbackControl.swift"),
+            source("controls/TextControl.swift"),
+            source("transform/TransitionTiming.swift"),
+            source("transform/TransformHost.swift"),
+            source("transform/LayoutPan.swift"),
+            source("transform/AxisLayoutPan.swift"),
+            source("transform/PanSelection.swift"),
+            source("swift/GestureScroll.swift"),
+            source("tool/tests/appearance/Gradient.swift"),
+            source("tool/tests/appearance/TransitionChoices.swift"),
             dir.join("Probe.swift").display().to_string(),
             stub_obj.display().to_string(),
             "-o".into(),
@@ -1367,51 +1467,28 @@ final class SessionView: UIView {
     let mut device = Simulator::named(&format!("hit-probe-{}", std::process::id()))?;
     let outcome = (|| -> Result<()> {
         device.install(&product)?;
-        for (arguments, expected) in [
-            (&[][..], serde_json::json!([])),
-            (
-                &["--stale-gradient"][..],
-                serde_json::json!(["the gradient reversed or missed the box"]),
-            ),
-            (
-                &["--flush-gesture"][..],
-                serde_json::json!(["gesture drew before the rest of the frame"]),
-            ),
-            (
-                &["--omit-fade-shadow"][..],
-                serde_json::json!(["the outer shadows did not follow the highlight opacity"]),
-            ),
-            (
-                &["--omit-translation-shadow"][..],
-                serde_json::json!(["translation missed the shadow"]),
-            ),
-            (
-                &["--omit-gesture-shadow"][..],
-                serde_json::json!(["outer shadow missed the first gesture sample"]),
-            ),
-            (
-                &["--scroll-surface-occludes"][..],
-                serde_json::json!(["front scroller hides overflowing control behind it"]),
-            ),
-            (
-                &["--unconditional-label-gate"][..],
-                serde_json::json!([
-                    "plain label with edit menu lost touch hit",
-                    "plain label with context menu lost touch hit",
-                ]),
-            ),
-        ] {
-            let _ = fs::remove_file(device.documents(&product)?.join("result.json"));
-            let pid = device.start(&product, arguments)?;
-            let record = device.tree(&product, "result.json", pid);
-            device.stop(pid)?;
-            let record = record?;
-            assert_eq!(record["failures"], expected, "{arguments:?}");
-            eprintln!(
-                "SceneContent hit-testing {arguments:?}: {}",
-                record["failures"]
-            );
-        }
+        let expected = serde_json::json!({
+            "baseline": [],
+            "only-top-sheet": ["the inner sheet bypassed the outer sheet"],
+            "stale-gradient": ["the gradient reversed or missed the box"],
+            "flush-gesture": ["gesture drew before the rest of the frame"],
+            "omit-fade-shadow": ["the outer shadows did not follow the highlight opacity"],
+            "omit-translation-shadow": ["translation missed the shadow"],
+            "omit-gesture-shadow": ["outer shadow missed the first gesture sample"],
+            "scroll-surface-occludes": ["front scroller hides overflowing control behind it"],
+            "unconditional-label-gate": ["plain label with edit menu lost touch hit", "plain label with context menu lost touch hit"],
+        });
+        let cases = expected
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(",");
+        let (reports, pid) = device.launch(&product, "result.json", &["--hit-cases", &cases])?;
+        device.stop(pid)?;
+        assert_eq!(reports, expected);
+        eprintln!("SceneContent hit-testing: {reports}");
         Ok(())
     })();
     let deleted = device.delete();

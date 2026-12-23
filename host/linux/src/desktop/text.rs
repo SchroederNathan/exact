@@ -21,6 +21,33 @@ pub(super) struct Run {
 }
 
 impl Run {
+    #[cfg(feature = "wayland-desktop")]
+    pub(super) fn plain_ink(self) -> Option<u32> {
+        let ink = self.ink.unwrap_or(0x202020ff);
+        (self.face.spacing == 0. && self.decoration == 0 && ink & 255 == 255).then_some(ink)
+    }
+
+    #[cfg(feature = "wayland-desktop")]
+    pub(super) fn opening(size: u32, ink: u32) -> Self {
+        let mut run = Self {
+            ink: Some(ink),
+            ..Self::default()
+        };
+        run.face.size = size as f32;
+        run.whole()
+    }
+
+    pub(super) fn whole(mut self) -> Self {
+        self.end = u32::MAX;
+        self
+    }
+
+    pub(super) fn attributes(self) -> pango::AttrList {
+        let attrs = pango::AttrList::new();
+        self.apply(&attrs, 0);
+        attrs
+    }
+
     fn apply(&self, attrs: &pango::AttrList, from: u32) {
         let add = |mut attr: pango::Attribute| {
             attr.set_start_index(from);
@@ -83,7 +110,7 @@ impl Run {
 pub(super) struct Font {
     pub row: f32,
     pub round: bool,
-    pub description: String,
+    pub theme: Option<pango::FontDescription>,
 }
 
 type LabelKey = (u32, u32, Paragraph, ResolvedStyle);
@@ -133,8 +160,8 @@ impl Font {
                 if exact_core_plan::lists::uses_window(plan) {
                     measure.labels = Some(Box::default());
                 }
-                if let Some(face) = measure.context.font_description() {
-                    let _ = measure.context.load_font(&face);
+                if let Some(face) = &self.theme {
+                    let _ = measure.context.load_font(face);
                 }
                 measure
             })
@@ -143,9 +170,11 @@ impl Font {
     pub fn measurer(&self) -> Measurer {
         let context = pangocairo::FontMap::new().create_context();
         context.set_round_glyph_positions(self.round);
-        context.set_font_description(Some(&pango::FontDescription::from_string(
-            &self.description,
-        )));
+        let face = self
+            .theme
+            .clone()
+            .unwrap_or_else(|| pango::FontDescription::from_string("Sans 10"));
+        context.set_font_description(Some(&face));
         Measurer {
             labels: None,
             context,
@@ -316,20 +345,6 @@ impl Measurer {
     }
 }
 
-fn append(text: &mut String, raw: &str, space: u8) {
-    if matches!(space, 2 | 3) {
-        text.push_str(raw);
-        return;
-    }
-    for ch in raw.chars() {
-        if !ch.is_ascii_whitespace() || (ch == '\n' && space == 4) {
-            text.push(ch);
-        } else if !text.is_empty() && !text.ends_with([' ', '\n']) {
-            text.push(' ');
-        }
-    }
-}
-
 pub(super) fn runs(
     scene: &exact_scene::Snapshot,
     companion: &exact_core_engine::TerminalCompanion,
@@ -354,7 +369,7 @@ pub(super) fn runs(
             title.reserve(raw.len());
             runs.reserve_exact(1);
         }
-        append(title, raw, m.white_space);
+        exact_core_plan::presentation::append_caption(title, raw, m.white_space);
         runs.push(from_meta(
             m,
             title.len() as u32,
