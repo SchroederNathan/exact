@@ -84,6 +84,57 @@ fn legacy_alignment_places_normal_blocks_at_their_used_width() {
     }
 }
 
+#[test]
+fn nested_flow_roots_avoid_floats_from_the_aligned_origin() {
+    for budget in [1, u32::MAX] {
+        for (side, expected_y) in [(FloatSide::Left, 0), (FloatSide::Right, 50)] {
+            for (legacy, auto) in [(true, false), (false, false), (false, true)] {
+                let mut tree = SimpleTree::default();
+                let mut parent = if legacy || auto {
+                    block()
+                } else {
+                    aligned(AlignSelf::End)
+                };
+                parent.grid_container.legacy_text_align = legacy;
+                let root = tree.insert(None, parent);
+                if legacy {
+                    tree.set_text_style(
+                        root,
+                        TextStyle {
+                            text_align: TextAlign::Right,
+                            ..Default::default()
+                        },
+                    );
+                }
+                let mut float = sized(50., 50.);
+                float.float = side;
+                tree.insert(Some(root), float);
+                let mut wrapper = block();
+                wrapper.size[0] = LengthValue::Px(40.);
+                if auto {
+                    wrapper.margin[3] = LengthValue::Auto;
+                }
+                let wrapper = tree.insert(Some(root), wrapper);
+                let mut child = sized(30., 20.);
+                child.display = Display::FlowRoot;
+                tree.insert(Some(wrapper), child);
+                let mut job = LayoutReleases::default().into_job(1, 1, tree, aligned_registry());
+                let id = run(&mut job, root, 200, budget).root;
+                let outer = job.arena().get(id);
+                let placed = outer.children.get(1).unwrap();
+                let inner = job.arena().get(placed.fragment);
+                let child = inner.children.get(0).unwrap();
+                assert_eq!(placed.offset.x, px(160));
+                assert_eq!(
+                    placed.offset.y + child.offset.y,
+                    px(expected_y),
+                    "{side:?} {legacy} {auto}"
+                );
+            }
+        }
+    }
+}
+
 /// A registry that counts the block frames it builds below the root (each a
 /// question no cache answered). `repeat` is the excess-work seed: each frame
 /// lays its box out once more, discarded, before answering.

@@ -1156,6 +1156,24 @@ fn anonymous_table_cells_inherit_legacy_alignment() {
 }
 
 #[test]
+fn a_nested_flow_root_uses_the_inherited_alignment_beside_a_float() {
+    let page = r#"<div id="t" style="position:relative;display:flow-root;width:200px;text-align:-webkit-right">
+        <div style="float:left;width:50px;height:50px"></div>
+        <div style="width:40px"><div style="display:flow-root;width:30px;height:20px"
+            data-offset-x="170" data-offset-y="0"></div></div></div>"#;
+    admit(page, CHECK);
+    let right = page.replace("float:left", "float:right");
+    assert!(matches!(
+        fixture(&right, CHECK, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-offset-y" && d.got == "50"
+    ));
+    admit(
+        &right.replace("data-offset-y=\"0\"", "data-offset-y=\"50\""),
+        CHECK,
+    );
+}
+
+#[test]
 fn block_justify_self_keeps_offsets_local_across_labelled_lines() {
     let page = r#"<style>
         body { margin:0 }

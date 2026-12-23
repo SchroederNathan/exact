@@ -779,7 +779,7 @@ impl Child {
             if self_collapsing && self.clearance.is_some() && !self.space.leading_margin_only {
                 self.separate_margin(lm.block_start);
             }
-            self.space.bfc_offset = Some(point(origin.x + self.x, y));
+            self.space.bfc_offset = Some(point(origin.x + x, y));
             self.stage = Stage::Layout;
             return FrameStep::Continue;
         }
