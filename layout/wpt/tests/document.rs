@@ -1122,7 +1122,8 @@ impl<'a> Document<'a> {
         self.calls == 1 && self.actions.is_empty()
     }
 
-    /// An inline script can defer a static check until the font set is ready.
+    /// Whether all checks run synchronously during parsing. An inline
+    /// script can still defer a check until the font set is ready.
     pub fn checks_during_parse(&self) -> bool {
         self.inline_call && !self.deferred_check && self.actions.is_empty()
     }
