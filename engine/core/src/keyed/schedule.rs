@@ -1,7 +1,9 @@
 //! Place a repeated child interval in a validated, acyclic declaration tree.
 use alloc::{collections::BTreeMap, vec, vec::Vec};
 
-const MAX_KEYED_DEPTH: u16 = 128;
+/// The renderer recurses once per group below the interval parent.
+pub const MAX_KEYED_DEPTH: u8 = 128;
+
 #[derive(Clone, Copy)]
 pub struct Interval<I> {
     pub parent: I,
@@ -430,33 +432,39 @@ impl Topology {
         depth_err: impl FnOnce() -> E,
         mut visit: impl FnMut(u32) -> Result<(), E>,
     ) -> Result<(), E> {
-        let mut stack = vec![(self.root, 0u16)];
-        let mut visited_arms: Vec<u64> = Vec::new();
-        while let Some((group, depth)) = stack.pop() {
+        let mut stack = vec![(self.root, 0u8, true)];
+        let mut shared = Vec::new();
+        while let Some((group, depth, emit)) = stack.pop() {
             if depth > MAX_KEYED_DEPTH {
                 return Err(depth_err());
             }
+            let next = depth + 1;
             for &packed in self.children(group) {
                 match packed.unpack() {
                     Site::Node(id) => {
-                        visit(id)?;
-                        stack.push((Group::Node(id), depth + 1));
+                        if emit {
+                            visit(id)?;
+                        }
+                        stack.push((Group::Node(id), next, emit));
                     }
                     Site::Branch(id) => {
-                        stack.extend(arms(id).map(|id| (Group::Arm(id), depth + 1)))
+                        stack.extend(arms(id).map(|id| (Group::Arm(id), next, emit)))
                     }
                     Site::Use(id) => {
                         let (def_arm, slot_arm) = use_arms(id);
                         for arm in [def_arm, slot_arm].into_iter().flatten() {
                             let idx = arm as usize;
-                            let word = idx >> 6;
-                            if word >= visited_arms.len() {
-                                visited_arms.resize(word + 1, 0u64);
+                            if idx >= shared.len() {
+                                shared.resize(idx + 1, (0, false));
                             }
-                            let bit = 1u64 << (idx & 63);
-                            if visited_arms[word] & bit == 0 {
-                                visited_arms[word] |= bit;
-                                stack.push((Group::Arm(arm), depth + 1));
+                            // A deeper path can reach a nested arm before its first
+                            // emitting visit. Check depth without changing visit order.
+                            let (deepest, scheduled) = &mut shared[idx];
+                            let first = emit && !*scheduled;
+                            if first || next > *deepest {
+                                *deepest = next.max(*deepest);
+                                *scheduled |= first;
+                                stack.push((Group::Arm(arm), next, first));
                             }
                         }
                     }

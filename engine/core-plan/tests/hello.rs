@@ -823,43 +823,63 @@ mod display_guards;
 #[path = "hello/rotation_guards.rs"]
 mod rotation_guards;
 
+fn extend_view_chain(plan: &mut Plan, count: u32) {
+    let mut view = plan.nodes.get(1).unwrap();
+    for id in plan.nodes.len() as u32..count {
+        view.parent = Some(exact_plan::NodesId(id - 1));
+        plan.nodes.to_mut().push(view);
+    }
+}
+
 #[test]
 fn layout_depth_boundary_is_admitted_before_boot() {
-    let mut plan = compile("component App\n  view\n    view width=100\n      view height=1\n");
-    let mut node = plan.nodes.get(0).unwrap();
-    plan.nodes.to_mut().truncate(1);
-    for count in 2..=256 {
-        node.parent = Some(exact_plan::NodesId(count - 2));
-        plan.nodes.to_mut().push(node);
-    }
-    assert!(admit(&plan).unwrap().missing.is_empty());
-    assert_eq!(layout(&plan).len(), 256);
+    use exact_plan::{NodesId, PlanError};
+    let mut plan = compile(
+        r##"component App:
+  view:
+    view color="#123456":
+      view:
+        view height=16 border="1px solid"
+"##,
+    );
+    let mut leaf = plan.nodes.to_mut().pop().unwrap();
+    extend_view_chain(&mut plan, 255);
+    leaf.parent = Some(NodesId(254));
+    plan.nodes.to_mut().push(leaf);
+    let ios = exact_core_link::dynamic(exact_core_plan::StyleColumn::Ios);
+    assert_eq!(ios.admit(&plan).unwrap().missing, Default::default());
+    let frames = layout(&plan);
+    assert_eq!(frames.len(), 256);
+    assert_eq!(frames[255].height, (16 + 2) * 64);
 
-    node.parent = Some(exact_plan::NodesId(255));
-    plan.nodes.to_mut().push(node);
+    // A literal-only scene needs the root's ink for the last border.
+    let mut uncoloured = plan.clone();
+    uncoloured.nodes.to_mut()[0].bindings = plan.nodes.get(1).unwrap().bindings;
+    let gaps = ios.admit(&uncoloured).unwrap().missing;
+    assert_eq!(gaps.get("paint.border-current-colour"), Some(&1));
+
+    extend_view_chain(&mut plan, 257);
+    assert!(matches!(
+        plan.validate(),
+        Err(PlanError::SiteTooDeep {
+            table: "nodes",
+            row: 256
+        })
+    ));
     assert!(admit(&plan).is_err());
 }
 
 #[test]
 fn keyed_depth_boundary_is_refused_before_rendering() {
-    use exact_core::keyed::schedule::{Interval, Place, Topology};
-    let span = Interval::new(core::iter::once((Some(0), 0))).unwrap();
-    for count in [128, 130] {
-        let nodes: Vec<_> = (0u32..count)
-            .map(|id| Place {
-                arm: None,
-                parent: id.checked_sub(1),
-                order: 0,
-            })
-            .collect();
-        assert_eq!(
-            Topology::new(span, &nodes, &[])
-                .unwrap()
-                .descendants(|_| 0..0)
-                .is_ok(),
-            count == 128
-        );
-    }
+    let mut plan = compile(
+        "component App\n  view\n    column\n      for item in [\"a\"] key=item\n        view\n",
+    );
+    // The arm counts as one level below the column, followed by 127 views.
+    extend_view_chain(&mut plan, 128);
+    assert_eq!(admit(&plan).unwrap().missing, Default::default());
+    assert_eq!(layout(&plan).len(), 128);
+    extend_view_chain(&mut plan, 129);
+    assert_eq!(admit(&plan).unwrap().missing.get("regions.depth"), Some(&1));
 }
 
 #[path = "hello/scroll_overflow.rs"]

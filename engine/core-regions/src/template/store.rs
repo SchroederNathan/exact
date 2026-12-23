@@ -106,7 +106,7 @@ impl super::Forest {
         mut all: Option<&mut Deferred>,
         check: &mut dyn FnMut(Code, Option<ArmsId>) -> Result<(), String>,
     ) -> Result<(), String> {
-        if depth > 128 {
+        if depth > usize::from(exact_core::keyed::schedule::MAX_KEYED_DEPTH) {
             return Err("regions.depth".into());
         }
         if let Group::Arm(id) = group {

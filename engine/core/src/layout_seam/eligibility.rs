@@ -456,7 +456,7 @@ pub fn tree_gaps(
     role_paint: bool,
     mut gap: impl FnMut(&str),
 ) {
-    use alloc::{vec, vec::Vec};
+    use alloc::vec::Vec;
     for id in repeated_parents {
         if boxes[id].has(LEAF) {
             gap("regions.container");
@@ -469,28 +469,28 @@ pub fn tree_gaps(
             }
         }
     }
-    let mut depths = vec![0; boxes.len()];
-    let mut colours = vec![false; usize::from(!role_paint) * boxes.len()];
+    let mut borders = (0..boxes.len())
+        .filter(|&i| boxes[i].has(CURRENT_BORDER))
+        .peekable();
+    if role_paint || borders.peek().is_none() {
+        return;
+    }
+    let mut colours: Vec<_> = boxes
+        .iter()
+        .map(|b| b.has(HAS_COLOUR).then_some(b.has(LITERAL_COLOUR)))
+        .collect();
     let mut path = Vec::new();
-    for (i, style) in boxes.iter().enumerate() {
+    for i in borders {
         let mut at = Some(i);
-        while let Some(j) = at.filter(|&j| depths[j] == 0) {
+        while let Some(j) = at.filter(|&j| colours[j].is_none()) {
             path.push(j);
             at = parent(j);
         }
-        let mut depth = at.map_or(0, |j| depths[j]);
-        while let Some(j) = path.pop() {
-            depth += 1;
-            depths[j] = depth;
-            if !role_paint {
-                colours[j] = if boxes[j].has(HAS_COLOUR) {
-                    boxes[j].has(LITERAL_COLOUR)
-                } else {
-                    parent(j).is_some_and(|p| colours[p])
-                };
-            }
+        let literal = at.is_some_and(|j| colours[j] == Some(true));
+        for j in path.drain(..) {
+            colours[j] = Some(literal);
         }
-        if !role_paint && !colours[i] && style.has(CURRENT_BORDER) {
+        if !literal {
             gap("paint.border-current-colour");
         }
     }

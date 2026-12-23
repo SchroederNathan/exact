@@ -79,6 +79,36 @@ fn start(p: &Plan) -> Result<exact_core_plan::Session, String> {
 }
 
 #[test]
+fn shared_arms_emit_once_and_check_the_deepest_use() {
+    use exact_core::keyed::schedule::{Interval, Place, Topology};
+    let place = |parent, arm| Place {
+        parent,
+        arm,
+        order: 0,
+    };
+    let span = Interval::new(core::iter::once((Some(0), 0))).unwrap();
+    // Each call enters an arm and a node. The first arm calls the second.
+    for depth in [124, 125] {
+        let mut nodes: Vec<_> = (0u32..=depth)
+            .map(|id| place(id.checked_sub(1), None))
+            .collect();
+        nodes.extend([place(None, Some(0)), place(None, Some(1))]);
+        let uses = [
+            place(Some(0), None),
+            place(Some(depth), None),
+            place(Some(depth + 1), Some(0)),
+        ];
+        let tree = Topology::with_uses(span, &nodes, &[], &uses, &[], &[]).unwrap();
+        let result = tree.descendants_with_uses(|_| 0..0, |id| (Some(u32::from(id == 2)), None));
+        if depth == 124 {
+            assert_eq!(result.unwrap(), (1..=depth + 2).collect::<Vec<_>>());
+        } else {
+            assert_eq!(result, Err("regions.depth"));
+        }
+    }
+}
+
+#[test]
 fn shared_bodies_render_every_row_in_order_through_regions() {
     for distinct in [false, true] {
         let p = compile(&source(ROWS, distinct));
