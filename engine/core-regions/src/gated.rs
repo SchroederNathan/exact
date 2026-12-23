@@ -8,7 +8,7 @@ use crate::{Item, Run};
 use alloc::borrow::Cow;
 use alloc::{string::String, vec::Vec};
 use exact_core::keyed::instances::{Context, Instances, LocalWrites};
-use exact_core::keyed::schedule::{Group, Site};
+use exact_core::keyed::schedule::{Group, Site, MAX_KEYED_DEPTH};
 use exact_core::keyed::tree::Node;
 use exact_core_eval::{ReadSite, Scope, Trap};
 use exact_plan::{NodesId, Opcode, Plan, RegionKind, Value};
@@ -90,6 +90,7 @@ struct Walk<'a, G> {
     live: &'a mut Instances<Value>,
     gate: &'a mut G,
     inside_panel: bool,
+    depth: u16,
     first_branch: Option<usize>,
     row_region: Option<u32>,
 }
@@ -113,6 +114,7 @@ pub fn render<G: Gate>(
         live: &mut live,
         gate,
         inside_panel: false,
+        depth: 0,
         first_branch: None,
         row_region: None,
     };
@@ -157,6 +159,7 @@ pub fn occurrence<G: Gate>(
         live,
         gate,
         inside_panel: false,
+        depth: 0,
         first_branch: None,
         row_region,
     };
@@ -244,13 +247,24 @@ pub(super) fn binding_value(
 }
 
 impl<G: Gate> Walk<'_, G> {
-    fn without_row<T>(&mut self, clear: bool, f: impl FnOnce(&mut Self) -> T) -> T {
+    // Admission visits a shared arm once. Its depth at another call or
+    // slot outlet depends on the branches selected for this render.
+    fn descend(
+        &mut self,
+        clear_row: bool,
+        f: impl FnOnce(&mut Self) -> Result<(), Trap>,
+    ) -> Result<(), Trap> {
+        if self.depth == MAX_KEYED_DEPTH {
+            return Err(super::store::DEPTH_TRAP);
+        }
+        self.depth += 1;
         let saved = self.row_region;
-        if clear {
+        if clear_row {
             self.row_region = None;
         }
         let out = f(self);
         self.row_region = saved;
+        self.depth -= 1;
         out
     }
 
@@ -277,7 +291,7 @@ impl<G: Gate> Walk<'_, G> {
         run.charge(p, prefix.len(), at.subject_pc)?;
         // Checks replay in the row frame. Even a stateless branch shifts item depth.
         let nested = self.row_region != Some(at.region) || !forest.arm_slots(arm.0).is_empty();
-        self.without_row(nested, |this| {
+        self.descend(nested, |this| {
             frame.context = if forest.scoped(arm.0 as usize) {
                 this.live.enter_in(
                     this.previous,
@@ -405,7 +419,7 @@ impl<G: Gate> Walk<'_, G> {
             _ => {
                 let inside = self.inside_panel;
                 self.inside_panel |= stand == Stand::Open;
-                let res = self.without_row(stand != Stand::Free, |this| {
+                let res = self.descend(stand != Stand::Free, |this| {
                     this.append(
                         (group, Cow::Borrowed(&node.row.key), None),
                         scope,
@@ -551,7 +565,7 @@ impl<G: Gate> Walk<'_, G> {
                         )
                     })
                     .map_err(|e| e.at(ReadSite::Region(i)))?,
-                Site::Use(id) => self.without_row(true, |this| {
+                Site::Use(id) => self.descend(true, |this| {
                     let caller = run.caller(context, scope);
                     let mut call = forest.enter_component(
                         p,
@@ -590,7 +604,7 @@ impl<G: Gate> Walk<'_, G> {
                         forest.check_arm(p, fill_arm)?;
                         let slot_path = address_tag(&path, b's', slot_idx);
                         let mut caller = run.caller(context, scope);
-                        self.without_row(true, |this| {
+                        self.descend(true, |this| {
                             this.append(
                                 (Group::Arm(fill_arm), Cow::Owned(slot_path), None),
                                 &mut caller,

@@ -79,31 +79,28 @@ fn start(p: &Plan) -> Result<exact_core_plan::Session, String> {
 }
 
 #[test]
-fn shared_arms_emit_once_and_check_the_deepest_use() {
-    use exact_core::keyed::schedule::{Interval, Place, Topology};
-    let place = |parent, arm| Place {
-        parent,
-        arm,
-        order: 0,
-    };
-    let span = Interval::new(core::iter::once((Some(0), 0))).unwrap();
-    // Each call enters an arm and a node. The first arm calls the second.
-    for depth in [124, 125] {
-        let mut nodes: Vec<_> = (0u32..=depth)
-            .map(|id| place(id.checked_sub(1), None))
-            .collect();
-        nodes.extend([place(None, Some(0)), place(None, Some(1))]);
-        let uses = [
-            place(Some(0), None),
-            place(Some(depth), None),
-            place(Some(depth + 1), Some(0)),
-        ];
-        let tree = Topology::with_uses(span, &nodes, &[], &uses, &[], &[]).unwrap();
-        let result = tree.descendants_with_uses(|_| 0..0, |id| (Some(u32::from(id == 2)), None));
-        if depth == 124 {
-            assert_eq!(result.unwrap(), (1..=depth + 2).collect::<Vec<_>>());
+fn shared_component_depth_follows_the_mounted_path() {
+    for depth in [126, 127] {
+        let mut source = String::from("component App:\n  view:\n    column:\n      Card()\n");
+        for level in 0..depth {
+            source.push_str(&format!("{}view:\n", "  ".repeat(3 + level)));
+        }
+        source.push_str(&format!("{}Card()\n", "  ".repeat(3 + depth)));
+        source.push_str("component Card:\n  view:\n    text \"Card\"\n");
+        let plan = compile(&source);
+        assert_eq!(plan.component_uses.len(), 2);
+        // The shared arm and its text add two levels at each call.
+        if depth == 126 {
+            let session = start(&plan).unwrap();
+            let scene = session.reader();
+            assert_eq!(scene.len(), 129);
+            assert_eq!(scene.node_at(1).unwrap().text, "Card");
+            assert_eq!(scene.node_at(128).unwrap().text, "Card");
         } else {
-            assert_eq!(result, Err("regions.depth"));
+            let error = start(&plan)
+                .err()
+                .expect("mounted beyond the recursion limit");
+            assert!(error.contains("regions.depth"), "{error}");
         }
     }
 }

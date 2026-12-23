@@ -11,6 +11,8 @@ use exact_plan::{
 use super::components::ComponentScope;
 use super::{selectors::Deferred, Group, Lower, Site};
 
+pub(super) const DEPTH_TRAP: Trap =
+    Trap::Constraint("regions.depth. Reduce nesting to 128 levels.");
 pub(super) const LITERAL_BODY: u32 = u32::MAX;
 
 #[inline]
@@ -67,9 +69,7 @@ impl super::Forest {
         if !self.checked(arm) {
             self.validate_bodies(p, Group::Arm(arm)).map_err(|reason| {
                 let trap = match reason.as_str() {
-                    "regions.depth" => {
-                        Trap::Constraint("regions.depth. Reduce nesting to 128 levels.")
-                    }
+                    "regions.depth" => DEPTH_TRAP,
                     _ => Trap::ArmBindings(reason),
                 };
                 trap.at(exact_core_eval::ReadSite::Region(
