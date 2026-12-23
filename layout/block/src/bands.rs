@@ -199,10 +199,15 @@ fn rect_interval(e: ExclusionRect) -> Option<(i64, i64, Edges)> {
 pub(super) struct FloatStarts {
     levels: Vec<Vec<Edges>>,
     all: Edges,
-    tested_floats: bool,
+    reuse_from: Option<U>,
 }
 
 impl FloatStarts {
+    fn previous_top(rects: &[ExclusionRect], y: U) -> U {
+        let earlier = rects.partition_point(|e| e.rect.y < y);
+        rects[..earlier].last().map_or(U::MIN, |e| e.rect.y)
+    }
+
     pub fn append(&mut self, rects: &[ExclusionRect]) {
         let Some(&e) = rects.last() else {
             return;
@@ -210,7 +215,17 @@ impl FloatStarts {
         if let Some((_, _, edge)) = rect_interval(e) {
             self.all = self.all.intersect(edge);
         }
-        self.tested_floats |= e.tested_floats;
+        // Until a float tests a gap, each float starts clear of the others.
+        // The first test can reuse the band above the preceding float even
+        // when the new float ultimately drops to a lower band.
+        if self.reuse_from.is_none() && rects.len() > 1 {
+            let top = rects[rects.len() - 2].rect.y;
+            self.reuse_from = match e.first_probe {
+                FloatProbe::Clear => None,
+                FloatProbe::AtPreviousTop => Some(Self::previous_top(rects, top)),
+                FloatProbe::BelowPreviousTop => Some(top),
+            };
+        }
         if !rects.len().is_multiple_of(SMALL_LIMIT) {
             return;
         }
@@ -319,16 +334,13 @@ impl FloatStarts {
         // The narrowest fitting gap reaches the earliest possible top.
         // Choose the widest gap with that same top.
         let tight = bands.edges(top, end);
-        let mut start = bands.last_obstruction(bottom, tight);
-        if !self.tested_floats {
-            // When the floats began in separate bands, only the last
-            // float starting above the box can carry a prior edge.
-            let earlier = rects.partition_point(|e| e.rect.y < top);
-            if earlier >= 2 {
-                let r = rects[earlier - 2].rect;
-                start = start.max(r.y + r.height);
-            }
-        }
+        // A box above the bands used by the first width test must find
+        // its own preceding band. A box at their top still shares them.
+        let floor = self
+            .reuse_from
+            .filter(|&y| y <= top)
+            .unwrap_or_else(|| Self::previous_top(rects, top));
+        let start = bands.last_obstruction(bottom, tight).max(floor);
         let prior = bands.edges(start, bottom);
         if !prior.narrows(band) {
             return Some(band);
@@ -478,7 +490,7 @@ mod tests {
             let e = ExclusionRect {
                 rect,
                 side,
-                tested_floats: true,
+                first_probe: FloatProbe::AtPreviousTop,
             };
             rects.push(e);
             bands.add(e);
@@ -517,7 +529,7 @@ mod tests {
             };
             rects.push(ExclusionRect {
                 side: FloatSide::Right,
-                tested_floats: false,
+                first_probe: FloatProbe::Clear,
                 rect: LayoutRect {
                     x: u(x),
                     y: u(i / 8),
@@ -580,7 +592,7 @@ mod tests {
                 };
                 rects.push(ExclusionRect {
                     side,
-                    tested_floats: false,
+                    first_probe: FloatProbe::Clear,
                     rect: LayoutRect {
                         x,
                         y,

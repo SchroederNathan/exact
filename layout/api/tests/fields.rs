@@ -79,7 +79,7 @@ fn exclusion(arena: &FragmentArena, v: i32) -> ExclusionSpaceId {
         .intern_exclusions(ExclusionSpace {
             rects: vec![ExclusionRect {
                 side: FloatSide::Left,
-                tested_floats: false,
+                first_probe: FloatProbe::Clear,
                 rect: LayoutRect {
                     x: u(v),
                     ..Default::default()
@@ -94,10 +94,13 @@ fn exclusion(arena: &FragmentArena, v: i32) -> ExclusionSpaceId {
 fn equal_float_rectangles_can_have_different_clearance_histories() {
     let arena = FragmentArena::default();
     let cleared = exclusion(&arena, 5);
-    let mut space = arena.exclusions(cleared);
-    space.rects[0].tested_floats = true;
-    let tested = arena.intern_exclusions(space).unwrap();
-    assert_ne!(cleared, tested);
+    let tested = |probe| {
+        let mut space = arena.exclusions(cleared);
+        space.rects[0].first_probe = probe;
+        arena.intern_exclusions(space).unwrap()
+    };
+    let at = tested(FloatProbe::AtPreviousTop);
+    let below = tested(FloatProbe::BelowPreviousTop);
     let bytes = |id| {
         let root = arena.insert(Fragment {
             exclusions_out: Some(id),
@@ -105,7 +108,10 @@ fn equal_float_rectangles_can_have_different_clearance_histories() {
         });
         canonicalize_fragment_tree(&arena, root).to_bytes()
     };
-    assert_ne!(bytes(cleared), bytes(tested));
+    for (a, b) in [(cleared, at), (cleared, below), (at, below)] {
+        assert_ne!(a, b);
+        assert_ne!(bytes(a), bytes(b));
+    }
 }
 
 #[test]

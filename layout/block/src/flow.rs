@@ -37,7 +37,7 @@ pub(super) struct Child {
     strut: MarginStrut,
     bfc: bool,
     float: bool,
-    tested_floats: bool,
+    first_probe: FloatProbe,
     clearance: Option<U>,
     /// Clearance separates an empty block's margins or a float from
     /// the adjoining margin that would otherwise move it.
@@ -534,7 +534,14 @@ impl Child {
         (self.l, self.r) = active.clipped(origin.x, low, high);
         self.band_closed = active.crossed();
         if self.float {
-            self.tested_floats |= ex.clear_bottom.iter().any(|&b| b > Some(y));
+            if self.first_probe == FloatProbe::Clear && ex.clear_bottom.iter().any(|&b| b > Some(y))
+            {
+                self.first_probe = if ex.rects.last().is_some_and(|e| e.rect.y == y) {
+                    FloatProbe::AtPreviousTop
+                } else {
+                    FloatProbe::BelowPreviousTop
+                };
+            }
         } else if !self.band_closed {
             if self.l > self.r {
                 #[cfg(debug_assertions)]
@@ -932,7 +939,7 @@ impl Child {
             let exclusion = ExclusionRect {
                 rect,
                 side,
-                tested_floats: self.tested_floats,
+                first_probe: self.first_probe,
             };
             f.extras().add_float(exclusion, origin.y);
         } else {

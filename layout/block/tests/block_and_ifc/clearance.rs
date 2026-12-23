@@ -273,6 +273,88 @@ fn clearing_a_float_can_change_the_gap_without_moving_the_float() {
     }
 }
 
+fn cleared_bands(tree: &mut SimpleTree, root: NodeKey, range: core::ops::Range<usize>) {
+    let floats = [
+        (FloatSide::Left, 170., 10.),
+        (FloatSide::Left, 40., 10.),
+        (FloatSide::Right, 90., 50.),
+        (FloatSide::Left, 90., 30.),
+        (FloatSide::Right, 120., 30.),
+        (FloatSide::Left, 10., 40.),
+    ];
+    for &(side, width, height) in &floats[range] {
+        let mut style = float(width, height, side);
+        style.clear = ClearSide::Both;
+        tree.insert(Some(root), style);
+    }
+}
+
+#[test]
+fn a_float_testing_space_below_a_block_cannot_restore_an_earlier_gap() {
+    for (before, side, wrapped, plain, centered) in [
+        (3, FloatSide::Left, false, 90, 95),
+        (4, FloatSide::Left, false, 0, 50),
+        (6, FloatSide::Left, false, 0, 50),
+        (6, FloatSide::Left, true, 0, 50),
+        (6, FloatSide::Right, false, 0, 50),
+    ] {
+        for (center, x) in [(false, plain), (true, centered)] {
+            for budget in [1, u32::MAX] {
+                let mut tree = SimpleTree::default();
+                let root = if center {
+                    centered_root(&mut tree)
+                } else {
+                    tree.insert(None, block())
+                };
+                cleared_bands(&mut tree, root, 0..before);
+                let parent = if wrapped {
+                    tree.insert(Some(root), block())
+                } else {
+                    root
+                };
+                tree.insert(Some(parent), float(10., 10., side));
+                cleared_bands(&mut tree, root, before..6);
+                let mut item = sized(10., 10.);
+                item.display = Display::FlowRoot;
+                item.margin[0] = LengthValue::Px(21.);
+                tree.insert(Some(root), item);
+                let mut job = aligned_job(tree);
+                let id = run(&mut job, root, 200, budget).root;
+                let (at, _) = child(&job, id, 7);
+                assert_eq!([at.x, at.y], [px(x), px(21)], "{before} {side:?} {wrapped}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_float_dropped_for_width_keeps_its_first_probe_relative_to_the_previous_top() {
+    for budget in [1, u32::MAX] {
+        let mut tree = SimpleTree::default();
+        let root = centered_root(&mut tree);
+        cleared_bands(&mut tree, root, 0..4);
+        let spacer = tree.insert(Some(root), sized(200., 70.));
+        tree.insert(Some(root), float(150., 10., FloatSide::Left));
+        cleared_bands(&mut tree, root, 4..6);
+        let mut style = sized(10., 10.);
+        style.display = Display::FlowRoot;
+        let item = tree.insert(Some(root), style.clone());
+        let mut job = aligned_job(tree);
+        for (height, x) in [(70., 50), (71., 95), (70., 50)] {
+            job.begin_txn();
+            job.txn_set_style(spacer, sized(200., height));
+            style.margin[0] = LengthValue::Px(20. - height);
+            job.txn_set_style(item, style.clone());
+            while !job.commit_txn(&mut Budget::new(budget)) {}
+            let id = run(&mut job, root, 200, budget).root;
+            let (at, _) = child(&job, id, 5);
+            assert_eq!(at.y, px(100));
+            let (at, _) = child(&job, id, 8);
+            assert_eq!([at.x, at.y], [px(x), px(20)], "height {height}");
+        }
+    }
+}
+
 #[test]
 fn the_first_float_to_narrow_a_band_decides_whether_it_closes() {
     for (middle, end, height, expected) in [

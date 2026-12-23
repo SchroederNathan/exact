@@ -503,13 +503,20 @@ impl Hash for ConstraintSpace {
         self.hash_rare(state);
     }
 }
+/// Where a float first tested its width. A retry can place it at the
+/// same coordinates as clearance while leaving different gaps for a block.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FloatProbe {
+    #[default]
+    Clear,
+    AtPreviousTop,
+    BelowPreviousTop,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ExclusionRect {
     pub rect: LayoutRect,
     pub side: crate::style::FloatSide,
-    /// The float tried to fit beside a preceding float, even if it then
-    /// dropped to the same position that explicit clearance would give it.
-    pub tested_floats: bool,
+    pub first_probe: FloatProbe,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ExclusionSpace {
