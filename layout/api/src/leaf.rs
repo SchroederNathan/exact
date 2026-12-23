@@ -37,6 +37,15 @@ impl LeafSizing {
     pub fn is_replaced(self) -> bool {
         matches!(self, Self::Replaced { .. })
     }
+
+    pub(crate) fn ratio_from_host(self) -> bool {
+        matches!(
+            self,
+            Self::Replaced {
+                ratio_from_host: true
+            }
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -758,8 +767,18 @@ fn read(
     ctx: &StepContext<'_>,
     known: [Option<U>; 2],
 ) -> Result<LeafMetrics, LayoutRefusal> {
-    if let LeafSizing::Block { em } = ctx.tree.style(ctx.node).leaf_sizing {
+    let style = ctx.tree.style(ctx.node);
+    if let LeafSizing::Block { em } = style.leaf_sizing {
         return read_em_block(em, ctx, known);
+    }
+    // CSS Containment 2 §3.1 removes the object's natural ratio as well as
+    // its dimensions. A constrained read must still echo the offered sizes.
+    if let (LeafSizing::Replaced { .. }, Some(size)) = (style.leaf_sizing, style.size_containment())
+    {
+        let inner = [size.inline.unwrap_or(ZERO), size.block.unwrap_or(ZERO)];
+        return LeafMetrics::fixed(inner)
+            .measure(known)
+            .map_err(LayoutRefusal::Leaf);
     }
     let answer = source
         .ok_or(LeafFailure::Unavailable)
@@ -832,14 +851,8 @@ fn answer(
     let allow_definite_reuse = style.aspect_ratio.is_none()
         && !style.leaf_sizing.is_replaced()
         && !source.is_some_and(|source| source.text_can_overflow());
-    let authored = AspectRatio::preferred(style.aspect_ratio)?.filter(|_| {
-        !matches!(
-            style.leaf_sizing,
-            LeafSizing::Replaced {
-                ratio_from_host: true
-            }
-        )
-    });
+    let authored = AspectRatio::preferred(style.aspect_ratio)?
+        .filter(|_| !style.leaf_sizing.ratio_from_host());
     let replaced = style.leaf_sizing.is_replaced();
     let intrinsic_bounds = !space.ignore_own_bounds[0] && style.has_intrinsic_bounds(0);
     let probe = if replaced
