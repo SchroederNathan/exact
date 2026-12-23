@@ -54,6 +54,29 @@ fn uikit_blurs_standalone_text_and_refuses_other_filter_surfaces() {
 }
 
 #[test]
+fn a_product_checks_filter_surfaces_only_with_styles_or_host_controls() {
+    use exact_core_plan::{native_tables::NativeTables, StyleColumn, CONTROLS};
+
+    let plan =
+        contract::compile("component App:\n  view:\n    view filter=\"blur(2px)\"\n").unwrap();
+    let mut links = exact_core_link::dynamic(StyleColumn::Ios);
+    links.native = Some(&NativeTables::UIKIT_TEST);
+    links.property_mask &= !CONTROLS;
+    let styled = links.admit(&plan).unwrap().missing;
+    links.property_mask |= CONTROLS;
+    let plain = links.admit_linked::<false, 0>(&plan).unwrap().missing;
+    let controls = links
+        .admit_linked::<false, CONTROLS>(&plan)
+        .unwrap()
+        .missing;
+    let filter = exact_core_link::FILTER_VALUE;
+    assert_eq!(controls.get(filter), Some(&1), "{controls:?}");
+    assert_eq!(styled.get(filter), Some(&1), "{styled:?}");
+    assert_eq!(plain.get("style.unlinked"), Some(&1), "{plain:?}");
+    assert!(!plain.contains_key(filter), "{plain:?}");
+}
+
+#[test]
 fn a_filtered_label_must_stand_alone_at_each_component_mount() {
     use exact_core_plan::{vocab::NodeType, AdmissionSite::NodeBinding};
     use exact_plan::{NodesId, Plan};
