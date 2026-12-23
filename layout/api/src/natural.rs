@@ -24,7 +24,7 @@ fn automatic_height(s: &BoxStyle, calc: &CalcTable, allow_fixed_min: bool) -> bo
         && s.size[1] == LengthValue::Auto
         && (min_block_is_zero_or_unresolved(s, calc)
             || (allow_fixed_min
-                && matches!(resolve_length(s.min_size[1], None, calc), Ok(Some(v)) if v >= LayoutUnit::ZERO)))
+                && matches!(resolve_minimum(s.min_size[1], None, calc), Ok(Some(v)) if v >= LayoutUnit::ZERO)))
         && s.max_size[1] == LengthValue::Auto
 }
 
@@ -44,6 +44,24 @@ fn track_reads_block(track: &GridTrackSize, calc: &CalcTable) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether a box in `node`'s subtree can resolve a percentage or calc length along `axis`.
+/// The summary counts a `flex-basis` along the item's own direction and not its parent's,
+/// so an item of a column can read a height that the summary counts as a width.
+pub fn may_read_basis(tree: &dyn LayoutTree, node: NodeKey, axis: usize) -> bool {
+    info_may_read_basis(&tree.node_info(node), axis)
+}
+
+#[inline]
+pub fn info_may_read_basis(info: &NodeInfo<'_>, axis: usize) -> bool {
+    info.deps.reads_basis(axis, false) || axis == 1 && may_hold_column_basis(info)
+}
+
+/// Whether a percentage that the summary counts as a width can be the `flex-basis` of a
+/// column's item.
+pub fn may_hold_column_basis(info: &NodeInfo<'_>) -> bool {
+    info.deps.reads_basis(0, false) && info.hints.unproven_natural_height != 0
 }
 
 /// Whether `s`'s own block-axis properties read its parent's block percentage/calc basis,
@@ -119,11 +137,36 @@ pub fn natural_height_item(
     s: &BoxStyle,
 ) -> bool {
     let cache = tree.natural_gen().map(|gen| (arena, gen));
-    reusable(tree, Parent::Flex(cache), node, s)
+    reusable(tree, Parent::Flex(cache), node, s, false, false, 64)
+}
+
+/// Natural-height invariance for a column flex item. When `s` is inflexible
+/// (`flex-grow: 0; flex-shrink: 0`), its own non-intrinsic `min-height`/`max-height`
+/// bounds resolve identically in a single `Layout` pass with `ignore_own_bounds[1] = false`.
+#[inline(never)]
+pub fn natural_height_column_item(
+    tree: &dyn LayoutTree,
+    arena: &FragmentArena,
+    node: NodeKey,
+    s: &BoxStyle,
+    wide: bool,
+    walk_budget: u16,
+) -> bool {
+    let cache = tree.natural_gen().map(|gen| (arena, gen));
+    let inflexible = wide && s.flex_grow == 0. && s.flex_shrink == 0.;
+    reusable(
+        tree,
+        Parent::Flex(cache),
+        node,
+        s,
+        inflexible,
+        wide,
+        walk_budget,
+    )
 }
 
 pub fn natural_grid_item(tree: &dyn LayoutTree, node: NodeKey, s: &BoxStyle) -> bool {
-    reusable(tree, Parent::Grid, node, s)
+    reusable(tree, Parent::Grid, node, s, false, false, 64)
 }
 
 pub(crate) fn style_natural_ok(s: &BoxStyle, calc: &CalcTable, deps: &SubtreeDeps) -> bool {
@@ -132,10 +175,7 @@ pub(crate) fn style_natural_ok(s: &BoxStyle, calc: &CalcTable, deps: &SubtreeDep
         && !s.uses_intrinsic_keyword(1)
         && (s.display != Display::Flex
             || s.flex_wrap == FlexWrap::Nowrap
-            || matches!(
-                s.flex_direction,
-                FlexDirection::Row | FlexDirection::RowReverse
-            ))
+            || !s.flex_direction.is_column())
         // Sticky displacement is projected from the accepted flow geometry.
         // Absolute descendants contained inside the subtree see the same containing
         // block when the measured height holds; escaping ones are refused via out_of_flow.
@@ -157,33 +197,81 @@ pub(crate) fn style_natural_ok(s: &BoxStyle, calc: &CalcTable, deps: &SubtreeDep
         && !s.gap[1].reads_basis(calc)
 }
 
-fn reusable(tree: &dyn LayoutTree, parent: Parent<'_>, node: NodeKey, s: &BoxStyle) -> bool {
+fn descendant_auto_height(s: &BoxStyle) -> bool {
+    s.aspect_ratio.is_none()
+        && s.size[1] == LengthValue::Auto
+        && (s.min_size[1] == LengthValue::Auto || s.min_size[1].is_nonneg_finite_px())
+        && (s.max_size[1] == LengthValue::Auto || s.max_size[1].is_nonneg_finite_px())
+}
+
+fn reusable(
+    tree: &dyn LayoutTree,
+    parent: Parent<'_>,
+    node: NodeKey,
+    s: &BoxStyle,
+    allow_own_bounds: bool,
+    wide: bool,
+    walk_budget: u16,
+) -> bool {
+    let calc = tree.calc_table();
     let allow_min = matches!(parent, Parent::Grid) && s.display != Display::Grid;
-    if matches!(
-        s.position,
-        Position::Static | Position::Relative | Position::Sticky
-    ) && automatic_height(s, tree.calc_table(), allow_min)
+    let root_ok = if allow_own_bounds {
+        s.aspect_ratio.is_none()
+            && s.size[1] == LengthValue::Auto
+            && !s.has_intrinsic_bounds(1)
+            && tree.deps(node).nan_lengths == 0
+            && !s.gap[1].reads_basis(calc)
+            && (s.display == Display::Flex
+                || (s.display == Display::Block && s.align_content == AlignContent::Normal))
+    } else {
+        automatic_height(s, calc, allow_min)
+    };
+    if !root_ok {
+        return false;
+    }
+    if !allow_own_bounds
+        && matches!(
+            s.position,
+            Position::Static | Position::Relative | Position::Sticky
+        )
         && tree.hints(node).unproven_natural_height == 0
     {
         return true;
     }
-    if let Some(result) = parent.cached(node) {
-        return result;
+    if !allow_own_bounds && !wide {
+        if let Some(result) = parent.cached(node) {
+            return result;
+        }
     }
     let result = s.writing.mode == WritingMode::HorizontalTb
-        && automatic_height(s, tree.calc_table(), allow_min)
         && if tree.has_measured_leaf(node) {
-            tree.leaf_source(node)
-                .flatten()
-                .is_some_and(|src| src.natural_block_is_final())
+            !allow_own_bounds
+                && tree
+                    .leaf_source(node)
+                    .flatten()
+                    .is_some_and(|src| src.natural_block_is_final())
         } else {
-            let mut budget = 64;
-            natural_box(tree, parent, node, s, 12, &mut budget, allow_min)
+            let mut budget = walk_budget;
+            natural_box(
+                tree,
+                parent,
+                node,
+                s,
+                12,
+                &mut budget,
+                allow_min,
+                wide,
+                true,
+                false,
+            )
         };
-    parent.record(node, result);
+    if !allow_own_bounds && !wide {
+        parent.record(node, result);
+    }
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 fn natural_box(
     tree: &dyn LayoutTree,
     parent: Parent<'_>,
@@ -192,12 +280,20 @@ fn natural_box(
     depth: u8,
     budget: &mut u16,
     allow_min: bool,
+    wide: bool,
+    is_root: bool,
+    parent_col_flex: bool,
 ) -> bool {
     let calc = tree.calc_table();
     if !matches!(s.position, Position::Static | Position::Relative)
         || s.float != FloatSide::None
         || s.writing.mode != WritingMode::HorizontalTb
-        || !automatic_height(s, calc, allow_min)
+        || (!is_root
+            && !if wide {
+                descendant_auto_height(s)
+            } else {
+                automatic_height(s, calc, allow_min)
+            })
         || s.gutter_extent(0) != LayoutUnit::ZERO
         || s.gutter_extent(1) != LayoutUnit::ZERO
         || s.block.is_some()
@@ -217,11 +313,7 @@ fn natural_box(
                 .all(|track| row_track_independent(track, calc));
     }
     let is_flex = s.display == Display::Flex
-        && (s.flex_wrap == FlexWrap::Nowrap
-            || matches!(
-                s.flex_direction,
-                FlexDirection::Row | FlexDirection::RowReverse
-            ));
+        && (s.flex_wrap == FlexWrap::Nowrap || !s.flex_direction.is_column());
     if depth == 0 || (s.display != Display::Block && !is_flex) {
         return false;
     }
@@ -233,22 +325,23 @@ fn natural_box(
     if s.gap[1].reads_basis(calc) {
         return false;
     }
-    let own_deps = s.dependencies(calc);
-    if !row_basis_independent(&own_deps) {
+    if !is_root
+        && if wide {
+            own_reads_block_basis(s, parent_col_flex, calc)
+        } else {
+            !row_basis_independent(&s.dependencies(calc))
+        }
+    {
         return false;
     }
-    if children.is_empty() && !row_basis_independent(tree.deps(node)) {
+    if children.is_empty() && !is_root && !row_basis_independent(tree.deps(node)) {
         return false;
     }
     if children.len() > usize::from(*budget) {
         return false;
     }
     *budget -= children.len() as u16;
-    let col_flex = is_flex
-        && matches!(
-            s.flex_direction,
-            FlexDirection::Column | FlexDirection::ColumnReverse
-        );
+    let col_flex = is_flex && s.flex_direction.is_column();
     for &c in children {
         let cs = tree.style(c);
         if cs.display == Display::None {
@@ -271,13 +364,24 @@ fn natural_box(
         if !matches!(cs.position, Position::Static | Position::Relative) {
             return false;
         }
+        // The offset of a relative box is a percentage of this box's height.
+        if cs.position == Position::Relative
+            && [cs.inset[0], cs.inset[2]]
+                .iter()
+                .any(|v| v.reads_basis(calc))
+        {
+            return false;
+        }
         let col_px_basis = col_flex && cs.flex_basis.is_nonneg_finite_px();
         if col_flex && cs.flex_basis != LengthValue::Auto && !col_px_basis {
             return false;
         }
         let fixed_block_isolated = cs.aspect_ratio.is_none()
             && (matches!(resolve_length(cs.size[1], None, calc), Ok(Some(v)) if v >= LayoutUnit::ZERO)
-                || (col_px_basis && !cs.automatic_content_minimum(1)))
+                // A wrapping column in it can still take its width from a percentage height.
+                || (col_px_basis
+                    && !cs.automatic_content_minimum(1)
+                    && !cs.size[1].reads_basis(calc)))
             && !cs.min_size[1].reads_basis(calc)
             && !cs.max_size[1].reads_basis(calc)
             && !cs.uses_intrinsic_keyword(1)
@@ -289,16 +393,23 @@ fn natural_box(
             && matches!(cs.display, Display::Block | Display::Flex | Display::Grid);
         let child_ok = if tree.has_measured_leaf(c) {
             tree.leaf_source(c).flatten().is_some_and(|src| {
-                cs.aspect_ratio.is_none()
+                !own_reads_block_basis(cs, col_flex, calc)
+                    && cs.aspect_ratio.is_none()
                     && (cs.size[1] == LengthValue::Auto
                         || matches!(resolve_length(cs.size[1], None, calc), Ok(Some(v)) if v >= LayoutUnit::ZERO))
-                    && min_block_is_zero_or_unresolved(cs, calc)
-                    && cs.max_size[1] == LengthValue::Auto
+                    && (cs.min_size[1] == LengthValue::Auto
+                        || if wide {
+                            cs.min_size[1].is_nonneg_finite_px()
+                        } else {
+                            cs.min_size[1].is_zero_px()
+                        })
+                    && (cs.max_size[1] == LengthValue::Auto
+                        || (wide && cs.max_size[1].is_nonneg_finite_px()))
                     && src.natural_block_is_final()
             })
         } else if tree.children(c).is_empty() && tree.text(c).is_empty() {
             let cdeps = tree.deps(c);
-            row_basis_independent(cdeps)
+            (row_basis_independent(cdeps) || (wide && !own_reads_block_basis(cs, col_flex, calc)))
                 && (!grid || cdeps.available_block == 0)
                 && cs.gutter_extent(0) == LayoutUnit::ZERO
                 && cs.gutter_extent(1) == LayoutUnit::ZERO
@@ -313,14 +424,32 @@ fn natural_box(
             true
         } else if cs.size[1] == LengthValue::Auto && tree.hints(c).unproven_natural_height == 0 {
             true
-        } else if !automatic_height(cs, calc, false) {
+        } else if !if wide {
+            descendant_auto_height(cs)
+        } else {
+            automatic_height(cs, calc, false)
+        } {
             false
-        } else if tree.hints(c).unproven_natural_height == 0 || parent.cached(c) == Some(true) {
+        } else if tree.hints(c).unproven_natural_height == 0
+            // Cached for `c` as an item, whose own bounds its parent resolves.
+            || (parent.cached(c) == Some(true) && !own_reads_block_basis(cs, col_flex, calc))
+        {
             true
         } else {
-            let ok = natural_box(tree, parent, c, cs, depth - 1, budget, false);
+            let ok = natural_box(
+                tree,
+                parent,
+                c,
+                cs,
+                depth - 1,
+                budget,
+                false,
+                wide,
+                false,
+                col_flex,
+            );
             // A failed nested walk may only have run out of its parent's budget.
-            if ok {
+            if ok && !wide {
                 parent.record(c, true);
             }
             ok

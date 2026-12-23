@@ -322,13 +322,19 @@ impl Command {
             }
             event
         };
-        self.root
-            .tx
-            .borrow()
-            .as_ref()
-            .ok_or_else(retired)?
-            .try_send(event)
-            .map_err(|_| HRESULT(UIA_E_INVALIDOPERATION as i32).into())
+        let channel = self.root.tx.borrow();
+        let tx = channel.as_ref().ok_or_else(retired)?;
+        let busy = HRESULT(UIA_E_INVALIDOPERATION as i32);
+        #[cfg(feature = "player")]
+        if let Some(gate) = self.root.watch.targets.buttons.media() {
+            return gate
+                .submit(event.version, &self.root.watch.targets.version, || {
+                    tx.try_send(event).is_ok()
+                })
+                .then_some(())
+                .ok_or_else(|| busy.into());
+        }
+        tx.try_send(event).map_err(|_| busy.into())
     }
 }
 

@@ -77,19 +77,39 @@ struct Shown {
     pending: Weak<()>,
 }
 
+#[derive(Default)]
+struct Readers {
+    shown: Mutex<Weak<Mutex<Shown>>>,
+    #[cfg(all(windows, feature = "player"))]
+    media: win32::playback::Admission,
+}
+
 #[derive(Clone, Default)]
-pub(super) struct Slot(Arc<std::sync::OnceLock<Mutex<Weak<Mutex<Shown>>>>>);
+pub(super) struct Slot(Arc<std::sync::OnceLock<Readers>>);
+
+#[cfg(all(windows, feature = "player"))]
+impl Slot {
+    pub(super) fn media(&self) -> Option<&win32::playback::Admission> {
+        self.0.get().map(|r| &r.media)
+    }
+}
 
 #[derive(Clone)]
 pub struct Watch {
-    targets: Targets,
+    pub(super) targets: Targets,
     shown: Arc<Mutex<Shown>>,
 }
 
 impl Targets {
     /// Request the commands at the next presentation. Send Expose for an idle window.
     pub fn watch_buttons(&self) -> Watch {
-        let mut slot = self.buttons.0.get_or_init(Default::default).lock().unwrap();
+        let mut slot = self
+            .buttons
+            .0
+            .get_or_init(Default::default)
+            .shown
+            .lock()
+            .unwrap();
         let shown = slot.upgrade().unwrap_or_default();
         *slot = Arc::downgrade(&shown);
         Watch {
@@ -282,7 +302,7 @@ impl Viewport {
             .buttons
             .0
             .get()
-            .and_then(|slot| slot.lock().unwrap().upgrade())
+            .and_then(|slot| slot.shown.lock().unwrap().upgrade())
         else {
             return;
         };
