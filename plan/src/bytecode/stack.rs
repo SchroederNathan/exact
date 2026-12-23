@@ -91,6 +91,10 @@ fn locals_in_scope(code: &[u8]) -> Option<()> {
 /// An operand's outer kind and the type information needed by its consumer.
 pub type Operand = (Kind, Detail);
 
+// An empty literal supplies no item to a map, but the callback can still
+// determine the output type. A real unit value always has Plain detail.
+const NO_ITEM: Operand = (Kind::Unit, Empty);
+
 /// A refinement of a scalar or record, or the payload of a list or option.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Detail {
@@ -491,23 +495,25 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
                 Op::Map | Op::Filter if producer && stack.last()?.0 == List => {
                     let end = arg as usize;
                     let keys = step.op == Op::Map && prior == Some(Prefix::Copies);
-                    if stack.last()?.1 == Empty {
+                    if step.op == Op::Filter && stack.last()?.1 == Empty {
                         skip_to = end;
-                        prefix = keys.then_some(Prefix::Keys);
-                    } else {
-                        let input = stack.pop()?.1;
-                        locals
-                            .typed
-                            .extend([self.element(plan, input)?, (Number, Plain)]);
-                        callbacks.push(Callback {
-                            end,
-                            stack: core::mem::take(&mut stack),
-                            locals: locals.typed.len() - 2,
-                            input,
-                            filter: step.op == Op::Filter,
-                            keys,
-                        });
+                        continue;
                     }
+                    let input = stack.pop()?.1;
+                    let item = if input == Empty {
+                        NO_ITEM
+                    } else {
+                        self.element(plan, input)?
+                    };
+                    locals.typed.extend([item, (Number, Plain)]);
+                    callbacks.push(Callback {
+                        end,
+                        stack: core::mem::take(&mut stack),
+                        locals: locals.typed.len() - 2,
+                        input,
+                        filter: step.op == Op::Filter,
+                        keys,
+                    });
                     continue;
                 }
                 Op::Call if producer => {
@@ -695,6 +701,9 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
 
     /// A map preserves the source count. A filter can only reduce it.
     fn mapped(&mut self, p: &Plan, source: Detail, result: Operand) -> Detail {
+        if result == NO_ITEM {
+            return Empty;
+        }
         self.wrap(result, self.maximum(p, source))
     }
 
@@ -789,8 +798,11 @@ impl<const GUARD_DEPTH: usize> StackTypes<GUARD_DEPTH> {
     }
 
     fn merge(&mut self, p: &Plan, a: Operand, b: Operand, depth: u32) -> Option<Operand> {
-        if a == b {
+        if a == b || b == NO_ITEM {
             return Some(a);
+        }
+        if a == NO_ITEM {
+            return Some(b);
         }
         (a.0 == b.0).then_some(())?;
         match (a.0, a.1, b.1) {

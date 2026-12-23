@@ -178,6 +178,36 @@ fn a_named_empty_prefix_does_not_raise_the_concatenation_bound() {
 }
 
 #[test]
+fn an_empty_map_still_has_a_callback_result_type() {
+    for (rows, guard) in [
+        (r#"[].map(x => "Lake")"#, r#"name == """#),
+        (r#"[].map(x => x == "Lake")"#, "name"),
+        (
+            r#"[].map(x => "Lake").map(s => s.trim())"#,
+            "name.isEmpty()",
+        ),
+        ("[].map(x => x == x)", "name"),
+        (r#"[].map(x => x).concat(["Lake"])"#, r#"name == """#),
+        ("[].map((x, i) => i)", "name == 0"),
+        (r#"[].map(x => ["Lake"]).flat()"#, "name.trim().isEmpty()"),
+    ] {
+        let source = format!(
+            r#"component App:
+  derive wrong = [1].map(x => [x])
+  view:
+    column:
+      for name, i in {rows} key=i:
+        text "Lake" filter=({guard} ? "none" : "blur(2px)")
+"#
+        );
+        let mut p = plan(&source);
+        check_filter_mount(&p, true);
+        p.regions[0].subject = p.derives[0].body;
+        check_filter_mount(&p, false);
+    }
+}
+
+#[test]
 fn a_filter_keeps_the_item_type_of_a_zero_length_slice() {
     for end in [0, 1] {
         for call in ["", " && query.trim().isEmpty()"] {
