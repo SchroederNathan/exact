@@ -1055,7 +1055,8 @@ impl Item {
         space.fixed[a] = Some((main, Definite(self.definite_main(c))));
         space.available[a] = Available::Definite(main);
         let transferred_min = self.transfers_inline_minimum(s);
-        // The parent has already enforced the intrinsic bounds.
+        // The parent has enforced the intrinsic bounds. A refit breaks
+        // at the assigned height while child percentages stay indefinite.
         let refit = self.fits_column_at_height();
         space.ignore_own_size[a] = refit;
         space.ignore_own_bounds[a] = s.has_intrinsic_bounds(a) || refit;
