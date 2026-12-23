@@ -288,7 +288,8 @@ pub(crate) struct BlockExtras {
     pub(crate) bubbles: VecDeque<Bubble>,
     pub(crate) float_bottom: U,
     pub(crate) float_top: Option<U>,
-    pub(crate) band_top: [Option<U>; 2],
+    pub(crate) left_start: Option<U>,
+    pub(crate) right_end: Option<U>,
     pub(crate) adjoining_floats: u8,
     pub(crate) clear_bottom: [Option<U>; 2],
     pub(crate) alignment: content_alignment::Alignment,
@@ -303,7 +304,11 @@ impl BlockExtras {
         let side = usize::from(e.side != FloatSide::Left);
         self.float_top = self.float_top.max(Some(top));
         if e.rect.width > Z {
-            self.band_top[side] = self.band_top[side].max(Some(top));
+            if e.side == FloatSide::Left {
+                self.left_start = Some(self.left_start.map_or(e.rect.x, |x| x.min(e.rect.x)));
+            } else {
+                self.right_end = self.right_end.max(Some(e.rect.x + e.rect.width));
+            }
         }
         self.clear_bottom[side] = self.clear_bottom[side].max(Some(e.rect.y + e.rect.height));
     }
