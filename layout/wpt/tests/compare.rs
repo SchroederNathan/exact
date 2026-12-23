@@ -484,8 +484,8 @@ fn complete_flex_group(
     let Some(&[parent, _]) = doc.checked.first().map(Vec::as_slice) else {
         return false;
     };
-    if !doc.single_static_check()
-        || !doc.inline_call
+    if doc.calls != 1
+        || !doc.checks_during_parse()
         || !doc.stable_when_logging()
         || hidden[parent]
         || !flex(tree.style(nodes[parent]).display)

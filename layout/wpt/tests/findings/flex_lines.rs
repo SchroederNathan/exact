@@ -1007,8 +1007,66 @@ fn unmeasured_flex_items_require_a_complete_static_group() {
         "<script>window.onload = () => {checkLayout('#t > div');};</script>",
         "unchecked target",
     );
+    refuse(
+        BALANCED_ITEMS,
+        "<script>document.fonts.ready.then(() => checkLayout('#t > div'))</script>",
+        "unchecked target",
+    );
     let none = BALANCED_ITEMS.replace("data-expected-width", "data-test-width");
     refuse(&none, script, "no checked expectations");
+}
+
+#[test]
+fn positioned_flex_rows_need_a_known_height_basis() {
+    let row = r#"<style>
+        body {margin:0}
+        #t {display:flex;flex-wrap:balance;position:absolute;width:100px;top:0;bottom:0}
+        #t > div {width:50px}
+        </style>
+        <div id="t"><div data-expected-height="0"></div><div></div></div>"#;
+    refuse(row, CHECK, "flex viewport height");
+    refuse(
+        &row.replace("top:0;bottom:0", "height:50%"),
+        CHECK,
+        "flex viewport height",
+    );
+    let local = row.replace("<style>", "<style>body {position:relative}");
+    admit(&local, CHECK);
+    refuse(
+        &local.replace("position:absolute", "position:fixed"),
+        CHECK,
+        "flex viewport height",
+    );
+    let fixed = row
+        .replace("top:0;bottom:0", "height:80px")
+        .replace("height=\"0\"", "height=\"80\"");
+    admit(&fixed, CHECK);
+}
+
+#[test]
+fn an_appended_log_can_stretch_a_flex_row_between_item_checks() {
+    let row = r#"<style>
+        body {margin:0;position:relative}
+        #t {position:absolute;top:0;bottom:0;width:100px;display:flex;flex-wrap:balance}
+        #t > div {width:50px}
+        </style>
+        <div id="t"><div></div><div data-expected-height="0"></div></div>"#;
+    let direct = "<script>checkLayout('#t > div')</script>";
+    let later = "<script>document.fonts.ready.then(() => checkLayout('#t > div'))</script>";
+    admit(row, direct);
+    refuse(row, later, "harness log");
+    let checked = row.replace("<div></div>", r#"<div data-expected-height="0"></div>"#);
+    admit(&checked, direct);
+    admit(
+        &checked,
+        "<script>checkLayout('#t > div', false);checkLayout('#t > div')</script>",
+    );
+    refuse(&checked, later, "harness log");
+    admit(&checked.replace("position:absolute;", ""), later);
+    let fixed_body = checked
+        .replace("margin:0", "margin:0;height:80px")
+        .replace("height=\"0\"", "height=\"80\"");
+    admit(&fixed_body, later);
 }
 
 #[test]

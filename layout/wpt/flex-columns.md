@@ -46,13 +46,22 @@ when measuring that width and 10 px when breaking lines. Ordinary and
 balanced wrapping use the fitted width whether the parent supplies it
 or the row fits itself.
 
-The harness counts checks across the whole call. A single inline call
-can select all the in-flow items of one flex container in document order
-and check border-box sizes on just some of them. Require visible items
-without descendant elements, no existing log and no selectors that
-depend on later siblings. Visit every item in both browser documents
-and validate every key. A 150 px item can occupy the first line alone
-even when all three width checks apply to the second line.
+The harness counts checks across the whole call. A single call during
+parsing can select every in-flow item in document order and check
+border-box sizes on just some of them. Require one flex container,
+visible items without descendant elements, no existing log and no
+selectors that depend on later siblings. Visit every item in both
+browser documents and validate every key. A 150 px item can occupy
+the first line alone even when all three width checks apply to the
+second line.
+
+The layout root measures the document. Refuse positioned flex boxes
+that need the viewport height to resolve their height or its bounds.
+An absolutely positioned box can instead use a positioned ancestor.
+When a check waits for `document.fonts.ready`, the harness can append
+its log between targets. A positioned body can then grow and stretch
+a row from 0 to 18 px. Refuse that dependency even when every item
+carries an expectation. A fixed-height body keeps its size.
 
 ## Nested flex columns
 

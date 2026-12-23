@@ -955,6 +955,7 @@ pub fn convert_with_overrides(
         computed.push(style);
     }
     tables::validate_positioned(doc, &styles, &computed)?;
+    flow::positioned_flex_heights(doc, &styles, &computed, &tree.calc)?;
     let mut before_boxes: Vec<Option<(parity::Computed, String)>> =
         (0..styles.len()).map(|_| None).collect();
     let rem = styles.first().map_or(16., |r| r.font.size);

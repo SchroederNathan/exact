@@ -40,6 +40,50 @@ pub(super) fn margin(key: &str) -> bool {
     )
 }
 
+pub(super) fn positioned_flex_heights(
+    doc: &Document<'_>,
+    styles: &[Resolved],
+    computed: &[parity::Computed],
+    calc: &exact_layout::CalcTable,
+) -> Result<(), String> {
+    for (i, item) in styles.iter().enumerate() {
+        if item.hidden || !item.positioned || !super::flex(item.display) {
+            continue;
+        }
+        let s = &computed[i].style;
+        let h = usize::from(!s.writing.mode.is_vertical());
+        let stretches = s.size[h] == LengthValue::Auto
+            && s.inset[0] != LengthValue::Auto
+            && s.inset[2] != LengthValue::Auto;
+        if !stretches
+            && ![s.size[h], s.min_size[h], s.max_size[h]]
+                .iter()
+                .any(|v| v.reads_basis(calc) || v.is_stretch())
+        {
+            continue;
+        }
+        // The layout root has the document's height. Only a positioned
+        // ancestor gives this flex box a local height instead of the viewport.
+        let parent = doc
+            .ancestors(i)
+            .find(|&p| computed[p].style.position != Position::Static)
+            .filter(|_| s.position == Position::Absolute)
+            .ok_or("flex viewport height")?;
+        // After parsing, testharness.js can append a log between targets.
+        let block = &computed[parent].style;
+        let height = usize::from(!block.writing.mode.is_vertical());
+        if matches!(doc.elements[parent].name.as_str(), "html" | "body")
+            && !block.size[height].is_nonneg_finite_px()
+            && doc.checked.len() > 1
+            && !doc.checks_during_parse()
+            && doc.harness_log().is_none()
+        {
+            return Err("harness log".into());
+        }
+    }
+    Ok(())
+}
+
 // Propagated overflow affects the viewport, leaving the source box in
 // normal flow. An inner scroll container can change the formatting context.
 pub(super) fn normal_path(name: &str, viewport: bool, rules: &BTreeMap<String, String>) -> bool {

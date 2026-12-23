@@ -580,7 +580,6 @@ pub fn expand(name: &str, value: &str) -> Result<Declarations, String> {
         }
         "flex-wrap" => put(name, flex_wrap(&seq).ok_or_else(bad)?),
         "flex-flow" => {
-            // The direction can go on either side of a two-keyword wrap value.
             let (direction, wrap) = match seq.as_slice() {
                 [d] if one_of(d, FLEX_DIRECTIONS) => (*d, "nowrap"),
                 [d, rest @ ..] | [rest @ .., d] if one_of(d, FLEX_DIRECTIONS) => {

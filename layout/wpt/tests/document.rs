@@ -307,6 +307,7 @@ pub struct Document<'a> {
     pub actions: Vec<ScriptAction>,
     pub grid_resize: Option<mutations::GridResize>,
     pub harness_tests: usize,
+    deferred_check: bool,
     pub calls: usize,
     pub ahem: AhemLoad,
     pub inline_call: bool,
@@ -729,6 +730,7 @@ impl<'a> Document<'a> {
             actions: vec![],
             grid_resize: None,
             harness_tests: 0,
+            deferred_check: false,
             calls: 0,
             ahem: AhemLoad::Unavailable,
             inline_call: false,
@@ -859,6 +861,7 @@ impl<'a> Document<'a> {
                                 {
                                     return Err("script before document is ready".into());
                                 }
+                                result.deferred_check |= when == When::Deferred;
                                 inline_time = Some(when);
                             }
                             calls.extend(found);
@@ -1117,6 +1120,11 @@ impl<'a> Document<'a> {
     // style rules only to elements present before the first call.
     pub fn single_static_check(&self) -> bool {
         self.calls == 1 && self.actions.is_empty()
+    }
+
+    /// An inline script can defer a static check until the font set is ready.
+    pub fn checks_during_parse(&self) -> bool {
+        self.inline_call && !self.deferred_check && self.actions.is_empty()
     }
 
     fn font_at_load(&self) -> Result<AhemLoad, String> {
