@@ -60,13 +60,18 @@ browser documents and validate every key. A 150 px item can occupy
 the first line alone even when all three width checks apply to the
 second line.
 
-The layout root measures the document. Refuse positioned flex boxes
-that need the viewport height to resolve their height or its bounds.
-An absolutely positioned box can instead use a positioned ancestor.
-When a check waits for `document.fonts.ready`, the harness can append
-its log between targets. A positioned body can then grow and stretch
-a row from 0 to 18 px. Refuse that dependency even when every item
-carries an expectation. A fixed-height body keeps its size.
+The layout root measures the document. Refuse a positioned flex box,
+wrapper or descendant that needs the viewport height for sizing or
+placement. Even a 20 px row needs that height for `top:50%`, a bottom
+anchor or centering between opposing insets. An absolutely positioned
+box can use a local containing block.
+
+After parsing, the harness can append its log before measuring the
+first target. A positioned body can then grow and stretch a row from
+0 to 18 px, even through a positioned wrapper. Check the containing
+block at each call, including scripted calls. A pixel height with
+automatic or pixel limits stays fixed. An intrinsic minimum can let
+the body grow even when its preferred height is zero.
 
 ## Nested flex columns
 

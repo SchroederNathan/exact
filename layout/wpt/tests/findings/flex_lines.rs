@@ -1083,7 +1083,7 @@ fn positioned_flex_rows_need_a_known_height_basis() {
 }
 
 #[test]
-fn an_appended_log_can_stretch_a_flex_row_between_item_checks() {
+fn an_appended_log_can_stretch_a_flex_row_before_the_first_check() {
     let row = r#"<style>
         body {margin:0;position:relative}
         #t {position:absolute;top:0;bottom:0;width:100px;display:flex;flex-wrap:balance}
@@ -1093,7 +1093,7 @@ fn an_appended_log_can_stretch_a_flex_row_between_item_checks() {
     let direct = "<script>checkLayout('#t > div')</script>";
     let later = "<script>document.fonts.ready.then(() => checkLayout('#t > div'))</script>";
     admit(row, direct);
-    refuse(row, later, "harness log");
+    refuse(row, later, "unchecked target");
     let checked = row.replace("<div></div>", r#"<div data-expected-height="0"></div>"#);
     admit(&checked, direct);
     admit(
@@ -1101,11 +1101,71 @@ fn an_appended_log_can_stretch_a_flex_row_between_item_checks() {
         "<script>checkLayout('#t > div', false);checkLayout('#t > div')</script>",
     );
     refuse(&checked, later, "harness log");
+    refuse(&checked, READY, "harness log");
+    refuse(
+        &checked,
+        "<script>window.onload = () => {t.style.width='100px';checkLayout('#t > div');};</script>",
+        "harness log",
+    );
     admit(&checked.replace("position:absolute;", ""), later);
     let fixed_body = checked
         .replace("margin:0", "margin:0;height:80px")
         .replace("height=\"0\"", "height=\"80\"");
     admit(&fixed_body, later);
+}
+
+#[test]
+fn a_positioned_wrapper_can_pass_its_height_to_a_flex_row() {
+    let wrapped = r#"<style>
+        body {margin:0}
+        #box {position:absolute;top:0;bottom:0;width:100px}
+        #t {display:flex;flex-wrap:balance;height:100%}
+        </style>
+        <div id="box"><div id="t" data-expected-height="0"></div></div>"#;
+    refuse(wrapped, CHECK, "flex viewport height");
+    let local = wrapped.replace("margin:0", "margin:0;position:relative");
+    admit(&local, CHECK);
+    refuse(&local, READY, "harness log");
+    let nested = local.replace("height:100%", "position:absolute;top:0;bottom:0");
+    refuse(&nested, READY, "harness log");
+    let fixed = local
+        .replace("top:0;bottom:0", "height:40px")
+        .replace(r#"height="0""#, r#"height="40""#);
+    admit(&fixed, READY);
+}
+
+#[test]
+fn an_intrinsic_bound_can_let_the_log_resize_a_positioned_body() {
+    for sizes in [
+        "height:0;min-height:min-content",
+        "height:0;min-height:fit-content",
+        "height:60px;max-height:max-content",
+    ] {
+        let page = format!(
+            r#"<style>body {{position:relative;margin:0;{sizes}}}
+            #t {{position:absolute;top:0;bottom:0;display:flex;flex-wrap:balance}}
+            </style><div id="t" data-expected-height="0"></div>"#
+        );
+        admit(&page, CHECK);
+        refuse(&page, READY, "harness log");
+    }
+}
+
+#[test]
+fn a_fixed_height_row_can_still_need_the_viewport_for_its_offset() {
+    for (placement, offset) in [
+        ("top:50%", 0),
+        ("bottom:0", -20),
+        ("top:0;bottom:0;margin:auto 0", -10),
+        ("top:0;bottom:0;align-self:center", -10),
+    ] {
+        let page = format!(
+            r#"<style>body {{margin:0}} #t {{display:flex;flex-wrap:balance;
+                position:absolute;height:20px;{placement}}}</style>
+                <div id="t" data-offset-y="{offset}"></div>"#
+        );
+        refuse(&page, CHECK, "flex viewport height");
+    }
 }
 
 #[test]
