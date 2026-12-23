@@ -390,34 +390,19 @@ mod domain {
                 .any(|n| node_bindings(p, &n).any(&mut matches))
     }
 
-    // The some arm discards the bound payload. The none arm pops the option
-    // that JumpIfNone inspected. Both leave just their literal at Return.
     fn optional_display(p: &Plan, b: &BindingsRow, steps: &[Step], ret: u64) -> Option<[Value; 2]> {
-        use Opcode::{BindLocal, DropLocal, Jump, JumpIfNone, LoadSlot, Pop, Str, Unwrap};
-        let [(_, LoadSlot, slot), (_, JumpIfNone, other), (_, Unwrap, _), (_, BindLocal, _), ref arms @ ..] =
-            *steps
-        else {
+        let ([(_, Opcode::LoadSlot, slot)], pair) = keywords::matched(p, steps, ret)? else {
             return None;
         };
-        let [(_, Str, yes), (_, DropLocal, _), (_, Jump, end), (none, Pop, _), (_, Str, no)] =
-            *arms
-        else {
-            return None;
-        };
-        let row = p.slot(SlotsId(slot as u32));
+        let row = p.slot(SlotsId(*slot as u32));
         let ty = p.type_(row.ty);
-        if other != none
-            || end != ret
-            || row.owner.is_some()
-            || row.late
-            || ty.kind != exact_plan::TypeKind::Option
-            || ty.elem.is_none()
-            || regional(p, |row| row == *b)
-        {
-            return None;
-        }
-        let pair = [literal(p, Str, yes)?, literal(p, Str, no)?];
-        (pair[0] != pair[1]).then_some(pair)
+        (row.owner.is_none()
+            && !row.late
+            && ty.kind == exact_plan::TypeKind::Option
+            && ty.elem.is_some()
+            && !regional(p, |row| row == *b)
+            && pair[0] != pair[1])
+            .then_some(pair)
     }
 
     pub(crate) fn local_display_guard<const OPTIONAL: bool>(p: &Plan, b: &BindingsRow) -> bool {
@@ -553,7 +538,7 @@ mod domain {
                     Some(())
                 });
             }
-            if let Some(pair) = keywords::matched(p, steps, join) {
+            if let Some((_, pair)) = keywords::matched(p, steps, join) {
                 values.extend(pair);
                 return Some(());
             }
