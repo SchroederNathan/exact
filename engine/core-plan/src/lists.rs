@@ -431,21 +431,16 @@ fn horizontal_direction(p: &Plan, id: NodesId) -> bool {
     })
 }
 
-fn fixed_height(p: &Plan, id: NodesId) -> bool {
-    style(p, id, StyleId::Height).is_some_and(|b| every_value(p, &b, |v| fixed(v).is_some()))
-}
-
 fn unique_style_binding(p: &Plan, id: NodesId, key: StyleId) -> Option<BindingsRow> {
     let mut values = bindings(p, id).filter(|b| b.is_style(key));
     values.next().filter(|_| values.next().is_none())
 }
 
-fn literal_style_units(p: &Plan, binding: &BindingsRow) -> Option<i32> {
-    let value = crate::literal_value(p, binding).filter(|v| {
-        v.as_str()
-            .is_none_or(|s| crate::theme::any_token(p, s).is_none())
-    })?;
-    layout_units(&value)
+fn literal_units(p: &Plan, binding: &BindingsRow) -> Option<i32> {
+    let plain = |s: &str| crate::theme::any_token(p, s).is_none();
+    crate::literal_value(p, binding)
+        .filter(|v| v.as_str().is_none_or(plain))
+        .and_then(|v| layout_units(&v))
 }
 
 fn placed_by_parent(b: &BindingsRow) -> bool {
@@ -499,15 +494,14 @@ fn exact_block_heights<const C: bool, const F: bool>(p: &Plan, id: NodesId) -> O
         return None;
     }
     let mut heights = Vec::new();
-    let height = unique_style_binding(p, id, Height).and_then(|b| literal_style_units(p, &b));
+    let height = unique_style_binding(p, id, Height).and_then(|b| literal_units(p, &b));
     for (key, b) in style_bindings(p, id) {
         match key {
             Height
                 if local_values::<C>(p, id, &b, |v| {
                     layout_units(v).map(|u| heights.push(u)).is_some()
                 }) => {}
-            MinHeight | MaxHeight
-                if height.is_some_and(|h| literal_style_units(p, &b) == Some(h)) => {}
+            MinHeight | MaxHeight if height.is_some_and(|h| literal_units(p, &b) == Some(h)) => {}
             Height | MinHeight | MaxHeight | PaddingTop | PaddingBottom | BorderWidthTop
             | BorderWidthBottom | BorderStyleTop | BorderStyleBottom => return None,
             _ => {}
@@ -613,7 +607,8 @@ fn indefinite_flex_row(p: &Plan, id: NodesId) -> bool {
     style(p, id, StyleId::Display)
         .is_some_and(|b| !every_value(p, &b, |v| v.as_str() != Some("flex")))
         && horizontal_direction(p, id)
-        && !fixed_height(p, id)
+        && !style(p, id, StyleId::Height)
+            .is_some_and(|b| every_value(p, &b, |v| fixed(v).is_some()))
 }
 
 fn single_row_template(p: &Plan, port: NodesId) -> Result<(ArmsId, NodesId), &'static str> {
@@ -1044,7 +1039,8 @@ fn row_geometry<const COMPONENTS: bool>(
                     if window
                         && !every_value(p, &b, absolute)
                         && ancestors(p, id).take_while(|&n| n != port).find_map(|n| {
-                            fixed_height(p, n)
+                            style(p, n, StyleId::Height)
+                                .is_some_and(|b| every_value(p, &b, |v| fixed(v).is_some()))
                                 .then_some(false)
                                 .or_else(|| indefinite_flex_row(p, n).then_some(true))
                         }) == Some(true) =>
