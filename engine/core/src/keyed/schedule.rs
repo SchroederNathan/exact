@@ -537,3 +537,59 @@ fn equal_orders_keep_table_then_row_order_inside_the_interval() {
     ));
     assert!(tree.children(Group::Node(1)).is_empty());
 }
+
+
+#[cfg(test)]
+mod layout_depth_tests {
+    use super::{Interval, Place, Topology};
+    use alloc::vec::Vec;
+
+    #[test]
+    fn descendants_enforce_keyed_depth() {
+        let nodes: Vec<_> = (0u32..128)
+            .map(|id| Place {
+                arm: None,
+                parent: id.checked_sub(1),
+                order: 0,
+            })
+            .collect();
+        let span = Interval::new(core::iter::once((Some(0), 0))).unwrap();
+        let topology = Topology::new(span, &nodes, &[]).unwrap();
+        assert_eq!(topology.descendants(|_| 0..0).unwrap().len(), 127);
+
+        let nodes: Vec<_> = (0u32..129)
+            .map(|id| Place {
+                arm: None,
+                parent: id.checked_sub(1),
+                order: 0,
+            })
+            .collect();
+        let topology = Topology::new(span, &nodes, &[]).unwrap();
+        assert_eq!(topology.descendants(|_| 0..0), Err("regions.depth"));
+    }
+
+    #[test]
+    fn descendants_rechecks_a_shared_arm_at_a_deeper_use() {
+        let mut nodes = vec![
+            Place { arm: None, parent: None, order: 0 },
+            Place { arm: None, parent: Some(0), order: 0 },
+        ];
+        for id in 0..126u32 {
+            nodes.push(Place {
+                arm: Some(7),
+                parent: (id > 0).then_some(id + 1),
+                order: 0,
+            });
+        }
+        let uses = [
+            Place { arm: None, parent: Some(0), order: 0 },
+            Place { arm: None, parent: Some(1), order: 0 },
+        ];
+        let span = Interval::new(core::iter::once((Some(0), 0))).unwrap();
+        let topology = Topology::with_uses(span, &nodes, &[], &uses, &[], &[]).unwrap();
+        assert_eq!(
+            topology.descendants_with_uses(|_| 0..0, |_| (Some(7), None)),
+            Err("regions.depth")
+        );
+    }
+}
