@@ -199,32 +199,16 @@ fn rect_interval(e: ExclusionRect) -> Option<(i64, i64, Edges)> {
 pub(super) struct FloatStarts {
     levels: Vec<Vec<Edges>>,
     all: Edges,
-    reuse_from: Option<U>,
+    pub(super) from: Option<U>,
 }
 
 impl FloatStarts {
-    fn previous_top(rects: &[ExclusionRect], y: U) -> U {
-        let earlier = rects.partition_point(|e| e.rect.y < y);
-        rects[..earlier].last().map_or(U::MIN, |e| e.rect.y)
-    }
-
     pub fn append(&mut self, rects: &[ExclusionRect]) {
         let Some(&e) = rects.last() else {
             return;
         };
         if let Some((_, _, edge)) = rect_interval(e) {
             self.all = self.all.intersect(edge);
-        }
-        // Until a float tests a gap, each float starts clear of the others.
-        // The first test can reuse the band above the preceding float even
-        // when the new float ultimately drops to a lower band.
-        if self.reuse_from.is_none() && rects.len() > 1 {
-            let top = rects[rects.len() - 2].rect.y;
-            self.reuse_from = match e.first_probe {
-                FloatProbe::Clear => None,
-                FloatProbe::AtPreviousTop => Some(Self::previous_top(rects, top)),
-                FloatProbe::BelowPreviousTop => Some(top),
-            };
         }
         if !rects.len().is_multiple_of(SMALL_LIMIT) {
             return;
@@ -334,13 +318,9 @@ impl FloatStarts {
         // The narrowest fitting gap reaches the earliest possible top.
         // Choose the widest gap with that same top.
         let tight = bands.edges(top, end);
-        // A box above the bands used by the first width test must find
-        // its own preceding band. A box at their top still shares them.
-        let floor = self
-            .reuse_from
-            .filter(|&y| y <= top)
-            .unwrap_or_else(|| Self::previous_top(rects, top));
-        let start = bands.last_obstruction(bottom, tight).max(floor);
+        let start = bands
+            .last_obstruction(bottom, tight)
+            .max(self.from.unwrap_or(U::MIN));
         let prior = bands.edges(start, bottom);
         if !prior.narrows(band) {
             return Some(band);

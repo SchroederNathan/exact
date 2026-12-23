@@ -37,7 +37,6 @@ pub(super) struct Child {
     strut: MarginStrut,
     bfc: bool,
     float: bool,
-    first_probe: FloatProbe,
     clearance: Option<U>,
     /// Clearance separates an empty block's margins or a float from
     /// the adjoining margin that would otherwise move it.
@@ -183,8 +182,7 @@ pub(super) fn alignment_offset((position, safe): (SelfPosition, bool), spare: U)
 /// A frame without alignment rules refuses a box that requests an inline
 /// position or a positioned box that requests a block-axis position.
 /// At `display: contents`, link the parent's rule when scanning DOM edges.
-/// The parent places its grandchildren even if the wrapper is floated
-/// or positioned.
+/// The wrapper's `float` and `position` have no effect on its children.
 #[inline(never)]
 pub fn requests_alignment(child: &BoxStyle, parent: &BoxStyle) -> bool {
     !child.rendered_legend
@@ -523,7 +521,9 @@ impl Child {
         {
             f.exclusion_visits += 1;
         }
-        let ex = f.extras.as_deref().unwrap();
+        let rtl = f.rtl_placement(parent);
+        let ex = f.extras.as_deref_mut().unwrap();
+        ex.query_bands(y);
         debug_assert_eq!(ex.indexed_edges, ex.rects.len());
         let bands = &ex.exclusion_bands;
         let low = f.metrics.start.x;
@@ -533,16 +533,7 @@ impl Child {
         let active = bands.edges(y, bottom);
         (self.l, self.r) = active.clipped(origin.x, low, high);
         self.band_closed = active.crossed();
-        if self.float {
-            if self.first_probe == FloatProbe::Clear && ex.clear_bottom.iter().any(|&b| b > Some(y))
-            {
-                self.first_probe = if ex.rects.last().is_some_and(|e| e.rect.y == y) {
-                    FloatProbe::AtPreviousTop
-                } else {
-                    FloatProbe::BelowPreviousTop
-                };
-            }
-        } else if !self.band_closed {
+        if !self.float && !self.band_closed {
             if self.l > self.r {
                 #[cfg(debug_assertions)]
                 {
@@ -574,7 +565,7 @@ impl Child {
             }
         }
         // Inline-end cannot push the available point past inline-start.
-        if f.rtl_placement(parent) {
+        if rtl {
             self.l = self.l.min(if self.float { self.r } else { high });
         } else {
             self.r = self.r.max(if self.float { self.l } else { low });
@@ -936,11 +927,7 @@ impl Child {
             } else {
                 FloatSide::Right
             };
-            let exclusion = ExclusionRect {
-                rect,
-                side,
-                first_probe: self.first_probe,
-            };
+            let exclusion = ExclusionRect { rect, side };
             f.extras().add_float(exclusion, origin.y);
         } else {
             if f.independent {
@@ -984,9 +971,20 @@ impl Child {
             }
             if !self.bfc && exclusions_out != self.space.exclusions {
                 if let Some(e) = exclusions_out {
-                    self.exports = ctx.arena.exclusions(e).rects.into_vec();
+                    let exported = ctx.arena.exclusions(e);
+                    self.exports = exported.rects.into_vec();
                     self.scan = self.space.exclusions.map_or(0, |_| f.rects().len());
                     self.export_origin = translate(origin, p);
+                    if let Some(mut from) = exported.bands_from {
+                        if self.space.exclusions.is_none() && from != U::MIN {
+                            from = from + self.export_origin.y;
+                        }
+                        let ex = f.extras();
+                        if ex.float_starts.from.is_none_or(|top| from < top) {
+                            ex.float_starts.from = Some(from);
+                            ex.dirty_exclusions = true;
+                        }
+                    }
                     self.stage = Stage::Export;
                     return FrameStep::Continue;
                 }

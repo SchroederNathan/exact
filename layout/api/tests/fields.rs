@@ -79,28 +79,28 @@ fn exclusion(arena: &FragmentArena, v: i32) -> ExclusionSpaceId {
         .intern_exclusions(ExclusionSpace {
             rects: vec![ExclusionRect {
                 side: FloatSide::Left,
-                first_probe: FloatProbe::Clear,
                 rect: LayoutRect {
                     x: u(v),
                     ..Default::default()
                 },
             }]
             .into(),
+            bands_from: None,
         })
         .unwrap()
 }
 
 #[test]
-fn equal_float_rectangles_can_have_different_clearance_histories() {
+fn a_band_query_changes_the_exclusion_key_and_its_canonical_bytes() {
     let arena = FragmentArena::default();
     let cleared = exclusion(&arena, 5);
-    let tested = |probe| {
+    let tested = |top| {
         let mut space = arena.exclusions(cleared);
-        space.rects[0].first_probe = probe;
+        space.bands_from = Some(top);
         arena.intern_exclusions(space).unwrap()
     };
-    let at = tested(FloatProbe::AtPreviousTop);
-    let below = tested(FloatProbe::BelowPreviousTop);
+    let at = tested(LayoutUnit::MIN);
+    let below = tested(u(0));
     let bytes = |id| {
         let root = arena.insert(Fragment {
             exclusions_out: Some(id),

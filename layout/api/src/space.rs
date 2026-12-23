@@ -503,24 +503,17 @@ impl Hash for ConstraintSpace {
         self.hash_rare(state);
     }
 }
-/// Where a float first tested its width. A retry can place it at the
-/// same coordinates as clearance while leaving different gaps for a block.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum FloatProbe {
-    #[default]
-    Clear,
-    AtPreviousTop,
-    BelowPreviousTop,
-}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ExclusionRect {
     pub rect: LayoutRect,
     pub side: crate::style::FloatSide,
-    pub first_probe: FloatProbe,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ExclusionSpace {
     pub rects: Box<[ExclusionRect]>,
+    /// A line or box can open a gap that later boxes reuse even when
+    /// the float rectangles stay fixed. None until the first such query.
+    pub bands_from: Option<LayoutUnit>,
 }
 
 fn remove_interned(

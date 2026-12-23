@@ -298,6 +298,18 @@ pub(crate) struct BlockExtras {
 }
 
 impl BlockExtras {
+    // Before the earliest query every float cleared its predecessors.
+    // An earlier query can therefore restart at the last preceding top.
+    fn query_bands(&mut self, y: U) {
+        if self.float_starts.from.is_some_and(|top| top <= y)
+            || self.clear_bottom.iter().all(|&b| b <= Some(y))
+        {
+            return;
+        }
+        let earlier = self.rects.partition_point(|e| e.rect.y < y);
+        self.float_starts.from = Some(self.rects[..earlier].last().map_or(U::MIN, |e| e.rect.y));
+        self.dirty_exclusions = true;
+    }
     fn record_edges(&mut self, e: ExclusionRect, origin: U) {
         let top = e.rect.y - origin;
         let side = usize::from(e.side != FloatSide::Left);
@@ -660,6 +672,7 @@ impl MeasuredBlockFrame {
                 }
                 ex.owned_exclusions = ctx.arena.intern_exclusions(ExclusionSpace {
                     rects: ex.rects.clone().into(),
+                    bands_from: ex.float_starts.from,
                 });
                 ex.dirty_exclusions = false;
             }
@@ -779,7 +792,9 @@ impl MeasuredBlockFrame {
                 let sides = self.space.adjoining_floats;
                 let ex = self.extras();
                 ex.adjoining_floats = sides;
-                let rects = ctx.arena.exclusions(id).rects.into_vec();
+                let inherited = ctx.arena.exclusions(id);
+                ex.float_starts.from = inherited.bands_from;
+                let rects = inherited.rects.into_vec();
                 for &rect in &rects {
                     ex.record_edges(rect, origin.y);
                 }

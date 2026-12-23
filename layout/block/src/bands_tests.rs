@@ -13,11 +13,7 @@ fn a_group_cannot_skip_over_the_last_fitting_gap() {
             width: u(width),
             height: u(height),
         };
-        let e = ExclusionRect {
-            rect,
-            side,
-            first_probe: FloatProbe::AtPreviousTop,
-        };
+        let e = ExclusionRect { rect, side };
         rects.push(e);
         bands.add(e);
         starts.append(&rects);
@@ -55,7 +51,6 @@ fn equal_tops_keep_the_first_narrowing_float_across_index_levels() {
         };
         rects.push(ExclusionRect {
             side: FloatSide::Right,
-            first_probe: FloatProbe::Clear,
             rect: LayoutRect {
                 x: u(x),
                 y: u(i / 8),
@@ -118,7 +113,6 @@ fn small_vec_and_promoted_band_arena_match_naive_scan() {
             };
             rects.push(ExclusionRect {
                 side,
-                first_probe: FloatProbe::Clear,
                 rect: LayoutRect {
                     x,
                     y,

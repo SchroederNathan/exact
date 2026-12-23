@@ -946,6 +946,9 @@ impl Paragraph {
             self.indexed += 1;
             return InlineStep::Work(FrameStep::Continue);
         }
+        if let Some(ex) = f.extras.as_deref_mut() {
+            ex.query_bands(origin.y + self.job.block);
+        }
         // A zero-width line's one interval is the float band's edge whichever
         // resolver is linked: a shape resolver has no interval of width zero.
         let rects = f.rects();
