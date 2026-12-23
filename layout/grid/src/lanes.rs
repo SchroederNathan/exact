@@ -33,17 +33,12 @@ fn stacking(
     basis: Option<LayoutUnit>,
     calc: &CalcTable,
 ) -> Result<(LayoutUnit, i64), UnitDiagnostic> {
-    let length = |value| -> Result<_, UnitDiagnostic> {
-        Ok(resolve_length(value, basis, calc)?
-            .unwrap_or(ZERO)
-            .max(ZERO))
-    };
     let tolerance = match s.grid_container.flow_tolerance {
         GridFlowTolerance::Infinite => i64::MAX,
         GridFlowTolerance::Normal => i64::from(text.font_size_unit()?.raw()),
-        GridFlowTolerance::Length(value) => i64::from(length(value)?.raw()),
+        GridFlowTolerance::Length(value) => i64::from(used_gap(value, basis, calc)?.raw()),
     };
-    Ok((length(s.gap[stack])?, tolerance))
+    Ok((used_gap(s.gap[stack], basis, calc)?, tolerance))
 }
 
 /// How far each lane is filled, and where the search for the next one starts.
@@ -396,8 +391,15 @@ impl GridFrame {
         let margins = geometry.margin[stack].map(Option::unwrap_or_default);
         let size = geometry.size[stack] - margins[0] - margins[1];
         let own_axis = stack ^ usize::from(space.orthogonal_flow);
-        space.fixed[own_axis] = Some((size, Definite(true)));
-        space.ignore_own_bounds[own_axis] = true;
+        // The other size stays as the tracks were sized for it, even if content at the new
+        // size would take less.
+        let measured = ctx.arena.with(self.laid_out[index].id, |f| {
+            logical_size(space.writing, f.size)
+        });
+        for (axis, used) in [(own_axis, size), (1 - own_axis, measured[1 - own_axis])] {
+            space.fixed[axis] = Some((used, Definite(true)));
+            space.ignore_own_bounds[axis] = true;
+        }
         self.pending = Some(Pending::Stretch(index));
         let kind = QuestionKind::Layout(space);
         Ok(Some(Self::child_question(ctx, node, kind)))

@@ -925,7 +925,7 @@ impl MeasuredBlockFrame {
         let free = LayoutSum::ZERO
             .add_unit(self.height)
             .sub_unit(self.metrics.edges[1])
-            .sub_unit(end.sub_unit(self.metrics.start.y).saturate_to_unit())
+            .sub_unit(end.sub_unit(self.metrics.start.y).saturate_to_unit().max(Z))
             .saturate_to_unit();
         if self
             .extras

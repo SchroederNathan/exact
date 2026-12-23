@@ -1451,6 +1451,7 @@ grow = [
   [1, "Resolve the default pane arrangement before comparing UIKit updates (LLP 1245.000)."],
   [21, "Select the APNs delegate and dispatch local reminders and push operations independently (LLP 1209.003 D1)."],
   [15, "Keep scroll indicators on the current display while their page resizes during a fold (LLP 1123 D14)."],
+  [7, "Apply signed route insets without replacing other contributions to the controller (LLP 1123 D11)."],
 ]
 
 [[piece]]
@@ -4021,6 +4022,7 @@ grow = [
   [147, "Publish visible slider values and deliver validated adjustments through the window command queue (LLP 1197 D5)."],
   [148, "Expose Windows slider ranges, edits and value changes to UI Automation (LLP 1197 D5)."],
   [57, "Keep optional playback clock updates from expiring queued Windows accessibility commands (LLP 1197 D5)."],
+  [236, "Load declared GET sources and follow one native input through tabs and branches in the plain runner (LLP 1197 D1 and D2)."],
 ]
 
 [[piece]]
@@ -4298,6 +4300,7 @@ grow = [
   [53, "Share numeric slider values and explicit adjustments with desktop accessibility clients (LLP 1197 D1, LLP 1231.000 D22)."],
   [117, "Keep bounded Undo and Redo history in direct Wayland text fields and restore the selection with each edit (LLP 1231.000 D3)."],
   [6, "Focus enabled sliders by keyboard from desktop accessibility commands (LLP 1197 D5)."],
+  [17, "Share the declared read workers with a display that has no desktop presenter (LLP 1197 D1)."],
 ]
 
 [[piece]]

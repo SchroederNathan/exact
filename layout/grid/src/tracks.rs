@@ -265,7 +265,6 @@ pub(crate) enum IntrinsicStage {
     #[default]
     Minimum,
     MinContent,
-    MaxAuto,
     MaxContent,
     MinLimit,
     MaxLimit,
@@ -291,27 +290,15 @@ impl IntrinsicStage {
     /// Direct single-track update for `grows_base()` stages, avoiding `Spread` allocation.
     #[inline]
     pub fn apply_single_track_base(self, track: &mut Track, target: LayoutUnit, flexible: bool) {
-        if !self.affected(track, flexible, false) || target <= track.base {
-            return;
-        }
-        let beyond = if matches!(self, Self::Minimum | Self::MinContent | Self::MaxContent) {
-            LayoutUnit::MAX
-        } else if let Breadth::Fit(cap) = track.max {
-            cap
-        } else {
-            LayoutUnit::MAX
-        };
-        let proposed = target.min(beyond);
-        if proposed > track.base {
-            track.base = proposed;
+        if self.affected(track, flexible, false) {
+            track.base = track.base.max(target);
         }
     }
 
     pub fn next(self) -> Option<Self> {
         match self {
             Self::Minimum => Some(Self::MinContent),
-            Self::MinContent => Some(Self::MaxAuto),
-            Self::MaxAuto => Some(Self::MaxContent),
+            Self::MinContent => Some(Self::MaxContent),
             Self::MaxContent => Some(Self::MinLimit),
             Self::MinLimit => Some(Self::MaxLimit),
             Self::MaxLimit => None,
@@ -332,7 +319,6 @@ impl IntrinsicStage {
                 t.min == Auto || (spanning && matches!(t.min, MinContent | MaxContent))
             }
             Self::MinContent => matches!(t.min, MinContent | MaxContent),
-            Self::MaxAuto => matches!(t.min, Auto | MaxContent),
             Self::MaxContent => t.min == MaxContent,
             Self::MinLimit => {
                 !flexible
@@ -347,7 +333,6 @@ impl IntrinsicStage {
         self,
         c: Contribution,
         constrained: bool,
-        max_content: bool,
         spanning: bool,
         flexible: bool,
     ) -> LayoutUnit {
@@ -359,11 +344,6 @@ impl IntrinsicStage {
                 .max(c.minimum),
             Self::Minimum => c.minimum,
             Self::MinContent | Self::MinLimit => c.min_content,
-            Self::MaxAuto if !(max_content && spanning && !flexible) => LayoutUnit::ZERO,
-            Self::MaxAuto => c
-                .max_content
-                .min(c.fixed_max.unwrap_or(LayoutUnit::MAX))
-                .max(c.minimum),
             Self::MaxContent | Self::MaxLimit => c.max_content,
         }
     }
@@ -389,7 +369,7 @@ impl IntrinsicStage {
 
     fn preferred(self, max: Breadth) -> bool {
         match self {
-            Self::MaxAuto | Self::MaxContent => {
+            Self::MaxContent => {
                 matches!(max, Breadth::Auto | Breadth::MaxContent | Breadth::Fit(_))
             }
             _ => !matches!(max, Breadth::Fixed(_)),
@@ -697,23 +677,23 @@ impl Spread {
         let size = self.stage.size(track);
         self.space -= i64::from(size.raw());
         let spanning = self.end - self.first > 1;
-        let affected = self.stage.affected(track, self.flexible, spanning);
+        let affected = self
+            .stage
+            .affected(track, self.flexible, spanning || self.flexible);
         let fit = if let Breadth::Fit(cap) = track.max {
             cap
         } else {
             LayoutUnit::MAX
         };
-        let cap = if self.stage.grows_base()
-            || (spanning && track.growing_limit_group as usize != self.group)
-        {
-            track.limit.unwrap_or(LayoutUnit::MAX).min(fit)
+        let limit = track.limit.unwrap_or(LayoutUnit::MAX);
+        let cap = if self.stage.grows_base() {
+            limit
+        } else if spanning && track.growing_limit_group as usize != self.group {
+            limit.min(fit)
         } else {
             fit
         };
-        let beyond = if matches!(
-            self.stage,
-            IntrinsicStage::Minimum | IntrinsicStage::MinContent | IntrinsicStage::MaxContent
-        ) {
+        let beyond = if self.stage.grows_base() {
             LayoutUnit::MAX
         } else {
             fit

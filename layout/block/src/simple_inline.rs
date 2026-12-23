@@ -444,10 +444,10 @@ fn try_answer_cold_block_inner(
             extend_overflow(&mut overflow, child.overflow, offset);
         }
         if baselines.first.is_none() {
-            baselines.first = child.baselines.first.map(|n| offset.y + n);
+            baselines.first = child.baselines.first.map(|n| flow_offset.y + n);
         }
         if let Some(n) = super::alignment_baseline(cs.display, child.baselines) {
-            baselines.last = Some(offset.y + n);
+            baselines.last = Some(flow_offset.y + n);
         }
         if child.self_collapsing {
             pending = margin(join(strut, child.end_margin_strut), m.bottom);

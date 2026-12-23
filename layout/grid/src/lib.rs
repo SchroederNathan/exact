@@ -28,6 +28,7 @@ mod repeat;
 mod simple_inline;
 mod sizing;
 mod style;
+mod table;
 mod tracks;
 
 use alloc::collections::{BTreeMap, VecDeque};
@@ -42,6 +43,9 @@ use repeat::RepeatPlan;
 use simple_inline::support::{retire_fragments, ChildFragments};
 use sizing::{AxisSizing, Progress};
 use style::{as_self, resolve_alignment, ContentAlign};
+pub use table::{
+    set_table_tracks, use_sizes_as_minimums, TableArea, TableGroup, MAX_TABLE_COLUMNS,
+};
 use tracks::{unit, Contribution};
 
 pub fn register_grid(registry: &mut SolverRegistry) {
@@ -356,10 +360,7 @@ impl GridFrame {
         };
         let style = ctx.tree.style(ctx.node);
         let calc = ctx.tree.calc_table();
-        let gap_value = style.gap[axis];
-        let gap = resolve_length(gap_value, basis, calc)?
-            .unwrap_or_default()
-            .max(LayoutUnit::ZERO);
+        let gap = used_gap(style.gap[axis], basis, calc)?;
         let mut sizing = AxisSizing::new(
             placement.first[axis]..placement.end[axis],
             gap,
@@ -384,7 +385,7 @@ impl GridFrame {
         }
         sizing.fit_range =
             self.repeats[axis].fit_range(style.grid_container.auto_repeat[axis].as_ref());
-        sizing.cyclic_percentages = basis.is_none() && gap_value.reads_basis(calc);
+        sizing.cyclic_percentages = basis.is_none() && style.gap[axis].reads_basis(calc);
         self.axes[axis] = Some(sizing);
         if axis == 0 {
             self.inline_cursor = 0;
@@ -796,7 +797,7 @@ impl GridFrame {
                 .transpose()?;
             ratio_column_sizes(style, ratio, axis_edges, content, area.as_ref(), calc)?
         } else if style.display == Display::Table
-            || child_axis == 1 && style.min_size[1].is_intrinsic_keyword()
+            || style.min_size[child_axis].is_intrinsic_keyword()
         {
             // A table's cells or an intrinsic minimum can exceed a numeric maximum.
             content
@@ -978,6 +979,12 @@ impl GridFrame {
         }
         if self.stack_axis() == Some(axis) {
             self.fit_stack();
+        } else if self.lanes.is_some()
+            && axis == 1
+            && self.placement.as_ref().unwrap().items.is_empty()
+            && self.geometry.as_ref().unwrap().basis[1].is_none()
+        {
+            self.axes[1].as_mut().unwrap().fit_no_items();
         }
         // Lanes have no row that an item's column could depend on.
         let review = self.column_review.is_some() && !self.reviewed_columns && self.lanes.is_none();
@@ -1038,12 +1045,6 @@ impl GridFrame {
                 self.start_axis(ctx, 1, resolved)?;
             }
         } else {
-            if self.lanes.is_some()
-                && self.placement.as_ref().unwrap().items.is_empty()
-                && self.geometry.as_ref().unwrap().basis[1].is_none()
-            {
-                self.axes[1].as_mut().unwrap().fit_no_items();
-            }
             self.start_layout();
         }
         Ok(None)

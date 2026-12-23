@@ -1,6 +1,26 @@
 //! Navigation keys, back guards, scene extent and native rows that depend on several nodes.
 use super::*;
 
+#[cfg(exact_native)]
+pub(super) fn route_insets(
+    node: u32,
+    sides: &mut exact_scene::Sides,
+    edges: [f32; 4],
+    ignores_bottom: bool,
+) {
+    let (policy, _) = sides
+        .controller_margins
+        .entry(node.into())
+        .or_insert_with(|| (exact_scene::ControllerMargins::new(node, 0), String::new()));
+    policy.ignores_bottom = u32::from(ignores_bottom);
+    [
+        policy.additional_top,
+        policy.additional_right,
+        policy.additional_bottom,
+        policy.additional_left,
+    ] = edges;
+}
+
 // An unpainted box normally has no UIView. Give a local region reader a
 // default margin row, replaced below by any authored margin inputs.
 #[cfg(exact_native)]

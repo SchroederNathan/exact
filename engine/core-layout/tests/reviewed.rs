@@ -464,6 +464,89 @@ fn an_intrinsic_flex_basis_outside_a_flex_container_is_ignored() {
     assert_eq!(rect(&s, child), in_px(0, 0, 90, 10));
 }
 
+/// Lays out one child in a box 300 px wide, and answers the child's box.
+fn only_child(
+    parent: &[(StylePropId, StyleValue)],
+    kind: LayoutKind,
+    style: &[(StylePropId, StyleValue)],
+    natural: Option<(f32, f32)>,
+) -> Rect {
+    let mut s = session();
+    let child = s
+        .turn(|t| {
+            let space = Constraints::new(300 * 64, 400 * 64);
+            let parent = t.layout_node("", None, LayoutKind::Container, space, site(parent))?;
+            let child = t.layout_node("a", Some(parent), kind, NONE, site(style))?;
+            if natural.is_some() {
+                t.set_intrinsic_size(child, natural)?;
+            }
+            Ok(child)
+        })
+        .unwrap();
+    rect(&s, child)
+}
+
+const GRID: (StylePropId, StyleValue) = (StylePropId::DISPLAY, StyleValue::Display(Display::Grid));
+const FLEX: (StylePropId, StyleValue) = (StylePropId::DISPLAY, StyleValue::Display(Display::Flex));
+
+/// An unset `align-items` is `normal`, under which a grid keeps an image's natural size
+/// (CSS Grid 2 §6.2).
+#[test]
+fn only_a_written_stretch_stretches_an_image_in_a_grid() {
+    let image = |align: &[_]| {
+        let parent = [&[GRID, (StylePropId::HEIGHT, px(60))], align].concat();
+        only_child(&parent, LayoutKind::Image, &[], Some((100., 10.)))
+    };
+    assert_eq!(image(&[]), in_px(0, 0, 100, 10));
+    let stretch = (StylePropId::ALIGN, StyleValue::Align(Align::Stretch));
+    assert_eq!(image(&[stretch]), in_px(0, 0, 600, 60));
+}
+
+/// Text with a preferred ratio is sized as a block with one is (CSS Sizing 4 §5.1).
+#[test]
+fn text_with_a_ratio_is_sized_as_a_block() {
+    let text = |parent: &[_], style: &[_]| only_child(parent, LayoutKind::Text, style, None);
+    let ratio = |w: f32, h: f32| {
+        let pair = [w.to_bits(), h.to_bits()];
+        (StylePropId::ASPECT_RATIO, StyleValue::Ratio(pair))
+    };
+    let stretch = (StylePropId::ALIGN_SELF, StyleValue::Keyword(7));
+    assert_eq!(text(&[], &[ratio(1., 2.)]), in_px(0, 0, 300, 600));
+    assert_eq!(text(&[GRID], &[ratio(1., 2.)]), in_px(0, 0, 300, 600));
+    assert_eq!(
+        text(&[GRID], &[ratio(1., 2.), stretch]),
+        in_px(0, 0, 300, 600)
+    );
+    let tall = [ratio(1., 2.), (StylePropId::HEIGHT, px(60))];
+    assert_eq!(text(&[], &tall), in_px(0, 0, 30, 60));
+    // A percentage height without a basis takes the ratio's size, not the content's.
+    let flat = [
+        ratio(100., 1.),
+        (StylePropId::WIDTH, px(100)),
+        (StylePropId::HEIGHT, StyleValue::Percent(5_000)),
+    ];
+    assert_eq!(text(&[], &flat), in_px(0, 0, 100, 1));
+    assert!(text(&[], &flat[..2]).height > 64);
+}
+
+/// `aspect-ratio: auto <ratio>` yields to a natural ratio, and holds the place of an
+/// image that has not loaded (CSS Sizing 4 §5.1).
+#[test]
+fn an_automatic_ratio_only_replaces_a_missing_natural_one() {
+    let pair = [3f32.to_bits(), 2f32.to_bits()];
+    let ratio = (StylePropId::ASPECT_RATIO, StyleValue::AutoRatio(pair));
+    let start = (StylePropId::ALIGN, StyleValue::Align(Align::Start));
+    for parent in [&[][..], &[FLEX, start], &[GRID, start]] {
+        let image = |style: &[_], natural| only_child(parent, LayoutKind::Image, style, natural);
+        let loaded = Some((40., 10.));
+        assert_eq!(image(&[ratio], loaded), in_px(0, 0, 40, 10));
+        assert_eq!(image(&[ratio], None), in_px(0, 0, 0, 0));
+        let wide = [ratio, (StylePropId::WIDTH, px(60))];
+        assert_eq!(image(&wide, loaded), in_px(0, 0, 60, 15));
+        assert_eq!(image(&wide, None), in_px(0, 0, 60, 40));
+    }
+}
+
 /// A bare grid of 4,097 children needs 4,097 implicit rows: the grid solver's limit
 /// of 4,096 tracks reaches the session as that refusal.
 #[test]

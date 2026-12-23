@@ -189,6 +189,7 @@ struct TrackPrefix {
     intrinsic: u32,
     full_content: u32,
     flexible: u32,
+    auto_min: u32,
     unfixed_max: u32,
     fixed_max: i64,
 }
@@ -303,6 +304,7 @@ impl AxisSizing {
         let content = TrackPrefix {
             intrinsic: 1,
             full_content: 1,
+            auto_min: 1,
             unfixed_max: 1,
             ..Default::default()
         };
@@ -402,19 +404,22 @@ impl AxisSizing {
         let start = self.counts[span.start];
         let end = self.counts[span.end];
         let flexible = start.flexible != end.flexible;
-        if let Some(max) = self
-            .fixed_maximum(&span)
-            .filter(|_| contribution.cap_automatic_minimum)
-        {
-            // CSS Grid §6.6 limits automatic minima by the maximum of the
-            // spanned tracks and intervening gaps. Authored minima still win.
+        let single = span.len() == 1;
+        // CSS Grid 2 §6.6 gives an item over no automatic track no automatic minimum, and
+        // limits it by the maximum of the spanned tracks and intervening gaps otherwise.
+        // Authored minima still win.
+        let max = if single || start.auto_min != end.auto_min {
+            self.fixed_maximum(&span)
+        } else {
+            Some(LayoutUnit::ZERO)
+        };
+        if let Some(max) = max.filter(|_| contribution.cap_automatic_minimum) {
             contribution.fixed_max = Some(max);
             contribution.minimum = contribution
                 .minimum
                 .min(max)
                 .max(contribution.authored_minimum);
         }
-        let single = span.len() == 1;
         if flexible && !self.fit.min_content && self.fit.basis.is_none() {
             if single {
                 if self.single_flex_item_slot.is_empty() {
@@ -614,7 +619,10 @@ impl AxisSizing {
                     prefix.unfixed_max += 1;
                 }
                 match track.min {
-                    Breadth::Auto => self.track_flags |= FLAG_MIN_AUTO,
+                    Breadth::Auto => {
+                        prefix.auto_min += 1;
+                        self.track_flags |= FLAG_MIN_AUTO;
+                    }
                     Breadth::MinContent => self.track_flags |= FLAG_MIN_MIN_CONTENT,
                     Breadth::MaxContent => self.track_flags |= FLAG_MIN_MAX_CONTENT,
                     _ => {}
@@ -700,13 +708,9 @@ impl AxisSizing {
                     self.group_index += 1;
                     let flexible = self.group_key.0;
                     let spanning = range.len() > 1;
-                    let target = self.intrinsic_stage.value(
-                        *c,
-                        self.constrained(),
-                        self.constrained() && !self.fit.min_content,
-                        spanning,
-                        flexible,
-                    );
+                    let target =
+                        self.intrinsic_stage
+                            .value(*c, self.constrained(), spanning, flexible);
                     if !spanning && !(flexible && self.has_spanning_flex) {
                         let index = range.start;
                         if self.intrinsic_stage.grows_base() {
@@ -781,13 +785,6 @@ impl AxisSizing {
                     || (may_span && (f & (FLAG_MIN_MIN_CONTENT | FLAG_MIN_MAX_CONTENT)) != 0)
             }
             IntrinsicStage::MinContent => (f & (FLAG_MIN_MIN_CONTENT | FLAG_MIN_MAX_CONTENT)) != 0,
-            IntrinsicStage::MaxAuto => {
-                !flexible
-                    && span_len > 1
-                    && self.constrained()
-                    && !self.fit.min_content
-                    && (f & (FLAG_MIN_AUTO | FLAG_MIN_MAX_CONTENT)) != 0
-            }
             IntrinsicStage::MaxContent => (f & FLAG_MIN_MAX_CONTENT) != 0,
             IntrinsicStage::MinLimit => {
                 !flexible
@@ -997,12 +994,6 @@ impl TrackFit {
         // An automatic track absorbs the remaining space during alignment.
         // Its stretched extent already includes the preferred block size.
         let stretch = self.align == ContentAlign::Stretch && self.auto_count > 0;
-        if self.intrinsic_bounds[1] && !stretch {
-            self.max = self.max.min(used);
-        }
-        if self.intrinsic_bounds[0] {
-            self.min = self.min.max(used);
-        }
         self.inner = if self.ratio_minimum {
             preferred.max(used)
         } else {
@@ -1010,7 +1001,14 @@ impl TrackFit {
         }
         .min(self.max)
         .max(self.min);
+        // Chromium aligns the tracks before a keyword minimum or maximum height applies.
         self.free = i64::from(self.inner.raw()) - self.total();
+        if self.intrinsic_bounds[1] && !stretch {
+            self.inner = self.inner.min(used).max(self.min);
+        }
+        if self.intrinsic_bounds[0] {
+            self.inner = self.inner.max(used);
+        }
         self.index = 0;
         self.offset = 0;
         self.prefix = 0;

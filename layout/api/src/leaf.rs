@@ -64,7 +64,7 @@ pub trait MeasureLeaf {
     fn unwrapped_text(&self) -> Result<Option<[U; 3]>, LeafFailure> {
         Ok(None)
     }
-    /// The last measured first line from the content top, before the box clamps its baseline.
+    /// The last measured first line from the content top, wherever the box puts its baseline.
     fn first_line(&self) -> i32 {
         0
     }
@@ -72,6 +72,11 @@ pub trait MeasureLeaf {
     /// Supplying the returned block size again preserves the size and baseline.
     fn natural_block_is_final(&self) -> bool {
         false
+    }
+    /// Whether the baseline moves up to the bottom edge of a box too short for it, as a control's
+    /// does. A line of text overflows such a box and keeps its baseline.
+    fn baseline_stays_in_box(&self) -> bool {
+        true
     }
     /// Minimum inline width from which the most recent constrained measurement is guaranteed
     /// width-invariant (e.g. `Some(ZERO)` for `white-space: nowrap|pre`, or an unwrapped line's
@@ -350,28 +355,34 @@ pub(crate) fn apply_block_offer(
     {
         return Ok(());
     }
-    let fills_block = match style.leaf_sizing {
+    let fills = match style.leaf_sizing {
         LeafSizing::Block { .. } => {
             space.ignore_own_size[0]
                 || resolve_length(style.size[0], space.percent_basis[0], tree.calc_table())?
                     .is_none()
         }
         LeafSizing::BlockText => {
-            style.float == FloatSide::None
+            // An aligned box with a keyword limit fits its content instead.
+            let fits = space.auto_inline == AutoInline::FitContent && style.has_intrinsic_bounds(0);
+            !fits
                 && !space.ignore_own_size[0]
                 && resolve_length(style.size[0], space.percent_basis[0], tree.calc_table())?
                     .is_none()
         }
         _ => false,
     };
-    if fills_block
-        && tree
-            .parent(node)
-            .is_none_or(|p| matches!(tree.style(p).display, Display::Block | Display::InlineBlock))
-    {
+    if fills && fills_block(tree, node, style) {
         space.fixed[0] = Some((width, Definite(true)));
     }
     Ok(())
+}
+
+/// Whether a leaf's automatic inline size fills its offer, as a block's does in block flow.
+fn fills_block(tree: &dyn LayoutTree, node: NodeKey, style: &BoxStyle) -> bool {
+    (style.leaf_sizing != LeafSizing::BlockText || style.float == FloatSide::None)
+        && tree
+            .parent(node)
+            .is_none_or(|p| matches!(tree.style(p).display, Display::Block | Display::InlineBlock))
 }
 
 pub(crate) fn frame(kind: &QuestionKind, source: Option<Source>) -> Box<dyn SolverFrame> {
@@ -422,20 +433,24 @@ fn baseline_safe(baseline: i32, cap: i32, req_h: Option<U>) -> bool {
 }
 
 #[inline]
-fn memo_baseline(baseline: i32, h: U) -> Option<U> {
-    (baseline != NO_LEAF_UNIT).then(|| U::from_raw(baseline).min(h))
+fn memo_baseline(baseline: i32) -> Option<U> {
+    (baseline != NO_LEAF_UNIT).then(|| U::from_raw(baseline))
 }
 
 #[inline]
 fn lookup_memo(
     memo: &LeafMemo,
+    source: Option<&dyn MeasureLeaf>,
     known: [Option<U>; 2],
     allow_definite_reuse: bool,
 ) -> Option<LeafMetrics> {
     let metrics = |w, nat_h, baseline| {
         let h = known[1].unwrap_or(nat_h);
         let mut out = LeafMetrics::fixed([w, h]);
-        out.baseline = memo_baseline(baseline, h);
+        out.baseline = memo_baseline(baseline);
+        if out.baseline > Some(h) && source.is_none_or(|s| s.baseline_stays_in_box()) {
+            out.baseline = Some(h);
+        }
         out.contributions[1] = MinMaxSizes::fixed(nat_h);
         out
     };
@@ -548,7 +563,7 @@ pub fn measure_leaf_cached(
     let hit = leaf_memos
         .get(&node)
         .filter(|m| m.epoch == epoch && m.env == env)
-        .and_then(|m| lookup_memo(m, known, false));
+        .and_then(|m| lookup_memo(m, Some(src), known, false));
     let m = hit.or_else(|| {
         let m = src.measure(known).ok().filter(|m| m.cacheable(known[0]))?;
         let inv = known[0].and_then(|_| src.width_invariant_from());
@@ -588,7 +603,7 @@ pub fn measure_leaf_natural(
             min,
             U::from_raw(m.max_w),
             h,
-            memo_baseline(m.nat_baseline, h),
+            memo_baseline(m.nat_baseline),
         )));
     }
     if let Some([w, h, b]) = src.unwrapped_text()? {
@@ -763,7 +778,7 @@ fn read_memoized(
     if let Some(hit) = memos
         .get(&ctx.node)
         .filter(|m| m.epoch == epoch && m.env == env)
-        .and_then(|m| lookup_memo(m, known, allow_definite_reuse))
+        .and_then(|m| lookup_memo(m, source, known, allow_definite_reuse))
     {
         return Ok(hit);
     }
@@ -1178,6 +1193,74 @@ fn answer_complex(
             known[axis] = known[axis].map(|v| clamp_bounds(axis, min, max, v));
         }
     }
+    if has_ratio && style.leaf_sizing == LeafSizing::BlockText && !style.has_intrinsic_bounds(1) {
+        // The block solver's steps for a preferred ratio (CSS Sizing 4 §§5.1–5.2).
+        let mut size = known;
+        let mut grows = [false; 2];
+        if size == [None; 2] && !space.ignore_own_bounds[0] {
+            if style.min_size[1] != LengthValue::Auto {
+                min[0] = clamp_bounds(0, min, max, transfer(1, min[1])?);
+            }
+            if max[1] != U::MAX {
+                max[0] = max[0].min(transfer(1, max[1])?.max(min[0]));
+            }
+        }
+        let clamp = |a: usize, v: U| clamp_bounds(a, min, max, v);
+        if let ([None, Some(block)], false) = (size, space.ignore_own_size[0]) {
+            size[0] = Some(clamp(0, transfer(1, block)?));
+            grows[0] = style.automatic_content_minimum(0);
+        }
+        let content = if size[0].is_none() || grows[0] {
+            read(source, ctx, [None; 2])?.contributions[0]
+        } else {
+            answer.contributions[0]
+        };
+        let inline = |content: U| match size[0] {
+            Some(size) if grows[0] => size.max(clamp(0, content)),
+            Some(size) => size,
+            None => clamp(0, content),
+        };
+        let least = inline(content.min_content);
+        if intrinsic_query {
+            return Ok(FrameAnswer::Intrinsic(MinMaxSizes {
+                min_content: least + edges[0],
+                max_content: size[0].map_or_else(|| inline(content.max_content), |_| least)
+                    + edges[0],
+            }));
+        }
+        let width = match (size[0], available_inline) {
+            (None, Some(offer)) if fills_block(ctx.tree, ctx.node, style) => clamp(0, offer),
+            (None, Some(offer)) => inline(content.max_content.min(offer).max(content.min_content)),
+            (None, None) if space.available[0] == Available::MaxContent => {
+                inline(content.max_content)
+            }
+            _ => least,
+        };
+        let mut measured = read(source, ctx, [Some(width), None])?;
+        let height = match size[1] {
+            Some(height) => height,
+            None => {
+                let height = clamp(1, transfer(0, width)?);
+                if space.ratio_block_grows_to_content(style) {
+                    height.max(clamp(1, measured.size[1]))
+                } else {
+                    height
+                }
+            }
+        };
+        if measured.size != [width, height] {
+            measured = read(source, ctx, [Some(width), Some(height)])?;
+        }
+        return Ok(leaf_fragment(
+            ctx,
+            space,
+            style,
+            padding,
+            [width + edges[0], height + edges[1]],
+            measured.baseline,
+            known[1],
+        ));
+    }
     let clamp = |a: usize, v: U| clamp_bounds(a, min, max, v);
     let size_for = |inline: U, block: U| -> Result<[U; 2], LayoutRefusal> {
         let mut size = [known[0].unwrap_or(inline), known[1].unwrap_or(block)];
@@ -1225,6 +1308,12 @@ fn answer_complex(
             Available::MaxContent => metrics.contributions[a].max_content,
             Available::Definite(_) if a == 0 && !metrics.has_natural_size && has_ratio => {
                 available_inline.unwrap()
+            }
+            Available::Definite(_) if a == 0 && space.auto_inline == AutoInline::FitContent => {
+                available_inline
+                    .unwrap()
+                    .min(intrinsic.max_content)
+                    .max(intrinsic.min_content)
             }
             Available::Definite(_) => metrics.size[a],
         })

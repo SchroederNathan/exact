@@ -795,7 +795,7 @@ impl Child {
             f.measured &= proof != HeightProof::Unproved;
             if !style.rendered_legend && parent_writing.mode == style.writing.mode {
                 let last = super::alignment_baseline(style.display, baselines);
-                f.baseline(baselines.first, last, visual.y);
+                f.baseline(baselines.first, last, p.y);
             }
             if self_collapsing && !self.separates {
                 f.pending = margin(join(self.strut, end_margin_strut), lm.block_end);

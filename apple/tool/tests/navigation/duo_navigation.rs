@@ -1169,11 +1169,25 @@ fn duo_additional_insets_leave_the_box_on_the_controller_edge() -> Result<()> {
         json!({"press":"Add 20 points","wait-for-clock":"settle"}),
         json!({"press":"Subtract 20 points","wait-for-clock":"settle"}),
         json!({"press":"Remove adjustment","wait-for-clock":"settle"}),
+        json!({"press":"Add 20 at top","wait-for-clock":"settle"}),
+        json!({"press":"Subtract 20 at top","wait-for-clock":"settle"}),
+        json!({"press":"Remove adjustment","wait-for-clock":"settle"}),
         json!({"wait-for-clock":"settle","observe-wake-pair":"yes"}),
     ];
     let states = duo_presentations("Additional", "/safe-areas/additional", &steps)?;
-    assert_eq!(states.len(), 6);
-    for (state, delta) in states.iter().skip(1).zip([0., 20., -20., 0., 0.]) {
+    assert_eq!(states.len(), steps.len() + 1);
+    let baseline = &states[1]["artLayout"];
+    let initial = frame(&baseline["safe"])[1];
+    for (state, (delta, route)) in states.iter().skip(1).zip([
+        (0., 0.),
+        (20., 0.),
+        (-20., 0.),
+        (0., 0.),
+        (0., 20.),
+        (0., -20.),
+        (0., 0.),
+        (0., 0.),
+    ]) {
         let layout = &state["artLayout"];
         let get = |id: &str| frame(&layout[id]);
         let [x, y, w, h] = get("owner");
@@ -1184,7 +1198,18 @@ fn duo_additional_insets_leave_the_box_on_the_controller_edge() -> Result<()> {
         let [_, my, _, mh] = get("sa-additional-mark");
         assert!(close(by + bh, y + h));
         assert!(close(y + h - my - mh, expected + 8.));
-        assert_eq!(layout["safe"], states[1]["artLayout"]["safe"]);
+        assert_eq!(layout["owner"], baseline["owner"]);
+        assert!(
+            close(top, initial + route),
+            "native top {top}, expected {}",
+            initial + route
+        );
+        let [marker, line, length, _] = get("sa-additional-probe");
+        assert!(close(line, top));
+        assert!(close(length, 32.) && close(marker + length, left + width - 16.));
+        if route == 0. {
+            assert_eq!(layout["safe"], baseline["safe"]);
+        }
         assert_eq!(
             layout["sa-additional-box"],
             states[1]["artLayout"]["sa-additional-box"]
@@ -1200,6 +1225,137 @@ fn duo_additional_insets_leave_the_box_on_the_controller_edge() -> Result<()> {
         ] {
             let actual = label(state, name)["text"].as_str().unwrap();
             assert!(matches_edges(actual, edges), "{name} {actual} vs {edges:?}");
+        }
+    }
+    assert_eq!(states[7]["clockRevision"], states[8]["clockRevision"]);
+    assert_eq!(states[8]["clockWakes"], 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "compares page-relative units and viewport readings with mounted UIKit views"]
+fn duo_geometry_uses_the_mounted_page_and_settles() -> Result<()> {
+    let steps = [
+        json!({"check-edge-art":"yes","wait-for-clock":"settle"}),
+        json!({"press":"Measure positions","wait-for-clock":"settle"}),
+        json!({"press":"Start growing","wait-for-clock":"settle"}),
+        json!({"press":"Continue","wait-for-clock":"settle"}),
+        json!({"wait-for-clock":"settle","observe-wake-pair":"yes"}),
+        json!({"press":"Reset","wait-for-clock":"settle"}),
+        json!({"scroll":"0","wait-for-clock":"settle"}),
+        json!({"press":"Measure positions","wait-for-clock":"settle"}),
+    ];
+    let states = duo_presentations("Geometry", "/safe-areas/geometry", &steps)?;
+    assert_eq!(states.len(), steps.len() + 1);
+    for (i, state) in states.iter().enumerate().skip(1) {
+        let layout = &state["artLayout"];
+        let [left, top, w, h] = frame(&layout["safe"]);
+        let [x, y, width, height] = frame(&layout["sa-geometry-units"]);
+        assert!(close(x, left + 16.));
+        if i < 7 {
+            assert!(close(y, top + 16.));
+        } else {
+            assert!(y < top, "tile y {y} did not scroll under the bar at {top}");
+        }
+        assert!(close(width, w / 2.) && close(height, h / 10.));
+        let [a, b, ..] = frame(&layout["sa-geometry-chip-Folds"]);
+        let [c, d, ..] = frame(&layout["sa-geometry-chip-Bands"]);
+        assert_eq!((c > a, d > b), (w >= 500., w < 500.));
+        for id in ["sa-geometry-units-verdict", "sa-geometry-spaces-verdict"] {
+            assert_eq!(label(state, id)["text"], "as expected", "{id}");
+        }
+        for edge in ["top", "right", "bottom", "left"] {
+            let id = format!("sa-geometry-root-{edge}-verdict");
+            assert_eq!(label(state, &id)["text"], "holds", "{id} step {i}");
+        }
+        if i == 2 || i == 8 {
+            let [cx, cy, ..] = frame(&layout["sa-geometry-caption"]);
+            let text = label(state, "sa-geometry-window")["text"].as_str().unwrap();
+            let values: Vec<_> = text
+                .split_whitespace()
+                .filter_map(|v| v.trim_end_matches(',').parse::<f64>().ok())
+                .collect();
+            assert_eq!(values.len(), 4, "{text}");
+            for (observed, actual) in values.into_iter().zip([x, y, cx - x, cy - y]) {
+                assert!(close(observed, actual), "{text} vs {actual}");
+            }
+        }
+        if (3..=5).contains(&i) {
+            assert_eq!(
+                frame(&layout["sa-geometry-grower"])[2],
+                if i == 3 { 9. } else { 17. }
+            );
+        }
+    }
+    assert!(states[6]["artLayout"]["sa-geometry-grower"].is_null());
+    assert_eq!(states[4]["clockRevision"], states[5]["clockRevision"]);
+    assert_eq!(states[5]["clockWakes"], 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "compares a mounted popover with UIKit and its presenting controller"]
+fn duo_popover_moves_between_anchors_without_inheriting_the_presenter() -> Result<()> {
+    let steps = [
+        json!({"check-edge-art":"yes","wait-for-clock":"settle"}),
+        json!({"press":"Open below","wait-for-clock":"settle"}),
+        json!({"press":"Close panel","wait-for-clock":"settle"}),
+        json!({"press":"Open above","wait-for-clock":"settle"}),
+        json!({"wait-for-clock":"settle","observe-wake-pair":"yes"}),
+    ];
+    let states = duo_presentations("Popover", "/safe-areas/popover", &steps)?;
+    assert_eq!(states.len(), steps.len() + 1);
+    for i in [1, 3] {
+        assert!(states[i]["artLayout"]["popover-content"].is_null());
+        assert_eq!(
+            label(&states[i], "popover-content-presenter")["text"],
+            "Panel presenter Unavailable"
+        );
+    }
+    for (index, anchor, direction) in [(2, "popover-open-stays", 1), (4, "popover-open-above", 2)] {
+        let state = &states[index];
+        let layout = &state["artLayout"];
+        let content = frame(&layout["popover-content"]);
+        let safe = frame(&layout["safe"]);
+        assert!(
+            content.into_iter().zip(safe).all(|(a, b)| close(a, b)),
+            "{content:?} vs {safe:?}"
+        );
+        assert!(close(content[2], 320.) && close(content[3], 288.));
+        assert_eq!(layout["arrow"], direction);
+        assert_eq!(frame(&layout["anchor"]), frame(&layout[anchor]));
+        let [_, top, _, height] = frame(&layout[anchor]);
+        assert!(if index == 2 {
+            content[1] >= top + height
+        } else {
+            content[1] + content[3] <= top
+        });
+        for edge in ["top", "right", "bottom", "left"] {
+            for root in ["popover", "popover-content"] {
+                let id = format!("{root}-root-{edge}-verdict");
+                assert_eq!(label(state, &id)["text"], "holds", "{id}");
+            }
+        }
+        let text = label(state, "popover-content-presenter")["text"]
+            .as_str()
+            .unwrap();
+        let readings: Vec<_> = text
+            .split_whitespace()
+            .filter_map(|w| w.parse::<f64>().ok())
+            .collect();
+        assert_eq!(readings.len(), 4, "{text}");
+        let presenter = frame(&layout["presenter"]);
+        assert!(presenter.iter().any(|&v| v > 0.));
+        assert!(
+            readings
+                .into_iter()
+                .zip(presenter)
+                .all(|(a, b)| close(a, b)),
+            "{text} vs {presenter:?}"
+        );
+        for edge in ["top", "bottom"] {
+            let id = format!("popover-content-presenter-{edge}-read-verdict");
+            assert_eq!(label(state, &id)["text"], "holds", "{id}");
         }
     }
     assert_eq!(states[4]["clockRevision"], states[5]["clockRevision"]);

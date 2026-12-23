@@ -17,6 +17,7 @@ use exact_layout::*;
 #[cfg(exact_button_metrics)]
 pub(super) mod button;
 mod reservation;
+pub(crate) use reservation::auto_ratio;
 #[cfg(exact_select_control)]
 mod select;
 mod width_cache;
@@ -34,7 +35,7 @@ pub(crate) struct CoreLeaf {
     // A natural size can be known before the first minimum-width question.
     intrinsic: Cell<Option<(Measurement, Option<i32>)>>,
     /// The first line's baseline from the content top as the host last measured it,
-    /// which the box's own baseline (held inside its height) does not state.
+    /// which a control's own baseline (held inside its height) does not state.
     pub(crate) first_line: Cell<i32>,
 }
 
@@ -56,6 +57,7 @@ impl CoreLeaf {
                     reservation,
                     natural,
                     button_chrome,
+                    authored_ratio: None,
                 })
             });
         Self {
@@ -121,7 +123,11 @@ impl CoreLeaf {
         };
         let with_baseline = |w, h, baseline: LayoutUnit| {
             let mut m = constrained(w, h);
-            m.baseline = Some(baseline.min(m.size[1]));
+            m.baseline = Some(if self.baseline_stays_in_box() {
+                baseline.min(m.size[1])
+            } else {
+                baseline
+            });
             m
         };
         let control = |w, h| with_baseline(u(w), u(h), u(h));
@@ -221,7 +227,7 @@ impl CoreLeaf {
                 let mut m = constrained(u(300 * 64), u(150 * 64));
                 m.has_natural_size = false;
                 m.contributions[0].min_content = LayoutUnit::ZERO;
-                m.ratio = self.natural().map(|(w, h)| f64::from(w) / f64::from(h));
+                m.ratio = self.ratio();
                 return Ok(m);
             }
             LayoutKind::NativeView | LayoutKind::WebView => {
@@ -237,19 +243,19 @@ impl CoreLeaf {
                 let mut m = constrained(iw, ih);
                 m.has_natural_size = natural.is_some();
                 m.contributions[0].min_content = LayoutUnit::ZERO;
-                m.ratio = natural
-                    .filter(|&(w, h)| !native || (w > 0.0 && h > 0.0))
-                    .map(|(w, h)| f64::from(w) / f64::from(h));
+                m.ratio = self.ratio();
                 return Ok(m);
             }
             LayoutKind::Image => {
-                let Some((w, h)) = self.natural() else {
+                let (natural, ratio) = (self.natural(), self.ratio());
+                if natural.is_none() && ratio.is_none() {
                     let mut m = constrained(LayoutUnit::ZERO, LayoutUnit::ZERO);
                     m.has_natural_size = false;
                     return Ok(m);
-                };
+                }
+                let (w, h) = natural.unwrap_or_default();
                 let mut m = LeafMetrics::fixed([units(w)?, units(h)?]);
-                m.ratio = Some(f64::from(w) / f64::from(h));
+                m.ratio = ratio;
                 return m.measure(known);
             }
             LayoutKind::AbsentText if runs.is_none() => {
@@ -449,6 +455,10 @@ impl MeasureLeaf for CoreLeaf {
             && !self.measurer.borrow().uses_custom_measurer()
     }
 
+    fn baseline_stays_in_box(&self) -> bool {
+        !matches!(self.kind, LayoutKind::Text | LayoutKind::AbsentText)
+    }
+
     fn width_invariant_from(&self) -> Option<LayoutUnit> {
         self.width_invariant_floor(None)
     }
@@ -536,7 +546,7 @@ impl super::CoreLayoutDriver {
             } else {
                 (kind, text, reservation)
             };
-        let leaf = CoreLeaf::with_natural(
+        let mut leaf = CoreLeaf::with_natural(
             measured_kind,
             text,
             reservation,
@@ -546,6 +556,7 @@ impl super::CoreLayoutDriver {
             self.measurer.clone(),
             self.asked.clone(),
         );
+        leaf.set_authored_ratio(style);
         if let Some(runs) = self.text_runs.get(&id).filter(|_| label) {
             let typography = self.typography.and_then(|_| style.measurement_typography());
             Rc::new(TypographicLeaf {

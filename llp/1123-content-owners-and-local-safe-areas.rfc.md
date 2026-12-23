@@ -105,6 +105,12 @@ change can start evaluation again.
 
 ### D7 — Presentations and keyboards
 
+An anchored native popover owns its content. The controller supplies
+the bounds and safe area. Use the controller’s own guide even when
+the arrow changes sides. UIKit can draw the arrow outside those
+bounds. Do not add a second allowance for it. The presenting
+controller’s edges remain available through the native hierarchy.
+
 Use the immediate presenter for nested sheets. Follow the presented
 controller through detents, adaptation and dismissal. Determine docking
 at the screen controller. A floating keyboard can span a narrower
@@ -209,9 +215,21 @@ Round each to the nearest 1/64 point, with ties away from zero, and
 require the result to fit a signed 16-bit integer. The policy carries
 the incoming `-exact-safe-area-ignore` choice separately, so a box
 can reach a controller edge and still pass a modified band to its child.
-Reject combinations with safe-area padding and reject additional insets
-on controller roots until the controller can own the contribution.
-Check `signed_box_adjustment_changes_only_the_band_passed_to_children`
+Reject combinations with safe-area padding. A navigation root or tab
+panel cannot stand in for a mounted page.
+
+On a keyed page, send the signed edges to the mounted view controller
+or AppKit route pane. Replace only the page’s contribution to
+`additionalSafeAreaInsets`. Record it on that native object before
+setting the property, since the setter can trigger layout. Do not infer
+it from the effective inset, which the system can clip. On removal,
+subtract the previous contribution from the current native value.
+Layout continues to use the measured edges until the host reports a
+change. Never pass the request down as a second reservation.
+Check `route_adjustment_waits_for_the_native_report_without_charging_children_twice`
+and `zoomed_inspector`.
+
+For descendant adjustments, check `signed_box_adjustment_changes_only_the_band_passed_to_children`
 and `duo_additional_insets_leave_the_box_on_the_controller_edge`.
 
 ### D12 — Bars
@@ -345,7 +363,7 @@ animation, focus or pixels.
 | C18, C24a, C26 | Changing stops changes local bounds, background interaction and residual keyboard clearance. | `duo_sheet_detents_follow_the_live_presentation` checks the undimmed stop and types into the Medium sheet. Compare each scroll view with its own guide and the keyboard. |
 | C19, C20 | Floating and compact-height sheets follow their own guides. | `duo_form_sheet_follows_the_window_edge` and `duo_sheet_detents_follow_the_live_presentation` check floating placement and edge attachment through rotation. |
 | C21, C22 | Full-screen and nested presentations resolve the immediate owner. | `duo_fullscreen_clears_the_window_and_restores_the_presenter` and `duo_nested_sheets_follow_the_immediate_presenter`. |
-| C24, C24b | Content-sized sheets and adapting popovers settle against native placement. | `fit_sheet_measures_children_while_owner_updates_edges_and_width` checks layout. `duo_sheet_detents_follow_the_live_presentation` checks the mounted sheet after growth and shrinkage. Measure the popover arrow and fitted pane independently. |
+| C24, C24b | Content-sized sheets and adapting popovers settle against native placement. | `fit_sheet_measures_children_while_owner_updates_edges_and_width` checks layout. `duo_sheet_detents_follow_the_live_presentation` checks the mounted sheet after growth and shrinkage. `duo_popover_moves_between_anchors_without_inheriting_the_presenter` checks a compact popover on both sides of its anchors. Compact adaptation to a sheet still needs a separate check. |
 | C24c | The lower pane fits its content plus its own safe area. | `duo_fitted_pane_measures_content_independently_of_the_allocation` checks growth and shrinkage. `fitted_panes` compares the mounted frames in a split. |
 | C25, C27, C28, C29, C29a | Docked, floating and hardware keyboards preserve reveal, resize policy and tracking. | D7 and LLP 1263.002. In Duo Lab, use Keyboard List for reveal across a fold, Resizes Content for the four region choices and Keyboard Tracking for the guide and edge constraints. Check floating and hardware keyboards separately. |
 | C30, C31, C32 | Artwork can reach an edge while its controls honour an opt-out and minimum padding. | D4, D5 and LLP 1263.001. In Duo Lab, `duo_art_and_edge_choices_follow_the_page` checks the picture, captions and both bottom treatments against UIKit. `duo_padding_is_local_and_reversible` checks the larger of the side band and 16 points, plus fixed and automatic reservations through removal and restoration. |

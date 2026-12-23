@@ -106,6 +106,7 @@ fn read_value(tag: u8, input: &mut &[u8]) -> Result<StyleValue, CoreFault> {
         34 => V::OverlayWidth(u32_le(input)?),
         35 => V::SafePadding(edges(input)?),
         36 => V::SafeAdjustment(short(input)?, edges(input)?.map(|e| e as i16)),
+        37 => V::ControllerAdjustment(short(input)?, edges(input)?.map(|e| e as i16)),
         9 if byte(input)? == 1 => V::Calc(CalcExpr {
             length: i32_le(input)?,
             basis_points: i32_le(input)?,
@@ -209,8 +210,9 @@ fn write_value(out: &mut Vec<u8>, value: StyleValue) {
             out.push(35);
             out.extend(edges.into_iter().flat_map(u16::to_le_bytes));
         }
-        V::SafeAdjustment(bits, edges) => {
-            short_value(out, 36, bits);
+        V::SafeAdjustment(bits, edges) | V::ControllerAdjustment(bits, edges) => {
+            let controller = matches!(value, V::ControllerAdjustment(..));
+            short_value(out, 36 + u8::from(controller), bits);
             out.extend(edges.into_iter().flat_map(i16::to_le_bytes));
         }
         V::Calc(c) => {
