@@ -533,10 +533,7 @@ pub(crate) fn simple_max_content_width(
 pub(crate) fn wraps_as_column(s: &BoxStyle) -> bool {
     s.flex_wrap != FlexWrap::Nowrap
         && matches!(s.display, Display::Flex | Display::InlineFlex)
-        && matches!(
-            s.flex_direction,
-            FlexDirection::Column | FlexDirection::ColumnReverse
-        )
+        && s.flex_direction.is_column()
 }
 
 /// Whether a wrapping column that `counts` is in the flow of `node`, itself included. A box
@@ -644,10 +641,7 @@ fn simple_flex_intrinsic(
     let tree = ctx.tree;
     let info = tree.node_info(node);
     let s = info.style;
-    let is_row = matches!(
-        s.flex_direction,
-        FlexDirection::Row | FlexDirection::RowReverse
-    );
+    let is_row = !s.flex_direction.is_column();
     if s.display != Display::Flex
         || s.writing != Writing::default()
         || (s.flex_wrap != FlexWrap::Nowrap && !is_row && !wraps_to_one_column(s))
