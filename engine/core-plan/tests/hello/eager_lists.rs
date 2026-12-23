@@ -668,48 +668,60 @@ component Extra(n: number):
 }
 
 #[test]
-fn eager_flex_width_accepts_a_full_width_list_in_a_fixed_row() {
+fn eager_flex_width_accepts_a_full_width_list_in_a_row_with_width() {
     use exact_core::layout_seam::Constraints;
     use exact_core_plan::StyleColumn;
 
     let source = r#"component App:
+  state wide = true
   view:
     row width=120:
       list listStyle="none" height=40 width="100%":
-        view width="100%" height=24
+        view height=24
 "#;
-    let frames = |source: &str, column| {
-        let plan = compile(source);
-        assert!(admit(&plan).unwrap().missing.is_empty());
-        let session = super::boot(&plan, 1, Constraints::new(320 * 64, 640 * 64), column).unwrap();
-        let scene = session.reader();
-        (0..scene.len())
-            .map(|i| scene.node_at(i).unwrap().layout.unwrap().rect.width)
-            .collect::<Vec<_>>()
-    };
-    for column in [StyleColumn::Web, StyleColumn::Ios] {
-        let percentage = frames(source, column);
-        let literal = frames(&source.replace(r#"width="100%""#, "width=120"), column);
-        let auto_item = frames(
-            &source.replace(r#" width="100%" height=24"#, " height=24"),
-            column,
-        );
-        assert_eq!(percentage, literal, "{column:?}");
-        assert_eq!(auto_item, percentage, "{column:?}");
-        assert_eq!(percentage, [120 * 64, 120 * 64, 120 * 64]);
-    }
-    for source in [
-        source.replace(r#"height=40 width="100%""#, "height=40 width=0"),
-        source.replace("row width=120:", "row:"),
-        source.replace("row width=120:", "row width=0 min-width=120:"),
-        source.replace(
-            "row width=120:",
-            "row width=120 min-width=200:\n      view width=80",
-        ),
-        source
-            .replace("component App:", "component App:\n  state wide = true")
-            .replace("row width=120:", "row width=(wide ? 120 : 0):"),
+    for (row, used) in [
+        ("row width=120", 120),
+        ("row width=120 min-width=200", 200),
+        ("row width=0 min-width=120", 120),
+        ("row", 320),
+        (r#"row width="100%""#, 320),
     ] {
+        let source = source.replace("row width=120", row);
+        let sibling = format!("{source}      view width=0\n");
+        for (source, nodes) in [(source, 3), (sibling, 4)] {
+            let plan = compile(&source);
+            assert!(admit(&plan).unwrap().missing.is_empty(), "{source}");
+            for column in [StyleColumn::Web, StyleColumn::Ios] {
+                let viewport = Constraints::new(320 * 64, 640 * 64);
+                let session = super::boot(&plan, 1, viewport, column).unwrap();
+                let scene = session.reader();
+                assert_eq!(scene.len(), nodes);
+                for i in 0..3 {
+                    let width = scene.node_at(i).unwrap().layout.unwrap().rect.width;
+                    assert_eq!(width, used * 64, "{column:?} node {i}\n{source}");
+                }
+            }
+        }
+    }
+    for (from, to) in [
+        ("row width=120", "row width=0"),
+        ("row width=120", "row width=(wide ? 120 : 0)"),
+        ("row width=120", "row width=120 padding-left=120"),
+        (r#"width="100%""#, "width=0"),
+        (r#"width="100%""#, r#"width="0%""#),
+        (r#"width="100%""#, r#"width="100%" max-width=0"#),
+        (r#"width="100%""#, r#"width="100%" flex=1"#),
+    ] {
+        let source = source.replace(from, to);
+        let gaps = admit(&compile(&source)).unwrap().missing;
+        assert_eq!(gaps.get("list.eager-cross-size"), Some(&1), "{source}");
+    }
+    for sibling in [
+        "view width=80",
+        "view flex=1 min-width=0",
+        r#"view width="100%""#,
+    ] {
+        let source = format!("{source}      {sibling}\n");
         let gaps = admit(&compile(&source)).unwrap().missing;
         assert_eq!(gaps.get("list.eager-cross-size"), Some(&1), "{source}");
     }
