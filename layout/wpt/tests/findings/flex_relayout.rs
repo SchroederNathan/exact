@@ -102,11 +102,20 @@ fn each_list_item_needs_one_line_after_the_marker_indent() {
         "body{block-size:20px}",
         "body{margin:0}",
         "body[style] .pane{width:1px}",
-        ".pane:last-child{width:1px}",
+        ".pane{width:1px}",
         "li::before{content:'';display:block}",
     ] {
         let page = format!("<style>{rule}</style>{RESIZED_COLUMN}");
         refuse(&page, "", "list context");
+    }
+}
+
+#[test]
+fn list_selectors_must_stay_stable_when_the_body_and_log_change() {
+    let page = |selector| format!("<style>{selector}{{height:70px}}</style>{RESIZED_COLUMN}");
+    admit(&page(".pane"), "");
+    for selector in ["body[style] .pane", "body > div:last-of-type .pane"] {
+        refuse(&page(selector), "", "list context");
     }
 }
 
