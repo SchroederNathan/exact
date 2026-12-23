@@ -1,4 +1,4 @@
-use crate::{document::Document, model_names::flex};
+use crate::{document::Document, model::LaidOut, model_names::flex, parity::unit, VIEWPORT};
 use exact_layout::*;
 
 fn reads_block_size(s: &BoxStyle, containing: Writing, calc: &CalcTable) -> bool {
@@ -31,13 +31,22 @@ fn reads_block_size(s: &BoxStyle, containing: Writing, calc: &CalcTable) -> bool
 
 pub(super) fn check_flex(
     doc: &Document<'_>,
-    tree: &SimpleTree,
+    laid: &LaidOut,
     nodes: &[NodeKey],
     hidden: &[bool],
 ) -> Result<(), String> {
+    let tree = laid.job.tree();
     let visible = |i: usize| !hidden[i] && tree.contains(nodes[i]);
     let style = |i: usize| tree.style(nodes[i]);
     let is_flex = |i| visible(i) && flex(style(i).display);
+    // The solver positions viewport children against the root's padding box.
+    // Even an automatic inline size can shrink through an aspect ratio.
+    let writing = style(0).writing;
+    let viewport_inline = unit(VIEWPORT[usize::from(writing.mode.is_vertical())]);
+    let fits_viewport = laid.job.arena().with(laid.root, |root| {
+        root.border == LayoutSides::default()
+            && logical_size(writing, root.size)[0] == viewport_inline
+    });
     // A positioned wrapper can pass its size on to a flex box. A positioned
     // descendant can read the same size even if the flex box is static.
     let mut contains_flex = vec![false; nodes.len()];
@@ -57,11 +66,13 @@ pub(super) fn check_flex(
             .find(|&p| visible(p) && style(p).position != Position::Static)
             .filter(|_| s.position == Position::Absolute);
         let containing = style(parent.unwrap_or(0));
+        if parent.is_none() && !fits_viewport {
+            return Err("flex viewport padding box".into());
+        }
         if !reads_block_size(s, containing.writing, tree.calc_table()) {
             continue;
         }
-        // The root fills the viewport along the inline axis. Its block
-        // size comes from the document, which can end before the viewport.
+        // The document can end before the viewport along the block axis.
         let parent = parent.ok_or(if containing.writing.mode.is_vertical() {
             "flex viewport width"
         } else {

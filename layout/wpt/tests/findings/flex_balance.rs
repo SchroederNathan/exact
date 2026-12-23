@@ -331,6 +331,61 @@ fn positioned_flex_rows_need_a_known_height_basis() {
 }
 
 #[test]
+fn the_document_padding_box_can_differ_from_the_initial_containing_block() {
+    let page = |root: &str, body: &str, placement: &str, expected: &str| {
+        format!(
+            r#"<style>html {{{root}}} body {{margin:0;{body}}}
+            #t {{display:flex;flex-wrap:balance;position:absolute;top:0;{placement}}}
+            </style><div id="t" {expected}></div>"#
+        )
+    };
+    let center = "left:0;right:0;width:300px;justify-self:center";
+    // The initial containing block centers the row at 250 px, even
+    // when the root element is only 400 px wide.
+    for (root, placement, expected) in [
+        ("width:400px", center, r#"data-offset-x="50""#),
+        (
+            "max-width:400px",
+            "position:fixed;right:0;width:100px",
+            r#"data-offset-x="300""#,
+        ),
+        (
+            "border-left:50px solid",
+            "left:0;width:40px",
+            r#"data-offset-x="50""#,
+        ),
+        (
+            "height:240px;aspect-ratio:2/1",
+            "left:0;width:50%",
+            r#"data-expected-width="240""#,
+        ),
+        (
+            "writing-mode:vertical-rl;height:300px",
+            "left:0;width:40px;height:50%",
+            r#"data-expected-height="150""#,
+        ),
+    ] {
+        refuse(
+            &page(root, "", placement, expected),
+            CHECK,
+            "flex viewport padding box",
+        );
+    }
+    admit(
+        &page(
+            "width:400px",
+            "position:relative",
+            center,
+            r#"data-offset-x="50""#,
+        ),
+        CHECK,
+    );
+    for root in ["width:100%", "padding-left:50px"] {
+        admit(&page(root, "", center, r#"data-offset-x="250""#), CHECK);
+    }
+}
+
+#[test]
 fn a_positioned_flex_box_needs_the_viewport_along_the_document_block_axis() {
     for mode in ["vertical-rl", "vertical-lr"] {
         let page = |body: &str, style: &str, expected: &str| {

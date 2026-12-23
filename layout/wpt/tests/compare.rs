@@ -857,7 +857,7 @@ impl Checks {
         laid: &LaidOut,
         select: impl Fn(&str) -> bool,
     ) -> Result<Reading, String> {
-        positioned::check_flex(doc, laid.job.tree(), nodes, hidden)?;
+        positioned::check_flex(doc, laid, nodes, hidden)?;
         let mut frames = frames(laid);
         // A baseline at least one em below the top clears the default
         // serif ascent. Its descent can still change the row's height

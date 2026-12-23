@@ -60,15 +60,20 @@ browser documents and validate every key. A 150 px item can occupy
 the first line alone even when all three width checks apply to the
 second line.
 
-The root fills the viewport along its inline axis and measures the
-document along its block axis. Refuse a positioned flex box, wrapper
-or descendant that needs the viewport's block size for sizing or
-placement. In horizontal writing, even a 20 px row needs the viewport
-height for `top:50%` or a bottom anchor. In vertical writing, a box
-with `width:50%` needs the viewport width. In `vertical-rl`, two
-automatic horizontal insets can put the static position at the right
-edge of the viewport. An absolutely positioned box can use a local
-containing block.
+The solver uses the root's padding box for the
+[initial containing block](https://www.w3.org/TR/CSS22/visudet.html#containing-block-details).
+For a flex box, wrapper or descendant positioned against the viewport,
+require a borderless root whose measured inline size fills the viewport.
+Centering a 300 px row in a 400 px root would put it at 50 px. The
+800 px viewport puts it at 250 px. A local containing block can still
+position the row at 50 px.
+
+The root's block size comes from the document. Refuse dependence on
+the viewport's block size for sizing or placement. In horizontal
+writing, even a 20 px row needs the viewport height for `top:50%` or
+a bottom anchor. In vertical writing, a box with `width:50%` needs
+the viewport width. In `vertical-rl`, two automatic horizontal insets
+can put the static position at the right edge of the viewport.
 
 After parsing, the harness can append its log before measuring the
 first target. A positioned body can then grow and stretch a row from
