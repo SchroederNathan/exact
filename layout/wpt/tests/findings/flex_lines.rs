@@ -1193,6 +1193,31 @@ fn overflowing_positioned_flex_boxes_need_explicit_alignment_safety() {
 }
 
 #[test]
+fn stretching_a_positioned_flex_box_can_move_it_inside_the_padding_edges() {
+    for (property, axis, size) in [
+        ("justify-self", "x", "width"),
+        ("align-self", "y", "height"),
+    ] {
+        let page = |bounds: &str| {
+            format!(
+                r#"<div style="position:relative;width:10px;height:10px">
+                <div id="t" style="position:absolute;inset:4px;display:flex;flex-wrap:balance;
+                    {bounds};{property}:stretch" data-offset-{axis}="4"></div>
+                </div>"#
+            )
+        };
+        admit(&page(""), CHECK);
+        admit(&page(&format!("{size}:2px")), CHECK);
+        for bound in [format!("{size}:8px"), format!("min-{size}:20px")] {
+            refuse(&page(&bound), CHECK, "positioned alignment");
+        }
+    }
+    let viewport = r#"<div id="t" style="position:absolute;inset:4px;display:flex;
+        flex-wrap:balance;height:8px;align-self:stretch" data-offset-y="4"></div>"#;
+    refuse(viewport, CHECK, "flex viewport height");
+}
+
+#[test]
 fn balanced_flex_lines_require_one_contiguous_wrap_value() {
     for value in [
         "nowrap balance",

@@ -79,6 +79,9 @@ cannot distinguish default overflow alignment from explicit `unsafe`.
 Require explicit safety for positional alignment on that axis. In a
 10 px container, a 20 px row with zero insets starts at 0 px with
 `align-self:center` and at −5 px with `align-self:unsafe center`.
+A stretched box can overflow when a width or minimum constrains it.
+With 4 px insets in a 10 px container, the browser moves an 8 px box
+from 4 px to 2 px. A 2 px box stays at 4 px.
 [CSS Align 3 §4.4.1.2](https://drafts.csswg.org/css-align-3/#auto-safety-position)
 
 ## Nested flex columns

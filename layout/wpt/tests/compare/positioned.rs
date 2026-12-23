@@ -23,7 +23,7 @@ fn reads_positioned_height(s: &BoxStyle, containing: Writing, calc: &CalcTable) 
             || [s.margin[0], s.margin[2]].contains(&LengthValue::Auto)
             || !matches!(
                 abspos_self_alignment(s, axis),
-                GridAlignment::Standard(AlignSelf::Auto | AlignSelf::Normal | AlignSelf::Stretch)
+                GridAlignment::Standard(AlignSelf::Auto | AlignSelf::Normal)
             ))
 }
 
@@ -38,7 +38,7 @@ fn overflows(tree: &SimpleTree, item: &BoxGeometry, container: &Fragment, axis: 
         || s.margin[hi] == LengthValue::Auto
         || matches!(
             abspos_self_alignment(s, axis),
-            GridAlignment::Standard(AlignSelf::Auto | AlignSelf::Normal | AlignSelf::Stretch)
+            GridAlignment::Standard(AlignSelf::Auto | AlignSelf::Normal)
                 | GridAlignment::Safe(_)
                 | GridAlignment::SelfStart { safe: true }
                 | GridAlignment::SelfEnd { safe: true }
