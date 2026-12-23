@@ -35,6 +35,64 @@ fn a_group_cannot_skip_over_the_last_fitting_gap() {
     assert_eq!((gap.left, gap.right), (u(20), u(180)));
 }
 
+/// The search for a line's gaps is one part of a poll, whatever the number of floats.
+#[test]
+fn a_line_tries_a_bounded_number_of_gaps() {
+    let u = U::from_raw;
+    let floats = |n: i32| {
+        // Beside a tall left float, the right edge is free above the line and is narrowed by
+        // one unit more in each of the `n` rows below it.
+        let [left, right] = [FloatSide::Left, FloatSide::Right];
+        let tall = (left, [0, 0, 20, n + 2]);
+        let above = (0..n).map(|i| (right, [1000 - n + i, i, n - i, 1]));
+        let below = (1..=n).map(|i| (right, [1000 - i, n + 1 + i, i, 1]));
+        let last = (left, [0, 2 * n + 2, 1000, 1]);
+        let floats = [tall].into_iter().chain(above).chain(below).chain([last]);
+        let rect = |(side, [x, y, width, height]): (_, [i32; 4])| ExclusionRect {
+            rect: LayoutRect {
+                x: u(x),
+                y: u(y),
+                width: u(width),
+                height: u(height),
+            },
+            side,
+        };
+        floats.map(rect).collect::<Vec<_>>()
+    };
+    let settings = Settings {
+        width: u(1000),
+        ..Settings::default()
+    };
+    for n in [8, 500] {
+        let rects = floats(n);
+        let mut index = FloatIndex::default();
+        for i in 1..=rects.len() {
+            index.append(&rects[..i]);
+        }
+        let gaps = |most| {
+            let top = [u(n + 1), u(n + 2)];
+            index.line_gaps(
+                &rects,
+                LayoutPoint { x: Z, y: Z },
+                top,
+                &settings,
+                None,
+                most,
+            )
+        };
+        let all = gaps(usize::MAX);
+        assert_eq!(all.len(), n as usize + 1);
+        assert!(all.windows(2).all(|w| w[0].1 - w[0].0 < w[1].1 - w[1].0));
+        let widest = (u(20), u(1000));
+        assert_eq!(all.last(), Some(&widest));
+        let tried = gaps(LINE_GAPS);
+        assert_eq!(tried[..tried.len() - 1], all[..tried.len() - 1]);
+        assert_eq!(tried.len(), all.len().min(LINE_GAPS + 1));
+        assert_eq!(tried.last(), Some(&widest));
+        assert_eq!(gaps(0), [widest]);
+    }
+}
+
 #[test]
 fn equal_tops_keep_the_first_narrowing_float_across_index_levels() {
     let u = U::from_raw;

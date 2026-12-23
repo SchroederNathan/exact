@@ -5,8 +5,12 @@ use super::geometry::*;
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 use exact_layout::*;
+use exact_text::lines::Settings;
 
 const SMALL_LIMIT: usize = 16;
+/// The gaps a line tries at one height before it takes the full width there. The search for
+/// them is one part of a poll, so a page of narrowing floats must not set its length.
+pub(super) const LINE_GAPS: usize = 32;
 const NONE: u32 = u32::MAX;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -316,22 +320,23 @@ impl FloatIndex {
             && self.bands.edges(top, top + U::from_raw(1)) == self.bands.edges(top, bottom)
     }
 
-    /// The gaps a line can take from `top` to `bottom`, in the order it tries them. Each is
-    /// wider than the one before.
+    /// The first `most` gaps a line can take from `top` to `bottom`, in the order it tries
+    /// them, and then the widest. Each is wider than the one before.
     pub fn line_gaps(
         &self,
         rects: &[ExclusionRect],
         origin: LayoutPoint,
         [top, bottom]: [U; 2],
-        width: U,
-        direction: Direction,
+        settings: &Settings,
         from_top: Option<U>,
+        most: usize,
     ) -> Vec<(U, U)> {
+        let width = settings.width;
         let (y, bottom) = (origin.y + top, origin.y + bottom);
         let band = self.bands.edges(y, bottom);
         let widest = band.clipped(origin.x, Z, width);
         if width == Z {
-            let start = match direction {
+            let start = match settings.direction {
                 Direction::Ltr => widest.0,
                 Direction::Rtl => widest.1,
             };
@@ -349,15 +354,18 @@ impl FloatIndex {
         };
         let mut gaps = Vec::new();
         let mut required = Z;
-        while let Some(edges) = self.opening(rects, area, required, band, from_top) {
+        while gaps.len() < most {
+            let Some(edges) = self.opening(rects, area, required, band, from_top) else {
+                return gaps;
+            };
             let gap = edges.clipped(origin.x, Z, width);
             if gap == widest || gap.1 - gap.0 < required {
-                gaps.push(widest);
                 break;
             }
             gaps.push(gap);
             required = gap.1 - gap.0 + U::from_raw(1);
         }
+        gaps.push(widest);
         gaps
     }
 

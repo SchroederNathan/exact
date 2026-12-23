@@ -952,20 +952,16 @@ impl Paragraph {
             .extras
             .as_deref()
             .and_then(|ex| Some((ex.float_index.as_deref()?, ex.bands_from)));
-        let bands = |top: U, bottom: U| match (f.shape_bands, floats) {
+        let gaps = |top: U, bottom: U, most: usize| match (f.shape_bands, floats) {
             (Some(policy), _) if p.settings.width > Z => {
                 policy(rects, origin, top, bottom, p.settings.width)
             }
-            (_, Some((index, from_top))) => index.line_gaps(
-                rects,
-                origin,
-                [top, bottom],
-                p.settings.width,
-                p.settings.direction,
-                from_top,
-            ),
+            (_, Some((index, from_top))) => {
+                index.line_gaps(rects, origin, [top, bottom], &p.settings, from_top, most)
+            }
             _ => vec![(Z, p.settings.width)],
         };
+        let bands = |top: U, bottom: U| gaps(top, bottom, crate::bands::LINE_GAPS);
         let policy = f
             .held
             .as_ref()
@@ -1051,15 +1047,19 @@ impl Paragraph {
                         {
                             budget.layout_work.line_boxes += 1;
                         }
+                        // A line without height meets a float as one unit tall.
+                        let top = line.block;
+                        let bottom = top + line.height.max(U::from_raw(1));
+                        let direction = p.line_direction(&line);
                         // An overfull line stays aligned to the start edge of
                         // its paragraph's resolved base, whatever `text-align`
                         // says (CSS Text 3 §6.1). A right-to-left start is the
                         // right end of the line's own offer.
-                        let inline_shift = if p.line_direction(&line) == Direction::Rtl {
+                        let inline_shift = if direction == Direction::Rtl {
                             let offer = if rects.is_empty() {
                                 p.settings.width
                             } else {
-                                bands(line.block, line.block + line.height)
+                                gaps(top, bottom, 0)
                                     .last()
                                     .map_or(p.settings.width, |&(_, right)| right)
                             };
@@ -1067,16 +1067,23 @@ impl Paragraph {
                         } else {
                             Z
                         };
-                        // The gaps outlast a line only if it took the first of them.
-                        let top = line.block;
-                        let bottom = top + line.height.max(U::from_raw(1));
-                        let first = |bottom: U| bands(top, bottom).first().copied();
+                        // The gaps outlast a line only if it took the first of them, from
+                        // which a hanging indent can put its start.
+                        let hang = match self.committed {
+                            1 => (Z - p.settings.indent).max(Z),
+                            _ => Z,
+                        };
+                        let (left, right) = match direction {
+                            Direction::Ltr => (line.origin + hang, line.origin + line.used),
+                            Direction::Rtl => (line.origin, line.origin + line.used - hang),
+                        };
+                        let first = |bottom: U| gaps(top, bottom, 1).first().copied();
                         let kept = !moved
                             && floats.is_none_or(|(index, _)| {
                                 index.is_only_gap(rects, origin.y + top, origin.y + bottom)
                                     || first(top + U::from_raw(1)).is_some_and(|gap| {
-                                        gap.0 <= line.origin
-                                            && line.origin + line.used <= gap.1
+                                        gap.0 <= left
+                                            && right <= gap.1
                                             && first(bottom) == Some(gap)
                                     })
                             });
@@ -1091,7 +1098,6 @@ impl Paragraph {
                                 .iter()
                                 .all(|a| !self.fragments.contains_key(&a.node))
                             && line.pieces.iter().all(|piece| piece.atomic.is_some());
-                        let direction = p.line_direction(&line);
                         if !kept {
                             let ex = f.extras();
                             ex.dirty_exclusions |= ex.bands_from.take().is_some();

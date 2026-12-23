@@ -93,6 +93,34 @@ fn vertical_line_centers_split_odd_leading_from_the_right() {
 }
 
 #[test]
+fn an_overflowing_line_without_height_ends_at_the_float_it_meets() {
+    for line_height in [0, 1, 16] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, block());
+        let mut float = sized(40., 50.);
+        float.float = FloatSide::Right;
+        tree.insert(Some(root), float);
+        let mut paragraph = sized(0., 16.);
+        paragraph.margin[3] = LengthValue::Px(100.);
+        paragraph.writing.direction = Direction::Rtl;
+        let paragraph = tree.insert(Some(root), paragraph);
+        let style = TextStyle {
+            line_height: Some(px(line_height)),
+            ..TextStyle::default()
+        };
+        tree.set_text_style(paragraph, style);
+        tree.set_text(paragraph, "a".into());
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        job.start(root, space(100), Solver::Block).unwrap();
+        let root = bounded(&mut job, 1, 10_000).unwrap().root;
+        let root = job.arena().get(root);
+        let text = root.children.get(1).unwrap();
+        let line = line_summaries(job.arena(), &job.arena().get(text.fragment))[0];
+        assert_eq!(text.offset.x + line.1, px(44), "line height {line_height}");
+    }
+}
+
+#[test]
 fn a_line_spanning_a_float_stands_beside_it_even_without_outer_height() {
     // The shape resolver still leaves out a float without height.
     for (solvers, height, x) in [
@@ -226,13 +254,17 @@ fn a_line_that_passes_over_a_gap_hides_it_from_the_next_block() {
         (160., 20.),
         (140., 60.),
     ];
-    for (floats, height, text, x) in [
-        (short, 70., "aa", 160),
-        (short, 70., "aaa", 120),
+    for (floats, height, indent, text, x) in [
+        (short, 70., 0., "aa", 160),
+        (short, 70., 0., "aaa", 120),
+        // A hanging indent starts the line before the gap it takes.
+        (short, 70., -1., "aa", 160),
+        (short, 70., -8., "aaa", 160),
+        (short, 70., -7., "aaa", 120),
         // The line after a forced break takes the first gap at its own height.
-        (short, 82., "aaa\naa", 120),
+        (short, 82., 0., "aaa\naa", 120),
         // The paragraph is taller than its line.
-        (long, 100., "aa", 120),
+        (long, 100., 0., "aa", 120),
     ] {
         for (nested, budget) in [(false, 1), (false, u32::MAX), (true, 1), (true, u32::MAX)] {
             let mut tree = SimpleTree::default();
@@ -255,13 +287,12 @@ fn a_line_that_passes_over_a_gap_hides_it_from_the_next_block() {
             if nested {
                 first = tree.insert(Some(first), block());
             }
-            tree.set_text_style(
-                first,
-                TextStyle {
-                    white_space: WhiteSpace::PreLine,
-                    ..TextStyle::default()
-                },
-            );
+            let mut style = TextStyle {
+                white_space: WhiteSpace::PreLine,
+                ..TextStyle::default()
+            };
+            style.properties_mut().indent.amount = LengthValue::Px(indent);
+            tree.set_text_style(first, style);
             tree.set_text(first, text.into());
             let next = tree.insert(Some(root), block());
             tree.set_text(next, "aa".into());
@@ -274,7 +305,7 @@ fn a_line_that_passes_over_a_gap_hides_it_from_the_next_block() {
             assert_eq!(
                 [next.offset.x + line.1, next.offset.y + line.2],
                 [px(x), px(height as i32)],
-                "after {text:?} in {height} px, nested: {nested}"
+                "after {text:?} in {height} px, indent: {indent}, nested: {nested}"
             );
         }
     }
