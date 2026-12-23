@@ -175,6 +175,80 @@ fn a_contained_grid_item_measures_the_same_at_any_budget() {
     }
 }
 
+/// A 2:1 image of 80 by 40 px whose overrides are 37 by 23 px.
+fn contained_image(tree: &mut SimpleTree, parent: NodeKey, mut style: BoxStyle) -> NodeKey {
+    struct Image;
+    impl MeasureLeaf for Image {
+        fn measure(&self, known: [Option<LayoutUnit>; 2]) -> Result<LeafMetrics, LeafFailure> {
+            let mut metrics = LeafMetrics::fixed([px(80), px(40)]);
+            metrics.ratio = Some(2.);
+            let mut answer = metrics.measure(known)?;
+            answer.baseline = Some(answer.size[1] - px(11));
+            Ok(answer)
+        }
+    }
+    style.leaf_sizing = LeafSizing::Replaced {
+        ratio_from_host: true,
+    };
+    style.aspect_ratio = Some(AspectRatio::new(2., 1.));
+    *style.size_containment_mut() = SizeContainment {
+        inline: Some(px(37)),
+        block: Some(px(23)),
+    };
+    let leaf = tree.insert(Some(parent), style);
+    tree.set_measured_leaf(leaf, tree.epoch(leaf), Some(Rc::new(Image)))
+        .unwrap();
+    leaf
+}
+
+#[test]
+fn a_contained_image_keeps_the_baseline_its_host_gives_at_its_used_size() {
+    let (auto, height) = (LengthValue::Auto, LengthValue::Px(31.));
+    for (size, baseline) in [([auto, auto], 12), ([auto, height], 20)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(
+            None,
+            BoxStyle {
+                display: Display::Flex,
+                align_items: AlignItems::Baseline,
+                ..block()
+            },
+        );
+        contained_image(&mut tree, root, BoxStyle { size, ..block() });
+        let text = tree.insert(Some(root), block());
+        let mut metrics = LeafMetrics::fixed([px(20), px(9)]);
+        metrics.baseline = Some(px(5));
+        tree.set_measured_leaf(text, tree.epoch(text), Some(Rc::new(metrics)))
+            .unwrap();
+        let (job, id) = layout(tree, root, 200);
+        assert_eq!(child_of(&job, id, text).0.y, px(baseline - 5), "{size:?}");
+    }
+}
+
+#[test]
+fn a_positioned_contained_image_does_not_transfer_its_host_ratio() {
+    for display in [Display::Block, Display::Flex, Display::Grid] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(
+            None,
+            BoxStyle {
+                display,
+                position: Position::Relative,
+                ..sized(100., 100.)
+            },
+        );
+        let style = BoxStyle {
+            position: Position::Absolute,
+            size: [LengthValue::Auto, LengthValue::Px(15.)],
+            ..block()
+        };
+        let leaf = contained_image(&mut tree, root, style);
+        let (job, id) = layout(tree, root, 100);
+        let (_, size) = child_of(&job, id, leaf);
+        assert_eq!([size.width, size.height], [px(37), px(15)], "{display:?}");
+    }
+}
+
 /// A replaced box keeps its natural size between opposing insets; a
 /// non-replaced box stretches between them (CSS Position 3 §5.1, §5.2).
 #[test]

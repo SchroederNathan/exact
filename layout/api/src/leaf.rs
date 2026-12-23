@@ -731,8 +731,8 @@ fn read_memoized(
     let style = ctx.tree.style(ctx.node);
     // A memo holds what the host said, which is not the size of a contained object.
     let can_memo = !matches!(style.leaf_sizing, LeafSizing::Block { .. })
-        && contained_object(style).is_none()
-        && source.is_some_and(|s| s.natural_block_is_final());
+        && source.is_some_and(|s| s.natural_block_is_final())
+        && contained_object(style).is_none();
     let Some(memos) = memos.filter(|_| can_memo) else {
         return read(source, ctx, known);
     };
@@ -781,6 +781,17 @@ fn read(
     if let LeafSizing::Block { em } = style.leaf_sizing {
         return read_em_block(em, ctx, known);
     }
+    // CSS Containment 2 §3.1 removes the object's natural ratio as well as
+    // its dimensions. The host is still asked, at the size this leaves, for
+    // the object's baseline.
+    let contained = contained_object(style)
+        .map(|size| {
+            let inner = [size.inline, size.block].map(|size| size.unwrap_or(ZERO));
+            LeafMetrics::fixed(inner).measure(known)
+        })
+        .transpose()
+        .map_err(LayoutRefusal::Leaf)?;
+    let known = contained.map_or(known, |object| object.size.map(Some));
     let answer = source
         .ok_or(LeafFailure::Unavailable)
         .and_then(|source| source.measure(known))
@@ -788,16 +799,10 @@ fn read(
     if !answer.valid(known) {
         return Err(LayoutRefusal::Leaf(LeafFailure::InvalidReply));
     }
-    // CSS Containment 2 §3.1 removes the object's natural ratio as well as
-    // its dimensions, once the host has answered. A constrained read must
-    // still echo the offered sizes.
-    if let Some(size) = contained_object(style) {
-        let inner = [size.inline, size.block].map(|size| size.unwrap_or(ZERO));
-        return LeafMetrics::fixed(inner)
-            .measure(known)
-            .map_err(LayoutRefusal::Leaf);
-    }
-    Ok(answer)
+    Ok(contained.map_or(answer, |object| LeafMetrics {
+        baseline: answer.baseline,
+        ..object
+    }))
 }
 
 #[cold]
