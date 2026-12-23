@@ -1083,6 +1083,49 @@ fn positioned_flex_rows_need_a_known_height_basis() {
 }
 
 #[test]
+fn a_positioned_flex_box_needs_the_viewport_along_the_document_block_axis() {
+    for mode in ["vertical-rl", "vertical-lr"] {
+        let page = |body: &str, style: &str, expected: &str| {
+            format!(
+                r#"<style>html {{writing-mode:{mode}}} body {{margin:0;{body}}}
+                #t {{display:flex;flex-wrap:balance;position:absolute;top:0;{style}}}
+                </style><div id="t" {expected}></div>"#
+            )
+        };
+        for style in [
+            "right:0;width:50%;height:40px",
+            "left:0;width:stretch;height:40px",
+            "left:50%;width:40px;height:40px",
+            "left:0;right:0;height:40px",
+            "writing-mode:horizontal-tb;left:0;max-width:50%;height:40px",
+        ] {
+            refuse(
+                &page("", style, r#"data-expected-width="0""#),
+                CHECK,
+                "flex viewport width",
+            );
+        }
+        let inline = "left:0;width:40px;height:50%";
+        let height = r#"data-expected-height="300""#;
+        admit(&page("", inline, height), CHECK);
+        admit(&page("position:relative", inline, height), READY);
+        let block = "left:0;right:0;height:40px";
+        let body = "position:relative;height:80px";
+        let variable = page(body, block, r#"data-expected-width="0""#);
+        admit(&variable, CHECK);
+        refuse(&variable, READY, "harness log");
+        admit(
+            &page(
+                "position:relative;width:80px",
+                block,
+                r#"data-expected-width="80""#,
+            ),
+            READY,
+        );
+    }
+}
+
+#[test]
 fn an_appended_log_can_stretch_a_flex_row_before_the_first_check() {
     let row = r#"<style>
         body {margin:0;position:relative}

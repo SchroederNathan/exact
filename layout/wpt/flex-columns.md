@@ -60,18 +60,20 @@ browser documents and validate every key. A 150 px item can occupy
 the first line alone even when all three width checks apply to the
 second line.
 
-The layout root measures the document. Refuse a positioned flex box,
-wrapper or descendant that needs the viewport height for sizing or
-placement. Even a 20 px row needs that height for `top:50%`, a bottom
-anchor or centering between opposing insets. An absolutely positioned
+The root fills the viewport along its inline axis and measures the
+document along its block axis. Refuse a positioned flex box, wrapper
+or descendant that needs the viewport's block size for sizing or
+placement. In horizontal writing, even a 20 px row needs the viewport
+height for `top:50%` or a bottom anchor. In vertical writing, a box
+with `width:50%` needs the viewport width. An absolutely positioned
 box can use a local containing block.
 
 After parsing, the harness can append its log before measuring the
 first target. A positioned body can then grow and stretch a row from
 0 to 18 px, even through a positioned wrapper. Check the containing
-block at each call, including scripted calls. A pixel height with
+block at each call, including scripted calls. A pixel block size with
 automatic or pixel limits stays fixed. An intrinsic minimum can let
-the body grow even when its preferred height is zero.
+the body grow even when its preferred block size is zero.
 
 Between opposing insets, check the placed margin box against the
 containing block's padding edges. When it overflows, the solver

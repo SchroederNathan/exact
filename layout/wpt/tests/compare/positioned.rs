@@ -3,26 +3,26 @@ use crate::{document::Document, model_names::flex};
 use exact_layout::*;
 use std::collections::HashMap;
 
-fn reads_positioned_height(s: &BoxStyle, containing: Writing, calc: &CalcTable) -> bool {
-    let h = usize::from(!s.writing.mode.is_vertical());
-    let [top, _, bottom, _] = s.inset;
-    if top.reads_basis(calc)
-        || [s.size[h], s.min_size[h], s.max_size[h]]
+fn reads_block_size(s: &BoxStyle, containing: Writing, calc: &CalcTable) -> bool {
+    let [lo, hi] = containing.axis_sides(1);
+    let physical = usize::from(!containing.mode.is_vertical());
+    let axis = physical ^ usize::from(s.writing.mode.is_vertical());
+    if s.inset[lo].reads_basis(calc)
+        || [s.size[axis], s.min_size[axis], s.max_size[axis]]
             .iter()
             .any(|v| v.reads_basis(calc) || v.is_stretch())
     {
         return true;
     }
-    // With two insets, a fixed height can still leave space to distribute
+    // With two insets, a fixed size can still leave space to distribute
     // to automatic margins or self-alignment.
-    let axis = usize::from(!containing.mode.is_vertical());
-    bottom != LengthValue::Auto
-        && (top == LengthValue::Auto
-            || !s.size[h].is_nonneg_finite_px()
-            || containing.reversed_physical_axes()[1]
-            || [s.margin[0], s.margin[2]].contains(&LengthValue::Auto)
+    s.inset[hi] != LengthValue::Auto
+        && (s.inset[lo] == LengthValue::Auto
+            || !s.size[axis].is_nonneg_finite_px()
+            || containing.reversed_physical_axes()[physical]
+            || [s.margin[lo], s.margin[hi]].contains(&LengthValue::Auto)
             || !matches!(
-                abspos_self_alignment(s, axis),
+                abspos_self_alignment(s, 1),
                 GridAlignment::Standard(AlignSelf::Auto | AlignSelf::Normal)
             ))
 }
@@ -93,8 +93,8 @@ pub(super) fn check_flex(
     let visible = |i: usize| !hidden[i] && tree.contains(nodes[i]);
     let style = |i: usize| tree.style(nodes[i]);
     let is_flex = |i| visible(i) && flex(style(i).display);
-    // A positioned wrapper can pass its height on to a flex box. A positioned
-    // descendant can read the same height even if the flex box is static.
+    // A positioned wrapper can pass its size on to a flex box. A positioned
+    // descendant can read the same size even if the flex box is static.
     let mut implicit_overflow = false;
     let mut contains_flex = vec![false; nodes.len()];
     for i in (0..nodes.len()).rev().filter(|&i| visible(i)) {
@@ -120,15 +120,19 @@ pub(super) fn check_flex(
                     && !laid.unsafe_axes.contains(&(i, axis))
             });
         }
-        if !reads_positioned_height(s, containing.writing, tree.calc_table()) {
+        if !reads_block_size(s, containing.writing, tree.calc_table()) {
             continue;
         }
-        // The layout root measures the document. The viewport has its own height.
-        let parent = parent.ok_or("flex viewport height")?;
+        // The root fills the viewport along the inline axis. Its block
+        // size comes from the document, which can end before the viewport.
+        let parent = parent.ok_or(if containing.writing.mode.is_vertical() {
+            "flex viewport width"
+        } else {
+            "flex viewport height"
+        })?;
         // After parsing, testharness.js can append its log before the first check.
-        let h = usize::from(!containing.writing.mode.is_vertical());
-        let fixed = containing.size[h].is_nonneg_finite_px()
-            && [containing.min_size[h], containing.max_size[h]]
+        let fixed = containing.size[1].is_nonneg_finite_px()
+            && [containing.min_size[1], containing.max_size[1]]
                 .iter()
                 .all(|&v| v == LengthValue::Auto || v.is_nonneg_finite_px());
         if !fixed
