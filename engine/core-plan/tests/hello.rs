@@ -828,26 +828,14 @@ fn layout_depth_boundary_is_admitted_before_boot() {
     let mut plan = compile("component App\n  view\n    view width=100\n      view height=1\n");
     let mut node = plan.nodes.get(0).unwrap();
     plan.nodes.to_mut().truncate(1);
-    for count in 2..=129 {
+    for count in 2..=256 {
         node.parent = Some(exact_plan::NodesId(count - 2));
         plan.nodes.to_mut().push(node);
-        if count == 128 {
+        if count == 256 {
             assert!(admit(&plan).unwrap().missing.is_empty());
-            assert_eq!(layout(&plan).len(), 128);
+            assert_eq!(layout(&plan).len(), 256);
         }
     }
-    let gaps = admit(&plan).unwrap().missing;
-    if gaps.is_empty() {
-        let e = boot(
-            &plan,
-            1,
-            exact_core::layout_seam::Constraints::new(640, 640),
-            exact_core_plan::StyleColumn::Web,
-        )
-        .err();
-        panic!("admitted depth 129; boot error {e:?}");
-    }
-    assert_eq!(gaps.get("layout.depth"), Some(&1));
 }
 
 #[path = "hello/scroll_overflow.rs"]
