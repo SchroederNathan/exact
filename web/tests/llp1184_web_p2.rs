@@ -594,16 +594,22 @@ component App:
         "tx_lazy must skip replaying clicks onto disabled or inert controls"
     );
 
-    // Also verify tx_wake source contains both guards (direct behavior check via Bun simulation of exact door logic).
+    // The module that wakes a split page holds and replays input the same way.
     let tx_wake_src =
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tx_wake.rs")).unwrap();
     assert!(tx_wake_src.contains("n.type==='checkbox'||n.type==='radio'"));
     assert!(tx_wake_src.contains("if(!r.contains(t)||t.disabled||t.closest('[inert]'))continue;"));
 
-    // Execute the exact pre-wake replay semantics in Bun to verify:
+    // Run the page's own replay against stand-in elements:
     // 1. Clicking button A disables button B (and marks container C inert); held clicks on B and C are skipped.
-    // 2. A radio input modified before wake restores `.checked` (not `.value`) and dispatches `change`.
-    let script = r#"
+    // 2. A field changed before wake keeps `.checked` or `.value`, and its session hears every
+    //    event the field received. A checkbox can have its handler on `input` or on `change`.
+    // 3. A field whose value the session already holds is not reported again.
+    // 4. The event that wakes the page reaches its field by itself and is not sent again.
+    let (_, wake) = html.split_once("aw=1;ac.abort();").unwrap();
+    let (wake, _) = wake.split_once("return api;}").unwrap();
+    let script = [
+        r#"
 const r = {
   contains(n) { return n.connected !== false; },
 };
@@ -634,47 +640,52 @@ const btnC = {
   closest: (sel) => (sel === "[inert]" && inertActive ? {} : null),
   _door() { events.push("C-LEAKED"); },
 };
-const radio = {
-  connected: true,
-  type: "radio",
-  localName: "input",
-  value: "opt1",
-  checked: true,
-  model: false,
-  dispatched: [],
-  dispatchEvent(ev) { this.dispatched.push(ev.type); },
-};
+const field = (type, value, checked, model) => ({
+  type, value, checked, model,
+  heard: [],
+  dispatchEvent(ev) { this.heard.push(ev.type); },
+});
+const radio = field("radio", "opt1", true, false);
+const checkbox = field("checkbox", "on", true, false);
+const text = field("text", "typed", undefined, "");
+const known = field("text", "known", undefined, "known");
+const waking = field("checkbox", "on", true, false);
 
-const dirty = new Set([radio]);
+const received = (...types) => new Map(types.map(type => [type, { type, eventPhase: 0 }]));
+const dirty = new Map([
+  [radio, received("change")],
+  [checkbox, received("input", "change")],
+  [text, received("input")],
+  [known, received("input")],
+  [waking, new Map([["input", { type: "input", eventPhase: 1 }]])],
+]);
 const q = [[0, btnA, {}], [0, btnB, {}], [0, btnC, {}]];
 const ev = (n, t) => n.dispatchEvent({ type: t });
-
-// Mirror exact wake() lines from tx_lazy.rs & tx_wake.rs:
-const vs = [...dirty].map(n => [n, n.type === 'checkbox' || n.type === 'radio' ? n.checked : n.value]);
-dirty.clear();
-// Simulate _boot resetting radio.checked to false before restoration:
-radio.checked = false;
-for (const [n, v] of vs) {
-  if (!r.contains(n)) continue;
-  if (n.type === 'checkbox' || n.type === 'radio') {
-    if (n.checked !== v) n.checked = v;
-    if (n.model !== v) ev(n, 'change');
-  } else {
-    if (n.value !== v) n.value = v;
-    if (n.model !== v) ev(n, n.localName === 'select' ? 'change' : 'input');
-  }
-}
-for (const [k, t, e] of q.splice(0)) {
-  if (!r.contains(t) || t.disabled || t.closest('[inert]')) continue;
-  if (k) ev(t, 'submit'); else if (t._door && t._press) t._door(e); else t.click();
-}
-
+const iu = "/";
+let api;
+// The session starts from its own values.
+const _boot = () => {
+  radio.checked = checkbox.checked = waking.checked = false;
+  text.value = "";
+};
+"#,
+        wake,
+        r#"
 if (radio.checked !== true) throw new Error("radio.checked was not restored");
 if (radio.value !== "opt1") throw new Error("radio.value was clobbered");
-if (radio.dispatched.join(",") !== "change") throw new Error("radio did not dispatch change");
+if (radio.heard.join(",") !== "change") throw new Error("radio did not dispatch change");
+if (checkbox.checked !== true) throw new Error("checkbox.checked was not restored");
+if (checkbox.heard.join(",") !== "input,change") throw new Error(`checkbox heard ${checkbox.heard}`);
+if (text.value !== "typed") throw new Error("text was not restored");
+if (text.heard.join(",") !== "input") throw new Error(`text heard ${text.heard}`);
+if (known.heard.length) throw new Error(`the session already had this value: ${known.heard}`);
+if (waking.checked !== true) throw new Error("the waking field was not restored");
+if (waking.heard.length) throw new Error(`the waking event was sent again: ${waking.heard}`);
 if (events.join(",") !== "A") throw new Error(`unexpected replayed clicks: ${events.join(",")}`);
-"#;
-    run_bun(script);
+"#,
+    ]
+    .concat();
+    run_bun(&script);
 }
 
 #[test]
@@ -868,7 +879,7 @@ fn p2_auth_js_expires_stale_leave_fence_and_caps_commit_refused_retries() {
 import { readFileSync } from "node:fs";
 
 const authJs = readFileSync("./web/src/auth.js", "utf8");
-function makeAuth({ turnResult = "Accepted" } = {}) {
+function makeAuth({ turnResult = "Accepted", seed = [] } = {}) {
   const timers = [];
   let nextTimer = 1;
   const setTimer = (fn, ms) => {
@@ -892,15 +903,23 @@ function makeAuth({ turnResult = "Accepted" } = {}) {
     .replace("/*account.rows*/[]", "[0]")
     .replace("/*account.scoped*/[]", "[]")
     .replace("/*account.sign-in*/-1", "0")
-    .replace("/*account.sign-out*/-1", "1");
+    .replace("/*account.sign-out*/-1", "1")
+    .replace(seed[0] ?? "/*no seed*/", seed[1]);
+  if (seed.length && authJs.split(seed[0]).length !== 2) throw new Error("the seed's anchor");
   let curResult = turnResult;
   let turnCalls = 0;
   const env = new Function(
     "r", "resources", "mutations", "forced", "turn", "land", "fetch",
     "BroadcastChannel", "addEventListener", "crypto", "setTimeout", "clearTimeout",
-    `${src}
+    `let held=0,retired=0;
+     const location=new URL("https://app.test/");
+     const read=()=>[],restore=()=>{},release=()=>{retired++;};
+     const navigator={locks:{request:async(name,options,run)=>{held++;await run();held--;}}};
+     ${src}
      return {
        getHold: () => accountHold,
+       getHeld: () => held,
+       getRetired: () => retired,
        getPendingLeaves: () => accountPendingLeaves,
        accountHeard,
        accountSeen,
@@ -918,7 +937,7 @@ function makeAuth({ turnResult = "Accepted" } = {}) {
     clearTimer,
   );
   return {
-    env, timers, forced,
+    env, timers, forced, resources,
     getTurnCalls: () => turnCalls,
     setTurnResult: (r) => { curResult = r; },
     getFetchCount: () => fetchCount,
@@ -974,8 +993,116 @@ b.env.accountCommit("CommitRefused");
 if (b.timers.length !== beforeResetRetry + 1) {
   throw new Error("refusal counter did not reset after Accepted commit");
 }
+
+// 3. A peer's account POST fences this tab even when the fence turn cannot commit: the tab
+// yields its lock so the POST can leave, retires its requests and reports an error. Each
+// seed restores a fence that needs its turn to commit.
+const yielded = async (seed) => {
+  const c = makeAuth({ turnResult: "CommitRefused", seed });
+  const lock = c.env.getHeld(), before = c.env.getRetired();
+  c.env.accountHeard({ tab: "peer", subject: "", sure: false });
+  await null;
+  await null;
+  return [lock, c.env.getHeld(), c.env.getRetired() > before, c.resources[0].value.state].join();
+};
+if (await yielded([]) !== "1,0,true,error") throw new Error("a refused fence kept its lock or its requests: " + await yielded([]));
+for (const seed of [
+  ["if(result!=='CommitRefused')return result;", "return result;"],
+  ["    accountFenceTurn();\n    accountRelease();", "    if(accountFenceTurn()==='Accepted')accountRelease();"],
+]) {
+  if (await yielded(seed) === "1,0,true,error") throw new Error("seed not refused: " + seed[0]);
+}
 "#;
     run_bun(script);
+}
+
+/// A press that sends an account POST fences before its turn ends. When the turn is refused
+/// the POST never leaves, so the tab fences again as for a new login and reads the session,
+/// or reports an error. A POST that left stays outstanding. The check runs the request
+/// runtime of a published page, and each seed removes one part of the recovery.
+#[test]
+fn p2_auth_refused_account_press_reads_the_session_again() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/auth-cookie");
+    let app = temp.path().join("app");
+    fs::create_dir(&app).unwrap();
+    fs::copy(fixture.join("app.json"), app.join("app.json")).unwrap();
+    let source = fs::read_to_string(fixture.join("app.contract")).unwrap();
+    let action = "  action signIn:\n";
+    let button = "      button \"Ping\" press=pingNow testId=\"ping\"\n";
+    assert!(source.contains(action) && source.contains(button));
+    let source = source
+        .replace(
+            action,
+            &format!("  state draft = \"\"\n  action keep:\n    draft = \"kept\"\n{action}"),
+        )
+        .replace(
+            button,
+            &format!("{button}      button draft press=keep testId=\"draft\"\n"),
+        );
+    write(&app, "app.contract", &source);
+    let request = Build {
+        app,
+        out: temp.path().join("site"),
+        development: false,
+        fragment: None,
+    };
+    let result = build(&request);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let page = fs::read_to_string(request.out.join("index.html")).unwrap();
+    let runtime = &page[page.find("let s0=").unwrap()..page.find("function patch(").unwrap()];
+    let script = r#"
+// Presses sign-out on a signed-in page with a draft while the next `refusals` turns cannot
+// commit, and reports the press's verdict and what the page holds once it settles.
+const pressed = async (refusals, seed = []) => {
+  const requests = [], notices = [];
+  let refuse = 0;
+  if (seed.length && RUNTIME.split(seed[0]).length !== 2) throw new Error("the seed's anchor: " + seed[0]);
+  const node = id => "view()[0].children.find(node=>node.attrs['data-testid']==='" + id + "')";
+  const page = new Function("r", "location", "addEventListener", "BroadcastChannel", "navigator", "fetch", "setTimeout", "patch", "console",
+    RUNTIME.replace(seed[0] ?? "/*no seed*/", seed[1]) + `;return {
+      press(id){${node("'+id+'")}.press({stopPropagation(){}});},
+      seen(user,login){accountCommit(turn(()=>accountSeen(user,login)));},
+      state:()=>[verdict,accountHold,accountTell,resources[accountRows[0]].value[0],${node("draft")}.children[0].text]};`)(
+    {}, new URL("http://127.0.0.1:8787/"), () => {},
+    class { postMessage(message) { notices.push(message); } },
+    { locks: { request: async (name, options, run) => (run || options)() } },
+    (url, options) => {
+      requests.push(options.method + " " + new URL(url, "http://127.0.0.1:8787/").pathname);
+      return new Promise(() => {});
+    },
+    () => 0,
+    () => { if (refuse-- > 0) throw Error("refused"); },
+    { error() {} },
+  );
+  page.seen({ state: "signed-in", subject: "one", error: "" }, "a".repeat(24));
+  page.press("draft");
+  if (page.state().join() !== "Accepted,false,false,signed-in,kept") throw new Error("setup: " + page.state());
+  requests.length = notices.length = 0;
+  refuse = refusals;
+  page.press("sign-out");
+  const verdict = page.state()[0];
+  await null;
+  await null;
+  return [verdict, ...page.state().slice(1), requests.join("+"), notices.length].join();
+};
+const settled = async seed => [await pressed(0, seed), await pressed(1, seed), await pressed(2, seed), await pressed(Infinity, seed)].join(";");
+// Each account reader asks for the session.
+const asked = "GET /auth/session+GET /auth/session";
+const expected = [
+  "Accepted,true,true,signed-out,,POST /auth/sign-out,1",
+  "CommitRefused,true,false,signed-out,," + asked + ",0",
+  "CommitRefused,true,false,error,," + asked + ",0",
+  "CommitRefused,true,false,error,,,0",
+].join(";");
+if (await settled() !== expected) throw new Error("account press: " + await settled());
+const recovery = "if(mutations.some(m=>m.active.some(e=>e.request===request)))return;";
+const reset = "accountHold=accountTell=false;";
+for (const seed of [[recovery, "return;"], [recovery, ""], [reset, "accountTell=false;"], [reset, "accountHold=false;"]]) {
+  if (await settled(seed) === expected) throw new Error("seed not refused: " + seed);
+}
+"#;
+    run_bun(&script.replace("RUNTIME", &format!("{runtime:?}")));
 }
 
 #[test]

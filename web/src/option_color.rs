@@ -1,64 +1,75 @@
-//! Prove the literal payload of a root background's option state at build time.
+//! Collect the literal strings that can reach a background through state.
 use crate::plan::Plan;
-use exact_plan::bytecode::{instructions, Instruction};
+use exact_kernel_style::style::theme::Kind;
+use exact_plan::bytecode::Instruction;
 use exact_plan::{Opcode, StrId, TypeKind};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, rc::Rc};
 
-pub(crate) fn payload<'a>(plan: &'a Plan, id: u32) -> Result<Option<&'a str>, String> {
-    let payload = literal_payload(plan, id);
-    if payload.is_some()
-        && plan
-            .facts
-            .visit_restored_slots
-            .borrow()
-            .binary_search(&id)
-            .is_ok()
-    {
-        return Err("root background option can be restored by a browser visit; use explicit literal color alternatives".into());
-    }
-    Ok(payload)
+pub(crate) type Literals = Option<Rc<BTreeSet<StrId>>>;
+
+// A root background needs one proven payload. A swatch can select
+// among checked declarations at runtime.
+pub(crate) fn payload<'a>(plan: &'a Plan, id: u32) -> Option<&'a str> {
+    (plan.type_(plan.slots.get(id as usize)?.ty).kind == TypeKind::Option).then_some(())?;
+    let names = literals(plan, id).filter(|names| names.len() == 1)?;
+    names.first().map(|&name| plan.str(name))
 }
 
-fn literal_payload<'a>(plan: &'a Plan, id: u32) -> Option<&'a str> {
+pub(crate) fn tokens<'a>(plan: &'a Plan, id: u32) -> impl Iterator<Item = &'a str> {
+    let names = literals(plan, id);
+    plan.theme.iter().filter_map(move |row| {
+        (Kind::of(row.kind) == Some(Kind::Color)
+            && names.as_ref().is_none_or(|set| set.contains(&row.name)))
+        .then(|| plan.str(row.name))
+    })
+}
+
+pub(crate) fn literals(plan: &Plan, id: u32) -> Literals {
+    plan.facts
+        .color_literals
+        .borrow_mut()
+        .entry(id)
+        .or_insert_with(|| collect(plan, id).map(Rc::new))
+        .clone()
+}
+
+fn collect(plan: &Plan, id: u32) -> Option<BTreeSet<StrId>> {
     let slot = plan.slots.get(id as usize)?;
     let ty = plan.type_(slot.ty);
-    if ty.kind != TypeKind::Option
-        || plan.type_(ty.elem?).kind != TypeKind::String
-        || slot.owner.is_some()
-        || slot.late
-        || slot.persist
-        || plan.mutations.iter().any(|row| row.slot.0 == id)
-    {
-        return None;
-    }
-    let mut payload = None;
-    let init = instructions(plan.code(slot.init))
-        .collect::<Result<Vec<_>, _>>()
-        .ok()?;
-    prove(&init, |op| op.op == Opcode::Return, &mut payload)?;
+    let optional = ty.kind == TypeKind::Option;
+    let payload = if optional { plan.type_(ty.elem?) } else { ty };
+    (payload.kind == TypeKind::String
+        && slot.owner.is_none()
+        && !slot.late
+        && !slot.persist
+        && !plan.mutations.iter().any(|row| row.slot.0 == id))
+    .then_some(())?;
+    let mut names = BTreeSet::new();
+    let init = crate::plan::decode(plan, slot.init).ok()?;
+    prove(&init, |op| op.op == Opcode::Return, optional, &mut names)?;
     for action in &plan.actions {
-        let ops = instructions(plan.code(action.body))
-            .collect::<Result<Vec<_>, _>>()
-            .ok()?;
+        let ops = crate::plan::decode(plan, action.body).ok()?;
         prove(
             &ops,
             |op| op.op == Opcode::StoreSlot && op.args[0] == u64::from(id),
-            &mut payload,
+            optional,
+            &mut names,
         )?;
     }
-    payload.map(|id| plan.str(id))
+    Some(names)
 }
 
 fn prove(
     ops: &[Instruction],
     end: impl Fn(&Instruction) -> bool,
-    payload: &mut Option<StrId>,
+    optional: bool,
+    names: &mut BTreeSet<StrId>,
 ) -> Option<()> {
     let mut pending: Vec<_> = ops
         .iter()
         .enumerate()
         .filter(|(_, op)| end(op))
-        .map(|(index, _)| (index, false))
+        .map(|(index, _)| (index, !optional))
         .collect();
     if pending.is_empty() {
         return Some(());
@@ -73,9 +84,7 @@ fn prove(
             let target = ops
                 .binary_search_by_key(&(op.args[0] as usize), |op| op.pc)
                 .ok()?;
-            if target <= index {
-                return None;
-            }
+            (target > index).then_some(())?;
             before[target].push(index);
         }
         if !matches!(op.op, O::Jump | O::Return) && index + 1 < ops.len() {
@@ -83,15 +92,13 @@ fn prove(
         }
     }
     // Work backwards through instructions that leave the stack alone.
-    // Every incoming path must produce a literal option and the same payload.
+    // Every incoming path must produce a literal or an absent option.
     let mut seen = BTreeSet::new();
     while let Some((next, need_payload)) = pending.pop() {
         if !seen.insert((next, need_payload)) {
             continue;
         }
-        if before[next].is_empty() {
-            return None;
-        }
+        (!before[next].is_empty()).then_some(())?;
         for &index in &before[next] {
             let op = ops[index];
             match (op.op, need_payload) {
@@ -99,10 +106,7 @@ fn prove(
                 (Opcode::None, false) => {}
                 (Opcode::Some, false) => pending.push((index, true)),
                 (Opcode::Str, true) => {
-                    let id = StrId(op.args[0] as u32);
-                    if *payload.get_or_insert(id) != id {
-                        return None;
-                    }
+                    names.insert(StrId(op.args[0] as u32));
                 }
                 _ => return None,
             }

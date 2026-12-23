@@ -61,10 +61,11 @@ fn report_preflight(errors: &[contract::PreflightDiagnostic], json: bool) -> Exi
         println!("{}", serde_json::Value::Array(rows));
     } else {
         for error in errors {
+            let location = error.source_span().map(|span| format!(":{span}"));
             eprintln!(
                 "{}{} [{}] {}",
                 error.file.display(),
-                error.pointer,
+                location.as_deref().unwrap_or(&error.pointer),
                 error.code,
                 error.remedy
             );
@@ -90,8 +91,7 @@ struct Options<'a> {
     /// `--stdin-as`: stdin's text is instead read as if saved at this file,
     /// one the input uses (the unsaved buffer of a file built with its app).
     stdin_as: Option<&'a str>,
-    /// A widget entry's kind (LLP 1126 D2): its plan instead of the app's,
-    /// compiled as the bake compiles it from `app.json` beside the input.
+    /// Select a widget, activity or watch plan declared in `app.json`.
     entry: Option<&'a str>,
     /// `--surface terminal`: the terminal's lowering of a GUI source, for
     /// measuring it on the terminal host (LLP 1121 stage 11 C), which runs
@@ -190,7 +190,6 @@ fn parent(path: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
-/// `--entry`: the named widget's plan, from `app.json` beside the input.
 fn build_entry(options: &Options, kind: &str, output: &str) -> ExitCode {
     let (input, json) = (options.input, options.json);
     let dir = parent(Path::new(input));
@@ -338,7 +337,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             return report(
                 &error(
                     "contract-typescript-unsupported",
-                    "widget entries do not support TypeScript data modules".into(),
+                    format!("The {kind} entry does not support TypeScript data modules. Build the main app without `--entry` to use `app.ts`."),
                     module.to_str(),
                 ),
                 options.json,
@@ -441,7 +440,7 @@ fn build(session: &mut contract::CompileSession, options: &Options) -> ExitCode 
     if errors_only {
         warnings.clear();
     }
-    let (plan, map) = match compiled {
+    let (mut plan, map) = match compiled {
         Ok(_) if !refused.is_empty() => {
             let errors = contract::cap_diagnostics(refused);
             return report_all(session, &errors, &warnings, json, 1);
@@ -477,6 +476,9 @@ fn build(session: &mut contract::CompileSession, options: &Options) -> ExitCode 
     let refresh_local = !stdin && Path::new(&declaration).is_file();
     let has_module = module.exists();
     let source_map = map.as_ref().expect("build captures its source map");
+    if let Some(host @ ("ios" | "macos" | "android")) = target {
+        source_map.select_native_scroll_views(&mut plan, host, |_, _| ());
+    }
     let declarations = if has_module || refresh_local || output.is_some() {
         match source_map.publication_declarations(&plan, has_module || refresh_local, false) {
             Ok(types) => types,
@@ -488,7 +490,13 @@ fn build(session: &mut contract::CompileSession, options: &Options) -> ExitCode 
     let built_ts = if has_module {
         let declarations = declarations.as_ref().expect("the module has declarations");
         let source_plan = declarations.widget_sources.as_ref().unwrap_or(&plan);
-        match ts::build(options, source_plan, &module, &declarations.text) {
+        match ts::build(
+            options,
+            source_plan,
+            source_map,
+            &module,
+            &declarations.text,
+        ) {
             Ok(built) => Some(built),
             Err(refusal) => return report_all(session, &[refusal], &warnings, json, 1),
         }

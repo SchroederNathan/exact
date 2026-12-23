@@ -179,9 +179,7 @@ pub(crate) fn resource_row(plan: &Plan, row: &ResourcesRow) -> Result<String, St
 
 fn shape(plan: &Plan, id: exact_plan::TypesId, depth: usize) -> Result<Value, String> {
     use exact_plan::TypeKind::*;
-    if depth > 64 {
-        return Err("view event type nests deeper than 64".into());
-    }
+    crate::diagnostic::reject_if(depth > 64, "view event type nests deeper than 64")?;
     let ty = plan.type_(id);
     Ok(match ty.kind {
         Unit => Value::Null,
@@ -222,13 +220,14 @@ pub(crate) fn handler(
     h: &exact_plan::HandlersRow,
     press: String,
 ) -> Result<String, String> {
-    let Some(name) = plan.view_event_name(h) else {
+    let Some((name, bound)) = plan.view_event(h) else {
         return Ok(press);
     };
     let params = plan
         .action(h.action)
         .params
         .iter()
+        .skip(bound.len as usize)
         .map(|id| shape(plan, plan.param(id).ty, 0))
         .collect::<Result<Vec<_>, _>>()?;
     let schema = crate::sanitize::escape_inline_script(&serde_json::json!(params).to_string());

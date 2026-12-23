@@ -2,6 +2,9 @@ use exact_android::{launch_urls, FixedMeasure, Session};
 use exact_engine_api::{SafeAreaInsets, Viewport};
 use exact_scene::flag;
 
+#[path = "../compile/child_order.rs"]
+mod child_order;
+
 mod wire;
 
 const LIST_APP: &str = r##"
@@ -49,14 +52,122 @@ fn read_u64(bytes: &[u8], off: &mut usize) -> u64 {
 }
 
 #[test]
-fn single_line_labels_select_android_typography_without_a_font_or_line_height() {
-    for style in [r#"white-space="nowrap""#, "line-clamp=1"] {
-        let source = format!("component App:\n  view:\n    text \"a label\" {style}\n");
-        assert!(
-            exact_core_link::plan_uses_android_typography(&contract::compile(&source).unwrap()),
+fn plain_labels_select_android_typography_without_a_font_or_line_height() {
+    for (style, typography) in [
+        (r#"white-space="nowrap""#, true),
+        ("line-clamp=1", true),
+        (r#"text-decoration="line-through""#, true),
+        (r#"text-decoration-line="underline""#, true),
+        (r#"text-decoration="none""#, false),
+        (r#"text-decoration-line=(on ? "underline" : "none")"#, true),
+    ] {
+        let source =
+            format!("component App:\n  state on = false\n  view:\n    text \"a label\" {style}\n");
+        let plan = contract::compile(&source).unwrap();
+        assert_eq!(
+            exact_core_link::plan_uses_android_typography(&plan),
+            typography,
             "{style}"
         );
+        assert!(!exact_core_link::plan_uses_paragraphs(&plan), "{style}");
     }
+}
+
+#[test]
+fn alphabetic_end_uses_the_last_visible_baseline() {
+    let source = r#"component App:
+  view:
+    column text-box-edge="text alphabetic":
+      view position="relative" width=320 height=180:
+        view position="absolute" left=0 right=0 top=160 height=1 background-color="blue" testId="rule"
+        text "Daily goal" position="absolute" left=112 right=112 bottom=20 font-size="28px" text-align="center" text-box="trim-end text alphabetic" testId="caption"
+        text "74" position="absolute" left=8 width=96 bottom=20 font-size="28px" text-align="center" text-box="trim-end text alphabetic" testId="number"
+      text "Daily goal" width=160 font-size=40 testId="plain"
+      text "Daily goal" width=160 font-size=40 text-box-trim="trim-end" testId="wrapped"
+      text "Daily goal" width=240 font-size=40 text-box-trim="trim-end" testId="wide"
+      text "Daily goal" width=96 font-size=40 text-box-trim="trim-end" line-clamp=2 testId="limited"
+"#;
+    let mut session = Session::boot(
+        &compile_plan(source),
+        1,
+        Viewport {
+            width: 390.,
+            height: 844.,
+            font: 16.,
+        },
+        SafeAreaInsets::default(),
+        FixedMeasure,
+    )
+    .unwrap();
+    let mut mirror = wire::Mirror::default();
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    let frame = |id| mirror.nodes[&mirror.by_test_id(id).unwrap()].frame;
+    let trim = cfg!(any(exact_text_box, not(exact_native)));
+    // FixedMeasure puts the first baseline at the font size and advances 1.25 em.
+    let rule = frame("rule")[1];
+    assert_eq!(rule, 160.);
+    for (id, baseline) in [("caption", 28. + 35.), ("number", 28.)] {
+        let [_, top, width, height] = frame(id);
+        assert_eq!(width, 96.);
+        assert_eq!(top + height, rule);
+        assert_eq!(top + baseline, if trim { rule } else { rule - 7. }, "{id}");
+    }
+    let descent = if trim { 10. } else { 0. };
+    for (id, height) in [
+        ("plain", 100.),
+        ("wrapped", 100. - descent),
+        ("wide", 50. - descent),
+        ("limited", 100. - descent),
+    ] {
+        assert_eq!(frame(id)[3], height, "{id}");
+    }
+}
+
+#[cfg(exact_typography)]
+#[test]
+fn spacing_and_decoration_reach_the_canvas_and_clear_on_style_only_updates() {
+    let plan = compile_plan(
+        r#"component App:
+  state styled = true
+  action clear:
+    styled = false
+  view:
+    column:
+      text("SPACED OUT", font-size=18, letter-spacing=(styled ? 6 : 0), line-clamp=2)
+      text "Old price" text-decoration="line-through"
+      text "Sale" text-decoration-line=(styled ? "underline" : "none")
+      button("Clear", press=clear, letter-spacing=-0.5)
+"#,
+    );
+    let viewport = Viewport {
+        width: 390.,
+        height: 844.,
+        font: 16.,
+    };
+    let mut session =
+        Session::boot(&plan, 1, viewport, SafeAreaInsets::default(), FixedMeasure).unwrap();
+    let mut mirror = wire::Mirror::default();
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    let text = find_text_node(&session, "SPACED OUT").unwrap();
+    let price = find_text_node(&session, "Old price").unwrap();
+    let sale = find_text_node(&session, "Sale").unwrap();
+    let caption = find_text_node(&session, "Clear").unwrap();
+    let button = mirror.nodes[&caption].parent;
+    assert_eq!(mirror.nodes[&text].letter_spacing, 6.);
+    assert_eq!(mirror.nodes[&text].max_lines, 2);
+    assert_eq!(mirror.nodes[&caption].letter_spacing, -0.5);
+    let (strike, underline) = if cfg!(exact_text_decoration) {
+        (8, 4)
+    } else {
+        (0, 0)
+    };
+    assert_eq!(mirror.nodes[&price].text_flags & 0x0c, strike);
+    assert_eq!(mirror.nodes[&sale].text_flags & 0x0c, underline);
+    let rev = session.snapshot().header.revision;
+    assert!(session.press(rev, button, mirror.nodes[&button].generation, 1));
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    assert_eq!(mirror.nodes[&text].letter_spacing, 0.);
+    assert_eq!(mirror.nodes[&sale].text_flags & 0x0c, 0);
 }
 
 #[cfg(exact_typography)]
@@ -126,6 +237,55 @@ fn single_line_labels_shrink_next_to_an_icon() {
     let title = &mirror.nodes[&mirror.by_test_id("title").unwrap()];
     assert_eq!(title.frame, [40.0, 0.0, 160.0, 24.0]);
     assert_eq!(title.text_flags & 0xc0, 0xc0);
+}
+
+#[test]
+fn mounted_text_publishes_its_changed_test_id() {
+    let plan = compile_plan(
+        r#"component App:
+  state step = 0
+  action change:
+    step = step + 1
+  view:
+    column padding=80 gap=40:
+      text (step > 0 ? "New" : "Old") testId=(step == 0 ? "before" : step == 2 ? "" : "after")
+      button "Change" press=change testId="change" height=64
+"#,
+    );
+    let mut session = Session::boot(
+        &plan,
+        1,
+        exact_engine_api::DEFAULT_VIEWPORT,
+        SafeAreaInsets::default(),
+        FixedMeasure,
+    )
+    .unwrap();
+    let mut scene = wire::Mirror::default();
+    scene.apply(&session.take_and_acknowledge_delta().unwrap());
+    let text = scene.by_test_id("before").unwrap();
+    let generation = scene.nodes[&text].generation;
+    assert_eq!(scene.nodes[&text].text, "Old");
+    let button = scene.by_test_id("change").unwrap();
+    let button_generation = scene.nodes[&button].generation;
+    for (time, expected) in [(1, "after"), (2, ""), (3, "after")] {
+        assert!(session.press(scene.revision, button, button_generation, time));
+        let bytes = session.take_delta().expect("identifier update");
+        let delta = scene.apply(bytes);
+        assert!(session.acknowledge_in_flight());
+        assert!(!delta.whole);
+        if time > 1 {
+            assert_eq!(delta.encoded, 1, "only the identifier changed");
+        }
+        let node = &scene.nodes[&text];
+        assert_eq!(node.generation, generation);
+        assert_eq!(node.text, "New");
+        assert_eq!(node.test_id, expected);
+    }
+    assert!(session.press(scene.revision, button, button_generation, 4));
+    assert!(
+        session.take_delta().is_none(),
+        "unchanged text and identifier"
+    );
 }
 
 #[test]
@@ -277,6 +437,140 @@ fn find_text_node(session: &Session, needle: &str) -> Option<u32> {
         .iter()
         .copied()
         .find_map(|root| find_text_in(session.snapshot(), root, needle))
+}
+
+#[test]
+fn every_published_sibling_rank_selects_child_order() {
+    use exact_core_engine::{CoreEngine, HostInputs};
+    use exact_engine_api::{Engine, Measurement, Metrics, StyledPlatform};
+
+    struct Fixed;
+    impl StyledPlatform for Fixed {
+        fn measure(&self, _: &Measurement<'_>) -> Metrics {
+            Metrics::new(40., 16., 12.)
+        }
+    }
+
+    // Exercise publication directly so the test also runs without Android presenters.
+    let check = |child: &str, popover: &str| {
+        let source = format!(
+            "component App:\n  view:\n    column:\n      {child}{popover}\n      text \"Next\"\n"
+        );
+        let plan = contract::compile(&source).unwrap();
+        let host = HostInputs {
+            column: exact_core_plan::StyleColumn::Web,
+            viewport: exact_engine_api::DEFAULT_VIEWPORT,
+            platform: Box::new(Fixed),
+        };
+        let mut engine = CoreEngine::new(&plan, 1, host).unwrap();
+        engine.open("/").unwrap();
+        let revision = engine.take_revision().unwrap().unwrap();
+        let ranked = revision.stacking.iter().any(|row| row.rank != 0);
+        assert!(ranked || !popover.is_empty(), "missing rank for {child}");
+        assert!(
+            !ranked || child_order::needs_child_order(&plan),
+            "{child}{popover}"
+        );
+    };
+    for child in [
+        r#"view position="relative""#,
+        r#"view position="absolute""#,
+        r#"view position="sticky" top=0"#,
+        "view z-index=3",
+        "view opacity=0.9",
+        r#"view translate="2px 0px""#,
+        "view scale=1",
+        #[cfg(exact_android_canvas)]
+        r#"view rotate="0deg""#,
+        r#"view backgroundMaterial="glass""#,
+        "canvas",
+        r#"image "symbol:star""#,
+        #[cfg(exact_canvas_images)]
+        r##"image "assets/photo.png" -exact-tint-color="#ff0000""##,
+    ] {
+        check(child, "");
+        check(child, r#" popover="auto""#);
+    }
+    // Contract forbids popover on a native button.
+    check(r#"button "OK" buttonStyle="glass""#, "");
+    check(r#"button "OK" buttonStyle="filled" disabled=true"#, "");
+}
+
+#[test]
+fn a_positioned_child_paints_above_an_in_flow_sibling_without_z_index() {
+    let plan = compile_plan(
+        r#"component App:
+  view:
+    column:
+      view position="absolute" testId="front" width=20 height=20
+      view testId="back" width=20 height=20
+"#,
+    );
+    let viewport = Viewport {
+        width: 390.,
+        height: 844.,
+        font: 16.,
+    };
+    let mut session =
+        Session::boot(&plan, 1, viewport, SafeAreaInsets::default(), FixedMeasure).unwrap();
+    let mut scene = wire::Mirror::default();
+    scene.apply(&session.take_and_acknowledge_delta().unwrap());
+    assert_eq!(scene.painted(), session.snapshot().paint_order());
+    assert_eq!(scene.painted().last().copied(), scene.by_test_id("front"));
+    assert_eq!(scene.reachable().last().copied(), scene.by_test_id("back"));
+}
+
+#[test]
+fn sibling_paint_order_changes_without_reordering_accessibility() {
+    let plan = compile_plan(
+        r#"component App:
+  state raised = true
+  action swap:
+    raised = !raised
+  view:
+    column:
+      row:
+        view testId="badge" width=20 height=20 z-index=(raised ? 2 : "auto")
+        view width=20 height=20
+      view position="relative" width=240 height=160:
+        button testId="red" aria-label="Red" press=swap position="absolute" top=0 left=0 width=160 height=100 z-index=(raised ? 2 : 1)
+        button testId="blue" aria-label="Blue" press=swap position="absolute" top=40 left=60 width=160 height=100 z-index=1
+"#,
+    );
+    let viewport = Viewport {
+        width: 390.,
+        height: 844.,
+        font: 16.,
+    };
+    let mut session =
+        Session::boot(&plan, 1, viewport, SafeAreaInsets::default(), FixedMeasure).unwrap();
+    let mut scene = wire::Mirror::default();
+    for (step, top) in ["red", "blue", "red"].into_iter().enumerate() {
+        let update = scene.apply(&session.take_and_acknowledge_delta().unwrap());
+        assert_eq!(update.whole, step == 0);
+        let badge = scene.by_test_id("badge").unwrap();
+        assert_eq!(
+            session
+                .snapshot()
+                .row::<exact_scene::PaintOrder>(badge)
+                .is_some(),
+            top == "red",
+            "auto removes the flex item's rank"
+        );
+        assert_eq!(scene.reachable(), session.snapshot().all_reading_order());
+        let painted = scene.painted();
+        assert_eq!(painted, session.snapshot().paint_order());
+        let hit = *painted.last().unwrap();
+        assert_eq!(scene.nodes[&hit].test_id, top);
+        if step < 2 {
+            assert!(session.press(
+                update.revision,
+                hit,
+                scene.nodes[&hit].generation,
+                step as u64 + 1
+            ));
+        }
+    }
 }
 
 #[cfg(exact_native)]
@@ -472,6 +766,7 @@ fn declarative_modal_and_reset_routes_publish_and_toggle_inert_entries() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn android_pack_must_match_the_link_recipe_and_native_library() {
     let script = include_str!("../build.sh");
@@ -487,6 +782,7 @@ printf api > "$stage/jni.map"
 printf original > "$stage/core-links.rs"
 printf library > "$stage/libexact_android.so"
 profile=host-dev
+api_level=29
 rustflags="--cfg exact_native"
 cargo_feature_flags=app-modules
 links="$stage/core-links.rs"
@@ -495,6 +791,7 @@ expected=$(rec)
 test -n "$expected"
 test "$expected" = "$(rec)"
 test "$expected" != "$(profile=release rec)"
+test "$expected" != "$(api_level=30 rec)"
 test "$expected" != "$(rustflags=other rec)"
 test "$expected" != "$(cargo_feature_flags=other rec)"
 portable=$(links="" rec)
@@ -539,11 +836,14 @@ fn apk_contract_build_selects_android_package_admission() {
     assert!(args.windows(2).any(|pair| pair == ["--target", "android"]));
 }
 
+#[cfg(unix)]
 #[test]
 fn hybrid_link_keeps_the_version_script_path_in_one_argument() {
     let script = include_str!("../build.sh");
     let helper = &script[script.find("run_locked_cdylib_build() {").unwrap()..];
     let helper = &helper[..helper.find("\n}").unwrap() + 2];
+    let play = &script[..script.find("\nrun_locked_cdylib_build()").unwrap()];
+    let play = &play[play.rfind("\nif [ -n \"$play_input\" ]").unwrap()..];
     let flags = &script[script
         .find("rustflags=\"--cfg exact_android_canvas")
         .unwrap()..script.find("\nlink_extra_flags=").unwrap()];
@@ -579,6 +879,10 @@ import json, os, sys
 from pathlib import Path
 encoded = os.environ.get("CARGO_ENCODED_RUSTFLAGS")
 flags = encoded.split("\x1f") if encoded is not None else os.environ["RUSTFLAGS"].split()
+play = bool(os.environ["play_input"])
+if ("link-arg=-Wl,--build-id=sha1" in flags) != play or (
+        os.environ.get("CARGO_PROFILE_RELEASE_DEBUG") == "line-tables-only") != play:
+    sys.exit("Play needs build IDs and debug lines in both native libraries")
 maps = [f for f in flags if "--version-script" in f]
 if "--profile" in sys.argv:
     path = Path.cwd() / "Project SDK, copy/target/android/jni.map"
@@ -594,10 +898,17 @@ elif maps or "exact_baked_shaders" not in flags or "link-arg=-Wl,-z,max-page-siz
 Path("library.so").touch()
 print(json.dumps(dict(reason="compiler-artifact", target=dict(crate_types=["cdylib"]), filenames=["library.so"])))
 PY
+export play_input=""
 profile=web
 ({})
 export CARGO_ENCODED_RUSTFLAGS="--cfg=inherited"
 profile=release
+play_input="$stage/play"
+use_core=1
+allow_cleartext=0
+origin_set=0
+world_game=plant-life
+{play}
 ({})
 ({})
 "#,
@@ -616,6 +927,7 @@ profile=release
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn hybrid_build_script_handles_relative_out_paths_and_isolates_rustflags() {
     use std::process::Command;
@@ -740,6 +1052,7 @@ printf '%s' "$out_apk"
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn development_compilers_keep_release_and_unsupported_jvms_unchanged() {
     let script = include_str!("../build.sh");
@@ -780,6 +1093,7 @@ for profile in release web; do test "$(args)" = "$plain"; done
         .success());
 }
 
+#[cfg(unix)]
 #[test]
 fn missing_android_tools_are_refused_with_their_install_command() {
     let script = include_str!("../build.sh");
@@ -807,6 +1121,7 @@ refused() {{
 }}
 refused require_build_tools "sdkmanager 'build-tools;37.0.0'"
 refused require_ndk "sdkmanager 'ndk;27.1.12297006'"
+api_level=36 refused require_ndk "host.android.minSdkVersion"
 refused require_kotlin "put kotlinc on PATH"
 mkdir tools
 for tool in aapt2 clang kotlinc; do printf '#!/bin/sh\n' > "tools/$tool"; chmod +x "tools/$tool"; done
@@ -846,6 +1161,7 @@ require_kotlin
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn seeded_hybrid_host_classes_reject_stale_or_damaged_products() {
     let script = include_str!("../build.sh");
@@ -872,7 +1188,8 @@ kotlin_compiler_cp="$root/compiler.jar"
 kotlinc=""
 android_jar="$root/android.jar"
 kotlin_stdlib="$root/kotlin.jar"
-r8_jar=""
+r8_jar="$root/r8.jar"
+api_level=29
 touch Host.kt compiler.jar android.jar kotlin.jar
 printf '%s\0' "$root/Host.kt" > "$stage/kt-sources.list"
 printf host > "$stage/app-classes.jar"
@@ -883,6 +1200,14 @@ miss() {{
 }}
 miss cold
 host_product classes save
+mkdir -p "$stage/dex" android/hybrid/app
+touch r8.jar android/hybrid/app/proguard-rules.pro android/hybrid/app/proguard-ibex.pro android/hybrid/app/proguard-hrefs.pro
+printf dex > "$stage/dex/classes.dex"
+if host_product dex load; then exit 1; fi
+host_product dex save
+host_product dex load
+if api_level=30 host_product dex load; then echo "reused API 29 DEX" >&2; exit 1; fi
+api_level=30 host_product classes load
 printf modified > "$nv_stage/provider.kt"
 printf shifted > "$nv_stage/R.jar"
 printf old > "$stage/app-classes.jar"
@@ -988,5 +1313,129 @@ fn closing_press_checks_the_live_button_and_publishes_the_edits() {
             .expect("publish the edits even after a refused press");
         assert!(find_text_node(&session, expected).is_some(), "{expected}");
         assert!(session.take_and_acknowledge_delta().is_none());
+    }
+}
+
+#[cfg(exact_typography)]
+#[test]
+fn pre_text_remeasures_when_android_wraps_at_a_narrower_width() {
+    let plan = compile_plan(
+        r#"component App:
+  view:
+    column width="100%":
+      text "Several words" font-size=16 line-height="24px" white-space="pre" testId="pre"
+"#,
+    );
+    let viewport = |width| Viewport {
+        width,
+        height: 844.0,
+        font: 16.0,
+    };
+    let insets = SafeAreaInsets::default();
+    let mut session = Session::boot(&plan, 1, viewport(160.0), insets, FixedMeasure).unwrap();
+    let mut mirror = wire::Mirror::default();
+    for (step, (width, height)) in [(160.0, 24.0), (48.0, 72.0), (160.0, 24.0)]
+        .into_iter()
+        .enumerate()
+    {
+        if step != 0 {
+            assert!(session.resize(viewport(width), insets, step as u64));
+        }
+        mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+        let node = &mirror.nodes[&mirror.by_test_id("pre").unwrap()];
+        assert_eq!(&node.frame[2..], &[width, height]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn product_selection_requires_complete_metadata_and_a_fixed_plan() {
+    let build = include_str!("../build.sh");
+    let section = |start, end| {
+        build
+            .split_once(start)
+            .unwrap()
+            .1
+            .split_once(end)
+            .unwrap()
+            .0
+    };
+    let metadata = section("> \"$stage/providers.meta\"\n", "api_level=");
+    let fonts = section("has_scene_admission=0\n", "if [ \"$has_clock\"");
+    let selection = section("links=\"\"\nstub_gestures=0\n", "sysroot=\"\"");
+    let probe = format!(
+        r#"set -eu
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+app_dir=$stage
+use_core=1
+has_ibc=0
+has_native_views=0
+has_local_calls=0
+has_color_scheme=0
+has_accent_color=0
+has_images=0
+has_fonts=0
+has_font_typography=0
+has_text_box=0
+has_text_decoration=0
+has_scene_admission=0
+material_sp=0
+has_tier2=0
+force_tier2=0
+has_markdown=0
+host_tool() {{ :; }}
+printf '%s\n' single_line_inputs=0 child_order=0 "$1" "$2" > "$stage/providers.meta"
+{metadata}
+if [ "$3" = font ]; then
+    mkdir -p "$stage/assets/fonts"
+    touch "$stage/assets/fonts/Book.ttf"
+fi
+{fonts}
+links=""
+stub_gestures=0
+{selection}
+echo "$stub_gestures $rustflags"
+"#
+    );
+    let select = |profile, root, gestures, assets| {
+        std::process::Command::new("/bin/sh")
+            .args(["-c", &probe, "build", root, gestures, assets])
+            .env("profile", profile)
+            .output()
+            .unwrap()
+    };
+    for (profile, assets, expected) in [
+        ("release", "", [true, true, true, false]),
+        ("host-dev", "", [false; 4]),
+        ("release", "font", [false, true, true, true]),
+    ] {
+        let out = select(profile, "text_root=1", "gestures=0", assets);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let flags = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(flags.starts_with("1 "), expected[2], "{flags}");
+        let names = [
+            "exact_text_root",
+            "exact_no_markdown",
+            "exact_no_gestures",
+            "exact_typography",
+        ];
+        assert_eq!(
+            names.map(|name| flags.split_whitespace().any(|arg| arg == name)),
+            expected,
+            "{profile} {assets}"
+        );
+    }
+    for (root, gestures, key) in [
+        ("text_root=1", "", "gestures"),
+        ("", "gestures=0", "text_root"),
+    ] {
+        let out = select("release", root, gestures, "");
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(key));
     }
 }

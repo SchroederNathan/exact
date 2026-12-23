@@ -67,3 +67,29 @@ test('u64 bounds are checked from the text of app.json, where the maximum and th
     }
   } finally { rmSync(dir,{recursive:true}); }
 });
+
+test('native id spellings name the platform setting that works', () => {
+  for (const [platform, key] of [['ios', 'bundleId'], ['android', 'applicationId']]) {
+    const app = { app: { id: 'org.sample', name: 'Sample' }, host: { [platform]: { id: 'org.wrong' } } };
+    const bytes = Buffer.from(JSON.stringify(app));
+    expect(() => readManifest('.', 'sample', { path: 'app.json', bytes }, null)).toThrow(`host.${platform}.${key}`);
+  }
+});
+
+test('Android accepts a minimum API level as an integer within the target range', () => {
+  for (const minSdkVersion of [29, 30, 36, 28, 37, 30.5, '30', null]) {
+    const app = { app: { id: 'org.sample', name: 'Sample' }, host: { android: { minSdkVersion } } };
+    const errors = validate(app, schema, '', schema);
+    if ([29, 30, 36].includes(minSdkVersion)) expect(errors).toEqual([]);
+    else expect(errors.some(x => x.includes('host.android.minSdkVersion'))).toBe(true);
+  }
+});
+
+test('an embedded Android world fixes the minimum at 33', () => {
+  for (const minSdkVersion of [30, 33, 34]) {
+    const app = { app: { id: 'org.sample', name: 'Sample' }, worlds: { world: 'game' }, host: { android: { minSdkVersion } } };
+    const errors = validate(app, schema, '', schema);
+    if (minSdkVersion === 33) expect(errors).toEqual([]);
+    else expect(errors.some(x => x.includes('host.android.minSdkVersion'))).toBe(true);
+  }
+});

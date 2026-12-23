@@ -2,10 +2,8 @@
 //! a row of its own in the admission table is carried as a column of the schema's kind.
 //! A product names [`COLUMNS`] only when its plan sets such a property, so the table of
 //! kinds, the store, the value rules and admission's part are in no other product.
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use crate::{catalog, panels, support, support::Lower, Admission};
+use alloc::{format, string::String, vec::Vec};
 use exact_core::scene_delta::columns::{link, Kind, Link, Value};
 use exact_plan::{BindingKind, BindingsRow, Plan};
 
@@ -43,7 +41,10 @@ pub const COLUMNS: ColumnLink = ColumnLink {
         line: unset_line,
         ..link(exact_num::push_js)
     },
-    kind: if support::WAKE_ROWS {
+    kind: if support::WAKE_ROWS
+        || support::ORIENTATION_ROWS
+        || (support::WHEEL_ROWS && cfg!(exact_host_appkit))
+    {
         support::held_kind
     } else {
         support::carried
@@ -76,8 +77,8 @@ fn publish(
         Value::Number(n) => Operand::Number(*n),
         other => other.as_str().map_or(Operand::Other, Operand::Text),
     });
-    // A computed wake request outside its two words is unset and journaled, as a value
-    // of another kind is; the compiler refuses such a literal (LLP 1172.008.001 D2).
+    // A computed screen request outside its grammar is unset and journaled.
+    // The compiler refuses such a literal (LLP 1172.008.001).
     let operand = match operand {
         Some(Operand::Text(word))
             if support::WAKE_ROWS
@@ -86,10 +87,16 @@ fn publish(
         {
             Some(Operand::Other)
         }
+        Some(Operand::Text(word))
+            if support::ORIENTATION_ROWS
+                && column == crate::vocab::PropId::Orientationlock as u16
+                && !exact_plan::orientation::WORDS.contains(&word) =>
+        {
+            Some(Operand::Other)
+        }
         operand => operand,
     };
     let ok = turn.set_column(store, id, column, kind, operand)?;
-    #[cfg(exact_button_metrics)]
     if column == crate::vocab::PropId::ButtonStyle as u16 {
         use exact_core::style_ir::{StyleOperand, StylePropId, StyleValue};
         let ordinal = value
@@ -250,8 +257,7 @@ fn state(properties: &exact_core::scene_delta::Properties) -> (u32, u32) {
     )
 }
 
-/// The kind of the column a property of this ordinal is carried as, the admitted wake
-/// request's among them.
+/// The column kind for a property, including selected screen requests.
 pub fn carried_kind(prop: u16) -> Option<Kind> {
     (COLUMNS.kind)(prop)
 }
@@ -261,9 +267,7 @@ pub fn needs_columns(p: &Plan) -> bool {
     crate::lists::uses_window(p)
         || authored_columns(p)
         || (crate::sites::BUTTON_METRICS && crate::needs_button_metrics(p))
-        || p.nodes.iter().any(|n| {
-            crate::sites::form_control(p, &n) == Some(exact_core::layout_seam::LayoutKind::Range)
-        })
+        || crate::range_inputs(p).next().is_some()
 }
 
 fn authored_columns(p: &Plan) -> bool {

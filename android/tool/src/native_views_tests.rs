@@ -164,14 +164,28 @@ component App:
     assert_eq!(read("bindings_0.kt"), body);
     std::fs::write(
         fragment,
-        "<manifest><application><receiver/></application></manifest>",
+        r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application>
+                <service android:name="example.RecorderService"/>
+                <receiver/>
+            </application>
+        </manifest>"#,
     )
     .unwrap();
-    assert!(
-        stage_android_native_views(&plan, &app, &tmp.path().join("bad"))
-            .unwrap_err()
-            .contains("unsupported Android contribution")
-    );
+    let bad = tmp.path().join("bad");
+    let report = stage_android_native_views(&plan, &app, &bad).unwrap_err();
+    assert_eq!(crate::check_manifests(&plan, &app, 29).unwrap_err(), report);
+    for child in ["service example.RecorderService", "receiver"] {
+        assert!(
+            report
+                .lines()
+                .any(|line| line.contains("local/two -> AndroidManifest.xml")
+                    && line.contains(child)
+                    && line.contains("LLP 1172.008.003 D2–D3")),
+            "{report}"
+        );
+    }
+    assert!(!bad.exists());
 }
 
 #[test]
@@ -188,8 +202,9 @@ fn seeded_hybrid_verify_enforces_native_view_p9_isolation_and_presence() {
         r#"{"name":"Plain","app":{"id":"dev.exact.mapapp","name":"Plain"}}"#,
         "component App:\n  view:\n    text \"Hello\"\n",
     );
+    let map_manifest = r#"{"name":"MapApp","app":{"id":"dev.exact.mapapp","name":"MapApp"},"modules":["map-box"]}"#;
     let (map, nv_plan, nv_plan_bytes) = compile_app(
-        r#"{"name":"MapApp","app":{"id":"dev.exact.mapapp","name":"MapApp"},"modules":["map-box"]}"#,
+        map_manifest,
         "component App:\n  view:\n    map-box city=\"sf\" width=200 height=120\n",
     );
 
@@ -397,8 +412,9 @@ fn seeded_hybrid_verify_enforces_native_view_p9_isolation_and_presence() {
     .unwrap_err();
     assert!(err.contains("duplicate DEX class definitions"), "{err}");
 
-    // Seed 6: Native-view APK missing any one of the 7 required DEX classes refused (P13).
+    // Seed 6: Omit one required class at a time from an otherwise valid APK.
     let all_nv_descs = [
+        ("Lexact/android/SceneOverflowIndex;", "SceneOverflowIndex"),
         ("Lexact/android/ExactNativeViewHost;", "ExactNativeViewHost"),
         ("Lexact/android/ExactModule;", "ExactModule"),
         ("Lexact/android/ExactNativeInstance;", "ExactNativeInstance"),
@@ -413,26 +429,43 @@ fn seeded_hybrid_verify_enforces_native_view_p9_isolation_and_presence() {
             "GeneratedExactModuleEntry",
         ),
     ];
-    for (omit_idx, (_, expected_name)) in all_nv_descs.iter().enumerate() {
+    let nv_apk = |plan: &[u8], omit: Option<&str>| {
         let mut descs = vec!["Lexact/android/ExactActivity;"];
-        for (i, (desc, _)) in all_nv_descs.iter().enumerate() {
-            if i != omit_idx {
+        for (desc, name) in all_nv_descs {
+            if Some(name) != omit {
                 descs.push(desc);
             }
         }
-        let partial_dex = multi_class_dex(&descs);
-        let apk = build_zip(
+        build_zip(
             &[
                 ("AndroidManifest.xml", b"manifest", 0),
                 ("resources.arsc", b"res", 0),
-                ("classes.dex", &partial_dex, 0),
-                ("assets/app.plan", &nv_plan_bytes, 0),
+                ("classes.dex", &multi_class_dex(&descs), 0),
+                ("assets/app.plan", plan, 0),
                 ("lib/arm64-v8a/libexact_android.so", &so, 0),
             ],
             true,
-        );
-        let err = verify_hybrid_with(&apk, &HybridVerifyOptions::default(), &exp, &nv_so_tools)
-            .unwrap_err();
+        )
+    };
+    let verify =
+        |apk: &[u8]| verify_hybrid_with(apk, &HybridVerifyOptions::default(), &exp, &nv_so_tools);
+    let (_, _, mixed) = compile_app(
+        map_manifest,
+        r#"component App:
+  view:
+    column:
+      scroll overflow-x="auto" overflow-y="hidden":
+        row:
+          for label in ["One", "Two", "Three", "Four"] key=label:
+            text label width=240 flex-shrink=0
+      map-box city="sf" width=200 height=120
+"#,
+    );
+    verify(&nv_apk(&mixed, None)).unwrap();
+    let err = verify(&nv_apk(&mixed, Some("SceneOverflowIndex"))).unwrap_err();
+    assert!(err.contains("SceneOverflowIndex"), "{err}");
+    for (_, expected_name) in all_nv_descs {
+        let err = verify(&nv_apk(&nv_plan_bytes, Some(expected_name))).unwrap_err();
         assert!(
             err.contains(expected_name),
             "omitting {expected_name} must fail closed, got: {err}"
@@ -440,26 +473,7 @@ fn seeded_hybrid_verify_enforces_native_view_p9_isolation_and_presence() {
     }
 
     // Seed 7: Native-view APK whose shipped .so lacks dynamic capability export refused even without --unstripped-android.
-    let nv_dex = multi_class_dex(&[
-        "Lexact/android/ExactActivity;",
-        "Lexact/android/ExactNativeViewHost;",
-        "Lexact/android/ExactModule;",
-        "Lexact/android/ExactNativeInstance;",
-        "Lexact/android/ExactNativeEvents;",
-        "Lexact/android/ExactNativeContainer;",
-        "Lexact/android/ExactModuleEntry;",
-        "Lexact/android/app/GeneratedExactModuleEntry;",
-    ]);
-    let valid_nv_apk = build_zip(
-        &[
-            ("AndroidManifest.xml", b"manifest", 0),
-            ("resources.arsc", b"res", 0),
-            ("classes.dex", &nv_dex, 0),
-            ("assets/app.plan", &nv_plan_bytes, 0),
-            ("lib/arm64-v8a/libexact_android.so", &so, 0),
-        ],
-        true,
-    );
+    let valid_nv_apk = nv_apk(&nv_plan_bytes, None);
     let err = verify_hybrid_with(
         &valid_nv_apk,
         &HybridVerifyOptions {
@@ -581,7 +595,7 @@ fn seeded_hybrid_verify_enforces_native_view_p9_isolation_and_presence() {
         );
     }
 
-    // Valid native-view APK passes when plan, all 7 DEX classes, and shipped + unstripped .so match.
+    // Valid native-view APK passes when the plan, DEX and both libraries agree.
     verify_hybrid_with(
         &valid_nv_apk,
         &HybridVerifyOptions {
@@ -985,4 +999,87 @@ fn packaged_orientation_belongs_to_the_launcher() {
     assert!(check(&absent, None).is_ok());
     assert!(check(&activity(launcher, attr), Some("landscape-primary")).is_err());
     assert!(check(&activity(launcher, attr), None).is_err());
+}
+
+#[test]
+fn open_url_stages_only_outbound_grants_and_refuses_unwired_products() {
+    use std::fs;
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path().join("app");
+    fs::create_dir(&app).unwrap();
+    let out = tmp.path().join("out");
+    let compile = |args: &str| {
+        contract::compile(&format!(
+            "routes nav:\n  home \"/\":\n    item \"/item\"\n\ncomponent App:\n  derive link = searchParam(top(nav), \"url\")\n  action go:\n    openURL({args})\n  view:\n    button id=\"status\" press=go:\n      text link\n"
+        )).unwrap()
+    };
+    let plan = compile("\"app-settings:\"");
+    let stage = |plan: &exact_plan::Plan| stage_android_native_views(plan, &app, &out);
+    let reply = compile("\"https://example.com\", \"status\"");
+    assert!(stage(&reply).unwrap_err().contains("command.openURL.reply"));
+    let manifest = app.join("app.json");
+    fs::write(&manifest, r#"{"worlds":{"world":"game"}}"#).unwrap();
+    assert!(stage(&plan).unwrap_err().contains("command.openURL"));
+    for schemes in [
+        r#""sms""#,
+        r#"["sms",1]"#,
+        r#"["sms","1chat"]"#,
+        r#"["sms","é"]"#,
+        r#"["sms","bad:"]"#,
+    ] {
+        let json = format!(r#"{{"open_url":{{"schemes":{schemes}}}}}"#);
+        fs::write(&manifest, json).unwrap();
+        let error = stage(&plan).unwrap_err();
+        assert!(error.contains("open_url.schemes"), "{schemes}: {error}");
+        assert!(!out.exists());
+    }
+    fs::write(&manifest, r#"{"open_url":{"schemes":["editor","sms"]}}"#).unwrap();
+    let hello = contract::compile_path(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/hello/app.contract"),
+    )
+    .unwrap();
+    stage(&hello).unwrap();
+    assert!(!out.exists());
+    fs::write(
+        &manifest,
+        r#"{
+        "open_url":{"schemes":["Editor","sms","Tool+v2.alpha-beta"]},
+        "protocol_handlers":[
+            {"protocol":"own+app","url":"/item?url=%s"},
+            {"protocol":"archive","url":"/item?url=%s","distribution_only":true}
+        ]
+    }"#,
+    )
+    .unwrap();
+    stage(&plan).unwrap();
+    let grants = fs::read_to_string(out.join("url/OpenUrlGrants.kt")).unwrap();
+    assert!(grants.contains("\"editor\"") && grants.contains("\"sms\""));
+    assert!(grants.contains("\"tool+v2.alpha-beta\""));
+    let xml = fs::read_to_string(out.join("AndroidManifest.xml")).unwrap();
+    assert!(grants.contains("\"own+app\"") && !grants.contains("archive"));
+    assert!(xml.contains("android:scheme=\"own+app\""));
+    assert!(!xml.contains("editor") && !xml.contains("<queries>"));
+}
+
+#[test]
+fn account_plan_stages_a_browser_session_and_rejects_missing_userinfo() {
+    let app = include_str!("../../hybrid/tests/fixtures/account/app.json");
+    let source = include_str!("../../hybrid/tests/fixtures/account/app.contract");
+    let (dir, plan, _) = compile_app(app, source);
+    let root = dir.path().join("app");
+    let out = dir.path().join("out");
+    stage_android_native_views(&plan, &root, &out).unwrap();
+    let calls = std::fs::read_to_string(out.join("calls.kt")).unwrap();
+    assert!(calls.contains("exactSignIn") && calls.contains("exactAccount"));
+    assert!(calls.contains("resource=https%3A%2F%2Fexample.org%2Fbooks"));
+    let provider = std::fs::read_to_string(out.join("Account.kt")).unwrap();
+    assert!(provider.contains("invalid_userinfo") && provider.contains("userinfo_unavailable"));
+    let mut missing: serde_json::Value = serde_json::from_str(app).unwrap();
+    missing["auth"]
+        .as_object_mut()
+        .unwrap()
+        .remove("userInfoEndpoint");
+    std::fs::write(root.join("app.json"), missing.to_string()).unwrap();
+    let error = stage_android_native_views(&plan, &root, &dir.path().join("bad")).unwrap_err();
+    assert!(error.contains("userInfoEndpoint"), "{error}");
 }

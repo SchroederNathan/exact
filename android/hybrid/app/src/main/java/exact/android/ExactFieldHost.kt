@@ -13,6 +13,7 @@ import android.text.method.KeyListener
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
@@ -26,6 +27,10 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import kotlin.math.roundToInt
 
+internal fun interface FieldSettlement {
+    operator fun invoke(generation: Int, accepted: Boolean, engineQueued: Boolean)
+}
+
 internal fun interface FieldDispatch<T> {
     operator fun invoke(
         nodeId: Int,
@@ -33,7 +38,7 @@ internal fun interface FieldDispatch<T> {
         gen: Int,
         value: T,
         secure: Boolean,
-        onSettled: (generation: Int, accepted: Boolean, engineQueued: Boolean) -> Unit,
+        onSettled: FieldSettlement,
     )
 }
 
@@ -48,9 +53,9 @@ internal class ExactFieldHost(
     private val context: Context,
     private val packageName: String,
     private val rootLayout: FrameLayout,
-    private val scene: SceneState,
+    @JvmField internal val scene: SceneState,
     private val canvasView: ExactCanvasView?,
-    private val isSurfaceActive: () -> Boolean = { canvasView?.isAnnouncementSurfaceActive?.invoke() != false },
+    @JvmField internal val isSurfaceActive: () -> Boolean = { canvasView?.isAnnouncementSurfaceActive?.invoke() != false },
     private val fonts: ExactFontRegistry? = null,
     private val onDispatchText: FieldDispatch<String>,
     private val onDispatchSubmit: FieldDispatch<String?>,
@@ -61,7 +66,7 @@ internal class ExactFieldHost(
         hasFocus: Boolean,
     ) -> Unit,
     private val suppressFocusRestore: () -> Boolean = { false },
-) {
+) : FieldCommandHost() {
     internal data class SavedFieldFocus(
         val nodeId: Int,
         val generation: Int,
@@ -69,22 +74,65 @@ internal class ExactFieldHost(
         val selectionEnd: Int,
     )
 
-    private val bindings = HashMap<Int, FieldBinding>(4)
-    private val savedFocusByScope = HashMap<Long, SavedFieldFocus>(4)
+    @JvmField internal val bindings = HashMap<Int, FieldBinding>(4)
+    @JvmField internal var onPromptReturn: (() -> Unit)? = null
+    @JvmField internal val savedFocusByScope = HashMap<Long, SavedFieldFocus>(4)
     private var predictiveBackFrame: ExactPredictiveBack.StackFrame? = null
     private var predictiveBackOutgoingRootId: Int = 0
     private var predictiveBackOutAbsXPx: Float = 0f
     private var predictiveBackOutAbsYPx: Float = 0f
     private var predictiveBackClipScratch: IntArray? = null
     private var predictiveBackClipRect: Rect? = null
+    private val placement = FieldPlacement()
     private val axManager = context.getSystemService(AccessibilityManager::class.java)
 
-    internal class ExactEditText(context: Context) : EditText(context) {
+    internal open class ExactEditText(context: Context) : InputEditText(context) {
         var onCompositionChanged: (() -> Unit)? = null
-        var autofocusOnWindowFocus: Runnable? = null
+        // A later focus request replaces any earlier one for this editor.
+        var pendingWindowFocus: Runnable? = null
         var axHidden: Boolean = false
-        private var imeBatchDepth: Int = 0
-        internal val inImeBatchEdit: Boolean get() = imeBatchDepth > 0
+        var port = 0
+        var portX = 0f
+        var portY = 0f
+        var backPreview = false
+        val drawInPort: Boolean get() = port != 0 && !backPreview
+        var viewportClip: Rect? = null
+
+        // The viewport is a sibling on the canvas, so Android only knows
+        // the bounds of the editor's parent when it builds the node.
+        fun clipAccessibilityBounds(info: AccessibilityNodeInfo) {
+            val clip = viewportClip ?: return
+            val origin = IntArray(2)
+            getLocationOnScreen(origin)
+            val bounds = Rect()
+            info.getBoundsInScreen(bounds)
+            if (!bounds.intersect(
+                    origin[0] + clip.left, origin[1] + clip.top,
+                    origin[0] + clip.right, origin[1] + clip.bottom,
+                )
+            ) {
+                bounds.setEmpty()
+                info.isVisibleToUser = false
+            }
+            info.setBoundsInScreen(bounds)
+            if (Build.VERSION.SDK_INT >= 34) {
+                bounds.offset(-origin[0], -origin[1])
+                getLocationInWindow(origin)
+                bounds.offset(origin[0], origin[1])
+                info.setBoundsInWindow(bounds)
+            }
+        }
+
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            val clip = viewportClip
+            if (clip != null && event.actionMasked == MotionEvent.ACTION_DOWN &&
+                (event.x < clip.left || event.x >= clip.right || event.y < clip.top || event.y >= clip.bottom)
+            ) return false
+            return super.dispatchTouchEvent(event)
+        }
+
+        private var connection: FieldConnection? = null
+        internal val inImeBatchEdit: Boolean get() = (connection?.depth ?: 0) > 0
 
         override fun bringPointIntoView(offset: Int): Boolean {
             val moved = super.bringPointIntoView(offset)
@@ -98,69 +146,86 @@ internal class ExactFieldHost(
             return true
         }
 
+        fun restoreSelection(anchor: Int, edge: Int) {
+            val value = text ?: ""
+            val start = clampSelectionUtf16(value, anchor)
+            val end = clampSelectionUtf16(value, edge)
+            if (selectionStart != start || selectionEnd != end) setSelection(start, end)
+        }
+
+        fun postWithWindowFocus(task: Runnable) {
+            if (!hasWindowFocus()) {
+                pendingWindowFocus = task
+            } else if (FIELD_COMMANDS) {
+                // A named blur can still cancel this request after it enters the UI queue.
+                pendingWindowFocus = task
+                post {
+                    if (pendingWindowFocus !== task || !hasWindowFocus()) return@post
+                    pendingWindowFocus = null
+                    task.run()
+                }
+            } else {
+                post(task)
+            }
+        }
+
         override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
             super.onWindowFocusChanged(hasWindowFocus)
             if (hasWindowFocus) {
-                autofocusOnWindowFocus?.let { post(it) }
-                autofocusOnWindowFocus = null
+                val task = pendingWindowFocus ?: return
+                pendingWindowFocus = null
+                postWithWindowFocus(task)
             }
         }
 
         override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
-            val base = super.onCreateInputConnection(outAttrs) ?: return null
-            return object : InputConnectionWrapper(base, true) {
-                override fun beginBatchEdit(): Boolean {
-                    val ok = super.beginBatchEdit()
-                    if (ok) imeBatchDepth++
-                    return ok
-                }
+            val next = super.onCreateInputConnection(outAttrs)?.let { FieldConnection(it) }
+            val wasBatching = inImeBatchEdit
+            connection = next
+            if (wasBatching) onCompositionChanged?.invoke()
+            return next
+        }
 
-                override fun endBatchEdit(): Boolean {
-                    val stillOpen = super.endBatchEdit()
-                    imeBatchDepth = if (stillOpen) (imeBatchDepth - 1).coerceAtLeast(1) else 0
-                    if (imeBatchDepth == 0) onCompositionChanged?.invoke()
-                    return stillOpen
-                }
+        // Connections share the editable. Even a replaced connection can finish its
+        // composing span, but only the current connection controls the batch.
+        private fun changed() {
+            if (!inImeBatchEdit) onCompositionChanged?.invoke()
+        }
 
-                override fun finishComposingText(): Boolean {
-                    val ok = super.finishComposingText()
-                    if (imeBatchDepth == 0) onCompositionChanged?.invoke()
-                    return ok
-                }
+        private inner class FieldConnection(base: InputConnection) : InputConnectionWrapper(base, true) {
+            var depth = 0
 
-                override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
-                    val ok = super.commitText(text, newCursorPosition)
-                    if (imeBatchDepth == 0) onCompositionChanged?.invoke()
-                    return ok
-                }
+            override fun beginBatchEdit() = super.beginBatchEdit().also { if (it) depth++ }
 
-                override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
-                    val ok = super.setComposingText(text, newCursorPosition)
-                    if (imeBatchDepth == 0) onCompositionChanged?.invoke()
-                    return ok
-                }
-
-                override fun setComposingRegion(start: Int, end: Int): Boolean {
-                    val ok = super.setComposingRegion(start, end)
-                    if (imeBatchDepth == 0) onCompositionChanged?.invoke()
-                    return ok
-                }
-
-                override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
-                    val ok = super.deleteSurroundingText(beforeLength, afterLength)
-                    if (imeBatchDepth == 0) onCompositionChanged?.invoke()
-                    return ok
-                }
+            override fun endBatchEdit() = super.endBatchEdit().also {
+                if (depth > 0) depth--
+                if (connection === this) changed()
             }
+
+            override fun closeConnection() {
+                super.closeConnection()
+                if (connection === this) connection = null
+                changed()
+            }
+
+            override fun finishComposingText() = super.finishComposingText().also { changed() }
+            override fun commitText(text: CharSequence?, newCursorPosition: Int) =
+                super.commitText(text, newCursorPosition).also { changed() }
+            override fun setComposingText(text: CharSequence?, newCursorPosition: Int) =
+                super.setComposingText(text, newCursorPosition).also { changed() }
+            override fun setComposingRegion(start: Int, end: Int) =
+                super.setComposingRegion(start, end).also { changed() }
+            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int) =
+                super.deleteSurroundingText(beforeLength, afterLength).also { changed() }
         }
 
         override fun onSelectionChanged(selStart: Int, selEnd: Int) {
             super.onSelectionChanged(selStart, selEnd)
-            if (imeBatchDepth == 0) onCompositionChanged?.invoke()
+            changed()
         }
     }
 
-    private class FieldBinding(val view: ExactEditText, val defaultKeyListener: KeyListener?) {
+    internal inner class FieldBinding(val view: GrowingEditText, val defaultKeyListener: KeyListener?) : FieldSettlement {
         var generation: Int = Int.MIN_VALUE
         var leftPx: Int = Int.MIN_VALUE
         var topPx: Int = Int.MIN_VALUE
@@ -172,9 +237,7 @@ internal class ExactFieldHost(
         var borderPx: Int = -1
         var borderColor: Int = 0
         var fontSize: Float = -1f
-        var fontFamily: Int = -1
-        var fontWeight: Int = -1
-        var italic: Boolean = false
+        var typefaceKey: Long = typefaceKey(0, 400, false)
         var textColor: Int = 0
         var textColorSet: Boolean = false
         var hintColor: Int = 0
@@ -190,6 +253,7 @@ internal class ExactFieldHost(
         var isDisabled: Boolean = false
         var isReadonly: Boolean = false
         var isMultiline: Boolean = false
+        var controlledInput: Boolean = false
         var changeOnlyMode: Boolean = false
         var isSecure: Boolean = false
         var suppressWatch: Boolean = false
@@ -198,18 +262,26 @@ internal class ExactFieldHost(
         var lastDispatchedText: String = ""
         var lastAppliedEngineText: String = ""
         var pendingEngineText: String? = null
-        var hasPendingEngineText: Boolean = false
         var changeDraftDirty: Boolean = false
         var changeDraftOriginal: String = ""
         var deferredInputTypeHints: Int? = null
-        var predictiveBackTransformed: Boolean = false
-        var hasPredictiveBackClip: Boolean = false
+
+        override fun invoke(generation: Int, accepted: Boolean, engineQueued: Boolean) {
+            if (this.generation != generation) return
+            pendingTextPosts = (pendingTextPosts - 1).coerceAtLeast(0)
+            this.engineEditQueued = engineQueued
+            maybeReleaseHeldEngineText(this)
+        }
     }
+
+    private var focus: FieldFocus? = null
 
     fun sync(darkMode: Boolean) {
         if (scene.editableIds.isEmpty() && bindings.isEmpty()) return
         val density = context.resources.displayMetrics.density
         val rootOverride = canvasView?.renderRootOverride ?: 0
+        // A reveal synchronizes all overlays at the new offsets before checking the footer.
+        focus?.let { if (canvasView?.revealField(it) == true) return }
         syncEditableIds(darkMode, density, rootOverride, promptOnly = false)
     }
 
@@ -246,46 +318,10 @@ internal class ExactFieldHost(
             val node = scene.nodes[id] ?: continue
             if (node.inert || node.isCovered || (node.isDialogRoot && rootOverride != id) || node.opacity <= 0f || node.width <= 0f || node.height <= 0f) continue
 
-            var absX = if (rootOverride != 0 && id == rootOverride) 0f else node.x + scene.transforms.dx(node) + (scene.columnOf(id)?.colX ?: 0f)
-            var absY = if (rootOverride != 0 && id == rootOverride) 0f else node.y + scene.transforms.dy(node)
-            var hidden = false
+            if (!placement.resolve(scene, node, rootOverride, density)) continue
+            val absX = placement.x
+            val absY = placement.y
             val axHidden = scene.isEffectivelyAxHidden(id)
-            var matchedOverride = rootOverride == 0 || id == rootOverride
-            var pid = if (rootOverride != 0 && id == rootOverride) 0 else node.parentId
-            val maxSteps = scene.nodes.size
-            var depth = 0
-            while (pid != 0) {
-                val p = scene.nodes[pid]
-                // Effective authored inertness (stopping at modal boundaries) is already encoded
-                // onto `node.inert` by Rust, so do not reject an active modal field beneath an
-                // authored-inert ancestor.
-                if (p == null || p.isCovered || p.opacity <= 0f || depth >= maxSteps) {
-                    hidden = true
-                    break
-                }
-                if (rootOverride != 0 && pid == rootOverride) {
-                    if (p.isScrollable) {
-                        absX -= p.scrollX
-                        absY -= p.scrollY
-                    }
-                    matchedOverride = true
-                    break
-                }
-                if (p.isDialogRoot) {
-                    hidden = true
-                    break
-                }
-                absX += p.x + scene.transforms.dx(p) + (scene.columnOf(pid)?.colX ?: 0f) - if (p.isScrollable) p.scrollX else 0f
-                absY += p.y + scene.transforms.dy(p) - if (p.isScrollable) p.scrollY else 0f
-                val nextPid = p.parentId
-                if (nextPid == pid) {
-                    hidden = true
-                    break
-                }
-                pid = nextPid
-                depth++
-            }
-            if (hidden || !matchedOverride) continue
             val cv = canvasView
             if (!promptOnly && cv != null && scene.coveredByLaterSibling(
                     id,
@@ -316,18 +352,13 @@ internal class ExactFieldHost(
             }
 
             if (binding.generation != node.generation) {
-                binding.view.autofocusOnWindowFocus = null
+                binding.view.pendingWindowFocus = null
                 binding.generation = node.generation
                 binding.isInvalid = node.isAxInvalid
                 binding.expandedState = CanvasAccessibility.expandedStateOf(node)
                 binding.pendingTextPosts = 0
                 binding.engineEditQueued = false
-                binding.pendingEngineText = null
-                binding.hasPendingEngineText = false
-                binding.changeDraftDirty = false
-                binding.changeDraftOriginal = node.text
-                binding.lastAppliedEngineText = node.text
-                binding.lastDispatchedText = node.text
+                recordEngineText(binding, node.text)
                 setEditTextSafely(binding, node.text, preserveCursor = false)
             }
 
@@ -336,11 +367,12 @@ internal class ExactFieldHost(
                 syncPromptGeometry(binding, promptStackY, fieldH, density)
                 promptStackY += fieldH + 8f
             } else {
-                syncGeometry(binding, absX, absY, node.width, node.height, density)
+                syncGeometry(binding, node, density)
             }
             syncVisualStyle(binding, node, axHidden, darkMode, density)
             syncTraitsAndPolicy(binding, node, forceApply = isNewBinding)
-            if (binding.isMultiline) syncTextarea(binding, node, density)
+            if (EXACT_FIELD_SIZING_ENABLED) syncGrowingField(node, binding.view, density)
+            if (SINGLE_LINE_INPUTS || binding.isMultiline) syncFieldInsets(binding, node.fieldHints, density)
             reconcileEngineText(binding, node.text)
 
             if (isNewBinding) {
@@ -362,10 +394,12 @@ internal class ExactFieldHost(
     }
 
     private fun autofocus(id: Int) {
+        val command = focusCommand
         val binding = bindings.getValue(id)
         val generation = binding.generation
         val edit = binding.view
-        fun current() = bindings[id] === binding && binding.generation == generation &&
+        fun current() = (!FIELD_COMMANDS || command == focusCommand) &&
+            bindings[id] === binding && binding.generation == generation &&
             scene.nodes[id]?.generation == generation && !binding.isDisabled &&
             !binding.isReadonly && !binding.isAxHidden && edit.isShown && edit.hasWindowFocus() &&
             isSurfaceActive() && !suppressFocusRestore()
@@ -377,14 +411,14 @@ internal class ExactFieldHost(
             if (focused !== edit && focused?.onCheckIsTextEditor() == true) return@Runnable
             if (edit.requestFocus() && edit.showSoftInputOnFocus) {
                 // Android establishes the input connection after the focus change.
-                edit.post {
+                edit.postWithWindowFocus {
                     if (current() && edit.isFocused && edit.showSoftInputOnFocus) {
                         context.getSystemService(InputMethodManager::class.java)?.showSoftInput(edit, 0)
                     }
                 }
             }
         }
-        if (edit.hasWindowFocus()) edit.post(focus) else edit.autofocusOnWindowFocus = focus
+        edit.postWithWindowFocus(focus)
     }
 
     /**
@@ -430,7 +464,10 @@ internal class ExactFieldHost(
                 edit.scaleY = frame.outgoingScale
                 edit.translationX = frame.outgoingTxPx
                 edit.translationY = frame.outgoingTyPx
-                binding.predictiveBackTransformed = true
+                if (!edit.backPreview) {
+                    edit.backPreview = true
+                    if (edit.port != 0) rootLayout.invalidate()
+                }
                 val scratch = predictiveBackClipScratch ?: IntArray(4).also { predictiveBackClipScratch = it }
                 val clipped = ExactPredictiveBack.computeLocalFieldClip(
                     scene = scene,
@@ -450,22 +487,18 @@ internal class ExactFieldHost(
                     val rect = predictiveBackClipRect ?: Rect().also { predictiveBackClipRect = it }
                     rect.set(scratch[0], scratch[1], scratch[2], scratch[3])
                     edit.clipBounds = rect
-                    binding.hasPredictiveBackClip = true
-                } else if (binding.hasPredictiveBackClip) {
+                } else {
                     edit.clipBounds = null
-                    binding.hasPredictiveBackClip = false
                 }
-            } else if (binding.predictiveBackTransformed || binding.hasPredictiveBackClip) {
+            } else if (edit.backPreview) {
                 edit.translationX = 0f
                 edit.translationY = 0f
                 edit.scaleX = 1f
                 edit.scaleY = 1f
                 edit.resetPivot()
-                if (binding.hasPredictiveBackClip) {
-                    edit.clipBounds = null
-                    binding.hasPredictiveBackClip = false
-                }
-                binding.predictiveBackTransformed = false
+                edit.clipBounds = edit.viewportClip
+                edit.backPreview = false
+                if (edit.port != 0) rootLayout.invalidate()
             }
         }
     }
@@ -478,7 +511,7 @@ internal class ExactFieldHost(
             out.add(nodeId)
             return
         }
-        for (cid in node.children) {
+        for (cid in if (PAINT_ORDER) node.readingChildren else node.children) {
             collectPromptFieldsInOrder(cid, out, depth + 1)
         }
     }
@@ -523,13 +556,14 @@ internal class ExactFieldHost(
     }
 
     private fun createBinding(id: Int, node: SceneNode, axHidden: Boolean): FieldBinding {
-        val edit = ExactEditText(context).apply {
+        val edit = GrowingEditText(context).apply {
             this.axHidden = axHidden
             accessibilityDelegate = object : View.AccessibilityDelegate() {
-                private fun isAxSuppressed(host: View): Boolean =
-                    (host as? ExactEditText)?.axHidden == true ||
-                        bindings[id]?.isAxHidden == true ||
-                        !isSurfaceActive()
+                private fun isAxSuppressed(host: View): Boolean {
+                    val edit = host as? ExactEditText
+                    return edit?.axHidden == true || edit?.viewportClip?.isEmpty == true ||
+                        bindings[id]?.isAxHidden == true || !isSurfaceActive()
+                }
 
                 override fun onInitializeAccessibilityNodeInfo(
                     host: View,
@@ -555,6 +589,7 @@ internal class ExactFieldHost(
                         }
                         return
                     }
+                    current?.view?.clipAccessibilityBounds(info)
                     val testId = current?.testId.orEmpty()
                     if (testId.isNotEmpty()) info.viewIdResourceName = "$packageName:id/$testId"
                     if (current?.isReadonly == true) {
@@ -623,9 +658,7 @@ internal class ExactFieldHost(
         binding.isAxHidden = axHidden
         binding.expandedState = CanvasAccessibility.expandedStateOf(node)
         binding.generation = node.generation
-        binding.lastAppliedEngineText = node.text
-        binding.lastDispatchedText = node.text
-        binding.changeDraftOriginal = node.text
+        recordEngineText(binding, node.text)
         bindings[id] = binding
         setEditTextSafely(binding, node.text, preserveCursor = false)
         rootLayout.addView(edit)
@@ -634,6 +667,7 @@ internal class ExactFieldHost(
 
     private fun installListeners(id: Int, binding: FieldBinding) {
         val edit = binding.view
+        if (rootLayout is FieldScrollLayout && canvasView != null) rootLayout.watch(edit, id, scene, canvasView)
         edit.onCompositionChanged = {
             if (!isComposing(edit)) {
                 binding.deferredInputTypeHints?.let { deferred ->
@@ -655,6 +689,7 @@ internal class ExactFieldHost(
         edit.setOnFocusChangeListener { _, hasFocus ->
             val target = scene.nodes[id]
             if (!hasFocus) {
+                focus = null
                 if (binding.changeOnlyMode && binding.changeDraftDirty) {
                     flushChangeDraft(id, binding)
                 } else if (target != null && !target.inert && !target.isDisabled && !target.isReadonlyField) {
@@ -665,7 +700,13 @@ internal class ExactFieldHost(
                 }
                 maybeReleaseHeldEngineText(binding)
             } else {
-                binding.changeDraftOriginal = edit.text?.toString() ?: ""
+                // A service can edit the field before it is focused.
+                if (!binding.changeDraftDirty) binding.changeDraftOriginal = edit.text?.toString() ?: ""
+                if (canvasView != null) {
+                    val current = FieldFocus(id, binding.generation)
+                    focus = current
+                    canvasView.revealField(current)
+                }
             }
             if (target != null && !target.inert && !target.isDisabled) {
                 val shouldSend = !target.hasFieldPolicy ||
@@ -680,24 +721,26 @@ internal class ExactFieldHost(
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 if (binding.suppressWatch) return
-                val value = s?.toString() ?: ""
+                val value = s ?: ""
                 if (binding.changeOnlyMode) {
-                    binding.changeDraftDirty = (value != binding.changeDraftOriginal)
+                    binding.changeDraftDirty = !android.text.TextUtils.equals(value, binding.changeDraftOriginal)
                     return
                 }
                 val composing = edit.inImeBatchEdit || (s != null && BaseInputConnection.getComposingSpanStart(s) >= 0)
-                if (!ExactActivity.shouldDispatchFieldEdit(composing, value, binding.lastDispatchedText)) {
-                    if (!composing) maybeReleaseHeldEngineText(binding)
+                if (composing) return
+                if (android.text.TextUtils.equals(value, binding.lastDispatchedText)) {
+                    maybeReleaseHeldEngineText(binding)
                     return
                 }
                 val target = scene.nodes[id] ?: return
                 if (target.inert || target.isDisabled || target.isReadonlyField) return
-                dispatchLiveTextEdit(id, binding, target, value)
+                dispatchLiveTextEdit(id, binding, target, value.toString())
             }
         })
         edit.setOnEditorActionListener { v, actionId, event ->
             val target = scene.nodes[id] ?: return@setOnEditorActionListener false
-            if (!binding.acceptsSubmit || target.isDisabled || target.isReadonlyField) {
+            val prompt = if (ExactDialogHost.ENABLED && !binding.acceptsSubmit) onPromptReturn else null
+            if ((prompt == null && !binding.acceptsSubmit) || target.isDisabled || target.isReadonlyField) {
                 return@setOnEditorActionListener false
             }
             if (event != null) {
@@ -726,6 +769,11 @@ internal class ExactFieldHost(
                     return@setOnEditorActionListener false
                 }
             }
+            if (prompt != null) {
+                prompt()
+                // Unconsumed, the soft keyboard's action hides it as in any other field.
+                return@setOnEditorActionListener event != null
+            }
             commitAndSubmit(id, binding, target)
             true
         }
@@ -742,16 +790,11 @@ internal class ExactFieldHost(
         val secureAtCapture = binding.isSecure
         binding.lastDispatchedText = value
         binding.pendingTextPosts += 1
-        onDispatchText(id, rev, gen, value, secureAtCapture) { settledGen, _, queued ->
-            if (binding.generation == settledGen) {
-                binding.pendingTextPosts = (binding.pendingTextPosts - 1).coerceAtLeast(0)
-                binding.engineEditQueued = queued
-                maybeReleaseHeldEngineText(binding)
-            }
-        }
+        onDispatchText(id, rev, gen, value, secureAtCapture, binding)
     }
 
-    private fun flushChangeDraft(id: Int, binding: FieldBinding) {
+    @JvmName("flushChangeDraft")
+    internal fun flushChangeDraft(id: Int, binding: FieldBinding) {
         val target = scene.nodes[id] ?: return
         val value = binding.view.text?.toString() ?: ""
         binding.changeDraftDirty = false
@@ -764,13 +807,7 @@ internal class ExactFieldHost(
         binding.changeDraftOriginal = value
         binding.lastDispatchedText = value
         binding.pendingTextPosts += 1
-        onDispatchText(id, rev, gen, value, secureAtCapture) { settledGen, _, queued ->
-            if (binding.generation == settledGen) {
-                binding.pendingTextPosts = (binding.pendingTextPosts - 1).coerceAtLeast(0)
-                binding.engineEditQueued = queued
-                maybeReleaseHeldEngineText(binding)
-            }
-        }
+        onDispatchText(id, rev, gen, value, secureAtCapture, binding)
     }
 
     private fun commitAndSubmit(id: Int, binding: FieldBinding, target: SceneNode) {
@@ -803,18 +840,29 @@ internal class ExactFieldHost(
         }
     }
 
-    private fun syncGeometry(
-        binding: FieldBinding,
-        absX: Float,
-        absY: Float,
-        width: Float,
-        height: Float,
-        density: Float,
-    ) {
-        val wPx = (width * density).roundToInt().coerceAtLeast(1)
-        val hPx = (height * density).roundToInt().coerceAtLeast(1)
-        val lPx = (absX * density).roundToInt()
-        val tPx = (absY * density).roundToInt()
+    private fun syncGeometry(binding: FieldBinding, node: SceneNode, density: Float) {
+        val wPx = (node.width * density).roundToInt().coerceAtLeast(1)
+        val hPx = (node.height * density).roundToInt().coerceAtLeast(1)
+        val lPx = (placement.x * density).roundToInt()
+        val tPx = (placement.y * density).roundToInt()
+        val edit = binding.view
+        if (rootLayout is FieldScrollLayout) {
+            rootLayout.assignPort(edit, placement.port)
+            if (placement.port != 0) {
+                edit.portX = placement.portX * density
+                edit.portY = placement.portY * density
+            }
+        }
+        val left = (placement.left * density).roundToInt().coerceIn(0, wPx)
+        val top = (placement.top * density).roundToInt().coerceIn(0, hPx)
+        val right = (placement.right * density).roundToInt().coerceIn(left, wPx)
+        val bottom = (placement.bottom * density).roundToInt().coerceIn(top, hPx)
+        edit.viewportClip = if (left == 0 && top == 0 && right == wPx && bottom == hPx) {
+            null
+        } else {
+            (edit.viewportClip ?: Rect()).apply { set(left, top, right, bottom) }
+        }
+        if (!edit.backPreview) edit.clipBounds = edit.viewportClip
         if (binding.leftPx != lPx || binding.topPx != tPx || binding.widthPx != wPx || binding.heightPx != hPx) {
             binding.leftPx = lPx
             binding.topPx = tPx
@@ -899,14 +947,10 @@ internal class ExactFieldHost(
             binding.fontSize = fSize
             edit.setTextSize(TypedValue.COMPLEX_UNIT_DIP, fSize)
         }
-        val fWeight = if (node.fontWeight > 0) node.fontWeight else 400
-        if (binding.fontFamily != node.fontFamily || binding.fontWeight != fWeight || binding.italic != node.italic) {
-            binding.fontFamily = node.fontFamily
-            binding.fontWeight = fWeight
-            binding.italic = node.italic
-            if (fonts != null && (node.fontFamily != 0 || node.italic || fWeight != 400)) {
-                edit.typeface = fonts.resolveTypeface(node.fontFamily, fWeight, node.italic)
-            }
+        val spacing = node.letterSpacing / fSize
+        if (edit.letterSpacing != spacing) edit.letterSpacing = spacing
+        binding.typefaceKey = node.syncFieldTypeface(binding.typefaceKey) { family, weight, italic ->
+            if (fonts != null) edit.typeface = fonts.resolveTypeface(family, weight, italic)
         }
         val tColor = if (node.hasTextColor) node.textColor else if (darkMode) 0xFFF8FAFC.toInt() else 0xFF0F172A.toInt()
         if (!binding.textColorSet || binding.textColor != tColor) {
@@ -949,9 +993,9 @@ internal class ExactFieldHost(
         }
     }
 
-    private fun syncTextarea(binding: FieldBinding, node: SceneNode, density: Float) {
+    private fun syncFieldInsets(binding: FieldBinding, field: FieldHints?, density: Float) {
         val edit = binding.view
-        val field = node.fieldHints
+        if (SINGLE_LINE_INPUTS && !binding.isMultiline) edit.syncOutline(binding)
         val left = ((field?.left ?: 0f) * density).roundToInt()
         val top = ((field?.top ?: 0f) * density).roundToInt()
         // Round each pair once so two half-pixel edges cannot take a pixel from the text.
@@ -962,9 +1006,9 @@ internal class ExactFieldHost(
         ) {
             edit.setPadding(left, top, right, bottom)
         }
-        if (!edit.isLayoutRequested) return
+        if (!edit.isLayoutRequested || (SINGLE_LINE_INPUTS && !binding.isMultiline)) return
         // Let EditText use extended padding to hide a partial second line.
-        val limit = if (binding.heightPx - top - bottom < 2 * edit.lineHeight) 1 else Int.MAX_VALUE
+        val limit = textareaLineLimit(edit, binding.heightPx - top - bottom)
         if (edit.maxLines != limit) edit.maxLines = limit
     }
 
@@ -977,6 +1021,7 @@ internal class ExactFieldHost(
         val policy = (node.flags and FLAG_FIELD_POLICY) != 0
         val hasInput = (node.flags and FLAG_FIELD_INPUT) != 0
         val hasChange = (node.flags and FLAG_FIELD_CHANGE) != 0
+        binding.controlledInput = hasInput && (node.flags and (FLAG_FIELD_LITERAL or FLAG_FIELD_COMPUTED)) != 0
         binding.changeOnlyMode = policy && !hasInput && hasChange
         binding.acceptsSubmit = acceptsSubmit
 
@@ -987,7 +1032,7 @@ internal class ExactFieldHost(
             edit.textDirection = View.TEXT_DIRECTION_FIRST_STRONG
             edit.gravity = if (multiline) Gravity.TOP or Gravity.START else Gravity.CENTER_VERTICAL or Gravity.START
             edit.includeFontPadding = !multiline
-            if (!multiline) {
+            if (!SINGLE_LINE_INPUTS && !multiline) {
                 val padH = (10 * context.resources.displayMetrics.density).roundToInt()
                 edit.setPadding(padH, 0, padH, 0)
             }
@@ -1080,13 +1125,7 @@ internal class ExactFieldHost(
             try {
                 edit.inputType = inputType
                 if (savedTypeface != null) edit.typeface = savedTypeface
-                val current = edit.text?.toString() ?: ""
-                if (selStart >= 0 && selEnd >= 0) {
-                    edit.setSelection(
-                        clampSelectionUtf16(current, selStart),
-                        clampSelectionUtf16(current, selEnd),
-                    )
-                }
+                if (selStart >= 0 && selEnd >= 0) edit.restoreSelection(selStart, selEnd)
             } finally {
                 binding.suppressWatch = false
             }
@@ -1140,29 +1179,20 @@ internal class ExactFieldHost(
 
     private fun reconcileEngineText(binding: FieldBinding, engineText: String) {
         if (engineText == binding.lastAppliedEngineText) {
-            binding.hasPendingEngineText = false
             binding.pendingEngineText = null
             return
         }
-        if (binding.pendingTextPosts == 0 && !isComposing(binding.view) && !binding.engineEditQueued) {
-            applyEngineText(binding, engineText)
-        } else {
-            binding.pendingEngineText = engineText
-            binding.hasPendingEngineText = true
-        }
+        binding.pendingEngineText = engineText
+        maybeReleaseHeldEngineText(binding)
     }
 
     private fun maybeReleaseHeldEngineText(binding: FieldBinding) {
-        if (!binding.hasPendingEngineText) return
-        if (binding.pendingTextPosts > 0 || binding.engineEditQueued || isComposing(binding.view)) {
-            return
-        }
-        val held = binding.pendingEngineText ?: return
-        binding.hasPendingEngineText = false
-        binding.pendingEngineText = null
-        if (held != binding.lastAppliedEngineText) {
-            applyEngineText(binding, held)
-        }
+        if (binding.pendingTextPosts > 0 || binding.engineEditQueued) return
+        // An input action can trim an edit back to the bound value without publishing a delta.
+        val value = binding.pendingEngineText ?: binding.lastAppliedEngineText.takeIf {
+            binding.controlledInput && it != binding.lastDispatchedText
+        } ?: return
+        if (!isComposing(binding.view)) applyEngineText(binding, value)
     }
 
     private fun recordEngineText(binding: FieldBinding, value: String) {
@@ -1170,13 +1200,12 @@ internal class ExactFieldHost(
         binding.lastDispatchedText = value
         binding.changeDraftOriginal = value
         binding.changeDraftDirty = false
-        binding.hasPendingEngineText = false
         binding.pendingEngineText = null
     }
 
     private fun applyEngineText(binding: FieldBinding, value: String) {
         recordEngineText(binding, value)
-        if ((binding.view.text?.toString() ?: "") != value) {
+        if (!android.text.TextUtils.equals(binding.view.text, value)) {
             setEditTextSafely(binding, value, preserveCursor = binding.view.hasFocus())
         }
     }
@@ -1213,17 +1242,12 @@ internal class ExactFieldHost(
     fun restoreDeferredFocus() {
         pruneStaleFocusScopes()
         if (suppressFocusRestore() || bindings.isEmpty() || savedFocusByScope.isEmpty()) return
-        for (binding in bindings.values) {
-            if (binding.view.isFocused) return
-        }
+        if (bindings.values.any { it.view.isFocused }) return
         restoreSavedFocusIfEligible(bindings.keys)
     }
 
     fun restoreFocusIfLive(saved: SavedFieldFocus): Boolean {
-        if (suppressFocusRestore()) return false
-        for (binding in bindings.values) {
-            if (binding.view.isFocused) return false
-        }
+        if (suppressFocusRestore() || bindings.values.any { it.view.isFocused }) return false
         val binding = bindings[saved.nodeId] ?: return false
         val node = scene.nodes[saved.nodeId] ?: return false
         if (binding.generation != saved.generation || node.generation != saved.generation ||
@@ -1264,14 +1288,8 @@ internal class ExactFieldHost(
     }
 
     private fun applyRestoredFocus(binding: FieldBinding, selStart: Int, selEnd: Int) {
-        val edit = binding.view
-        val len = edit.text?.length ?: 0
-        val start = selStart.coerceIn(0, len)
-        val end = selEnd.coerceIn(start, len)
-        if (edit.selectionStart != start || edit.selectionEnd != end) {
-            edit.setSelection(start, end)
-        }
-        edit.requestFocus()
+        binding.view.restoreSelection(selStart, selEnd)
+        binding.view.requestFocus()
     }
 
     fun destroy() {
@@ -1304,7 +1322,7 @@ internal class ExactFieldHost(
                 context.getSystemService(InputMethodManager::class.java)
                     ?.hideSoftInputFromWindow(edit.windowToken, 0)
             }
-            edit.autofocusOnWindowFocus = null
+            edit.pendingWindowFocus = null
             edit.onCompositionChanged = null
             if (binding.isSecure) {
                 if (edit.isFocused && binding.changeOnlyMode && binding.changeDraftDirty &&
@@ -1349,7 +1367,7 @@ internal class ExactFieldHost(
             else -> if (darkMode) 0xFF1E293B.toInt() else 0xFFF1F5F9.toInt()
         }
 
-        internal fun clampSelectionUtf16(text: String, offset: Int): Int {
+        internal fun clampSelectionUtf16(text: CharSequence, offset: Int): Int {
             val clamped = offset.coerceIn(0, text.length)
             if (clamped > 0 && clamped < text.length &&
                 Character.isHighSurrogate(text[clamped - 1]) &&

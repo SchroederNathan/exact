@@ -8,11 +8,12 @@ import {webPublisher} from './support/browser.mjs';
 const root = resolve(import.meta.dir, '../..');
 const fixture = name => readFileSync(resolve(import.meta.dir, 'fixtures/viewport', name + '.contract'), 'utf8');
 
-async function publications(source, manifest, run) {
+async function publications(source, manifest, run, appTs) {
   const app = mkdtempSync(resolve(tmpdir(), 'exact-viewport-'));
   let site, browser, server;
   try {
     writeFileSync(resolve(app, 'app.contract'), source);
+    if (appTs) writeFileSync(resolve(app, 'app.ts'), appTs);
     writeFileSync(resolve(app, 'app.json'), JSON.stringify({name:'Viewport', app:{id:'dev.exact.viewport',name:'Viewport'}, ...manifest}));
     server = Bun.serve({hostname:'127.0.0.1', port:0, fetch(request) {
       const path = new URL(request.url).pathname;
@@ -29,6 +30,20 @@ async function publications(source, manifest, run) {
     }
   } finally { await browser?.close(); server?.stop(true); rmSync(app,{recursive:true,force:true}); }
 }
+
+test('a routed TypeScript read follows a viewport declared after it', async () => {
+  const appTs = 'export async function label(width: number, url: string) { return url + " at " + width }';
+  await publications(fixture('routed-source'), {}, async (page, url) => {
+    const link = name => page.getByRole('link', {name, exact:true});
+    page.setDefaultTimeout(10000);
+    await page.setViewportSize({width:600, height:480});
+    await page.goto(url);
+    await link('/ at 600').waitFor();
+    await page.setViewportSize({width:720, height:480});
+    await link('/ at 720').click();
+    await link('/detail at 720').waitFor();
+  }, appTs);
+}, 30000);
 
 test('world and platform observations stay mounted alongside a declared fetch', async () => {
   await publications(fixture('world'), {worlds:{world:'exact-game-vector-swarm'}}, async (page, url) => {
@@ -122,6 +137,33 @@ test('a recycled shelf keeps the books from a component shared with the header',
       expect(await row(shelf).evaluate(node => node.firstElementChild.offsetHeight)).toBe(100);
       await pick(shelf);
     }
+  });
+}, 30000);
+
+test('keyboard and display listeners survive a cached hide and retire without an abort error', async () => {
+  await publications(`type Viewport = { keyboardHeight: number, displayMode: string }
+component App:
+  resource viewport = exactViewport() as shape Viewport
+  view:
+    text (viewport.keyboardHeight == 0 ? viewport.displayMode : "inset")
+`, {}, async (page, url) => {
+    await page.addInitScript(() => {
+      const add = EventTarget.prototype.addEventListener;
+      EventTarget.prototype.addEventListener = function(type, listener, options) {
+        if (this === visualViewport && type === 'resize') window.keyboardSignal = options.signal;
+        if (this instanceof MediaQueryList && this.media.includes('display-mode')) window.displaySignal = options.signal;
+        return add.call(this, type, listener, options);
+      };
+    });
+    await page.goto(url);
+    await page.getByText('browser', {exact:true}).waitFor();
+    const hide = persisted => page.evaluate(persisted => {
+      dispatchEvent(new PageTransitionEvent('pagehide', {persisted}));
+      return [keyboardSignal, displaySignal].map(signal => signal.aborted ? signal.reason : 'live');
+    }, persisted);
+    expect(await hide(true)).toEqual(['live', 'live']);
+    await page.evaluate(() => dispatchEvent(new PageTransitionEvent('pageshow', {persisted:true})));
+    expect(await hide(false)).toEqual([null, null]);
   });
 }, 30000);
 

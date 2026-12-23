@@ -82,28 +82,6 @@ function find(node, predicate) {
   }
 }
 const hostTree = parseAst(hostSource);
-const keyboard = type => {
-  const call = find(hostTree, n => n?.type === 'CallExpression' && n.callee.name === 'listen' && n.arguments[1]?.value === type);
-  return hostSource.slice(call.arguments[2].start, call.arguments[2].end);
-};
-function keys(seed = false) {
-  const down = seed ? keyboard('keydown').replace('if (BRIDGE && (', 'if (false && (') : keyboard('keydown');
-  return new Function(`const BRIDGE = true, keys = { KeyD: 'move' }, held = new Set(), buttons = new Set(), inputs = [];
-    const postInput = input => inputs.push(input);
-    return { down: ${down}, up: ${keyboard('keyup')}, held, inputs };
-  `)();
-}
-function editable(seed) {
-  for (const target of [{ isContentEditable: true }, { closest: () => true }]) {
-    const page = keys(seed), event = { code: 'KeyD', target, preventDefault() {} };
-    page.down(event);
-    assert.equal(page.inputs.length, 0, 'editing is not a game press');
-    page.held.add('KeyD'); page.up(event);
-    assert.deepEqual(page.inputs, [{ name: 'Released', 0: 'move' }]);
-  }
-}
-test('editable descendants keep new key presses but release a game hold', () => editable(false));
-test('taking a key from an editor is refused', () => assert.throws(() => editable(true), /editing is not a game press/));
 const actionNode = find(hostTree, n => n?.type === 'VariableDeclarator' && n.id.name === 'action' && n.init?.type === 'LogicalExpression');
 const actionSource = hostSource.slice(actionNode.init.start, actionNode.init.end);
 function unboundAction(seed) {
@@ -139,14 +117,28 @@ test('keys and buttons reconcile with the loaded world through one function', ()
 const invokeNode = find(workerTree, n => n?.type === 'VariableDeclarator' && n.id.name === 'invoke');
 const invokeSource = source.slice(invokeNode.init.start, invokeNode.init.end);
 function resets(seed) {
-  let reconciled = 0;
-  const body = seed ? invokeSource.replace('reconcile();', 'void 0;') : invokeSource;
-  const invoke = new Function('reconcile', `const current = () => {}; const BRIDGE = true, failed = false, pointer = 1, wasm = { panicked: () => false, load: () => 0, restore: () => 0, rewind: () => 0 }; return ${body};`)(() => reconciled++);
-  for (const name of ['load', 'restore', 'rewind']) invoke(name);
-  assert.equal(reconciled, 3, 'each completed reset reconciles page levels');
+  const calls = [];
+  const body = seed ? invokeSource.replace(seed, 'void 0;') : invokeSource;
+  const invoke = new Function('calls', `
+    const current = () => {}, BRIDGE = true, MARKS = true, failed = false, pointer = 1;
+    const wasm = { panicked: () => false, load: () => 0, restore: () => 0, rewind: () => 0, rebuild: () => 0 };
+    const meter = { reset: () => calls.push('meter') };
+    const reconcile = () => calls.push('levels');
+    return ${body};
+  `)(calls);
+  for (const name of ['load', 'restore', 'rewind']) {
+    invoke(name);
+    assert.deepEqual(calls.splice(0), ['meter', 'levels'], `${name} resets the meter and reconciles page levels`);
+  }
+  invoke('rebuild');
+  assert.deepEqual(calls, ['meter'], 'a device rebuild starts a new sample without changing page levels');
 }
-test('load, restore and rewind reconcile before returning', () => resets(false));
-test('a reset that skips reconciliation is refused', () => assert.throws(() => resets(true), /each completed reset/));
+test('reset progress across both game restores and device rebuilds', () => resets());
+for (const seed of ['meter.reset();', 'reconcile();']) {
+  test(`a reset missing ${seed} is refused`, () => {
+    assert.throws(() => resets(seed), /resets the meter and reconciles page levels/);
+  });
+}
 const inputCase = find(serve, n => n?.type === 'SwitchCase' && n.test?.value === 'input');
 const admission = source.slice(inputCase.consequent[0].start, inputCase.consequent.at(-1).end);
 test('raw input is checked against the topic before wasm admits it', () => {

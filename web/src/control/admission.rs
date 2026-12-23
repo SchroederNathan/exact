@@ -1,5 +1,6 @@
 //! Admission to ordered early input: a document whose every control and gesture target is
 //! plain (LLP 1172.011.000 §9). The verdict is a function of the authored plan alone.
+use crate::control_emission::{choose, optional};
 use crate::{active, plan::Plan, projection::props};
 use exact_core_eval::{lower as lower_eval, run as eval_run, Scope, Step, Trap};
 use exact_kernel_style::{NodeType, PropId};
@@ -51,18 +52,10 @@ pub(crate) fn notes<'a>(
     let mut text = String::new();
     for ((class, clause, awaited), files) in rows {
         let (row, fix) = awaited.split_once(": ").unwrap_or((awaited, ""));
-        let fix = if clause == WRITER_ABSENT {
-            REBUILD
-        } else {
-            fix
-        };
+        let fix = choose(clause == WRITER_ABSENT, REBUILD, fix);
         let more = files.len().saturating_sub(3);
         let named = files[..files.len() - more].join(", ");
-        let rest = if more == 0 {
-            String::new()
-        } else {
-            format!(" and {more} more")
-        };
+        let rest = optional(more != 0, || format!(" and {more} more"));
         text.push_str(&format!(
             "\nnote: {row} in {named}{rest} ({class}: {clause}): published without ordered early input; {fix}"
         ));
@@ -215,26 +208,14 @@ fn control(plan: &Plan, site: usize, node: &NodesRow) -> Option<Option<Kind>> {
     if node.node_type == NodeType::TextInput as u8 {
         return Some(Some(Kind::Text));
     }
-    if node.node_type != NodeType::Control as u8 {
-        return None;
-    }
-    match literal_type(plan, site) {
+    (node.node_type == NodeType::Control as u8).then_some(())?;
+    match props::direct(plan, site, PropId::Type) {
         Some("button") => None,
         Some("checkbox" | "switch" | "range" | "select" | "date" | "time") => {
             Some(Some(Kind::Choice))
         }
         _ => Some(None),
     }
-}
-
-/// The literal `type` of a native control, read from the plan without lowering: lowering
-/// asks for the verdict.
-fn literal_type<'a>(plan: &'a Plan, site: usize) -> Option<&'a str> {
-    let binding = props::binding(plan, site, PropId::Type)?;
-    let mut code = exact_plan::bytecode::instructions(plan.code(binding.expr));
-    let (text, end) = (code.next()?.ok()?, code.next()?.ok()?);
-    (text.op == Opcode::Str && end.op == Opcode::Return && code.next().is_none())
-        .then(|| plan.str(exact_plan::StrId(text.args[0] as u32)))
 }
 
 fn model(plan: &Plan, site: usize) -> Vec<exact_plan::BindingsRow> {
@@ -246,33 +227,15 @@ fn model(plan: &Plan, site: usize) -> Vec<exact_plan::BindingsRow> {
 }
 
 fn bound_slot(plan: &Plan, site: usize, binding: &exact_plan::BindingsRow) -> Option<u32> {
-    if let Some((Opcode::LoadSlot, slot)) = crate::bindings::stops::direct_read(plan, binding.expr)
-    {
-        return Some(slot);
-    }
-    // A numeric range binds its HTML value through the scalar string conversion.
-    if literal_type(plan, site) != Some("range") {
-        return None;
-    }
-    let code = active::walk(plan, vec![binding.expr]);
-    match code.as_slice() {
-        [load, cast, ret]
-            if load.op == Opcode::LoadSlot
-                && cast.op == Opcode::Call
-                && cast.args[0] == exact_plan::Stdlib::ToString as u64
-                && ret.op == Opcode::Return =>
-        {
-            Some(load.args[0] as u32)
-        }
-        _ => None,
-    }
+    // Only a numeric range binds its HTML value through the scalar string conversion.
+    let (slot, converted) = crate::bindings::stops::slot_text(plan, binding.expr)?;
+    (!converted || props::direct(plan, site, PropId::Type) == Some("range")).then_some(slot)
 }
 
 /// The reader is exactly "store the argument in this slot": one parameter, no authored
 /// argument, one write, and a body of the load, the store and the return.
 fn stores_argument(plan: &Plan, handler: &HandlersRow, slot: u32) -> bool {
     let action = plan.action(handler.action);
-    let code = active::walk(plan, vec![action.body]);
     handler.args.len == 0
         && action.params.len == 1
         && action
@@ -280,12 +243,12 @@ fn stores_argument(plan: &Plan, handler: &HandlersRow, slot: u32) -> bool {
             .iter()
             .map(|w| plan.write(w).slot.0)
             .eq([slot])
-        && matches!(code.as_slice(), [load, store, ret]
-            if load.op == Opcode::LoadParam
+        && crate::plan::pair(plan, action.body).is_some_and(|[load, store]| {
+            load.op == Opcode::LoadParam
                 && load.args[0] == 0
                 && store.op == Opcode::StoreSlot
                 && store.args[0] == u64::from(slot)
-                && ret.op == Opcode::Return)
+        })
 }
 
 /// The elements and regions a node sits in, at every depth.
@@ -315,10 +278,7 @@ fn enclosing(
 
 /// Every expression a node carries: its attributes, its styles and its drawing arguments.
 fn codes(plan: &Plan, node: &NodesRow) -> Vec<(exact_plan::BindingsRow, Code)> {
-    let mut codes: Vec<_> = node
-        .bindings
-        .iter()
-        .map(|id| plan.binding(id))
+    let mut codes: Vec<_> = crate::plan::bindings(plan, node)
         .map(|b| (b, b.expr))
         .collect();
     if let (Some(surface), Some(first)) = (node.surface, codes.first().copied()) {
@@ -334,8 +294,7 @@ fn codes(plan: &Plan, node: &NodesRow) -> Vec<(exact_plan::BindingsRow, Code)> {
 /// branches (e.g. a closed modal) are excluded from `owners` and `judged`.
 struct ColdS0<'a> {
     plan: &'a Plan<'a>,
-    slots: Vec<Value>,
-    known_slots: Vec<bool>,
+    slots: Vec<Option<Value>>,
     derives: RefCell<Vec<Option<Value>>>,
 }
 
@@ -343,12 +302,11 @@ struct S0Scope<'a>(&'a ColdS0<'a>);
 
 impl Scope for S0Scope<'_> {
     fn slot(&mut self, slot: SlotsId, pc: usize) -> Result<Value, Trap> {
-        let idx = slot.0 as usize;
-        if self.0.known_slots.get(idx).copied().unwrap_or(false) {
-            Ok(self.0.slots[idx].clone())
-        } else {
-            Err(Trap::Malformed { pc })
-        }
+        self.0
+            .slots
+            .get(slot.0 as usize)
+            .and_then(Clone::clone)
+            .ok_or(Trap::Malformed { pc })
     }
     fn derive(&mut self, index: u32, pc: usize) -> Result<Value, Trap> {
         if let Some(val) = self.0.derives.borrow()[index as usize].clone() {
@@ -373,13 +331,10 @@ impl Scope for S0Scope<'_> {
 
 impl<'a> ColdS0<'a> {
     fn new(plan: &'a Plan<'a>) -> Option<Self> {
-        if plan.facts.route_arms.is_none() || !plan.resources.is_empty() {
-            return None;
-        }
+        (plan.facts.route_arms.is_some() && plan.resources.is_empty()).then_some(())?;
         let mut s0 = Self {
             plan,
-            slots: vec![Value::Unit; plan.slots.len()],
-            known_slots: vec![false; plan.slots.len()],
+            slots: vec![None; plan.slots.len()],
             derives: RefCell::new(vec![None; plan.derives.len()]),
         };
         for (i, s) in plan.slots.iter().enumerate() {
@@ -388,32 +343,13 @@ impl<'a> ColdS0<'a> {
             }
             let ops = active::walk(plan, vec![s.init]);
             if ops.iter().any(|ins| {
-                matches!(
-                    ins.op,
-                    Opcode::LoadSlot
-                        | Opcode::LoadDerive
-                        | Opcode::LoadResource
-                        | Opcode::PendingResource
-                        | Opcode::HasMoreResource
-                        | Opcode::CappedResource
-                        | Opcode::PendingMoreResource
-                        | Opcode::FailedMoreResource
-                        | Opcode::FailureMoreResource
-                        | Opcode::FailedResource
-                        | Opcode::FailureResource
-                        | Opcode::CurrentResource
-                        | Opcode::PendingMutation
-                        | Opcode::FailedMutation
-                        | Opcode::FailureMutation
-                )
+                matches!(ins.op, Opcode::LoadSlot | Opcode::LoadDerive)
+                    || active::reads_request_state(ins.op)
             }) {
                 continue;
             }
             if let Ok(steps) = lower_eval(plan.code(s.init)) {
-                if let Ok(val) = eval_run(&steps, plan, &mut S0Scope(&s0)) {
-                    s0.slots[i] = val;
-                    s0.known_slots[i] = true;
-                }
+                s0.slots[i] = eval_run(&steps, plan, &mut S0Scope(&s0)).ok();
             }
         }
         Some(s0)
@@ -424,96 +360,51 @@ impl<'a> ColdS0<'a> {
             .iter()
             .all(|ins| match ins.op {
                 Opcode::LoadSlot => self
-                    .known_slots
+                    .slots
                     .get(ins.args[0] as usize)
-                    .copied()
-                    .unwrap_or(false),
-                Opcode::LoadResource
-                | Opcode::PendingResource
-                | Opcode::HasMoreResource
-                | Opcode::CappedResource
-                | Opcode::PendingMoreResource
-                | Opcode::FailedMoreResource
-                | Opcode::FailureMoreResource
-                | Opcode::FailedResource
-                | Opcode::FailureResource
-                | Opcode::CurrentResource
-                | Opcode::PendingMutation
-                | Opcode::FailedMutation
-                | Opcode::FailureMutation
-                | Opcode::LoadParam
-                | Opcode::LoadItem
-                | Opcode::LoadIndex
-                | Opcode::LoadBound => false,
-                Opcode::LoadDerive => {
-                    let Some(d) = self.plan.derives.get(ins.args[0] as usize) else {
-                        return false;
-                    };
-                    d.owner.is_none() && !d.unsettled
+                    .is_some_and(Option::is_some),
+                Opcode::LoadParam | Opcode::LoadItem | Opcode::LoadIndex | Opcode::LoadBound => {
+                    false
                 }
+                Opcode::LoadDerive => self
+                    .plan
+                    .derives
+                    .get(ins.args[0] as usize)
+                    .is_some_and(|d| d.owner.is_none() && !d.unsettled),
                 Opcode::Call => !Stdlib::from_wire(ins.args[0] as u8).is_some_and(|f| {
-                    matches!(
-                        f,
-                        Stdlib::PerformanceNow
-                            | Stdlib::SearchParam
-                            | Stdlib::Fragment
-                            | Stdlib::SharedFiles
-                            | Stdlib::Frame
-                            | Stdlib::Measure
-                            | Stdlib::RangeFrame
-                            | Stdlib::ElementFromPoint
-                            | Stdlib::ElementsFromPoint
-                            | Stdlib::QuerySelectorAll
-                            | Stdlib::Top
-                            | Stdlib::Stack
-                    )
+                    active::reads_host_or_url(f)
+                        || matches!(f, Stdlib::Top | Stdlib::Stack | Stdlib::Depth)
                 }),
-                _ => true,
+                op => !active::reads_request_state(op),
             })
     }
 
     fn eval(&self, code: Code) -> Option<Value> {
-        if !self.pure_s0(code) {
-            return None;
-        }
+        self.pure_s0(code).then_some(())?;
         let steps = lower_eval(self.plan.code(code)).ok()?;
         eval_run(&steps, self.plan, &mut S0Scope(self)).ok()
     }
 
-    fn absent(&self, mut parent: Option<NodesId>, mut arm: Option<ArmsId>) -> bool {
-        loop {
-            if let Some(arm_id) = arm {
-                let reg_id = self.plan.arm(arm_id).region;
-                let region = self.plan.region(reg_id);
-                if self.plan.route_arm(reg_id.0).is_none()
-                    && matches!(region.kind, RegionKind::When | RegionKind::Match)
-                {
-                    if let Some(arm_idx) = region.arms.iter().position(|a| a == arm_id) {
-                        if let Some(val) = self.eval(region.subject) {
-                            let unmatched = match (region.kind, val) {
-                                (RegionKind::When, Value::Bool(cond)) => {
-                                    (arm_idx == 0 && !cond) || (arm_idx == 1 && cond)
-                                }
-                                (RegionKind::Match, Value::Option(None)) => arm_idx == 0,
-                                (RegionKind::Match, Value::Option(Some(_))) => arm_idx == 1,
-                                _ => false,
-                            };
-                            if unmatched {
-                                return true;
-                            }
-                        }
-                    }
-                }
-                parent = region.parent;
-                arm = region.arm;
-            } else if let Some(pid) = parent {
-                let node = self.plan.node(pid);
-                parent = node.parent;
-                arm = node.arm;
-            } else {
+    fn absent(&self, arm: Option<ArmsId>) -> bool {
+        self.plan.arm_path(arm).any(|(arm, id)| {
+            let region = self.plan.region(id);
+            if self.plan.route_arm(id.0).is_some()
+                || !matches!(region.kind, RegionKind::When | RegionKind::Match)
+            {
                 return false;
             }
-        }
+            let Some(index) = region.arms.iter().position(|a| a == arm) else {
+                return false;
+            };
+            // Arm zero is the true or some branch. Test the opposite arm.
+            match (region.kind, self.eval(region.subject)) {
+                (RegionKind::When, Some(Value::Bool(cond))) => index == usize::from(cond),
+                (RegionKind::Match, Some(Value::Option(value))) => {
+                    index == usize::from(value.is_some())
+                }
+                _ => false,
+            }
+        })
     }
 }
 
@@ -524,7 +415,7 @@ fn classify(plan: &Plan) -> Admission {
     let cold_s0 = ColdS0::new(plan);
     let in_doc = |parent: Option<NodesId>, arm: Option<ArmsId>| {
         (plan.facts.route_arms.is_none() || crate::regions::included(plan, parent, arm))
-            && !cold_s0.as_ref().is_some_and(|s0| s0.absent(parent, arm))
+            && !cold_s0.as_ref().is_some_and(|s0| s0.absent(arm))
     };
     // Each control: its one binding to state is its value or checked, loading directly a
     // root slot that no other control binds.
@@ -568,11 +459,7 @@ fn classify(plan: &Plan) -> Admission {
         }
         if reader {
             facts
-                .entry(if kind == Some(Kind::Text) {
-                    "text"
-                } else {
-                    "choice"
-                })
+                .entry(choose(kind == Some(Kind::Text), "text", "choice"))
                 .or_insert(reader_at);
         }
         let slot = match (kind, bound.as_slice()) {
@@ -587,7 +474,7 @@ fn classify(plan: &Plan) -> Admission {
             controls.insert(site, None);
             continue;
         };
-        if crate::admission::repeated(plan, node.parent, node.arm) {
+        if plan.repeated(node.arm) {
             facts.entry("repeated").or_insert(bound_at);
         }
         if owners.insert(slot, site).is_some() {
@@ -871,13 +758,10 @@ const AWAITED: &str = "early-control-interference: bind each control's value or 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::control_emission::pick;
 
     fn class(routes: bool, state: &str, view: &str) -> &'static str {
-        let routes = if routes {
-            "routes nav\n  home \"/\"\n"
-        } else {
-            ""
-        };
+        let routes = pick(routes, "routes nav\n  home \"/\"\n");
         let source = format!("{routes}component App\n{state}  view\n    column\n{view}");
         let raw = contract::compile(&source).expect(&source);
         for_plan(&Plan::new(&raw)).decision.class
@@ -925,69 +809,48 @@ mod tests {
                 "      input type=\"checkbox\" checked=b change=setB aria-label=\"B\"{rest}\n"
             ))
         };
-        for (clause, routed, state, view) in [
-            ("dependent-attribute", true, PAIR.to_string(), second(" disabled=a")),
-            ("dependent-attribute", false, PAIR.to_string(), second(" disabled=a")),
-            ("dependent-attribute", true, PAIR.to_string(), second(" inert=a")),
-            (
-                "dependent-presence",
-                true,
-                PAIR.to_string(),
-                boxes("      if !a\n        input type=\"checkbox\" checked=b change=setB aria-label=\"B\"\n"),
-            ),
-            (
-                "dependent-ancestor",
-                true,
-                PAIR.to_string(),
-                boxes("      column inert=a\n        input type=\"checkbox\" checked=b change=setB aria-label=\"B\"\n"),
-            ),
-            ("shared-slot", true, PAIR.to_string(), second("").replace("checked=b", "checked=a")),
-            ("indirect-binding", true, PAIR.to_string(), second("").replace("checked=b", "checked=(!b)")),
-            (
-                "foreign-writer",
-                true,
-                PAIR.replace("    saved = `${a},${b}`\n", "    saved = `${a},${b}`\n    b = false\n"),
-                second(""),
-            ),
-            (
-                "reader-form",
-                true,
-                PAIR.replace("    b = v\n", "    if v\n      b = v\n"),
-                second(""),
-            ),
-            (
-                "reader-form",
-                true,
-                PAIR.replace("    b = v\n", "    b = v\n    saved = \"b\"\n"),
-                second(""),
-            ),
-            (
-                "reader-form",
-                true,
-                PAIR.replace("  action setB(v: bool)\n    b = v\n", ""),
-                second("").replace(" change=setB", ""),
-            ),
-            (
-                "foreign-writer",
-                true,
-                PAIR.to_string(),
-                second("").replace(" change=setB", ""),
-            ),
-            (
-                "gesture-derive",
-                true,
-                format!("  derive shown = a\n{}", PAIR.replace("${a},", "${shown},")),
-                second(""),
-            ),
-            (
-                "unrecorded-choice",
-                true,
-                PAIR.to_string(),
-                second("").replace(SAVE, ""),
-            ),
+        let plain = second("");
+        let no_change = plain.replace(" change=setB", "");
+        let check = |clause, state: &str, view: &str| {
+            assert_eq!(class(true, state, view), clause, "{state}{view}");
+        };
+        let disabled = second(" disabled=a");
+        check("dependent-attribute", PAIR, &disabled);
+        assert_eq!(class(false, PAIR, &disabled), "dependent-attribute");
+        check("dependent-attribute", PAIR, &second(" inert=a"));
+        for (clause, ancestor) in [
+            ("dependent-presence", "if !a"),
+            ("dependent-ancestor", "column inert=a"),
         ] {
-            assert_eq!(class(routed, &state, &view), clause, "{state}{view}");
+            let nested = boxes(&format!(
+                "      {ancestor}\n        input type=\"checkbox\" checked=b change=setB aria-label=\"B\"\n"
+            ));
+            check(clause, PAIR, &nested);
         }
+        check(
+            "shared-slot",
+            PAIR,
+            &plain.replace("checked=b", "checked=a"),
+        );
+        check(
+            "indirect-binding",
+            PAIR,
+            &plain.replace("checked=b", "checked=(!b)"),
+        );
+        let foreign = PAIR.replace(
+            "    saved = `${a},${b}`\n",
+            "    saved = `${a},${b}`\n    b = false\n",
+        );
+        check("foreign-writer", &foreign, &plain);
+        for body in ["    if v\n      b = v\n", "    b = v\n    saved = \"b\"\n"] {
+            check("reader-form", &PAIR.replace("    b = v\n", body), &plain);
+        }
+        let no_writer = PAIR.replace("  action setB(v: bool)\n    b = v\n", "");
+        check("reader-form", &no_writer, &no_change);
+        check("foreign-writer", PAIR, &no_change);
+        let derived = format!("  derive shown = a\n{}", PAIR.replace("${a},", "${shown},"));
+        check("gesture-derive", &derived, &plain);
+        check("unrecorded-choice", PAIR, &plain.replace(SAVE, ""));
         let field = format!("  action edit(v: string)\n    name = v\n{TEXT}");
         let view =
             format!("      input value=name input=edit press=save aria-label=\"Name\"\n{SAVE}");
@@ -1029,12 +892,7 @@ mod tests {
         std::fs::write(dir.path().join("app.json"), manifest).unwrap();
         let source = format!("routes nav\n  home \"/\"\ncomponent App\n  state a = false\n  state b = false\n  state saved = false\n  action edit(v: bool)\n    a = v\n  action other(v: bool)\n    b = v\n  action save\n    saved = a\n  view\n    column\n      input type=\"checkbox\" checked=a change=edit aria-label=\"A\"\n      input type=\"checkbox\" checked={second} aria-label=\"B\"\n      button \"Save\" press=save\n");
         std::fs::write(dir.path().join("app.contract"), source).unwrap();
-        let built = crate::build(&crate::Build {
-            app: dir.path().into(),
-            out: dir.path().join("site"),
-            development: false,
-            fragment: None,
-        });
+        let built = crate::build(&crate::tests::options(dir.path(), &dir.path().join("site")));
         assert_eq!(built.exit_code, 0, "{:?}", built.findings);
         built.text
     }
@@ -1179,6 +1037,14 @@ mod tests {
         assert!(result.is_null(), "{result}");
     }
 
+    fn check_route(base: &Plan, url: &str, class: &str, refused: bool) {
+        let runner = base.boot(url).unwrap();
+        let mut plan = Plan::for_projection(base, runner.plan());
+        plan.facts.route_arms = Some(crate::regions::selection(base, &runner));
+        assert_eq!(for_plan(&plan).decision.class, class, "{url}");
+        assert_eq!(outside(&plan), refused, "{url}");
+    }
+
     #[test]
     fn seeded_route_scoped_and_mutation_then_admission() {
         let with_then = concat!(
@@ -1206,30 +1072,15 @@ mod tests {
         let base = Plan::new(&raw);
         assert_eq!(for_plan(&base).decision.class, "shared-slot");
 
-        let home_runner = base.boot("/").unwrap();
-        let mut home_plan = Plan::for_projection(&base, home_runner.plan());
-        home_plan.facts.route_arms = Some(crate::regions::selection(&base, &home_runner));
-        assert_eq!(for_plan(&home_plan).decision.class, "editors");
-        assert!(!outside(&home_plan));
-
-        let other_runner = base.boot("/other").unwrap();
-        let mut other_plan = Plan::for_projection(&base, other_runner.plan());
-        other_plan.facts.route_arms = Some(crate::regions::selection(&base, &other_runner));
-        assert_eq!(for_plan(&other_plan).decision.class, "shared-slot");
-        assert!(outside(&other_plan));
+        check_route(&base, "/", "editors", false);
+        check_route(&base, "/other", "shared-slot", true);
 
         let sync_clear = with_then.replace(
             "button \"Join\" press=submitVip",
             "button \"Join\" press=submitVip\n        button \"Reset\" press=afterVip",
         );
         let raw_sync = contract::compile(&sync_clear).unwrap();
-        let base_sync = Plan::new(&raw_sync);
-        let home_sync_runner = base_sync.boot("/").unwrap();
-        let mut home_sync_plan = Plan::for_projection(&base_sync, home_sync_runner.plan());
-        home_sync_plan.facts.route_arms =
-            Some(crate::regions::selection(&base_sync, &home_sync_runner));
-        assert_eq!(for_plan(&home_sync_plan).decision.class, "foreign-writer");
-        assert!(outside(&home_sync_plan));
+        check_route(&Plan::new(&raw_sync), "/", "foreign-writer", true);
     }
 
     #[test]
@@ -1261,40 +1112,20 @@ mod tests {
             "          case none\n",
             "            column\n",
         );
-        {
-            let raw = contract::compile(base_src).unwrap();
-            let base = Plan::new(&raw);
-            let runner = base.boot("/order").unwrap();
-            let mut order_plan = Plan::for_projection(&base, runner.plan());
-            order_plan.facts.route_arms = Some(crate::regions::selection(&base, &runner));
-            assert_eq!(for_plan(&order_plan).decision.class, "editors");
-            assert!(!outside(&order_plan));
-        }
-        {
-            let seed1 = base_src.replace(
+        let check_order = |source: &str, class, refused| {
+            let raw = contract::compile(source).unwrap();
+            check_route(&Plan::new(&raw), "/order", class, refused);
+        };
+        check_order(base_src, "editors", false);
+        let always_visible = base_src.replace(
                 "        match activeItem\n          case some(item)\n            input value=modifierNotes input=editNotes aria-label=\"Notes\"\n          case none\n            column\n",
                 "        input value=modifierNotes input=editNotes aria-label=\"Notes\"\n",
             );
-            let raw = contract::compile(&seed1).unwrap();
-            let base = Plan::new(&raw);
-            let runner = base.boot("/order").unwrap();
-            let mut order_plan = Plan::for_projection(&base, runner.plan());
-            order_plan.facts.route_arms = Some(crate::regions::selection(&base, &runner));
-            assert_eq!(for_plan(&order_plan).decision.class, "foreign-writer");
-            assert!(outside(&order_plan));
-        }
-        {
-            let seed2 = base_src.replace(
+        check_order(&always_visible, "foreign-writer", true);
+        let conditional = base_src.replace(
                 "        input value=customerName input=editName aria-label=\"Customer name\"\n",
                 "        button \"Toggle\" press=toggleCheckout\n        if showCheckout\n          input value=customerName input=editName aria-label=\"Customer name\"\n",
             );
-            let raw = contract::compile(&seed2).unwrap();
-            let base = Plan::new(&raw);
-            let runner = base.boot("/order").unwrap();
-            let mut order_plan = Plan::for_projection(&base, runner.plan());
-            order_plan.facts.route_arms = Some(crate::regions::selection(&base, &runner));
-            assert_eq!(for_plan(&order_plan).decision.class, "dependent-presence");
-            assert!(outside(&order_plan));
-        }
+        check_order(&conditional, "dependent-presence", true);
     }
 }

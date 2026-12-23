@@ -495,14 +495,12 @@ pub(super) fn count_install(install: impl FnOnce()) {
 #[cfg(target_pointer_width = "64")]
 fn the_window_payload_keeps_the_region_and_prepared_sizes() {
     use std::mem::size_of;
-    // `Prepared` boxes optional host commands and timer updates behind an 8-byte pointer.
-    let (region, prepared) = if cfg!(debug_assertions) {
-        (344, 328)
-    } else {
-        (328, 312)
-    };
-    assert_eq!(size_of::<MountedRegion>(), region);
-    assert_eq!(size_of::<Prepared>(), prepared);
+    // Mounted rows borrow the same function table as their prepared patch.
+    let actual = (size_of::<MountedRegion>(), size_of::<Prepared>());
+    assert_eq!(
+        actual,
+        (208, if cfg!(debug_assertions) { 272 } else { 264 })
+    );
 }
 
 /// Installing a committed turn moves prepared records and allocates nothing;

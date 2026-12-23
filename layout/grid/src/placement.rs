@@ -40,7 +40,38 @@ fn line_index(line: i32, explicit: i64) -> i64 {
     }
 }
 
-fn placement([start, end]: [GridLine; 2], explicit: i64) -> (Option<i64>, i64) {
+/// Map local lines to a parent span (CSS Grid 2 §9). Return the lines
+/// and extra margins in parent order. Supply the subgrid gap minus the
+/// parent gap. Refuse clamped spans and inexact half gutters.
+pub fn project_subgrid_axis(
+    parent: [i64; 2],
+    [start, end]: [i64; 2],
+    reversed: bool,
+    edges: [LayoutUnit; 2],
+    gap_difference: LayoutUnit,
+) -> Option<([i64; 2], [LayoutUnit; 2])> {
+    let [first, last] = parent;
+    if start < 0 || end <= start || end > last.checked_sub(first)? {
+        return None;
+    }
+    let lines = if reversed {
+        [last - end, last - start]
+    } else {
+        [first + start, first + end]
+    };
+    let mut margins = edges;
+    for i in 0..2 {
+        if lines[i] != parent[i] {
+            if gap_difference.raw() % 2 != 0 {
+                return None;
+            }
+            margins[i] = LayoutUnit::from_raw(gap_difference.raw() / 2);
+        }
+    }
+    Some((lines, margins))
+}
+
+pub(crate) fn placement([start, end]: [GridLine; 2], explicit: i64) -> (Option<i64>, i64) {
     use GridLine::*;
     let line = |line| line_index(line, explicit);
     let span = |span: u32| i64::from(span.max(1));
@@ -70,6 +101,16 @@ impl Item {
     pub fn range(self, axis: usize, first: i64) -> core::ops::Range<usize> {
         let start = (self.start[axis] - first) as usize;
         start..start + self.span[axis] as usize
+    }
+
+    /// Whether grid lanes choose the item's tracks as they stack it.
+    pub fn floats(self, axis: usize) -> bool {
+        self.definite[axis].is_none()
+    }
+
+    /// Puts an item grid lanes have placed at `start`.
+    pub fn place(&mut self, axis: usize, start: usize, first: i64) {
+        self.start[axis] = first + start as i64;
     }
 }
 
@@ -110,7 +151,7 @@ enum Phase {
 struct Occupancy {
     origin: [i64; 2],
     /// Bitset for columns `0..64` relative to `origin[0]`, indexed by `row - origin[1]`.
-    narrow: Vec<u64>,
+    narrow: tracks::SmallBuf<u64, 8>,
     /// Overflow for columns `>= 64` relative to `origin[0]`.
     wide: BTreeMap<[usize; 2], u64>,
 }
@@ -136,18 +177,13 @@ impl Occupancy {
         let c = (column - self.origin[0]) as usize;
         let r = (row - self.origin[1]) as usize;
         if c < 64 {
-            if r >= self.narrow.len() {
-                self.narrow.resize(r + 1, 0);
+            while self.narrow.len() <= r {
+                self.narrow.push(0);
             }
             self.narrow[r] |= 1u64 << c;
         } else {
             *self.wide.entry([r, c >> 6]).or_default() |= 1u64 << (c & 63);
         }
-    }
-
-    fn retire(&mut self, arena: &FragmentArena) {
-        self.narrow.clear();
-        arena.retire_values(core::mem::take(&mut self.wide));
     }
 
     fn clear_step(&mut self) -> bool {
@@ -156,68 +192,116 @@ impl Occupancy {
     }
 }
 
-pub(crate) struct Placement {
-    pub items: Vec<Item>,
-    pub measure_intrinsic_rows: bool,
-    pub intrinsic_grid_mode: Option<WritingMode>,
-    pub out_of_flow: Vec<NodeKey>,
+// A late change of group must not copy earlier indices in one placement step.
+// Keep each group's first contiguous run as a range into the ordered items.
+#[derive(Default)]
+struct PlacementGroup {
+    first: core::ops::Range<usize>,
+    rest: Vec<usize>,
+}
+
+impl PlacementGroup {
+    fn push(&mut self, index: usize) {
+        if self.first.is_empty() {
+            self.first = index..index + 1;
+        } else if index == self.first.end {
+            self.first.end += 1;
+        } else {
+            self.rest.push(index);
+        }
+    }
+
+    fn get(&self, at: usize) -> Option<usize> {
+        if at < self.first.len() {
+            Some(self.first.start + at)
+        } else {
+            self.rest.get(at - self.first.len()).copied()
+        }
+    }
+}
+
+/// CSS Grid placement before track sizing. Keep the tree unchanged until the last step.
+pub struct GridPlacement {
+    pub(crate) items: Vec<Item>,
+    pub(crate) has_table_cells: bool,
+    table: bool,
+    pub(crate) measure_intrinsic_rows: bool,
+    pub(crate) intrinsic_grid_mode: Option<WritingMode>,
+    pub(crate) out_of_flow: Vec<NodeKey>,
     explicit: [i64; 2],
+    /// The last line an item reaches in each axis.
+    last: [Option<i64>; 2],
     max_tracks: usize,
-    pub first: [i64; 2],
-    pub end: [i64; 2],
-    pub coverage: [Option<BTreeMap<i64, i64>>; 2],
+    pub(crate) first: [i64; 2],
+    pub(crate) end: [i64; 2],
+    pub(crate) coverage: [Option<BTreeMap<i64, i64>>; 2],
     children: BoxChildren,
     phase: Phase,
     ordered: BTreeMap<(i32, usize), Item>,
     order_zero: Vec<Item>,
     order_zero_cursor: usize,
-    queue: [Vec<usize>; 3],
+    queue: [PlacementGroup; 3],
     group: usize,
     index: usize,
     occupied: Occupancy,
     locked_cursor: BTreeMap<i64, i64>,
     dense_cursor: BTreeMap<(Option<i64>, [i64; 2]), [i64; 2]>,
-    locked_first: i64,
     max_auto_span: i64,
     minor: usize,
     dense: bool,
     cursor: [i64; 2],
+    lanes: bool,
+    /// Whether an item's `order` can move it from its place among the children.
+    pub(crate) reordered: bool,
 }
 
-impl Placement {
-    pub fn retire(&mut self, arena: &FragmentArena) {
-        arena.retire_values(core::mem::take(&mut self.ordered));
-        self.occupied.retire(arena);
-        arena.retire_values(core::mem::take(&mut self.locked_cursor));
-        arena.retire_values(core::mem::take(&mut self.dense_cursor));
-        for coverage in self.coverage.iter_mut().filter_map(Option::take) {
-            arena.retire_values(coverage);
+fn retire_map<K: 'static, V: 'static>(arena: &FragmentArena, map: &mut BTreeMap<K, V>) {
+    if !map.is_empty() {
+        arena.retire_values(core::mem::take(map));
+    }
+}
+
+impl GridPlacement {
+    pub(crate) fn retire(&mut self, arena: &FragmentArena) {
+        retire_map(arena, &mut self.ordered);
+        self.occupied.narrow.clear();
+        retire_map(arena, &mut self.occupied.wide);
+        retire_map(arena, &mut self.locked_cursor);
+        retire_map(arena, &mut self.dense_cursor);
+        for mut coverage in self.coverage.iter_mut().filter_map(Option::take) {
+            retire_map(arena, &mut coverage);
         }
     }
 
+    /// Supply the explicit column and row counts after resolving repeats or inherited tracks.
     pub fn new(
+        tree: &dyn LayoutTree,
+        grid: NodeKey,
         explicit: [usize; 2],
-        flow: GridAutoFlow,
-        children: BoxChildren,
-        capacity: usize,
-        track_limit_override: Option<u32>,
+        children_of: fn(NodeKey) -> BoxChildren,
     ) -> Result<Self, LayoutRefusal> {
-        let max_tracks = track_limit_override.map_or(MAX_GRID_TRACKS, |n| n as usize);
+        let style = tree.style(grid);
+        let container = &style.grid_container;
+        let max_tracks = container
+            .track_limit
+            .map_or(MAX_GRID_TRACKS, |n| n as usize);
         if explicit.into_iter().any(|count| count > max_tracks) {
             return Err(track_limit_for(max_tracks));
         }
-        let minor = usize::from(flow.axis == GridFlowAxis::Column);
         Ok(Self {
-            items: Vec::with_capacity(capacity),
+            items: Vec::with_capacity(tree.children(grid).len()),
+            has_table_cells: false,
+            table: style.display == Display::Table,
             measure_intrinsic_rows: false,
             intrinsic_grid_mode: None,
             out_of_flow: Vec::new(),
             explicit: explicit.map(|n| n as i64),
+            last: [None; 2],
             max_tracks,
             first: [0; 2],
             end: explicit.map(|n| n as i64),
             coverage: Default::default(),
-            children,
+            children: children_of(grid),
             phase: Phase::Gather(0),
             ordered: BTreeMap::new(),
             order_zero: Vec::new(),
@@ -228,12 +312,72 @@ impl Placement {
             occupied: Occupancy::default(),
             locked_cursor: BTreeMap::new(),
             dense_cursor: BTreeMap::new(),
-            locked_first: 0,
             max_auto_span: 0,
-            minor,
-            dense: flow.packing == GridPacking::Dense,
+            minor: usize::from(container.auto_flow.axis == GridFlowAxis::Column),
+            dense: container.auto_flow.packing == GridPacking::Dense,
             cursor: [0; 2],
+            lanes: false,
+            reordered: false,
         })
+    }
+
+    /// Places items in the tracks of one axis only, for grid lanes.
+    pub(crate) fn for_lanes(mut self, grid_axis: usize) -> Self {
+        let stack = 1 - grid_axis;
+        self.lanes = true;
+        self.minor = grid_axis;
+        self.explicit[stack] = 0;
+        self.end[stack] = 1;
+        self
+    }
+
+    /// The tracks reach every line an item names and fit the widest item, as in a grid.
+    /// Layout gives the other items their tracks (CSS Grid 3 §4).
+    fn finish_lanes(&mut self) -> Result<(), LayoutRefusal> {
+        let axis = self.minor;
+        let first = self.first[axis];
+        self.end[axis] = extent_after(
+            first,
+            self.end[axis],
+            first,
+            self.max_auto_span,
+            self.max_tracks,
+        )?;
+        let mut floating = 0;
+        for item in &mut self.items {
+            let start = item.definite[axis];
+            item.start[axis] = start.unwrap_or(first);
+            let Some(start) = start else {
+                floating += item.span[axis];
+                continue;
+            };
+            let end = start + item.span[axis];
+            self.last[axis] = self.last[axis].max(Some(end));
+            if let Some(coverage) = &mut self.coverage[axis] {
+                *coverage.entry(start).or_default() += 1;
+                *coverage.entry(end).or_default() -= 1;
+            }
+        }
+        if floating == 0 {
+            self.end_at_last_item();
+        }
+        // An empty track collapses only past the ones the other items could fill.
+        if let Some(coverage) = &mut self.coverage[axis] {
+            *coverage.entry(first).or_default() += 1;
+            *coverage.entry(first + floating).or_default() -= 1;
+        }
+        self.phase = Phase::Done;
+        Ok(())
+    }
+
+    /// An axis without explicit tracks ends at its last item, even before the first
+    /// explicit line.
+    fn end_at_last_item(&mut self) {
+        for axis in 0..2 {
+            if let (0, Some(last)) = (self.explicit[axis], self.last[axis]) {
+                self.end[axis] = last;
+            }
+        }
     }
 
     #[inline]
@@ -249,29 +393,43 @@ impl Placement {
     }
 
     /// Absolute placement uses existing grid lines and the padding edges.
-    pub fn positioned_lines(&self, axis: usize, [start, end]: [GridLine; 2]) -> [Option<i64>; 2] {
+    pub(crate) fn positioned_lines(
+        &self,
+        axis: usize,
+        [start, end]: [GridLine; 2],
+    ) -> [Option<i64>; 2] {
         use GridLine::*;
-        let line = |line| line_index(line, self.explicit[axis]);
-        let [start, end] = match (start, end) {
-            (Line(a), Line(b)) => {
-                let [a, b] = [line(a), line(b)];
-                [Some(a.min(b)), (a != b).then_some(a.max(b))]
+        let explicit = self.explicit[axis];
+        let lines = match (start, end) {
+            (Line(a), Auto) => [Some(line_index(a, explicit)), None],
+            (Auto, Line(b)) => [None, Some(line_index(b, explicit))],
+            _ => {
+                // Coincident lines span one track. Only an edge outside
+                // the finished grid falls back to its padding edge.
+                let (start, span) = placement([start, end], explicit);
+                [start, start.map(|n| n + span)]
             }
-            (Line(a), Span(n)) => [Some(line(a)), Some(line(a) + i64::from(n.max(1)))],
-            (Span(n), Line(b)) => [Some(line(b) - i64::from(n.max(1))), Some(line(b))],
-            (Line(a), Auto) => [Some(line(a)), None],
-            (Auto, Line(b)) => [None, Some(line(b))],
-            _ => [None; 2],
         };
-        [start, end].map(|line| line.filter(|v| (self.first[axis]..=self.end[axis]).contains(v)))
+        lines.map(|line| line.filter(|v| (self.first[axis]..=self.end[axis]).contains(v)))
     }
 
-    pub fn step(&mut self, ctx: &StepContext<'_>) -> Result<bool, LayoutRefusal> {
+    /// Column and row line pairs for in-flow items in order-modified document order.
+    /// The first explicit line is zero. Earlier implicit lines have negative indices.
+    pub fn areas(&self) -> Option<impl Iterator<Item = (NodeKey, [[i64; 2]; 2])> + '_> {
+        matches!(self.phase, Phase::Done).then(|| {
+            self.items
+                .iter()
+                .map(|i| (i.node, [0, 1].map(|a| [i.start[a], i.start[a] + i.span[a]])))
+        })
+    }
+
+    /// Advance one bounded step. Areas are available once this returns true.
+    pub fn step(&mut self, tree: &dyn LayoutTree) -> Result<bool, LayoutRefusal> {
         let minor = self.minor;
         let major = 1 - minor;
         match self.phase {
             Phase::Gather(i) => {
-                let node = match self.children.step(ctx.tree) {
+                let node = match self.children.step(tree) {
                     Some(Some(node)) => node,
                     Some(None) => return Ok(false),
                     None => {
@@ -282,7 +440,8 @@ impl Placement {
                             self.order_zero = core::mem::take(&mut self.items);
                             self.order_zero_cursor = 0;
                             for q in &mut self.queue {
-                                q.clear();
+                                q.first = 0..0;
+                                q.rest.clear();
                             }
                             self.items
                                 .reserve(self.order_zero.len() + self.ordered.len());
@@ -292,20 +451,24 @@ impl Placement {
                     }
                 };
                 self.phase = Phase::Gather(i + 1);
-                let style = ctx.tree.style(node);
+                let style = tree.style(node);
                 if matches!(style.position, Position::Absolute | Position::Fixed) {
                     self.out_of_flow.push(node);
                     return Ok(false);
                 }
+                self.has_table_cells |= self.table && style.display == Display::TableCell;
                 if self
                     .intrinsic_grid_mode
                     .is_some_and(|mode| mode.is_vertical() != style.writing.mode.is_vertical())
-                    && orthogonal_fit_reads_edges(style, ctx.tree.calc_table())
+                    && orthogonal_fit_reads_edges(style, tree.calc_table())
                 {
                     self.measure_intrinsic_rows = true;
                     self.intrinsic_grid_mode = None;
                 }
                 let axes: [_; 2] = core::array::from_fn(|axis| {
+                    if self.lanes && axis == major {
+                        return (None, 1);
+                    }
                     placement(style.grid_item.placement[axis], self.explicit[axis])
                 });
                 let definite = axes.map(|(start, _)| start);
@@ -323,9 +486,6 @@ impl Placement {
                             self.max_tracks,
                         )?;
                         self.first[axis] = self.first[axis].min(start);
-                        if axis == minor && definite[major].is_some() {
-                            self.locked_first = self.locked_first.min(start);
-                        }
                     } else if axis == minor {
                         self.max_auto_span = self.max_auto_span.max(span[axis]);
                     }
@@ -336,6 +496,7 @@ impl Placement {
                     start: [0; 2],
                     span,
                 };
+                self.reordered |= style.order != 0;
                 if style.order == 0 {
                     self.enqueue_item(item, major, minor);
                 } else {
@@ -364,9 +525,14 @@ impl Placement {
                     self.phase = Phase::Start;
                 }
             }
+            Phase::Start if self.lanes => {
+                self.finish_lanes()?;
+                return Ok(true);
+            }
             Phase::Start => {
-                let Some(&index) = self.queue[self.group].get(self.index) else {
+                let Some(index) = self.queue[self.group].get(self.index) else {
                     if self.group == 2 {
+                        self.end_at_last_item();
                         self.phase = Phase::ClearOccupancy;
                         return Ok(false);
                     }
@@ -390,7 +556,7 @@ impl Placement {
                 match self.group {
                     0 => {
                         let placed = axes.map(Option::unwrap);
-                        if self.queue[1].is_empty() && self.queue[2].is_empty() {
+                        if self.queue[1].first.is_empty() && self.queue[2].first.is_empty() {
                             // No auto-placed items will ever probe occupancy, so skip
                             // cell-by-cell occupancy bitset marking for O(1) definite placement.
                             self.items[index].start = placed;
@@ -402,7 +568,6 @@ impl Placement {
                     }
                     1 => {
                         start[major] = axes[major].unwrap();
-                        start[minor] = self.locked_first;
                         if !self.dense {
                             start[minor] = self
                                 .locked_cursor
@@ -435,11 +600,12 @@ impl Placement {
                 self.phase = Phase::Probe(Candidate::new(start));
             }
             Phase::Probe(candidate) => {
-                let item = self.items[self.queue[self.group][self.index]];
+                let item = self.items[self.queue[self.group].get(self.index).unwrap()];
                 self.phase = self.probe(candidate, item)?;
             }
             Phase::Mark(mut candidate) => {
-                let item = &mut self.items[self.queue[self.group][self.index]];
+                let idx = self.queue[self.group].get(self.index).unwrap();
+                let item = &mut self.items[idx];
                 for _ in 0..CELLS_PER_CHARGE {
                     self.occupied.set(candidate.cell);
                     if candidate.advance(item.span) {
@@ -451,7 +617,7 @@ impl Placement {
                 self.phase = Phase::Mark(candidate);
             }
             Phase::Placed => {
-                let item = self.items[self.queue[self.group][self.index]];
+                let item = self.items[self.queue[self.group].get(self.index).unwrap()];
                 for axis in 0..2 {
                     self.end[axis] = extent_after(
                         self.first[axis],
@@ -460,6 +626,7 @@ impl Placement {
                         item.span[axis],
                         self.max_tracks,
                     )?;
+                    self.last[axis] = self.last[axis].max(Some(item.start[axis] + item.span[axis]));
                     if let Some(coverage) = &mut self.coverage[axis] {
                         let start = item.start[axis];
                         *coverage.entry(start).or_default() += 1;
@@ -488,7 +655,7 @@ impl Placement {
                 self.phase = Phase::Start;
             }
             Phase::LockRows(row) => {
-                let item = self.items[self.queue[self.group][self.index]];
+                let item = self.items[self.queue[self.group].get(self.index).unwrap()];
                 let end = item.start[minor] + item.span[minor];
                 self.locked_cursor
                     .entry(row)
@@ -528,13 +695,17 @@ impl Placement {
             }
             if candidate.cell == candidate.start {
                 for axis in 0..2 {
-                    extent_after(
-                        self.first[axis],
-                        self.end[axis],
-                        candidate.start[axis],
-                        item.span[axis],
-                        self.max_tracks,
-                    )?;
+                    if candidate.start[axis] < self.first[axis]
+                        || candidate.start[axis].saturating_add(item.span[axis]) > self.end[axis]
+                    {
+                        extent_after(
+                            self.first[axis],
+                            self.end[axis],
+                            candidate.start[axis],
+                            item.span[axis],
+                            self.max_tracks,
+                        )?;
+                    }
                 }
             }
             if self.occupied.is_set(candidate.cell) {
@@ -558,14 +729,9 @@ mod tests {
 
     #[test]
     fn an_occupied_probe_batch_stops_after_64_cells() {
-        let mut grid = Placement::new(
-            [2_000, 1],
-            GridAutoFlow::default(),
-            BoxChildren::new(NodeKey::default()),
-            1,
-            None,
-        )
-        .unwrap();
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, BoxStyle::default());
+        let mut grid = GridPlacement::new(&tree, root, [2_000, 1], BoxChildren::new).unwrap();
         for column in 0..2_000 {
             grid.occupied.set([column, 0]);
         }

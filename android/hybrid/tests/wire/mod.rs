@@ -19,6 +19,8 @@ const GLYPH_TAIL_MAGIC: u32 = 0x4C47_5845;
 const VIDEO_TAIL_MAGIC: u32 = 0x4558_5644;
 const VECTOR_TAIL_MAGIC: u32 = 0x4558_5643;
 const TRANSFORM_TAIL_MAGIC: u32 = 0x4558_5446;
+#[cfg(all(exact_native, exact_gradients))]
+pub mod gradients;
 const DIALOG_TAIL_MAGIC: u32 = 0x4558_4447;
 const NATIVE_VIEW_TAIL_MAGIC: u32 = 0x4558_4E56;
 
@@ -40,27 +42,35 @@ pub struct Node {
     pub frame: [f32; 4],
     pub inert: bool,
     pub autofocus: bool,
+    pub windowed: bool,
     pub reports_scroll_x: bool,
     pub requested_scroll: [Option<f32>; 2],
+    pub snap_port: Option<(u8, u8, [f32; 4])>,
+    pub snap_area: Option<(u32, u8, u8, [f32; 4])>,
     pub ax_value: u32,
     pub clip: Option<[f32; 4]>,
     pub content_width: f32,
     pub content_height: f32,
     pub background: u32,
+    pub border_widths: [f32; 4],
     pub border_colors: [u32; 4],
     pub text_color: u32,
     pub has_text_color: bool,
     pub text_flags: u8,
+    pub letter_spacing: f32,
     pub max_lines: u32,
     pub pointer_none: bool,
     pub opacity: Option<f32>,
     pub children: Vec<u32>,
+    pub reading_children: Vec<u32>,
     pub text: String,
     pub label: String,
     pub test_id: String,
+    pub image_url: String,
     pub placeholder: String,
     pub picker: Option<(u8, i32, i32)>,
     pub field_insets: [f32; 4],
+    pub field_margins: [f32; 2],
     pub field_hints: Option<exact_android::fields::DecodedFieldHints>,
 }
 
@@ -81,6 +91,8 @@ pub struct Applied {
     pub encoded: usize,
     pub removed: usize,
     pub masks: HashMap<u32, u8>,
+    #[cfg(all(exact_native, exact_video))]
+    pub video: Option<exact_android::video::VideoTail>,
 }
 
 /// The node table built from every delta applied in order.
@@ -90,7 +102,12 @@ pub struct Mirror {
     pub roots: Vec<u32>,
     pub nodes: HashMap<u32, Node>,
     pub entries: Vec<Entry>,
+    pub reveals: Vec<[u32; 6]>,
     pub glyph_lines: HashMap<u32, String>,
+    #[cfg(all(exact_native, exact_gradients))]
+    pub gradients: Option<gradients::GradientTail>,
+    #[cfg(all(exact_native, exact_android_placement))]
+    pub placements: HashMap<u32, [u32; 5]>,
     #[cfg(all(exact_native, exact_dialogs))]
     pub dialogs: Option<exact_android::dialogs::DialogTail>,
     #[cfg(all(exact_native, exact_native_views))]
@@ -154,7 +171,33 @@ impl Mirror {
         let mut r = Reader { bytes, at: 0 };
         let revision = r.u64();
         let _generation = r.u32();
-        let whole = r.u8() != 0;
+        let frame_kind = r.u8();
+        if frame_kind == 2 {
+            assert_eq!(r.u32(), exact_android::POSN_MAGIC, "POSN frame magic");
+            let count = r.u32() as usize;
+            let mut masks = HashMap::with_capacity(count);
+            for _ in 0..count {
+                let id = r.u32();
+                let x = r.f32();
+                let y = r.f32();
+                let node = self.nodes.get_mut(&id).expect("POSN node exists");
+                node.frame[0] = x;
+                node.frame[1] = y;
+                masks.insert(id, MASK_GEOM);
+            }
+            assert_eq!(r.at, bytes.len(), "POSN frame read to end");
+            self.revision = revision;
+            return Applied {
+                revision,
+                whole: false,
+                encoded: count,
+                removed: 0,
+                masks,
+                #[cfg(all(exact_native, exact_video))]
+                video: None,
+            };
+        }
+        let whole = frame_kind != 0;
         if whole {
             self.nodes.clear();
             self.glyph_lines.clear();
@@ -207,7 +250,12 @@ impl Mirror {
                 node.inert = geometry & 1 != 0;
                 node.autofocus = geometry & 16 != 0;
                 node.reports_scroll_x = geometry & 2 != 0;
+                node.windowed = geometry & 128 != 0;
                 node.requested_scroll = [4, 8].map(|bit| (geometry & bit != 0).then(|| r.f32()));
+                node.snap_port = (geometry & 32 != 0)
+                    .then(|| (r.u8(), r.u8(), std::array::from_fn(|_| r.f32())));
+                node.snap_area = (geometry & 64 != 0)
+                    .then(|| (r.u32(), r.u8(), r.u8(), std::array::from_fn(|_| r.f32())));
                 if node.flags & exact_android::FLAG_AX_VALUED != 0 {
                     expected_valued.insert(id);
                 } else {
@@ -217,14 +265,15 @@ impl Mirror {
             }
             if mask & MASK_PAINT != 0 {
                 node.background = r.u32();
-                r.take(16);
+                node.border_widths = std::array::from_fn(|_| r.f32());
                 node.border_colors = [r.u32(), r.u32(), r.u32(), r.u32()];
                 r.take(16);
             }
             if mask & MASK_TEXT_STYLE != 0 {
                 // Colour, size, weight, line height, alignment, text flags, opacity, fit, font_family.
                 node.text_color = r.u32();
-                r.take(4 + 2 + 4 + 1);
+                r.take(4 + 2 + 4);
+                let alignment = r.u8();
                 node.text_flags = r.u8();
                 node.has_text_color = (node.text_flags & 16) != 0;
                 node.pointer_none = (node.text_flags & 32) != 0;
@@ -235,6 +284,7 @@ impl Mirror {
                 } else {
                     u32::from(node.text_flags & 0x40 != 0)
                 };
+                node.letter_spacing = if alignment & 0x80 != 0 { r.f32() } else { 0. };
             }
             if mask & MASK_CLIP != 0 {
                 let on = r.u8() != 0;
@@ -247,7 +297,14 @@ impl Mirror {
                 node.content_height = h;
             }
             if mask & MASK_CHILDREN != 0 {
-                node.children = r.ids();
+                let count = r.u32();
+                let n = count & 0x7fff_ffff;
+                node.children = (0..n).map(|_| r.u32()).collect();
+                node.reading_children = if count == n {
+                    node.children.clone()
+                } else {
+                    (0..n).map(|_| r.u32()).collect()
+                };
             }
             if mask & MASK_TEXT_STR != 0 {
                 node.text = r.string();
@@ -255,26 +312,32 @@ impl Mirror {
             if mask & MASK_META_STR != 0 {
                 node.label = r.string();
                 node.test_id = r.string();
-                let _image = r.string();
+                node.image_url = r.string();
                 node.placeholder = r.string();
                 let has_hints = r.u8();
                 node.picker = None;
-                node.field_insets = [0.; 4];
                 node.field_hints = match has_hints {
-                    0 => None,
-                    1 | 3 => {
-                        let packed = r.u32();
-                        let color = r.u32();
-                        if has_hints == 3 {
-                            node.field_insets = std::array::from_fn(|_| r.f32());
-                        }
-                        Some(exact_android::fields::unpack_traits(packed, color))
-                    }
+                    0 | 4 => None,
+                    1 | 3 | 5 | 6 => Some(exact_android::fields::unpack_traits(r.u32(), r.u32())),
                     2 => {
                         node.picker = Some((has_hints, r.u32() as i32, r.u32() as i32));
                         None
                     }
+                    7 => {
+                        let _ = (r.u32(), r.f32());
+                        None
+                    }
                     other => panic!("unexpected field_hints tag {other}"),
+                };
+                node.field_margins = if matches!(has_hints, 5 | 6) {
+                    [r.f32(), r.f32()]
+                } else {
+                    [0.; 2]
+                };
+                node.field_insets = if matches!(has_hints, 3 | 4 | 6 | 7) {
+                    std::array::from_fn(|_| r.f32())
+                } else {
+                    [0.; 4]
                 };
             }
         }
@@ -380,6 +443,8 @@ impl Mirror {
                 self.glyph_lines.remove(&id);
             }
         }
+        #[cfg(all(exact_native, exact_video))]
+        let video_start = r.at;
         if r.at + 4 <= bytes.len()
             && u32::from_le_bytes(bytes[r.at..r.at + 4].try_into().unwrap()) == VIDEO_TAIL_MAGIC
         {
@@ -397,6 +462,11 @@ impl Mirror {
                 let _src = r.string();
             }
         }
+        #[cfg(all(exact_native, exact_video))]
+        let video = (r.at != video_start).then(|| {
+            exact_android::video::decode_video_tail(&bytes[video_start..r.at])
+                .expect("valid EXVD video tail")
+        });
         if r.at + 4 <= bytes.len()
             && u32::from_le_bytes(bytes[r.at..r.at + 4].try_into().unwrap()) == VECTOR_TAIL_MAGIC
         {
@@ -440,6 +510,19 @@ impl Mirror {
                 }
             }
         }
+        #[cfg(all(exact_native, exact_gradients))]
+        {
+            self.gradients = None;
+            if r.at + 4 <= bytes.len()
+                && u32::from_le_bytes(bytes[r.at..r.at + 4].try_into().unwrap())
+                    == gradients::GRADIENT_TAIL_MAGIC
+            {
+                let (tail, consumed) = gradients::decode_gradient_tail_prefix(&bytes[r.at..])
+                    .expect("valid EXGR gradient tail");
+                self.gradients = Some(tail);
+                r.at += consumed;
+            }
+        }
         #[cfg(all(exact_native, exact_dialogs))]
         if r.at + 4 <= bytes.len()
             && u32::from_le_bytes(bytes[r.at..r.at + 4].try_into().unwrap()) == DIALOG_TAIL_MAGIC
@@ -449,6 +532,29 @@ impl Mirror {
                     .expect("valid EXDG dialog tail");
             self.dialogs = Some(tail);
             r.at += consumed;
+        }
+        self.reveals.clear();
+        if bytes[r.at..].starts_with(&0x4558_5256_u32.to_le_bytes()) {
+            r.u32();
+            let count = r.u32();
+            assert!(count > 0);
+            for _ in 0..count {
+                self.reveals.push(std::array::from_fn(|_| r.u32()));
+            }
+        }
+        #[cfg(all(exact_native, exact_android_placement))]
+        {
+            assert_eq!(r.take(4), b"EXLP");
+            self.placements.clear();
+            for _ in 0..r.u32() {
+                let id = r.u32();
+                assert_eq!(self.nodes[&id].generation, r.u32());
+                let sequence = r.u32();
+                if sequence != 0 {
+                    let row = [sequence, r.u32(), r.u32(), r.u32(), r.u32()];
+                    assert!(self.placements.insert(id, row).is_none());
+                }
+            }
         }
         #[cfg(all(exact_native, exact_native_views))]
         {
@@ -470,6 +576,8 @@ impl Mirror {
             encoded: count,
             removed: removed.len(),
             masks,
+            #[cfg(all(exact_native, exact_video))]
+            video,
         }
     }
 
@@ -513,12 +621,12 @@ impl Mirror {
             }
             if node.inert {
                 if has_modal && node.flags & COVERED == 0 {
-                    stack.extend(node.children.iter().rev().copied());
+                    stack.extend(node.reading_children.iter().rev().copied());
                 }
                 continue;
             }
             out.push(id);
-            stack.extend(node.children.iter().rev().copied());
+            stack.extend(node.reading_children.iter().rev().copied());
         }
         out
     }
@@ -556,7 +664,7 @@ impl Mirror {
             if !node.text.is_empty() {
                 out.push(node.text.clone());
             }
-            stack.extend(node.children.iter().rev().copied());
+            stack.extend(node.reading_children.iter().rev().copied());
         }
         out
     }

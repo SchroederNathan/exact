@@ -1,15 +1,11 @@
-use crate::no_std_collections::HashMap;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 use crate::pages::Pages;
 use crate::types::*;
-use alloc::rc::Rc;
-use core::{
-    borrow::Borrow,
-    hash::{BuildHasherDefault, Hash, Hasher},
-};
+use core::hash::{Hash, Hasher};
 use exact_layout_unit::*;
+use hashbrown::{hash_table::Entry, HashTable};
 
 /// Fast deterministic 64-bit mixer for interned layout values (zero crypto overhead).
 #[derive(Default)]
@@ -72,28 +68,6 @@ impl Hasher for FastHasher {
     }
 }
 
-#[derive(Default)]
-struct IdentityHasher(u64);
-
-impl Hasher for IdentityHasher {
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        let mut h = self.0;
-        for &b in bytes {
-            h = h.wrapping_mul(31).wrapping_add(u64::from(b));
-        }
-        self.0 = h;
-    }
-    #[inline]
-    fn write_u64(&mut self, i: u64) {
-        self.0 = i;
-    }
-}
-
 #[inline]
 pub(crate) fn fast_hash<T: Hash>(value: &T) -> u64 {
     let mut hasher = FastHasher::default();
@@ -131,6 +105,14 @@ pub struct ConstraintSpace {
     /// Assigned by the job before interning the root layout question.
     pub layout_root: bool,
     pub new_formatting_context: bool,
+    /// A block measurement can stop when later children cannot change
+    /// the leading margin. Its fragment cannot answer a full size query.
+    pub leading_margin_only: bool,
+    /// Block coordinate before the adjoining margins, in the float's formatting context.
+    pub margin_origin: LayoutUnit,
+    /// Bits 0 and 1 mark left and right floats that move with the start
+    /// margin. Bit 2 marks an edge fixed by clearing such a float.
+    pub adjoining_floats: u8,
     pub margin_strut: MarginStrut,
     pub bfc_offset: Option<LayoutPoint>,
     /// The cleared block edge in the shared formatting context.
@@ -143,6 +125,12 @@ pub struct ConstraintSpace {
 }
 
 impl ConstraintSpace {
+    /// A parallel block can carry the root block offer to an orthogonal
+    /// descendant without making intermediate percentage heights definite.
+    pub fn needs_orthogonal_fallback(&self, deps: &SubtreeDeps) -> bool {
+        deps.viewport != 0 || (self.writing.mode.is_vertical() && deps.reads_basis(0, false))
+    }
+
     pub fn intrinsic_input(&self, epoch: Epoch) -> crate::IntrinsicInput {
         crate::IntrinsicInput {
             writing: self.writing,
@@ -153,7 +141,9 @@ impl ConstraintSpace {
             orthogonal_flow: self.orthogonal_flow,
             definite_block: self.fixed[1].filter(|v| v.1 .0).map(|v| v.0),
             ignore_preferred_inline_size: self.ignore_own_size[0],
+            ignore_preferred_block_size: self.ignore_own_size[1],
             ignore_inline_bounds: self.ignore_own_bounds[0],
+            max_content_only: false,
         }
     }
 }
@@ -167,7 +157,10 @@ impl crate::IntrinsicInput {
             stretch_fit: self.stretch_fit,
             orthogonal_flow: self.orthogonal_flow,
             fixed: [None, self.definite_block.map(|v| (v, Definite(true)))],
-            ignore_own_size: [self.ignore_preferred_inline_size, false],
+            ignore_own_size: [
+                self.ignore_preferred_inline_size,
+                self.ignore_preferred_block_size,
+            ],
             ignore_own_bounds: [self.ignore_inline_bounds, false],
             ..Default::default()
         }
@@ -176,7 +169,7 @@ impl crate::IntrinsicInput {
     /// Flex and grid apply the preferred inline size after measuring the lines or tracks.
     pub fn content_space(&self) -> ConstraintSpace {
         ConstraintSpace {
-            ignore_own_size: [true, false],
+            ignore_own_size: [true, self.ignore_preferred_block_size],
             ..self.constraint_space()
         }
     }
@@ -198,21 +191,30 @@ impl ConstraintSpace {
 
     #[inline(always)]
     fn has_rare(&self) -> bool {
-        (self.margin_strut.positive.raw() | self.margin_strut.negative.raw()) != 0
-            || self.bfc_offset.is_some()
-            || self.clearance_floor.is_some()
-            || self.exclusions.is_some()
-            || self.fragmentainer.is_some()
-            || self.incoming_break.is_some()
-            || self.auto_inline != AutoInline::Normal
-            || self.orthogonal_flow
-            || self.stretch_fit != [None; 2]
+        ((self.margin_strut.positive.raw()
+            | self.margin_strut.negative.raw()
+            | self.margin_origin.raw())
+            != 0)
+            | self.leading_margin_only
+            | (self.adjoining_floats != 0)
+            | (self.auto_inline != AutoInline::Normal)
+            | self.orthogonal_flow
+            | self.bfc_offset.is_some()
+            | self.clearance_floor.is_some()
+            | self.exclusions.is_some()
+            | self.fragmentainer.is_some()
+            | self.incoming_break.is_some()
+            | self.stretch_fit[0].is_some()
+            | self.stretch_fit[1].is_some()
     }
 
     #[cold]
     #[inline(never)]
     fn eq_rare(&self, other: &Self) -> bool {
         self.margin_strut == other.margin_strut
+            && self.leading_margin_only == other.leading_margin_only
+            && self.margin_origin == other.margin_origin
+            && self.adjoining_floats == other.adjoining_floats
             && self.bfc_offset == other.bfc_offset
             && self.clearance_floor == other.clearance_floor
             && self.exclusions == other.exclusions
@@ -227,6 +229,9 @@ impl ConstraintSpace {
     #[inline(never)]
     fn hash_rare<H: Hasher>(&self, state: &mut H) {
         self.margin_strut.hash(state);
+        self.leading_margin_only.hash(state);
+        self.margin_origin.hash(state);
+        self.adjoining_floats.hash(state);
         self.bfc_offset.hash(state);
         self.clearance_floor.hash(state);
         self.exclusions.hash(state);
@@ -243,36 +248,49 @@ impl ConstraintSpace {
     }
 
     #[inline]
-    pub fn normalize_for(&self, deps: &SubtreeDeps, hints: SubtreeHints) -> Self {
-        let mut key = *self;
+    pub fn normalize_in_place(&mut self, deps: &SubtreeDeps, hints: SubtreeHints) {
         if !deps.reads_basis(0, self.orthogonal_flow)
             || (hints.node_no_own_inline_basis()
-                && (key.fixed[0].is_some()
-                    || (hints.node_fixed_px_inline() && !key.ignore_own_size[0]))
-                && key.fragmentainer.is_none()
-                && key.writing.mode == WritingMode::HorizontalTb)
+                && (self.fixed[0].is_some()
+                    || (hints.node_fixed_px_inline() && !self.ignore_own_size[0]))
+                && self.fragmentainer.is_none()
+                && self.writing.mode == WritingMode::HorizontalTb)
         {
-            key.percent_basis[0] = None;
+            self.percent_basis[0] = None;
         }
-        if !deps.reads_basis(1, self.orthogonal_flow) {
-            key.percent_basis[1] = None;
+        if !deps.reads_basis(1, self.orthogonal_flow)
+            || (hints.node_no_own_block_basis()
+                && self.fragmentainer.is_none()
+                && !self.orthogonal_flow
+                && self.writing.mode == WritingMode::HorizontalTb)
+        {
+            self.percent_basis[1] = None;
         }
         if hints.node_fixed_px_inline()
-            && matches!(key.available[0], Available::Definite(_))
-            && key.fixed[0].is_none()
-            && !key.ignore_own_size[0]
-            && key.writing.mode == WritingMode::HorizontalTb
-            && key.fragmentainer.is_none()
-            && key.exclusions.is_none()
+            && matches!(self.available[0], Available::Definite(_))
+            && self.fixed[0].is_none()
+            && !self.ignore_own_size[0]
+            && self.writing.mode == WritingMode::HorizontalTb
+            && self.fragmentainer.is_none()
+            && self.exclusions.is_none()
         {
-            key.available[0] = Available::MaxContent;
+            self.available[0] = Available::MaxContent;
         }
-        if deps.available_block == 0 && self.block_measurement_target().is_none() {
-            key.available[1] = Available::MaxContent;
+        if deps.available_block == 0
+            && !self.needs_orthogonal_fallback(deps)
+            && self.block_measurement_target().is_none()
+        {
+            self.available[1] = Available::MaxContent;
         }
-        if key.exclusions.is_none() && key.clearance_floor.is_none() && deps.clearance == 0 {
-            key.bfc_offset = None;
+        if self.exclusions.is_none() && self.clearance_floor.is_none() && deps.clearance == 0 {
+            self.bfc_offset = None;
         }
+    }
+
+    #[inline]
+    pub fn normalize_for(&self, deps: &SubtreeDeps, hints: SubtreeHints) -> Self {
+        let mut key = *self;
+        key.normalize_in_place(deps, hints);
         key
     }
 }
@@ -332,43 +350,162 @@ fn pack_opt_unit(u: Option<LayoutUnit>) -> (u64, u32) {
     }
 }
 
+const RARE_COMPACT_BIT: u64 = 1 << 20;
+const RARE_COMPACT: [u64; 4] = [RARE_COMPACT_BIT, 0, 0, 0];
+
+#[inline(always)]
+fn pack_fields(
+    a0: Available,
+    a1: Available,
+    f0: Option<(LayoutUnit, Definite)>,
+    f1: Option<(LayoutUnit, Definite)>,
+    p0: Option<LayoutUnit>,
+    p1: Option<LayoutUnit>,
+    space: &ConstraintSpace,
+) -> [u64; 4] {
+    let (ta0, va0) = pack_available(a0);
+    let (ta1, va1) = pack_available(a1);
+    let (tf0, vf0) = pack_fixed(f0);
+    let (tf1, vf1) = pack_fixed(f1);
+    let (tp0, vp0) = pack_opt_unit(p0);
+    let (tp1, vp1) = pack_opt_unit(p1);
+    let w0 = ta0
+        | (ta1 << 2)
+        | (tf0 << 4)
+        | (tf1 << 6)
+        | (tp0 << 8)
+        | (tp1 << 9)
+        | (u64::from(space.ignore_own_size[0]) << 10)
+        | (u64::from(space.ignore_own_size[1]) << 11)
+        | (u64::from(space.ignore_own_bounds[0]) << 12)
+        | (u64::from(space.ignore_own_bounds[1]) << 13)
+        | (u64::from(space.layout_root) << 14)
+        | (u64::from(space.new_formatting_context) << 15)
+        | (u64::from(space.writing.mode as u8) << 16)
+        | (u64::from(space.writing.direction as u8) << 19)
+        | (space.env.0 << 32);
+    [
+        w0,
+        u64::from(va0) | (u64::from(va1) << 32),
+        u64::from(vf0) | (u64::from(vf1) << 32),
+        u64::from(vp0) | (u64::from(vp1) << 32),
+    ]
+}
+
+#[inline(always)]
+fn hash_compact(c: [u64; 4]) -> u64 {
+    let mut h = FastHasher::default();
+    h.mix(c[0]);
+    h.mix(c[1]);
+    if (c[0] & 0xf0) != 0 {
+        h.mix(c[2]);
+    }
+    if (c[0] & 0x300) != 0 {
+        h.mix(c[3]);
+    }
+    h.finish()
+}
+
+impl ConstraintSpace {
+    #[inline(always)]
+    fn pack_compact(&self) -> Option<[u64; 4]> {
+        if self.has_rare() || self.env.0 > u64::from(u32::MAX) {
+            return None;
+        }
+        Some(pack_fields(
+            self.available[0],
+            self.available[1],
+            self.fixed[0],
+            self.fixed[1],
+            self.percent_basis[0],
+            self.percent_basis[1],
+            self,
+        ))
+    }
+
+    #[inline(always)]
+    fn pack_normalized_compact(&self, deps: &SubtreeDeps, hints: SubtreeHints) -> Option<[u64; 4]> {
+        if self.has_rare() || self.env.0 > u64::from(u32::MAX) {
+            return None;
+        }
+        let horiz = self.writing.mode == WritingMode::HorizontalTb;
+        let p0 = if !deps.reads_basis(0, false)
+            || (hints.node_no_own_inline_basis()
+                && (self.fixed[0].is_some()
+                    || (hints.node_fixed_px_inline() && !self.ignore_own_size[0]))
+                && horiz)
+        {
+            None
+        } else {
+            self.percent_basis[0]
+        };
+        let p1 = if !deps.reads_basis(1, false) || (hints.node_no_own_block_basis() && horiz) {
+            None
+        } else {
+            self.percent_basis[1]
+        };
+        let a0 = if hints.node_fixed_px_inline()
+            && matches!(self.available[0], Available::Definite(_))
+            && self.fixed[0].is_none()
+            && !self.ignore_own_size[0]
+            && horiz
+        {
+            Available::MaxContent
+        } else {
+            self.available[0]
+        };
+        let a1 = if deps.available_block == 0
+            && !self.needs_orthogonal_fallback(deps)
+            && self.block_measurement_target().is_none()
+        {
+            Available::MaxContent
+        } else {
+            self.available[1]
+        };
+        Some(pack_fields(
+            a0,
+            a1,
+            self.fixed[0],
+            self.fixed[1],
+            p0,
+            p1,
+            self,
+        ))
+    }
+}
+
 impl Hash for ConstraintSpace {
     #[inline]
     fn hash<H: Hasher>(&self, state: &mut H) {
-        let (ta0, va0) = pack_available(self.available[0]);
-        let (ta1, va1) = pack_available(self.available[1]);
-        let (tf0, vf0) = pack_fixed(self.fixed[0]);
-        let (tf1, vf1) = pack_fixed(self.fixed[1]);
-        let (tp0, vp0) = pack_opt_unit(self.percent_basis[0]);
-        let (tp1, vp1) = pack_opt_unit(self.percent_basis[1]);
-        let rare = self.has_rare();
-        let flags = (ta0
-            | (ta1 << 2)
-            | (tf0 << 4)
-            | (tf1 << 6)
-            | (tp0 << 8)
-            | (tp1 << 9)
-            | (u64::from(self.ignore_own_size[0]) << 10)
-            | (u64::from(self.ignore_own_size[1]) << 11)
-            | (u64::from(self.ignore_own_bounds[0]) << 12)
-            | (u64::from(self.ignore_own_bounds[1]) << 13)
-            | (u64::from(self.layout_root) << 14)
-            | (u64::from(self.new_formatting_context) << 15)
-            | (u64::from(self.writing.mode as u8) << 16)
-            | (u64::from(self.writing.direction as u8) << 18)
-            | (u64::from(rare) << 19))
-            ^ self.env.0.rotate_left(20);
-        state.write_u64(flags);
-        state.write_u64(u64::from(va0) | (u64::from(va1) << 32));
-        if (tf0 | tf1) != 0 {
-            state.write_u64(u64::from(vf0) | (u64::from(vf1) << 32));
+        if let Some(c) = self.pack_compact() {
+            state.write_u64(c[0]);
+            state.write_u64(c[1]);
+            if (c[0] & 0xf0) != 0 {
+                state.write_u64(c[2]);
+            }
+            if (c[0] & 0x300) != 0 {
+                state.write_u64(c[3]);
+            }
+            return;
         }
-        if (tp0 | tp1) != 0 {
-            state.write_u64(u64::from(vp0) | (u64::from(vp1) << 32));
+        let c = pack_fields(
+            self.available[0],
+            self.available[1],
+            self.fixed[0],
+            self.fixed[1],
+            self.percent_basis[0],
+            self.percent_basis[1],
+            self,
+        );
+        state.write_u64((c[0] | RARE_COMPACT_BIT) ^ self.env.0.rotate_left(20));
+        state.write_u64(c[1]);
+        if (c[0] & 0xf0) != 0 {
+            state.write_u64(c[2]);
         }
-        if rare {
-            self.hash_rare(state);
+        if (c[0] & 0x300) != 0 {
+            state.write_u64(c[3]);
         }
+        self.hash_rare(state);
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -381,84 +518,43 @@ pub struct ExclusionSpace {
     pub rects: Box<[ExclusionRect]>,
 }
 
-/// Values by id and ids by value. A value is hashed once, when it is first
-/// offered: its table key carries that hash, so the table rehashes no value
-/// as it grows and a release finds its key without reading the value again.
-pub(crate) struct Interner<T> {
-    next: u32,
-    by_value: HashMap<Keyed<T>, u32, BuildHasherDefault<IdentityHasher>>,
-    values: Pages<(Keyed<T>, usize)>,
-}
-/// A shared value and the hash of its contents.
-pub(crate) struct Keyed<T> {
+fn remove_interned(
+    index: &mut HashTable<u32>,
+    next: &mut u32,
+    id: u32,
     hash: u64,
-    value: Rc<T>,
-}
-impl<T> Clone for Keyed<T> {
-    fn clone(&self) -> Self {
-        Self {
-            hash: self.hash,
-            value: self.value.clone(),
+    hash_of: impl Fn(&u32) -> u64,
+) {
+    index
+        .find_entry(hash, |&candidate| candidate == id)
+        .expect("missing interned id")
+        .remove();
+    let live = index.len();
+    if live == 0 {
+        *next = 0;
+        index.shrink_to(0, hash_of);
+    } else {
+        if id + 1 == *next {
+            *next = id;
+        }
+        if live <= 4096 && index.capacity() > 64 && live * 4 < index.capacity() {
+            index.shrink_to(live.max(32), hash_of);
         }
     }
 }
-impl<T> Hash for Keyed<T> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        state.write_u64(self.hash)
-    }
+
+/// The index holds only ids. Growing it reads the cached hashes from the pages
+/// that own the values.
+pub(crate) struct Interner<T> {
+    next: u32,
+    by_value: HashTable<u32>,
+    values: Pages<(u64, T, usize)>,
 }
-impl<T: Eq> PartialEq for Keyed<T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.hash == other.hash
-            && (Rc::ptr_eq(&self.value, &other.value) || self.value == other.value)
-    }
-}
-impl<T: Eq> Eq for Keyed<T> {}
-/// What the table is searched by: a hash and the value it was taken of. A
-/// stored key and an offered value answer alike, so a value already
-/// interned is found without being shared first.
-trait Probe<T> {
-    fn hashed(&self) -> u64;
-    fn value(&self) -> &T;
-}
-impl<T> Probe<T> for Keyed<T> {
-    fn hashed(&self) -> u64 {
-        self.hash
-    }
-    fn value(&self) -> &T {
-        &self.value
-    }
-}
-impl<T> Probe<T> for (u64, &T) {
-    fn hashed(&self) -> u64 {
-        self.0
-    }
-    fn value(&self) -> &T {
-        self.1
-    }
-}
-impl<'a, T: 'a> Borrow<dyn Probe<T> + 'a> for Keyed<T> {
-    fn borrow(&self) -> &(dyn Probe<T> + 'a) {
-        self
-    }
-}
-impl<T> Hash for dyn Probe<T> + '_ {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        state.write_u64(self.hashed())
-    }
-}
-impl<T: Eq> PartialEq for dyn Probe<T> + '_ {
-    fn eq(&self, other: &Self) -> bool {
-        self.hashed() == other.hashed()
-            && (core::ptr::eq(self.value(), other.value()) || self.value() == other.value())
-    }
-}
-impl<T: Eq> Eq for dyn Probe<T> + '_ {}
 impl<T> Default for Interner<T> {
     fn default() -> Self {
         Self {
             next: 0,
-            by_value: HashMap::with_hasher(BuildHasherDefault::default()),
+            by_value: HashTable::new(),
             values: Pages::default(),
         }
     }
@@ -471,60 +567,60 @@ impl<T: Eq + Hash> Interner<T> {
     /// Interns `value` under `hash`, which every value equal to it is
     /// offered under.
     pub fn intern_hashed(&mut self, value: T, hash: u64) -> u32 {
-        let probe: &dyn Probe<T> = &(hash, &value);
-        if let Some(&id) = self.by_value.get(probe) {
-            self.retain(id);
-            return id;
-        }
-        let key = Keyed {
+        let values = &mut self.values;
+        match self.by_value.entry(
             hash,
-            value: Rc::new(value),
-        };
-        let id = self.next;
-        self.next = id.checked_add(1).expect("interner exhausted");
-        self.values.insert(id, (key.clone(), 1));
-        self.by_value.insert(key, id);
-        id
+            |&id| {
+                values
+                    .get(&id)
+                    .is_some_and(|(h, v, _)| *h == hash && *v == value)
+            },
+            |&id| values.get(&id).expect("unknown interned value").0,
+        ) {
+            Entry::Occupied(occ) => {
+                let id = *occ.get();
+                values.get_mut(&id).expect("unknown interned value").2 += 1;
+                id
+            }
+            Entry::Vacant(vac) => {
+                let id = self.next;
+                self.next = id.checked_add(1).expect("interner exhausted");
+                values.insert(id, (hash, value, 1));
+                vac.insert(id);
+                id
+            }
+        }
     }
     #[inline]
     pub fn get(&self, id: u32) -> Option<&T> {
-        self.values.get(&id).map(|(key, _)| key.value.as_ref())
+        self.values.get(&id).map(|(_, value, _)| value)
     }
     #[inline]
     pub fn retain(&mut self, id: u32) -> &T {
-        let (key, refs) = self.values.get_mut(&id).expect("unknown interned value");
+        let (_, value, refs) = self.values.get_mut(&id).expect("unknown interned value");
         *refs += 1;
-        key.value.as_ref()
+        value
     }
     pub fn release(&mut self, id: u32) -> bool {
-        let (_, refs) = self.values.get_mut(&id).expect("unknown interned value");
+        let (_, _, refs) = self.values.get_mut(&id).expect("unknown interned value");
         *refs -= 1;
         if *refs > 0 {
             return false;
         }
-        let (key, _) = self.values.remove(&id).unwrap();
-        self.by_value.remove(&key);
+        let (hash, _, _) = self.values.remove(&id).unwrap();
+        remove_interned(&mut self.by_value, &mut self.next, id, hash, |other| {
+            self.values.get(other).expect("unknown interned value").0
+        });
         true
     }
 }
 #[derive(Clone, Copy)]
-struct KeyedSpace {
+struct SpaceEntry {
     hash: u64,
+    compact: [u64; 4],
+    refs: u32,
     value: ConstraintSpace,
 }
-impl Hash for KeyedSpace {
-    #[inline]
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        state.write_u64(self.hash)
-    }
-}
-impl PartialEq for KeyedSpace {
-    #[inline]
-    fn eq(&self, other: &Self) -> bool {
-        self.hash == other.hash && self.value == other.value
-    }
-}
-impl Eq for KeyedSpace {}
 
 const EMPTY_SPACE_SLOT: SpaceId = SpaceId(u32::MAX);
 const RECENT_SPACES: usize = 256;
@@ -532,17 +628,21 @@ const RECENT_SPACES_MASK: usize = RECENT_SPACES - 1;
 
 pub struct SpaceInterner {
     next: u32,
-    by_value: HashMap<KeyedSpace, u32, BuildHasherDefault<IdentityHasher>>,
-    values: Pages<(KeyedSpace, u32)>,
+    by_value: HashTable<u32>,
+    values: Pages<SpaceEntry>,
     recent: [(u64, SpaceId); RECENT_SPACES],
+    last_id: SpaceId,
+    last_compact: [u64; 4],
 }
 impl Default for SpaceInterner {
     fn default() -> Self {
         Self {
             next: 0,
-            by_value: HashMap::with_hasher(BuildHasherDefault::default()),
-            values: Pages::default(),
+            by_value: HashTable::new(),
+            values: Pages::with_first_page_capacity(64),
             recent: [(0, EMPTY_SPACE_SLOT); RECENT_SPACES],
+            last_id: EMPTY_SPACE_SLOT,
+            last_compact: RARE_COMPACT,
         }
     }
 }
@@ -556,25 +656,116 @@ impl SpaceInterner {
     }
 
     #[inline]
-    pub fn lookup_hashed(&self, value: &ConstraintSpace, hash: u64) -> Option<SpaceId> {
+    fn lookup_compact(&self, compact: [u64; 4]) -> Option<SpaceId> {
+        if self.last_id != EMPTY_SPACE_SLOT && self.last_compact == compact {
+            return Some(self.last_id);
+        }
+        let hash = hash_compact(compact);
         let (h, id) = self.recent[(hash as usize) & RECENT_SPACES_MASK];
         if h == hash && id != EMPTY_SPACE_SLOT {
-            if let Some((key, _)) = self.values.get(&id.0) {
-                if key.value == *value {
+            if let Some(entry) = self.values.get(&id.0) {
+                if entry.compact == compact {
                     return Some(id);
                 }
             }
         }
-        let key = KeyedSpace {
-            hash,
-            value: *value,
+        self.by_value
+            .find(hash, |&id| {
+                self.values
+                    .get(&id)
+                    .is_some_and(|entry| entry.hash == hash && entry.compact == compact)
+            })
+            .copied()
+            .map(SpaceId)
+    }
+    #[inline]
+    pub fn lookup_normalized(&self, value: &ConstraintSpace) -> Option<SpaceId> {
+        if let Some(compact) = value.pack_compact() {
+            return self.lookup_compact(compact);
+        }
+        self.lookup_hashed(value, fast_hash(value))
+    }
+    /// Interns the space that `compact` packs, which `value` builds when it is new.
+    #[inline(always)]
+    fn intern_compact(
+        &mut self,
+        compact: [u64; 4],
+        value: impl FnOnce() -> ConstraintSpace,
+    ) -> SpaceId {
+        if self.last_id != EMPTY_SPACE_SLOT && self.last_compact == compact {
+            self.values
+                .get_mut(&self.last_id.0)
+                .expect("unknown space")
+                .refs += 1;
+            return self.last_id;
+        }
+        let hash = hash_compact(compact);
+        let slot = (hash as usize) & RECENT_SPACES_MASK;
+        let (h, id) = self.recent[slot];
+        let recent = (h == hash && id != EMPTY_SPACE_SLOT)
+            .then(|| self.values.get_mut(&id.0))
+            .flatten()
+            .filter(|entry| entry.compact == compact);
+        let id = if let Some(entry) = recent {
+            entry.refs += 1;
+            id
+        } else {
+            let new = || SpaceEntry {
+                hash,
+                compact,
+                refs: 1,
+                value: value(),
+            };
+            self.intern_entry_slow(hash, slot, |entry| entry.compact == compact, new)
         };
-        self.by_value.get(&key).copied().map(SpaceId)
+        self.last_id = id;
+        self.last_compact = compact;
+        id
+    }
+    #[inline]
+    pub fn intern_normalized(&mut self, value: &ConstraintSpace) -> SpaceId {
+        if let Some(compact) = value.pack_compact() {
+            return self.intern_compact(compact, || *value);
+        }
+        self.intern_hashed(*value, fast_hash(value))
+    }
+    #[inline]
+    pub fn lookup_hashed(&self, value: &ConstraintSpace, hash: u64) -> Option<SpaceId> {
+        let (h, id) = self.recent[(hash as usize) & RECENT_SPACES_MASK];
+        if h == hash && id != EMPTY_SPACE_SLOT {
+            if let Some(entry) = self.values.get(&id.0) {
+                if entry.value == *value {
+                    return Some(id);
+                }
+            }
+        }
+        self.by_value
+            .find(hash, |&id| {
+                self.values
+                    .get(&id)
+                    .is_some_and(|entry| entry.hash == hash && entry.value == *value)
+            })
+            .copied()
+            .map(SpaceId)
     }
     pub fn intern(&mut self, value: &ConstraintSpace, deps: &SubtreeDeps) -> SpaceId {
         self.intern_for(value, deps, SubtreeHints::UNPROVEN)
     }
+    #[inline(never)]
     pub fn intern_for(
+        &mut self,
+        value: &ConstraintSpace,
+        deps: &SubtreeDeps,
+        hints: SubtreeHints,
+    ) -> SpaceId {
+        if let Some(compact) = value.pack_normalized_compact(deps, hints) {
+            return self.intern_compact(compact, || value.normalize_for(deps, hints));
+        }
+        self.intern_rare(value, deps, hints)
+    }
+    #[cold]
+    #[inline(never)]
+    fn intern_rare(
         &mut self,
         value: &ConstraintSpace,
         deps: &SubtreeDeps,
@@ -584,14 +775,49 @@ impl SpaceInterner {
         let hash = fast_hash(&norm);
         self.intern_hashed(norm, hash)
     }
+    #[cold]
+    #[inline(never)]
+    fn intern_entry_slow(
+        &mut self,
+        hash: u64,
+        slot: usize,
+        eq: impl Fn(&SpaceEntry) -> bool,
+        make: impl FnOnce() -> SpaceEntry,
+    ) -> SpaceId {
+        let values = &mut self.values;
+        if self.by_value.len() == 1 && self.by_value.capacity() < 64 {
+            self.by_value
+                .reserve(64, |&id| values.get(&id).expect("unknown space").hash);
+        }
+        let sid = match self.by_value.entry(
+            hash,
+            |&id| values.get(&id).is_some_and(|e| e.hash == hash && eq(e)),
+            |&id| values.get(&id).expect("unknown space").hash,
+        ) {
+            Entry::Occupied(occ) => {
+                let id = *occ.get();
+                values.get_mut(&id).expect("unknown space").refs += 1;
+                SpaceId(id)
+            }
+            Entry::Vacant(vac) => {
+                let id = self.next;
+                self.next = id.checked_add(1).expect("interner exhausted");
+                values.insert_fresh(id, make());
+                vac.insert(id);
+                SpaceId(id)
+            }
+        };
+        self.recent[slot] = (hash, sid);
+        sid
+    }
     #[inline]
     pub fn intern_hashed(&mut self, value: ConstraintSpace, hash: u64) -> SpaceId {
         let slot = (hash as usize) & RECENT_SPACES_MASK;
         let (h, id) = self.recent[slot];
         if h == hash && id != EMPTY_SPACE_SLOT {
-            if let Some((key, refs)) = self.values.get_mut(&id.0) {
-                if key.value == value {
-                    *refs += 1;
+            if let Some(entry) = self.values.get_mut(&id.0) {
+                if entry.value == value {
+                    entry.refs += 1;
                     return id;
                 }
             }
@@ -601,44 +827,50 @@ impl SpaceInterner {
     #[cold]
     #[inline(never)]
     fn intern_hashed_slow(&mut self, value: ConstraintSpace, hash: u64, slot: usize) -> SpaceId {
-        let key = KeyedSpace { hash, value };
-        if let Some(&id) = self.by_value.get(&key) {
-            self.values.get_mut(&id).expect("unknown space").1 += 1;
-            let sid = SpaceId(id);
-            self.recent[slot] = (hash, sid);
-            return sid;
-        }
-        let id = self.next;
-        self.next = id.checked_add(1).expect("interner exhausted");
-        self.values.insert_fresh(id, (key, 1));
-        self.by_value.insert(key, id);
-        let sid = SpaceId(id);
-        self.recent[slot] = (hash, sid);
-        sid
+        self.intern_entry_slow(
+            hash,
+            slot,
+            |entry| entry.value == value,
+            || SpaceEntry {
+                hash,
+                compact: value.pack_compact().unwrap_or(RARE_COMPACT),
+                refs: 1,
+                value,
+            },
+        )
     }
     #[inline]
     pub fn get(&self, id: SpaceId) -> Option<&ConstraintSpace> {
-        self.values.get(&id.0).map(|(key, _)| &key.value)
+        self.values.get(&id.0).map(|entry| &entry.value)
     }
     #[inline]
     pub fn retain(&mut self, id: SpaceId) -> &ConstraintSpace {
-        let (key, refs) = self.values.get_mut(&id.0).expect("unknown space");
-        *refs += 1;
-        &key.value
+        let entry = self.values.get_mut(&id.0).expect("unknown space");
+        entry.refs += 1;
+        &entry.value
     }
     #[inline]
-    pub fn release(&mut self, id: SpaceId) -> bool {
-        let (_, refs) = self.values.get_mut(&id.0).expect("unknown space");
-        *refs -= 1;
-        if *refs > 0 {
-            return false;
+    fn remove_key(&mut self, id: SpaceId, hash: u64) {
+        if self.last_id == id {
+            self.last_id = EMPTY_SPACE_SLOT;
         }
-        let (key, _) = self.values.remove(&id.0).unwrap();
-        let slot = (key.hash as usize) & RECENT_SPACES_MASK;
+        let slot = (hash as usize) & RECENT_SPACES_MASK;
         if self.recent[slot].1 == id {
             self.recent[slot] = (0, EMPTY_SPACE_SLOT);
         }
-        self.by_value.remove(&key);
+        remove_interned(&mut self.by_value, &mut self.next, id.0, hash, |other| {
+            self.values.get(other).expect("unknown space").hash
+        });
+    }
+    #[inline]
+    pub fn release(&mut self, id: SpaceId) -> bool {
+        let entry = self.values.get_mut(&id.0).expect("unknown space");
+        entry.refs -= 1;
+        if entry.refs > 0 {
+            return false;
+        }
+        let entry = self.values.remove(&id.0).unwrap();
+        self.remove_key(id, entry.hash);
         true
     }
     #[inline]
@@ -646,16 +878,16 @@ impl SpaceInterner {
         &mut self,
         id: SpaceId,
     ) -> (Option<ExclusionSpaceId>, Option<BreakTokenId>) {
-        let (key, refs) = self.values.get_mut(&id.0).expect("unknown space");
-        let edges = (key.value.exclusions, key.value.incoming_break);
-        *refs -= 1;
-        if *refs == 0 {
-            let (key, _) = self.values.remove(&id.0).unwrap();
-            let slot = (key.hash as usize) & RECENT_SPACES_MASK;
-            if self.recent[slot].1 == id {
-                self.recent[slot] = (0, EMPTY_SPACE_SLOT);
-            }
-            self.by_value.remove(&key);
+        let entry = self.values.get_mut(&id.0).expect("unknown space");
+        let edges = if (entry.compact[0] & RARE_COMPACT_BIT) != 0 {
+            (entry.value.exclusions, entry.value.incoming_break)
+        } else {
+            (None, None)
+        };
+        entry.refs -= 1;
+        if entry.refs == 0 {
+            let entry = self.values.remove(&id.0).unwrap();
+            self.remove_key(id, entry.hash);
         }
         edges
     }
@@ -676,3 +908,7 @@ impl ExclusionSpaceInterner {
         self.0.release(id.0)
     }
 }
+
+#[cfg(test)]
+#[path = "space_tests.rs"]
+mod tests;

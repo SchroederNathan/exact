@@ -40,7 +40,7 @@ pub struct Observed {
     pub unread: Option<String>,
 }
 
-/// The plan selects the reader once for every fork of the walk.
+/// The plan selects one reader for the walk and its fresh-session replays.
 #[derive(Clone, Copy)]
 pub enum Schema {
     Core,
@@ -56,14 +56,22 @@ impl Schema {
         }
     }
 
-    pub fn read(self, engine: &mut CoreEngine) -> Result<Snapshot, String> {
+    pub fn read(self, engine: &CoreEngine) -> Result<Snapshot, String> {
         let tables = engine.walk()?.ok_or("the app has no root")?;
         let revision = core::Producer::new(1, 1)?.next(tables)?;
+        self.snapshot(revision, || Ok(engine.image_nodes()))
+    }
+
+    pub fn snapshot(
+        self,
+        revision: Option<core::Revision>,
+        images: impl FnOnce() -> Result<Vec<u32>, String>,
+    ) -> Result<Snapshot, String> {
         let mut shown = core::Snapshot::default();
         shown.apply(&revision.ok_or("the scene published nothing")?)?;
         Ok(match self {
             Self::Core => Snapshot::Core(shown),
-            Self::Images => Snapshot::Images(shown, engine.image_nodes().into_iter().collect()),
+            Self::Images => Snapshot::Images(shown, images()?.into_iter().collect()),
         })
     }
 }
@@ -113,7 +121,8 @@ impl Snapshot {
             Self::Core(shown) => (shown, None),
             Self::Images(shown, images) => (shown, Some(images)),
         };
-        use core::{flag, Authored, Label, Role, Text};
+        use core::Kind::{Date, DateTimeLocal, Time};
+        use core::{flag, Authored, Kind, Label, Role, Text};
         for (entry, shown_url) in shown.entries() {
             #[cfg(test)]
             {
@@ -145,14 +154,16 @@ impl Snapshot {
                 (depth, at) = (depth + 1, p);
             }
             let is_image = images.is_some_and(|set| set.contains(&node));
-            let authored_role = shown.row::<Authored>(node).and_then(|(r, _)| Role::of(r.role));
-            let role = if is_image && authored_role.is_none() {
-                "image".into()
-            } else {
-                shown
-                    .role(node)
-                    .map(|r| format!("{r:?}").to_lowercase())
-                    .unwrap_or_else(|| "absent".into())
+            let default_image_role = is_image
+                && shown.row::<Authored>(node).and_then(|(r, _)| Role::of(r.role)).is_none();
+            let role = match (shown.role(node), Kind::of(n.kind)) {
+                _ if default_image_role => "image".into(),
+                // Accessibility state alone can give a picker an Authored row with its default role.
+                (Some(Role::None), Some(kind @ (Date | Time | DateTimeLocal))) => {
+                    kind.name().to_ascii_lowercase()
+                }
+                (Some(role), _) => format!("{role:?}").to_lowercase(),
+                (None, _) => "absent".into(),
             };
             let label = shown.row::<Label>(node).map(|(_, l)| l.as_str());
             let shows = shown.row::<Text>(node).map(|(_, t)| t.as_str());
@@ -191,17 +202,6 @@ pub(crate) fn digest(bytes: &[u8]) -> u64 {
 }
 
 pub fn observe(
-    url: String,
-    shown: Result<Snapshot, String>,
-    writes: impl Iterator<Item = (String, String)>,
-    work: Work,
-    router: &str,
-    scrollable: Vec<u32>,
-) -> Result<Observed, String> {
-    observe_with_provider(url, shown, writes, work, None, router, scrollable)
-}
-
-pub fn observe_with_provider(
     url: String,
     shown: Result<Snapshot, String>,
     writes: impl Iterator<Item = (String, String)>,

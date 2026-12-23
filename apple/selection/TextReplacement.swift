@@ -37,6 +37,14 @@ struct TextReplacement {
     return true
   }
 
+  func normalized(singleLine: Bool) -> Self {
+    let lf = text.replacingOccurrences(of: "\r\n", with: "\n", options: .literal)
+      .replacingOccurrences(of: "\r", with: "\n", options: .literal)
+    var edit = self
+    edit.text = singleLine ? lf.replacingOccurrences(of: "\n", with: "", options: .literal) : lf
+    return edit
+  }
+
   // Source and editor offsets count UTF-16 units. Never split a surrogate pair.
   func ranges(in source: String, selected: NSRange) -> (target: NSRange, selection: NSRange)? {
     let value = source as NSString

@@ -1,9 +1,14 @@
 //! Explicit sibling sites share their three node functions (LLP 1172.011 §1a).
+use crate::control_emission::{choose, pick};
+use crate::events::Template;
 use crate::{census::Census, plan::Plan};
 use exact_kernel_style::{NodeType, PropId, StyleId};
 use exact_plan::{ArmsId, BindingKind, EventKind, NodesId, Opcode, Stdlib};
 use serde_json::{json, Value};
-use std::{cell::RefCell, collections::BTreeMap};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, HashMap},
+};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Site {
@@ -27,6 +32,8 @@ pub(crate) struct Shapes {
 #[derive(Default)]
 pub(crate) struct ViewFunctions {
     bodies: Vec<String>,
+    interned: HashMap<(String, String), String>,
+    action_uses: Option<HashMap<exact_plan::Code, usize>>,
     retained: bool,
 }
 
@@ -43,14 +50,51 @@ impl ViewFunctions {
     }
 
     pub fn declare(&mut self, params: &str, body: &str) -> String {
+        let key = (params.to_owned(), body.to_owned());
+        if let Some(existing) = self.interned.get(&key) {
+            return existing.clone();
+        }
         let name = format!("j{}", self.bodies.len());
         self.declare_named(&name, params, body);
+        self.interned.insert(key, name.clone());
         name
     }
 
     pub fn declare_named(&mut self, name: &str, params: &str, body: &str) {
         self.bodies
             .push(format!("function {name}({params}){{{body}}}"));
+    }
+
+    /// Keep site arguments in the event handler. Only the free row and event
+    /// names in the shared body need to cross the call.
+    pub fn hoist_action(
+        &mut self,
+        plan: &Plan,
+        scope: &crate::expr::Scope,
+        handler: &exact_plan::HandlersRow,
+        body: String,
+    ) -> Result<String, String> {
+        if !scope.flat || body.len() <= 64 {
+            return Ok(body);
+        }
+        let action = plan.action(handler.action);
+        let uses = self.action_uses.get_or_insert_with(|| {
+            let mut uses = HashMap::new();
+            for h in plan.view_handlers() {
+                *uses.entry(plan.action(h.action).body).or_default() += 1;
+            }
+            uses
+        });
+        let count = uses.get(&action.body).copied().unwrap_or(0);
+        if count < 2 && body.len() < crate::chunk_api::HOIST_THRESHOLD_BYTES {
+            return Ok(body);
+        }
+        let mut locals = environment(plan, scope);
+        locals.extend((0..action.params.len).map(|i| format!("p{i}")));
+        let mut names = vec!["e", "k", "$ids", crate::window_mode::argument(plan)];
+        names.extend(locals.iter().map(String::as_str));
+        let params = crate::chunk_api::missing_session_helpers(&body, &names)?.join(",");
+        Ok(format!("{}({params});", self.declare(&params, &body)))
     }
 
     pub fn callback(&mut self, plan: &Plan, scope: &crate::expr::Scope, expr: &str) -> String {
@@ -62,16 +106,26 @@ impl ViewFunctions {
             return self.declare("_,k", body);
         }
         let env = environment(plan, scope);
-        // Keep the joined router's packed row vectors byte-stable.
-        let packed = scope.component_def.is_none() && crate::routes::joined(plan);
+        // A route's text and styles can mention a row name. Treating them as
+        // reads gives otherwise shared startup functions different signatures.
+        let mut used: Vec<_> = env.iter().filter(|n| body.contains(*n)).cloned().collect();
+        if !used.is_empty() && scope.uses_route_frames(plan) {
+            let names: Vec<_> = used.iter().map(String::as_str).collect();
+            used = crate::chunk_api::missing_session_helpers(&format!("()=>{{{body}}}"), &names)
+                .unwrap_or(used);
+        }
         let locals = env
             .iter()
             .enumerate()
-            // A substring match can keep an extra local but never drops a reference.
-            .filter(|(_, name)| packed || body.contains(name.as_str()))
+            .filter(|(_, name)| used.contains(name))
             .map(|(at, name)| format!("const {name}=env.at(-{});", env.len() - at))
             .collect::<String>();
-        self.declare("_,k,env", &format!("{locals}{body}"))
+        let params = if locals.is_empty() && crate::routes::joined(plan) {
+            "_,k"
+        } else {
+            "_,k,env"
+        };
+        self.declare(params, &format!("{locals}{body}"))
     }
 
     pub fn read(&mut self, plan: &Plan, scope: &crate::expr::Scope, expr: &str) -> String {
@@ -164,22 +218,18 @@ struct ShapeKey {
 
 fn column(plan: &Plan, proof: &Plan, census: &Census, id: usize) -> Option<Column> {
     let literal = |code| {
-        if !exact_plan::bytecode::is_literal(proof, proof.code(code)) {
-            return None;
-        }
+        exact_plan::bytecode::is_literal(proof, proof.code(code)).then_some(())?;
         serde_json::from_str::<Value>(&crate::expr::expr(proof, code).ok()?).ok()
     };
     let root = plan.node(NodesId(id as u32));
     let children = |id: usize| plan.children(Some(NodesId(id as u32)), root.arm);
-    let (&[button], []) = children(id) else {
-        return None;
+    let only_child = |site| match children(site) {
+        (&[child], []) => Some(child),
+        _ => None,
     };
-    let (&[text], []) = children(button) else {
-        return None;
-    };
-    let ([], []) = children(text) else {
-        return None;
-    };
+    let button = only_child(id)?;
+    let text = only_child(button)?;
+    matches!(children(text), ([], [])).then_some(())?;
     let nodes = [id, button, text];
     let mut properties = Vec::new();
     let mut test_id = Value::Null;
@@ -217,9 +267,7 @@ fn column(plan: &Plan, proof: &Plan, census: &Census, id: usize) -> Option<Colum
                 properties.push((level, b.kind, b.id, None));
                 continue;
             }
-            if b.written {
-                return None;
-            }
+            (!b.written).then_some(())?;
             if level == 0 && b.kind == BindingKind::Style && b.id == StyleId::FlexDirection as u16 {
                 is_column = value == "column";
             }
@@ -229,58 +277,30 @@ fn column(plan: &Plan, proof: &Plan, census: &Census, id: usize) -> Option<Colum
             properties.push((level, b.kind, b.id, Some(value)));
         }
     }
-    if !is_column || !is_button {
-        return None;
-    }
+    (is_column && is_button).then_some(())?;
     let binding = text_binding?;
     let expr = plan.binding(binding).expr;
-    let ops: Vec<_> = exact_plan::bytecode::instructions(plan.code(expr))
-        .collect::<Result<_, _>>()
-        .ok()?;
-    let stringify = match ops.as_slice() {
-        [load, ret] if load.op == Opcode::LoadSlot && ret.op == Opcode::Return => false,
-        [load, call, ret]
-            if load.op == Opcode::LoadSlot
-                && call.op == Opcode::Call
-                && call.args[0] == Stdlib::ToString as u64
-                && ret.op == Opcode::Return =>
-        {
-            true
-        }
-        _ => return None,
-    };
-    let slot = ops[0].args[0] as u32;
-    if plan.slots[slot as usize].owner.is_some() || plan.router.is_some_and(|r| r.0 == slot) {
-        return None;
-    }
+    let (slot, stringify) = crate::bindings::stops::slot_text(plan, expr)?;
+    (plan.slots[slot as usize].owner.is_none() && plan.router.is_none_or(|r| r.0 != slot))
+        .then_some(())?;
     let slot = crate::resource::slots(plan).binary_search(&slot).ok()?;
     let handler_id = plan.node(NodesId(button as u32)).handlers.iter().next()?;
-    if plan
-        .facts
-        .dialog_row_handlers
-        .borrow()
-        .contains(&handler_id.0)
-    {
-        return None;
-    }
+    let dialogs = &plan.facts.dialog_row_handlers;
+    (!dialogs.borrow().contains(&handler_id.0)).then_some(())?;
     let handler = plan.handler(handler_id);
-    if handler.event != EventKind::Press
-        || handler.args.len != plan.action(handler.action).params.len
-    {
-        return None;
-    }
-    let body = plan.action(handler.action).body;
-    if crate::active::walk(plan, vec![body])
+    (handler.event == EventKind::Press).then_some(())?;
+    let action = plan.action(handler.action);
+    (handler.args.len == action.params.len).then_some(())?;
+    let body = action.body;
+    crate::active::walk(plan, vec![body])
         .iter()
-        .any(|i| match i.op {
-            Opcode::LoadItem | Opcode::LoadBound | Opcode::LoadIndex => true,
-            Opcode::LoadDerive => plan.derives[i.args[0] as usize].owner.is_some(),
-            Opcode::LoadSlot | Opcode::StoreSlot => plan.slots[i.args[0] as usize].owner.is_some(),
-            _ => false,
+        .all(|i| match i.op {
+            Opcode::LoadItem | Opcode::LoadBound | Opcode::LoadIndex => false,
+            Opcode::LoadDerive => plan.derives[i.args[0] as usize].owner.is_none(),
+            Opcode::LoadSlot | Opcode::StoreSlot => plan.slots[i.args[0] as usize].owner.is_none(),
+            _ => true,
         })
-    {
-        return None;
-    }
+        .then_some(())?;
     let mut record = vec![
         json!(id),
         json!(button),
@@ -366,11 +386,7 @@ impl Shapes {
         let params = (0..handler.args.len)
             .map(|i| format!("const p{i}=s[{}];", 6 + i))
             .collect::<String>();
-        let result = if handler.event == exact_plan::EventKind::Hover {
-            "return "
-        } else {
-            ""
-        };
+        let result = pick(handler.event == exact_plan::EventKind::Hover, "return ");
         self.function(
             Some(handler.action),
             format!(
@@ -388,11 +404,7 @@ impl Shapes {
     pub fn row(&self, site: Site, row: String) -> Option<String> {
         let func = self.row_function(&format!("return {row}"));
         let at = site.level;
-        let value = if !site.fast || at == 2 {
-            "shapeSlot(s[5])"
-        } else {
-            ""
-        };
+        let value = pick(!site.fast || at == 2, "shapeSlot(s[5])");
         let deps = format!("[{value}]");
         let call = if site.fast && at == 2 {
             let version = self.function(None, format!("(s){{return {deps}}}"));
@@ -410,11 +422,7 @@ impl Shapes {
     }
     pub fn text(&self, site: Site, dev: bool) -> String {
         let slot = "shapeSlot(s[5])";
-        let value = if site.stringify {
-            "String(env[0])"
-        } else {
-            "env[0]"
-        };
+        let value = choose(site.stringify, "String(env[0])", "env[0]");
         let count = if dev { "$work.bindings++;" } else { "" };
         let read = self.row_function(&format!("{count}return {value}"));
         format!("kept('binding:'+s[3],k,[{slot}],{read},s)")
@@ -447,9 +455,10 @@ impl Shapes {
             "const shapeData=document.currentScript.previousElementSibling,shapeSites=JSON.parse(shapeData.textContent);shapeData.remove();".into()
         };
         js.push_str(&format!("function shapeSlot(i){{switch(i){{{cases}}}throw Error('Unknown shape slot; rebuild the page')}}function shapeDoor(e){{const row=this._row;if((this._k??this.dataset.k)!==row.key||this.disabled||this.closest('[inert]'))return 'Dropped';return row.action(e,row.site,row.instance)}}"));
-        if self.sites.values().any(|site| site.fast) {
-            js.push_str("const shapeEnv=[];");
-        }
+        js.push_if(
+            self.sites.values().any(|site| site.fast),
+            "const shapeEnv=[];",
+        );
         for ((_, body), i) in self.bodies.borrow().iter() {
             js.push_str(&format!("function shape{i}{body}"));
         }
@@ -462,23 +471,13 @@ impl Shapes {
 
 // Only iteration through the router's tabs and visit stacks supplies a visit key.
 // A collection, including a collection nested directly in a routed document, keeps its row lowering.
-fn in_list(plan: &Plan, mut parent: Option<NodesId>, mut arm: Option<ArmsId>) -> bool {
-    let mut ancestry = Vec::new();
-    loop {
-        if let Some(id) = parent {
-            let node = plan.node(id);
-            if node.node_type == NodeType::List as u8 {
-                return true;
-            }
-            (parent, arm) = (node.parent, node.arm);
-        } else if let Some(id) = arm {
-            let region = plan.region(plan.arm(id).region);
-            ancestry.push(region);
-            (parent, arm) = (region.parent, region.arm);
-        } else {
-            break;
-        }
+fn in_list(plan: &Plan, parent: Option<NodesId>, arm: Option<ArmsId>) -> bool {
+    let first = crate::mode::dom_parent(plan, parent, arm);
+    if crate::mode::ancestry(plan, first).any(|id| plan.node(id).node_type == NodeType::List as u8)
+    {
+        return true;
     }
+    let ancestry: Vec<_> = plan.arm_path(arm).map(|(_, id)| plan.region(id)).collect();
     let mut frames: Vec<Option<exact_plan::TypesId>> = Vec::new();
     for region in ancestry.into_iter().rev() {
         let mut item = None;
@@ -486,15 +485,9 @@ fn in_list(plan: &Plan, mut parent: Option<NodesId>, mut arm: Option<ArmsId>) ->
             let Some(router) = plan.router else {
                 return true;
             };
-            let ops: Vec<_> = exact_plan::bytecode::instructions(plan.code(region.subject))
-                .map(Result::unwrap)
-                .collect();
-            let [load, operation, ret] = ops.as_slice() else {
+            let Some([load, operation]) = crate::plan::pair(plan, region.subject) else {
                 return true;
             };
-            if ret.op != Opcode::Return {
-                return true;
-            }
             let record = match load.op {
                 Opcode::LoadSlot if load.args[0] == u64::from(router.0) => {
                     Some(plan.slot(router).ty)
@@ -609,11 +602,7 @@ pub(crate) fn kept(
     let compute = if scoped { COMPUTE_SCOPED } else { COMPUTE };
     let mut kept = hooks(kept.to_owned(), &[KEPT, SAME_INPUTS, compute])?;
     if root_only && plan.facts.flat_view.get() && !crate::viewport_list::enabled(plan) {
-        kept = crate::active::events::replace_once(
-            &kept,
-            "const identity=id+'|'+key,",
-            "const identity=id,",
-        )?;
+        kept.patch("const identity=id+'|'+key,", "const identity=id,")?;
     }
     if plan.facts.range_prior.get() {
         let prior = if scoped {
@@ -621,7 +610,7 @@ pub(crate) fn kept(
         } else {
             "const value=compute(site,key,inputs,old?.value);"
         };
-        kept = crate::active::events::replace_once(&kept, compute.1, prior)?;
+        kept.patch(compute.1, prior)?;
     }
     if root_only
         && plan.regions.len() == 1

@@ -2,15 +2,18 @@
 # and web/tests/auth-cookie (auth), in release (false) and development (true).
 # Resource-only transactions omit mutation queues and their slot lookup in both modes (LLP 1172.011 E10).
 # The keyed fixture records the failed member before the recovery snapshot (LLP 1262 §4).
-# Read-only keyed responses reuse the source name and origin stored with each row.
+# Read-only rows supply the source name and origin. Only writes need a mutation scheduler.
 # Development metadata includes per-edge style and visibility (LLP 1172.002 E7) and the web font smoothing property (LLP 1172.011).
 # Updated for 64 MiB streaming response body ceiling (LLP 1241 / I027), auth.js pagehide teardown (LLP 1245 Wave 2),
 # static-web release CSS/single-session specialization, release request retirement out of `book` (LLP 1247.002),
 # Format-7 development site metadata (LLP 1248), development console.error logging for unobserved resource failures,
 # bounded release resource.js history, and auth.js peer-leave TTL + CommitRefused backoff (LLP 1184).
-6f0e5e3ddb2762ca44637ed335a203aca637325bbdb51f674353f7a465dc9d56  root-false
-508623eb6bf0946c66222e1f1e7a6201ed1d7af9760d9012937c5dc0d7237b53  root-true
-ea1cf3f58aee90c4ec6db24525c68090f7213a90405baa91fe9c5299b1fcf164  keyed-false
-b1547a0504fe56f766539b8b9a7b149ef2702aec0b048282f18a1267bd1b172a  keyed-true
-3ab340cbe7e4440f469500c43262032e131900acbab4f83e6bb6088321cb13f3  auth-false
-5265de4ec525fd7821b43873ae0dffc7089b88fdc3670ed1ed3dc99b3d767b32  auth-true
+# Cookie sessions check Exact-Login and confirm sign-out before leaving the page (LLP 1172.009 E5 and E15).
+# The root release page emits fixed GET URLs and evaluates independent gates once per update.
+# Development pages print why a turn was refused.
+d2bd3f6bc2c71618bdb79b19edc247b9c6a886bb0c241c507b0ef39fd62d7071  root-false
+8dd343e9447e48d267ffbfc67ad494638fddf5d08025d148e7d715f0f5b69d0d  root-true
+4e787c48f9113eec8669176c20db13047b6ba53e5934880e00ade2ddbc38d139  keyed-false
+7f8fae742b323a3381737e26c6b480c4e35d511b7f1eb6e9aba188a60e25c992  keyed-true
+e77ee825a659a587692cb128b90fe19daff86cc2ead95242a119c6afe9f8caf3  auth-false
+20cb6553ad2888931a8cb4f8725a67d63b58fc619f76d2e53f61219dc17a6217  auth-true

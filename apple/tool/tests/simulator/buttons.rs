@@ -139,17 +139,23 @@ fn typography_label_suppresses_drawing_inside_controls() -> Result<()> {
     fs::write(bundle.join("Info.plist"), plist).map_err(|e| e.to_string())?;
 
     let stub_swift = r#"import UIKit
+typealias SceneButtonBase = UIButton
 final class Snapshot {
     func row<T>(_ id: UInt32, _ table: SceneTable) -> T? { nil }
     func subtree(_ roots: [UInt32]) -> [UInt32] { [] }
     func text(_ id: UInt32) -> String { "" }
     func font(_ id: UInt32) -> Float? { nil }
+    func parent(_ id: UInt32) -> Int32 { -1 }
+    func parent(_ id: Int32) -> Int32 { -1 }
+    func node(_ id: UInt32) -> ExactSceneNode? { nil }
+    func node(_ id: Int32) -> ExactSceneNode? { nil }
 }
 final class SessionView: UIView {
     var snapshot: Snapshot? = Snapshot()
     var views: [UInt32: UIView] = [:]
     var typographyCache: AnyObject?
     func seeded(_ name: String) -> Bool { false }
+    func controlFace(_ id: UInt32) { buttonFace(id) }
     func platformFont(_ id: UInt32) -> UIFont { .preferredFont(forTextStyle: .body) }
 }
 func drawsItsOwnText(_ view: UIView) -> Bool { view is UIButton || view is UITextField }
@@ -304,6 +310,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                 .to_string(),
             root()
                 .join("apple/swift/ButtonCaption.swift")
+                .display()
+                .to_string(),
+            root()
+                .join("apple/glass/ButtonConfiguration.swift")
                 .display()
                 .to_string(),
             root()

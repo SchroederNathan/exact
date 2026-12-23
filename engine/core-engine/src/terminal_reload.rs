@@ -5,7 +5,6 @@
 
 use super::*;
 use exact_core_plan::{CarryReport, TerminalCarry};
-use exact_plan::Value;
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
@@ -142,6 +141,8 @@ where
         self.view.entries = entries;
         #[cfg(any(exact_wakelock, feature = "development"))]
         self.wake.open();
+        #[cfg(any(exact_orientationlock, feature = "development"))]
+        self.orientation.open();
         self.session = Some(session);
         #[cfg(all(not(exact_core_no_std), feature = "typed-drag"))]
         {

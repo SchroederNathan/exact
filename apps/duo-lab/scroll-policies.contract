@@ -1,12 +1,13 @@
 type Edges = { top: number, right: number, bottom: number, left: number }
 type Controller = { insets: Edges? }
 type Hierarchy = { entries: Controller[]? }
-type ScrollReading = { adjustedContentInset: Edges }
+type GuideSize = { height: number }
+type ScrollReading = { adjustedContentInset: Edges, frameLayoutGuide: GuideSize, contentLayoutGuide: GuideSize }
 type PortFrame = { y: number, height: number }
-type BarPreference = { verticalBarEdge: string? }
+type BarReading = { verticalBarEdge: string?, sidebarAvailable: bool? }
 type ViewRegions = { systemMinimumLayoutMargins: Edges?, layoutMargins: Edges?, readableContent: Edges?, readableContentGuide: Edges? }
 type CardReading = { observations: ViewRegions? }
-type PortReading = { scroll: ScrollReading?, frame: PortFrame?, chrome: BarPreference?, observations: ViewRegions? }
+type PortReading = { scroll: ScrollReading?, frame: PortFrame?, chrome: BarReading?, observations: ViewRegions? }
 
 fn points(n: number) -> number = round(n * 10) / 10
 fn describe(e: Edges) -> string = `${points(e.top)}  ${points(e.right)}  ${points(e.bottom)}  ${points(e.left)}`
@@ -45,6 +46,7 @@ component ScrollPolicies:
   derive regions = match port.observations { case some(r) => r, case none => absent }
   derive local = match card.observations { case some(r) => r, case none => absent }
   derive edge = match port.chrome { case some(c) => match c.verticalBarEdge { case some(e) => e, case none => "unavailable" }, case none => "unavailable" }
+  derive sidebar = match port.chrome { case some(c) => match c.sidebarAvailable { case some(v) => (v ? "Available" : "Unavailable"), case none => "No reading" }, case none => "No reading" }
   derive reading = match port.scroll { case some(s) => some(s.adjustedContentInset), case none => none }
   derive margin = extra ? 20 : 0
   derive result = compare(owner, reading, margin)
@@ -73,6 +75,7 @@ component ScrollPolicies:
                 text `Edge: ${styleName}`
           column gap=4:
             text `Preferred vertical bar edge  ${edge}` testId="sa-scroll-vertical-bar-edge"
+            text `Sidebar  ${sidebar}` testId="sa-scroll-sidebar"
             text "Insets in points" font-weight=600
             text "Top, right, bottom, left" color="-exact-secondary-label"
             text (match owner { case some(o) => `Controller  ${describe(o)}`, case none => "Controller unavailable" }) testId="sa-scroll-raw-value"
@@ -80,10 +83,11 @@ component ScrollPolicies:
             text (match owner { case some(o) => `Expected top ${points(o.top + margin)}, bottom ${points(o.bottom + margin)}`, case none => "Needs a native scroll view" }) testId="sa-scroll-adjusted-expected"
             text result color=(result == "insets differ" ? "-exact-system-red" : "-exact-label") testId="sa-scroll-adjusted-verdict"
             text (match port.frame { case some(f) => `List top ${points(f.y)}, height ${points(f.height)}`, case none => "Frame unavailable" }) testId="sa-scroll-frame-value"
+            text (match port.scroll { case some(s) => `Frame height ${points(s.frameLayoutGuide.height)}, content height ${points(s.contentLayoutGuide.height)}`, case none => "Scroll guides unavailable" }) testId="sa-scroll-guides"
             text `View margins  ${measured(regions.layoutMargins)}` testId="sa-scroll-margins"
             text `Readable region  ${measured(regions.readableContent)}` testId="sa-scroll-readable"
             text `Readable guide  ${measured(regions.readableContentGuide)}` testId="sa-scroll-guide"
-          column id="sa-scroll-card" testId="sa-scroll-card" gap=4 padding-top=12 padding-bottom=12 padding-left="max(12px, var(--exact-readable-content-inset-left, 12px))" padding-right="max(12px, var(--exact-readable-content-inset-right, 12px))" background-color="-exact-secondary-background" -exact-directional-layout-margins=(directional ? "0 30 0 5" : "unset"):
+          column id="sa-scroll-card" testId="sa-scroll-card" gap=4 padding-top=12 padding-bottom=12 padding-inline="max(12px, var(--exact-readable-content-inset-start, 12px), var(--exact-readable-content-inset-end, 12px), var(--exact-layout-margins-inset-start, 0px), var(--exact-layout-margins-inset-end, 0px))" background-color="-exact-secondary-background" -exact-directional-layout-margins=(directional ? "0 30 0 5" : "unset"):
             text "Directional margins" font-weight=600
             button press=changeMargins buttonStyle=(directional ? "filled" : "bordered") aria-pressed=directional testId="sa-card-toggle":
               text (directional ? "Restore view defaults" : "Set leading 30, trailing 5")
@@ -96,3 +100,113 @@ component ScrollPolicies:
               text (relaxed ? "Restore system minimum" : "Allow smaller margins")
           for n in range(20) key=n:
             text `Row ${n + 1}` padding=12 background-color="-exact-secondary-background" testId=`sa-scroll-row-${n + 1}`
+
+component MovingEdge:
+  props:
+    routeKey: string
+  state minimizing = false
+  state adjusts = true
+  action toggleMinimize:
+    minimizing = !minimizing
+  action toggleAdjustment:
+    adjusts = !adjusts
+  resource hierarchy = exactNativeChain("moving-edge-scroll") as shape Hierarchy
+  resource port = exactGeometry("moving-edge-scroll") as shape PortReading
+  derive owner = routeEdges(hierarchy)
+  derive reading = match port.scroll { case some(s) => some(s.adjustedContentInset), case none => none }
+  view:
+    column navigationKey=routeKey navigationScroll="moving-edge-scroll" position="absolute" inset=0 hatch="navigation-bar" data-bar-minimization=(minimizing ? "on-scroll-down" : "never") data-safe-area-adjustment=(adjusts ? "enabled" : "disabled") testId="moving-edge-root":
+      header:
+        text "Moving Edge" role="heading" aria-level=1
+      scroll id="moving-edge-scroll" testId="moving-edge-scroll" flex=1 min-height=0:
+        column padding=16 gap=12:
+          text "Scroll to collapse the large title. Return to the top, turn on bar minimization and compare the two safe area settings on iOS 27 or later."
+          button press=toggleMinimize buttonStyle=(minimizing ? "filled" : "bordered") aria-pressed=minimizing testId="moving-edge-minimize":
+            text (minimizing ? "Stop minimizing the bar" : "Minimize the bar on scroll")
+          button press=toggleAdjustment buttonStyle=(adjusts ? "bordered" : "filled") aria-pressed=(!adjusts) testId="moving-edge-adjust":
+            text (adjusts ? "Keep safe area fixed" : "Adjust safe area with bar")
+          text "Top, right, bottom, left in points" font-weight=600
+          text `Controller  ${measured(owner)}` testId="moving-edge-band"
+          text `Adjusted  ${measured(reading)}` testId="moving-edge-adjusted"
+          for n in range(30) key=n:
+            text `Row ${n + 1}` padding=12 background-color="-exact-secondary-background" testId=`moving-edge-row-${n + 1}`
+
+type PageMargins = { systemMinimumLayoutMargins: Edges?, layoutMargins: Edges? }
+type PlainMargins = { layoutMargins: Edges?, layoutMarginsCorners: Edges? }
+type InheritedMargins = { layoutMargins: Edges? }
+type ReadableMargins = { readableContent: Edges?, readableContentGuide: Edges? }
+type PageBox = { observations: PageMargins? }
+type PlainBox = { observations: PlainMargins? }
+type InheritedBox = { observations: InheritedMargins? }
+type ReadableBox = { observations: ReadableMargins? }
+
+fn sideCheck(value: Edges?, left: number, right: number) -> string = match value { case some(v) => (closeTo(v.left, left) && closeTo(v.right, right) ? "as expected" : "sides differ"), case none => "unavailable" }
+fn readableCheck(region: Edges?, guide: Edges) -> string = sideCheck(region, max(guide.left, (guide.left + guide.right) / 2), max(guide.right, (guide.left + guide.right) / 2))
+fn cornerCheck(plain: Edges, corners: Edges) -> string = corners.left + 0.5 < plain.left || corners.right + 0.5 < plain.right ? "less than plain" : (corners.left > plain.left + 0.5 || corners.right > plain.right + 0.5 ? "as expected" : "no extra inset")
+
+style OwnMargins:
+  padding-top="var(--exact-layout-margins-inset-top, 16px)"
+  padding-bottom="var(--exact-layout-margins-inset-bottom, 16px)"
+  padding-left="var(--exact-layout-margins-inset-left, 16px)"
+  padding-right="var(--exact-layout-margins-inset-right, 16px)"
+
+component MarginReading:
+  props:
+    name: string
+    title: string
+    value: Edges?
+    result: string
+  view:
+    row gap=8 align-items="center":
+      column gap=2 flex=1:
+        text title
+        if result != "":
+          text result font-size=13 color="-exact-secondary-label" testId=`sa-margins-${name}-verdict`
+      text measured(value) font-variant-numeric="tabular-nums" testId=`sa-margins-${name}-value`
+
+component Margins:
+  props:
+    routeKey: string
+  state swapped = false
+  action swap:
+    swapped = !swapped
+  resource chain = exactNativeChain("sa-margins-route") as shape Hierarchy
+  resource page = exactGeometry("sa-margins-route") as shape PageBox
+  resource plain = exactGeometry("sa-margins-plain") as shape PlainBox
+  resource inherited = exactGeometry("sa-margins-preserving") as shape InheritedBox
+  resource columnBox = exactGeometry("sa-margins-readable") as shape ReadableBox
+  derive raw = routeEdges(chain)
+  derive minimum = match page.observations { case some(p) => p.systemMinimumLayoutMargins, case none => none }
+  derive route = match page.observations { case some(p) => p.layoutMargins, case none => none }
+  derive own = match plain.observations { case some(p) => p.layoutMargins, case none => none }
+  derive corners = match plain.observations { case some(p) => p.layoutMarginsCorners, case none => none }
+  derive preserved = match inherited.observations { case some(p) => p.layoutMargins, case none => none }
+  derive readable = match columnBox.observations { case some(p) => p.readableContent, case none => none }
+  derive guide = match columnBox.observations { case some(p) => p.readableContentGuide, case none => none }
+  derive routeCheck = match raw { case some(r) => match minimum { case some(m) => sideCheck(route, r.left + m.left, r.right + m.right), case none => "unavailable" }, case none => "unavailable" }
+  derive ownCheck = match raw { case some(r) => match own { case some(o) => sideCheck(own, r.left + o.top - r.top, r.right + o.top - r.top), case none => "unavailable" }, case none => "unavailable" }
+  derive inheritedCheck = match route { case some(r) => match own { case some(o) => sideCheck(preserved, max(r.left, o.left), max(r.right, o.right)), case none => "unavailable" }, case none => "unavailable" }
+  derive adaptedCheck = match own { case some(o) => match corners { case some(c) => cornerCheck(o, c), case none => "unavailable" }, case none => "unavailable" }
+  derive columnCheck = match guide { case some(g) => readableCheck(readable, g), case none => "unavailable" }
+  view:
+    column navigationKey=routeKey navigationScroll="sa-margins-scroll" id="sa-margins-route" testId="sa-margins-route" position="absolute" inset=0 gap=12 -exact-safe-area-ignore="container" -exact-preserves-superview-layout-margins="true":
+      header:
+        text "Margins" role="heading" aria-level=1
+      column id="sa-margins-plain" testId="sa-margins-plain" class=OwnMargins background-color="-exact-secondary-background":
+        text "This view adds its own margins to the safe area." testId="sa-margins-plain-text"
+      column id="sa-margins-preserving" testId="sa-margins-preserving" class=OwnMargins -exact-preserves-superview-layout-margins="true" background-color="-exact-secondary-background":
+        text "This view keeps the page margins." testId="sa-margins-preserving-text"
+      column id="sa-margins-readable" testId="sa-margins-readable" -exact-directional-layout-margins=(swapped ? "0 5 0 30" : "0 30 0 5") padding-left="var(--exact-readable-content-inset-left, 16px)" padding-right="var(--exact-readable-content-inset-right, 16px)":
+        text (swapped ? "Readable region with 5 points leading and 30 trailing." : "Readable region with 30 points leading and 5 trailing.") testId="sa-margins-readable-text"
+      scroll id="sa-margins-scroll" testId="sa-margins-scroll" flex=1 min-height=0:
+        column padding=16 gap=12:
+          button "Swap margins" press=swap buttonStyle="bordered" aria-pressed=swapped testId="sa-margins-swap"
+          text "Top, right, bottom, left in points" color="-exact-secondary-label"
+          MarginReading(name="safe", title="Safe area", value=raw, result="")
+          MarginReading(name="minimum", title="System minimum", value=minimum, result="")
+          MarginReading(name="route", title="Page", value=route, result=routeCheck)
+          MarginReading(name="plain", title="Own margins", value=own, result=ownCheck)
+          MarginReading(name="corners", title="With corners", value=corners, result=adaptedCheck)
+          MarginReading(name="preserving", title="Inherited", value=preserved, result=inheritedCheck)
+          MarginReading(name="readable", title="Readable region", value=readable, result=columnCheck)
+          MarginReading(name="guide", title="Readable guide", value=guide, result="")

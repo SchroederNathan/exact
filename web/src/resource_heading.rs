@@ -15,14 +15,13 @@ pub(crate) fn heading_tag(
     scope: &Scope,
 ) -> Checked<Option<String>> {
     let mut props = exact_kernel_style::PropList::default();
-    for id in node.bindings.iter() {
-        let b = plan.binding(id);
+    let mut live_level = false;
+    for b in crate::plan::bindings(plan, node) {
         if b.kind != BindingKind::Prop
-            || ![
-                PropId::AccessibilityRole as u16,
-                PropId::AccessibilityHeadingLevel as u16,
-            ]
-            .contains(&b.id)
+            || !matches!(
+                PropId::from_wire(b.id),
+                Some(PropId::AccessibilityRole | PropId::AccessibilityHeadingLevel)
+            )
         {
             continue;
         }
@@ -33,17 +32,23 @@ pub(crate) fn heading_tag(
                 let mut scope = scope.clone();
                 scope.finite_items = true;
                 crate::expr::finite(plan, b.expr, &scope, &mut |role| match role.as_str() {
-                    Some(role) if role != "heading" => Ok(String::new()),
-                    _ => Err("A heading role needs constant heading metadata".into()),
+                    Some(_) => Ok(String::new()),
+                    None => Err("A live role needs text".into()),
                 })?;
+                return Ok(None);
+            }
+            // A live level prevents tag promotion, but a later role still needs validation.
+            _ => {
+                live_level = true;
                 continue;
             }
-            // Keep the authored role and live aria-level on the same element.
-            _ => return Ok(None),
         };
         let (id, value) = exact_plan_kernel_helpers::bridge::prop_value(b.id, &value)
             .map_err(|e| format!("{e:?}"))?;
         props.set(id, value);
+    }
+    if live_level {
+        return Ok(None);
     }
     crate::projection::heading_tag(&props)
 }
@@ -55,12 +60,7 @@ pub(crate) fn navigation_shell(plan: &Plan, id: NodesId) -> bool {
         let (child_nodes, child_regions) = plan.children(parent, arm);
         for &ni in child_nodes {
             let node = plan.node(NodesId(ni as u32));
-            if !node.bindings.iter().any(|b| {
-                plan.binding(b).kind == BindingKind::Prop
-                    && plan.binding(b).id == PropId::NavigationKey as u16
-            }) {
-                return None;
-            }
+            crate::plan::first_prop(plan, &node, PropId::NavigationKey)?;
             found = true;
         }
         for &ri in child_regions {
@@ -74,27 +74,19 @@ pub(crate) fn navigation_shell(plan: &Plan, id: NodesId) -> bool {
         }
         Some(found)
     }
-    plan.node(id).handlers.len == 0
-        && !plan.node(id).bindings.iter().any(|b| {
-            plan.binding(b).kind == BindingKind::Prop
-                && plan.binding(b).id == PropId::NavigationKey as u16
-        })
-        && visits(plan, Some(id), plan.node(id).arm) == Some(true)
+    let node = plan.node(id);
+    node.handlers.is_empty()
+        && crate::plan::first_prop(plan, &node, PropId::NavigationKey).is_none()
+        && visits(plan, Some(id), node.arm) == Some(true)
 }
 
 pub(crate) fn outlet_key(plan: &Plan) -> Option<Code> {
     // A covered entry is inert, as the scene reads it: its navigation key is not its outlet's.
-    let key = |n: &exact_plan::NodesRow, id: PropId| {
-        n.bindings
-            .iter()
-            .map(|b| plan.binding(b))
-            .find(|b| b.kind == BindingKind::Prop && b.id == id as u16)
-    };
     *plan.facts.outlet_key.get_or_init(|| {
         plan.nodes
             .iter()
-            .find(|n| key(n, PropId::NavigationBack).is_some())
-            .and_then(|n| key(&n, PropId::NavigationKey))
+            .find(|n| crate::plan::first_prop(plan, n, PropId::NavigationBack).is_some())
+            .and_then(|n| crate::plan::first_prop(plan, &n, PropId::NavigationKey))
             .map(|binding| binding.expr)
     })
 }
@@ -102,9 +94,7 @@ pub(crate) fn outlet_key(plan: &Plan) -> Option<Code> {
 // Pane properties can read expressions declared outside the pane. Their
 // resource inputs belong to the pane even when none of its arms read them.
 pub(crate) fn pane_inputs(plan: &Plan, site: usize) -> Option<Code> {
-    if plan.resources.is_empty() || !crate::routes::split::pane(plan, site) {
-        return None;
-    }
+    (!plan.resources.is_empty() && crate::routes::split::pane(plan, site)).then_some(())?;
     outlet_key(plan).filter(|&code| {
         active::walk(plan, vec![code]).iter().any(|i| {
             i.op.operands()

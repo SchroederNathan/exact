@@ -200,6 +200,7 @@ internal object NativeViewHostLifecycleTest {
         testContainerTouchHandoffClipAndBlocking()
         testDisabledDynamicDescendantAndBypassProviderAccessibility()
         testOrdinaryDisabledHideCleanupInertAndFastExitAccessibility()
+        testSvgAccessibleName()
         testCanvasAccessibilityVisibleIndexAndHoverOverflowAndLiftedReorder()
         testZeroHeightWrapperOcclusionScaleZeroAndPlainAppParity()
         testFadingParent500SiblingsLinearBackdropScalingAndFailLoudApi()
@@ -561,6 +562,30 @@ internal object NativeViewHostLifecycleTest {
         requireEquals(0, container.viewTreeObserver.listenerCountForTest(), "hidden binding detaches layout listener")
 
         host.onDestroy()
+    }
+
+    private fun testSvgAccessibleName() {
+        val view = ExactCanvasView(Context()).apply { setSizeForTest(100, 100) }
+        val scene = SceneState().apply { roots = intArrayOf(1) }
+        val svg = addNode(scene, 1, kind = KIND_SVG)
+        val ax = CanvasAccessibility(view, scene, GestureController(), { _, _, _ -> }, { _, _ -> })
+        fun readImage(): AccessibilityNodeInfo? {
+            scene.revision++
+            return ax.createAccessibilityNodeInfo(svg.id)
+        }
+        svg.role = ROLE_IMAGE
+        for (name in listOf("Food", "Lunch")) {
+            svg.label = name
+            val info = requireNotNull(readImage()) { "Named SVG missing" }
+            requireEquals("android.widget.ImageView", info.className, "SVG class")
+            requireEquals(name, info.contentDescription, "SVG name")
+        }
+        svg.flags = FLAG_AX_HIDDEN
+        requireEquals(null, readImage(), "Hidden SVG")
+        svg.flags = 0
+        svg.label = ""
+        svg.role = ROLE_NONE
+        requireEquals(null, readImage(), "Decorative SVG")
     }
 
     private fun testCanvasAccessibilityVisibleIndexAndHoverOverflowAndLiftedReorder() {
@@ -931,28 +956,28 @@ internal object NativeViewHostLifecycleTest {
         }
 
         // Case 5: Single-source-of-truth border parity between ExactNativeContainer and shared drawBoxBorders.
-        val strokeP = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            style = android.graphics.Paint.Style.STROKE
-        }
+        val strokeP = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        strokeP.style = android.graphics.Paint.Style.STROKE
         val fillP = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-        for (uniform in listOf(true, false)) {
-            val contCanvas = Canvas()
+        val path = BoxPath()
+        val ink = 0xFF112233.toInt()
+        for (corners in listOf("square", "even", "uneven")) {
             val refCanvas = Canvas()
-            val borderCont = ExactNativeContainer(ctx).apply {
-                setSizeForTest(120, 80)
-                if (uniform) {
-                    setBorder(4f, 4f, 4f, 4f, 0xFF112233.toInt(), 0xFF112233.toInt(), 0xFF112233.toInt(), 0xFF112233.toInt(), 12f)
-                } else {
-                    setBorder(2f, 4f, 6f, 8f, 0xFFFF0000.toInt(), 0xFF00FF00.toInt(), 0xFF0000FF.toInt(), 0xFFFFFF00.toInt(), -1f)
-                }
-            }
-            borderCont.draw(contCanvas)
-            if (uniform) {
-                drawBoxBorders(refCanvas, 120f, 80f, 4f, 4f, 4f, 4f, 0xFF112233.toInt(), 0xFF112233.toInt(), 0xFF112233.toInt(), 0xFF112233.toInt(), 12f, strokeP, fillP)
+            val borderCont = ExactNativeContainer(ctx).apply { setSizeForTest(120, 80) }
+            if (corners == "square") {
+                borderCont.setBorder(2f, 4f, 6f, 8f, 0xFFFF0000.toInt(), 0xFF00FF00.toInt(), 0xFF0000FF.toInt(), 0xFFFFFF00.toInt())
+                drawBoxBorders(refCanvas, 120f, 80f, 2f, 4f, 6f, 8f, 0xFFFF0000.toInt(), 0xFF00FF00.toInt(), 0xFF0000FF.toInt(), 0xFFFFFF00.toInt(), null, path, strokeP, fillP)
             } else {
-                drawBoxBorders(refCanvas, 120f, 80f, 2f, 4f, 6f, 8f, 0xFFFF0000.toInt(), 0xFF00FF00.toInt(), 0xFF0000FF.toInt(), 0xFFFFFF00.toInt(), -1f, strokeP, fillP)
+                val (tl, tr, br, bl) = if (corners == "even") List(4) { 12f } else listOf(16f, 12f, 8f, 4f)
+                val radii = floatArrayOf(tl, tl, tr, tr, br, br, bl, bl)
+                borderCont.setCornerRadiiPx(tl, tr, br, bl, drawViaPath = false)
+                borderCont.setBorder(4f, 4f, 4f, 4f, ink, ink, ink, ink)
+                drawBoxBorders(refCanvas, 120f, 80f, 4f, 4f, 4f, 4f, ink, ink, ink, ink, radii, path, strokeP, fillP)
             }
-            requireEquals(refCanvas.ops.map { it.toString() }, contCanvas.ops.map { it.toString() }, "border draw parity uniform=$uniform")
+            repeat(2) { frame ->
+                val drawn = Canvas().also(borderCont::draw)
+                requireEquals(refCanvas.ops.map { it.toString() }, drawn.ops.map { it.toString() }, "border corners=$corners frame=$frame")
+            }
         }
         host.onDestroy()
     }

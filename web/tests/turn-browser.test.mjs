@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
 import {turnFailures} from './turn-laws.mjs';
+import {inlineDevelopment} from './support/route-scripts.mjs';
 import {fixtureReady} from './support/browser.mjs';
 describe('counted turn work',()=>{
 let browser,server,temp,html,releaseHTML;
@@ -29,7 +30,7 @@ beforeAll(async()=>{
   temp=mkdtempSync(resolve(tmpdir(),'exact-turn-'));
   const child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','turn'],{env:{...process.env,CARGO_INCREMENTAL:'0',EXACT_TURN_OUTPUT:temp},stdout:'inherit',stderr:'inherit'});
   expect(await child.exited).toBe(0);
-  html=readFileSync(resolve(temp,'dev/index.html'),'utf8');releaseHTML=readFileSync(resolve(temp,'release/index.html'),'utf8');
+  html=inlineDevelopment(resolve(temp,'dev'),readFileSync(resolve(temp,'dev/index.html'),'utf8'));releaseHTML=readFileSync(resolve(temp,'release/index.html'),'utf8');
   html=once(html,'function kept(id,key,inputs,compute,site){','function kept(id,key,inputs,compute,site){$work.cacheReads++;');
   html=once(html,'const cacheEqual=(a,b)=>Object.is(a,b)||','const cacheEqual=(a,b)=>(($work.compares++),Object.is(a,b))||');
   html=once(html,'let cursor=parent.firstElementChild;for(const row of rows){','let cursor=parent.firstElementChild;for(const row of rows){$work.patchRows++;');
@@ -120,7 +121,7 @@ test('one input costs its changed dependency closure across retained row counts'
 test('actual runtime mutations refuse repeated work, redundant writes and a stale shown region',async()=>{
   for(const [name,from,to,law] of [
     ['unrelated bindings',"old=bindingCache.get(identity);if(old&&","old=bindingCache.get(identity);if(false&&old&&",'bindings'],
-    ['redundant inert write','if(node.inert!==inert)node.inert=inert;','node.inert=inert;','writes'],
+    ['redundant inert write','if(node.inert!==inert){node.inert=inert','{node.inert=inert','writes'],
     ['hidden region walk','if(!visible){const covered=members?scopeCovered(identity,old,version,members,site,key):old;scopeKeep(identity,covered?.scope);return covered?.value||[];}','','bindings'],
     ['stale on show','const inputs=version(site,key);if(old&&!old.invalid&&','const inputs=version(site,key);if(old||false&&','show'],
   ]){

@@ -9,6 +9,7 @@ use crate::failure_tests::{Host, Op};
 use exact_scene::{Side, Tables};
 use std::collections::BTreeMap;
 
+#[path = "kept_tests/generated_tests.rs"]
 mod generated;
 
 /// A scene as lines two engines of the same state agree on: nodes numbered in preorder,
@@ -170,6 +171,20 @@ pub(crate) fn settle(host: &mut Host) -> Result<(), String> {
         }
     }
     Err("publication never settles".into())
+}
+
+/// The complete revision a host applies and acknowledges. Only the document
+/// generation differs by construction, even for two sessions with the same id.
+#[cfg(exact_native)]
+pub(crate) fn present_one(host: &mut Host) -> Vec<u8> {
+    let mut revision = host.engine.take_revision().unwrap().unwrap();
+    let h = revision.header;
+    host.scene.apply(&revision).unwrap();
+    let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+    assert_eq!(host.engine.acknowledge(ack), Verdict::Accepted);
+    assert!(host.engine.take_revision().unwrap().is_none());
+    revision.header.generation = 0;
+    serde_json::to_vec(&revision).unwrap()
 }
 
 pub(crate) fn booted(plan: &Plan) -> Host {
@@ -771,15 +786,7 @@ fn seeded_rebuilt_rows_move_the_label_and_clear_only_the_scratch_node() {
         .insert(7, (PaintOrder::new(7, 4, 0, 0), String::new()));
     let mut rows = Sides::default();
     let mut removed = Vec::new();
-    let compared = crate::carried::diff_node_sides(
-        7,
-        true,
-        &Sides::default(),
-        &mut now,
-        true,
-        &mut rows,
-        &mut removed,
-    );
+    let compared = Sides::default().diff_node(7, true, &mut now, true, &mut rows, &mut removed);
     assert_eq!(compared, 1);
     assert_eq!(rows.labels[&7].1, "renamed");
     assert_eq!(rows.labels[&7].1.as_ptr(), buffer);
@@ -800,15 +807,7 @@ fn a_label_update_keeps_the_verified_rank() {
     for keep in [true, false] {
         let mut rows = Sides::default();
         let mut removed = Vec::new();
-        let count = crate::carried::diff_node_sides(
-            7,
-            keep,
-            &held,
-            &mut fresh,
-            false,
-            &mut rows,
-            &mut removed,
-        );
+        let count = held.diff_node(7, keep, &mut fresh, false, &mut rows, &mut removed);
         assert_eq!(rows.labels, fresh.labels);
         assert!(rows.stacking.is_empty());
         assert_eq!(removed.len(), usize::from(!keep));
@@ -1025,4 +1024,79 @@ component App
             );
         }
     }
+}
+
+#[test]
+fn keyed_siblings_gain_and_lose_isolation_after_a_positioned_descendant_moves() {
+    let plan = contract::compile(
+        r#"component App
+  state items = ["plain", "wrap"]
+  action swap
+    items = items.slice(1).concat(items.slice(0, 1))
+  view
+    column
+      button "Swap" press=swap testId="swap"
+      column
+        for item in items key=item
+          column width=10 height=10 testId=item
+            if item == "wrap"
+              box position="relative" width=10 height=10
+"#,
+    )
+    .unwrap();
+    let mut live = booted(&plan);
+    let mut whole = booted(&plan);
+    whole.engine.tests.seed = Seed::FullProjection;
+    let plain = live.node("plain");
+    for isolated in [true, false] {
+        for host in [&mut live, &mut whole] {
+            assert_eq!(host.apply(&Op::Press("swap")), "(Queued, Accepted)");
+            settle(host).unwrap();
+        }
+        assert_eq!(live.scene.tables(), whole.scene.tables());
+        assert_eq!(
+            live.scene
+                .row::<exact_scene::PaintOrder>(plain)
+                .is_some_and(|(row, _)| row.isolated != 0),
+            isolated
+        );
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn unrelated_opacity_does_not_reread_the_rows_of_a_keyed_move() {
+    let src = r#"component App
+  state items = ["a", "b", "c", "d"]
+  action rotate
+    items = items.slice(1).concat(items.slice(0, 1))
+  view
+    column
+      button "Move" press=rotate testId="move"
+      box width=10 height=10 STYLE
+      column
+        for item in items key=item
+          column width=10 height=10
+            box width=8 height=8
+"#;
+    let reads = |style| {
+        let plan = contract::compile(&src.replace("STYLE", style)).unwrap();
+        let mut host = booted(&plan);
+        let rows = |h: &Host| {
+            h.engine
+                .session
+                .as_ref()
+                .unwrap()
+                .core()
+                .counters()
+                .reader_row_reads
+        };
+        let before = rows(&host);
+        assert_eq!(host.apply(&Op::Press("move")), "(Queued, Accepted)");
+        settle(&mut host).unwrap();
+        rows(&host) - before
+    };
+    let plain = reads("");
+    assert!(plain > 0);
+    assert_eq!(reads("opacity=0.6"), plain);
 }

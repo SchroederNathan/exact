@@ -274,6 +274,46 @@ fn a_title_selects_tooltips_independently_of_menus() {
 }
 
 #[test]
+fn menu_shortcut_hooks_follow_projected_buttons_and_command_arrows() {
+    use exact_macos::{build::select_for_plan, links::emit_links, MacosAppConfig};
+    let config = MacosAppConfig::defaults_for("Links");
+    let keys = r#"aria-keyshortcuts="Meta+Shift+S""#;
+    let arrow = r#"aria-keyshortcuts="Meta+Shift+ArrowDown""#;
+    for (header, body, style, bar, needed) in [
+        ("", arrow, "", "auto", true),
+        (keys, "", "", "auto", true),
+        ("", keys, "", "auto", false),
+        ("", "", "", "auto", false),
+        (keys, "", r#"appearance="none""#, "auto", false),
+        (keys, "", "", "none", false),
+    ] {
+        let source = format!(
+            r#"routes nav:
+  home "/"
+
+component App:
+  state n = 0
+  action share:
+    n = n + 1
+  view:
+    main navigationKey=`${{top(nav).id}}`:
+      column navigationKey=`${{top(nav).id}}` navigationBar="{bar}":
+        header {style}:
+          h1 "Notes"
+          button "Share" {header} press=share
+        button "Body" -exact-menu="file" {body} press=share
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let selected = select_for_plan(&plan, &config, true);
+        assert!(selected.menus && selected.nav_chrome);
+        let (_, links) = emit_links(&selected);
+        assert_eq!(links.contains("func macBarShortcut("), needed);
+        assert_eq!(links.contains("func macEditorArrow("), needed);
+    }
+}
+
+#[test]
 fn links_select_window_support_only_when_the_target_can_open_a_window() {
     use exact_macos::{build::select_for_plan, MacosAppConfig};
     let app = include_str!("links/app.contract");
@@ -353,6 +393,16 @@ fn settings_link_opens_and_reuses_its_own_window() {
 #[test]
 #[ignore = "presents an AppKit status popover on a logged-in Mac"]
 fn status_popover_follows_its_button() {
+    status_popover_window(false);
+}
+
+#[test]
+#[ignore = "presents an AppKit status popover on a logged-in Mac with a worker session"]
+fn status_popover_on_worker() {
+    status_popover_window(true);
+}
+
+fn status_popover_window(worker: bool) {
     let app = tempfile::tempdir().unwrap();
     std::fs::write(
         app.path().join("app.contract"),
@@ -361,14 +411,56 @@ fn status_popover_follows_its_button() {
     .unwrap();
     std::fs::write(
         app.path().join("app.json"),
-        r#"{"app":{"name":"Panel","id":"org.example.panel"},"host":{"macos":{"activationPolicy":"accessory"}}}"#,
+        serde_json::json!({
+            "app":{"name":"Panel","id":"org.example.panel"},
+            "grants":["clipboard.write"],
+            "host":{"macos":{"activationPolicy":"accessory","workerEngine":worker}}
+        })
+        .to_string(),
     )
     .unwrap();
     exercise_window(
         app.path(),
-        &workspace_root().join("target/macos-status-popover"),
+        &workspace_root().join(format!("target/macos-status-popover-{worker}")),
         "Panel",
-        include_str!("PopoverWindow.swift"),
+        &include_str!("PopoverWindow.swift").replace("expectsWorker", &worker.to_string()),
         true,
+    );
+}
+
+#[test]
+#[ignore = "runs a release AppKit window with a direct session"]
+fn popover_commands_on_main() {
+    popover_window(false);
+}
+
+#[test]
+#[ignore = "runs a release AppKit window with a worker session"]
+fn popover_commands_on_worker() {
+    popover_window(true);
+}
+
+fn popover_window(worker: bool) {
+    let app = tempfile::tempdir().unwrap();
+    std::fs::write(
+        app.path().join("app.contract"),
+        include_str!("popover_commands.contract"),
+    )
+    .unwrap();
+    std::fs::write(
+        app.path().join("app.json"),
+        serde_json::json!({
+            "app":{"name":"Popover","id":"org.example.popover"},
+            "host":{"macos":{"workerEngine":worker}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    exercise_window(
+        app.path(),
+        &workspace_root().join(format!("target/macos-popover-{worker}")),
+        "Popover",
+        &include_str!("PopoverCommandsWindow.swift").replace("expectsWorker", &worker.to_string()),
+        false,
     );
 }

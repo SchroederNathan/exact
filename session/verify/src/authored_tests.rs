@@ -9,6 +9,32 @@ fn expected(test: &TestDecl) -> Result<(&str, &str, Option<Body>), String> {
 }
 
 #[test]
+fn a_timer_requesting_a_native_edit_cannot_earn_a_held_claim() {
+    let dir = crate::replay::Dir(crate::replay::fresh().unwrap());
+    std::fs::write(
+        dir.0.join("app.contract"),
+        r#"component App:
+  action replace:
+    setRangeText("draft", "New")
+  task change when true:
+    after(20, replace)
+  view:
+    input aria-label="Draft" id="draft" testId="draft"
+"#,
+    )
+    .unwrap();
+    let tests =
+        contract::tests("test \"replace\"\n  clock +20\n  expect tree has \"draft\"\n").unwrap();
+    let carrier = exact_session::built_carrier();
+    let app = super::TestApp::new(&dir.0, &carrier);
+    let claim = super::check(&tests[0], app, false, &super::Journal::default());
+    let super::Outcome::Unknown { obligation } = claim.outcome() else {
+        panic!("{claim}");
+    };
+    assert!(obligation.contains("line 2") && obligation.contains("setRangeText"), "{claim}");
+}
+
+#[test]
 fn enter_replays_the_named_field_only_as_a_complete_key() {
     use exact_session::api::Input;
     let input = Input::Enter { target: "search title".into() };

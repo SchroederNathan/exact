@@ -1,36 +1,9 @@
 //! One source reply is one page. The aggregate is only materialized on a full read.
 use super::*;
+use crate::control_emission::optional;
+use crate::events::Template;
 
 const RUNTIME: &str = include_str!("sources-pages.js");
-
-// A transient gate closure would discard a committed prefix even if a later
-// pass reopened it. Settle the inputs first, keeping the request slots fixed.
-pub(crate) fn order_gates(plan: &Plan, head: &mut String, runtime: String) -> Checked<String> {
-    use crate::active::events::replace_once;
-    let order = crate::derive::reply_order(plan, true)?;
-    if order.iter().copied().eq(0..order.len()) {
-        return Ok(runtime);
-    }
-    if super::keyed(plan) {
-        return replace_once(
-            &runtime,
-            "resources.forEach((f,family)=>{",
-            &format!("{order:?}.forEach(family=>{{const f=resources[family];"),
-        );
-    }
-    if head.contains("function routeGates(){") {
-        *head = replace_once(
-            head,
-            "for(const [index,row]of resources.entries()){",
-            &format!("for(const index of {order:?}){{const row=resources[index];"),
-        )?;
-    }
-    replace_once(
-        &runtime,
-        "for(const [index,r]of resources.entries()){",
-        &format!("for(const index of {order:?}){{const r=resources[index];"),
-    )
-}
 
 pub(crate) fn page_helpers(app: bool) -> String {
     use exact_plan::bytecode::{MAX_LIST_STEPS, MAX_VALUE_BYTES, MAX_VALUE_DEPTH, MAX_VALUE_NODES};
@@ -63,11 +36,9 @@ fn projection_checks(plan: &Plan, resource: exact_plan::ResourcesId) -> String {
             None => format!("{call};"),
         });
     }
-    if checks.is_empty() {
-        String::new()
-    } else {
+    optional(!checks.is_empty(), || {
         format!("check:row=>{{{}}},", checks.into_iter().collect::<String>())
-    }
+    })
 }
 
 pub(crate) fn row(plan: &Plan, page: &exact_plan::ResourcePagesRow) -> Checked<String> {
@@ -84,14 +55,15 @@ pub(crate) fn row(plan: &Plan, page: &exact_plan::ResourcePagesRow) -> Checked<S
     let app = crate::app_data::esm::resource(plan, row);
     let (request, origin, selected) = if app {
         let args = crate::app_data::esm::arguments(plan, row)?;
-        (format!("({{pageArgs:[{args}]}})"), "", "v".into())
+        let generation = pick(crate::admission::auth::declared(plan), "gen:accountGen,");
+        (
+            format!("({{{generation}pageArgs:[{args}]}})"),
+            "",
+            "v".into(),
+        )
     } else {
-        let (source, fetch) = plan
-            .fetches
-            .iter()
-            .enumerate()
-            .find(|(_, f)| plan.str(plan.sources[f.source.0 as usize].name) == name)
-            .ok_or("paginated resource needs a declared source")?;
+        let source = fetch_index(plan, name).ok_or("paginated resource needs a declared source")?;
+        let fetch = &plan.fetches[source];
         let args = arguments(plan, row)?;
         (
             format!("pageRequest({source},[{args}])"),
@@ -100,7 +72,6 @@ pub(crate) fn row(plan: &Plan, page: &exact_plan::ResourcePagesRow) -> Checked<S
         )
     };
     let decode = decode_reply(plan, elem, &selected, Some(plan.str(row.name)), true)?;
-    let decode = crate::admission::auth::seen(plan, row, decode);
     let decode = format!("pageDecoder((v,charge,text)=>{decode})");
     Ok(format!(
         "pages({{{checks}pageLimit:{},source:{},origin:{},gate:()=>{gate},query:()=>{query},request:p0=>{request},next:(p0,p1)=>{next},decode:{decode}}})",
@@ -126,11 +97,9 @@ pub(super) fn members(gates: &mut String, app_families: bool) -> Checked<()> {
     }
 }
 
-pub(super) fn wire(mut runtime: String, keyed: bool, app: bool) -> Checked<String> {
+pub(super) fn wire(mut runtime: String, keyed: bool, app: bool, account: bool) -> Checked<String> {
     if keyed {
-        runtime = replace_once(
-            &runtime,
-            "if(!f.entries)return;",
+        runtime.patch("if(!f.entries)return;",
             concat!(
                 "if(f.pageLimit){if(pageGate(f,family))changed=true;return;}",
                 "if(f.inputs){if(pageScalarGate(f,family,forced.delete(family)))changed=true;return;}",
@@ -138,9 +107,7 @@ pub(super) fn wire(mut runtime: String, keyed: bool, app: bool) -> Checked<Strin
             ),
         )?;
     } else {
-        runtime = replace_once(
-            &runtime,
-            "for(const r of resources){const enabled=r.gate();if(enabled!==r.enabled){",
+        runtime.patch("for(const r of resources){const enabled=r.gate();if(enabled!==r.enabled){",
             concat!(
                 "for(const [index,r]of resources.entries()){",
                 "if(r.pageLimit){if(pageGate(r,index))changed=true;continue;}",
@@ -149,39 +116,38 @@ pub(super) fn wire(mut runtime: String, keyed: bool, app: bool) -> Checked<Strin
                 "if(enabled!==r.enabled||enabled&&!r.platform&&!r.pending&&forced.has(index)){"
             ),
         )?;
-        runtime = replace_once(
-            &runtime,
+        runtime.patch(
             "else if(r.enabled!==before[index]||forced.has(index))",
             "else if(!r.pageLimit&&!r.inputs&&(r.enabled!==before[index]||forced.has(index)))",
         )?;
     }
     // Keep the prior page vector and its committed length. The getter is
     // non-enumerable so saving a turn never materializes the aggregate.
-    runtime = replace_once(
-        &runtime,
+    runtime.patch(
         "resources:resources.map(r=>(",
         "resources:resources.map(r=>r.pageLimit?pageResource({...r}):(",
     )?;
-    runtime = replace_once(
-        &runtime,
+    runtime.after(
         "...saved.resources);",
-        "...saved.resources);for(const row of resources)if(row.pageLimit)pageRestore(row);",
+        "for(const row of resources)if(row.pageLimit)pageRestore(row);",
     )?;
     let scalar = concat!(
         "row.active=null;row.pending=false;row.failed=!success;",
         "row.failure=answer.failure||null;if(success)row.value=answer.value;"
     );
-    runtime = replace_once(
-        &runtime,
+    runtime.patch(
         scalar,
         &format!("if(row.pageLimit)pageAnswer(row,entry,answer);else{{{scalar}}}"),
     )?;
+    let mut helpers = page_helpers(app);
     if app {
+        let login = pick(account, "entry.request.gen===accountGen&&");
+        helpers.patch("/*page.login*/", login)?;
         let launch = "for(const entry of wanted)if(!entry.capability){";
         let send = "if(entry.request.pageArgs)continue;";
-        runtime = replace_once(&runtime, launch, &format!("{launch}{send}"))?;
+        runtime.after(launch, send)?;
     }
-    runtime.push_str(&page_helpers(app));
+    runtime.push_str(&helpers);
     Ok(runtime)
 }
 

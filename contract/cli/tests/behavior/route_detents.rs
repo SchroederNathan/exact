@@ -92,6 +92,35 @@ fn selects_checked_literals_per_build_even_with_a_warm_session() {
 }
 
 #[test]
+fn both_plans_resolve_a_shared_undimmed_limit() {
+    let path = entry();
+    let mut session = CompileSession::new();
+    session.set_contract_overlay(
+        &path,
+        SOURCE.replace(
+            r#"android.detents="48%,large""#,
+            r#"android.detents="large,48%" undimmed="large" scrollExpands=false"#,
+        ),
+    );
+    for (target, index) in [("ios", 1), ("android", 0)] {
+        let PortCompiled::Ordinary(plan, _) = session
+            .check_target(&path, Some(target), &mut Default::default())
+            .unwrap()
+        else {
+            panic!("expected an ordinary plan");
+        };
+        let plan = Plan::decode(&plan.encode()).unwrap();
+        let options = &plan.route_sheet_options[0];
+        let route = &plan.routes[options.route.0 as usize];
+        assert_eq!(
+            plan.sheet_stop(route, plan.str(options.undimmed)),
+            Some(index)
+        );
+        assert_eq!(options.scroll_expands(), Some(false));
+    }
+}
+
+#[test]
 fn detent_percentages_match_the_reported_range() {
     let source = |shared: &str, android: &str| {
         SOURCE
@@ -148,6 +177,14 @@ fn refuses_invalid_fields_on_both_targets() {
     let original = r#"modal detents="370,large" android.detents="48%,large""#;
     for (fields, expected) in [
         (r#"modal android.detents="large""#, "route-detents"),
+        (
+            r#"modal detents="300 large" android.detents="50% large" undimmed="300""#,
+            "route-sheet-options",
+        ),
+        (
+            r#"modal detents="300 large" android.detents="300 300" undimmed="300""#,
+            "route-sheet-options",
+        ),
         (r#"modal detents="1" android.detents=42"#, "route-detents"),
         (
             r#"modal detents="1" android.detents="101%""#,

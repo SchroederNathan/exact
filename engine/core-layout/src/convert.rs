@@ -1,8 +1,5 @@
 //! A computed style as the solvers' box style.
 use super::CoreLayoutDriver;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use alloc::rc::Rc;
 use exact_core::{
     layout_seam::LayoutKind,
@@ -15,6 +12,20 @@ use exact_core::{
 use exact_layout::*;
 
 impl CoreLayoutDriver {
+    fn auto_lengths<const N: usize>(
+        &mut self,
+        values: [StyleValue; N],
+        signed: bool,
+    ) -> Result<[LengthValue; N], CoreFault> {
+        let mut out = [LengthValue::Auto; N];
+        if values != [StyleValue::Auto; N] {
+            for (length, value) in out.iter_mut().zip(values) {
+                *length = self.box_length(value, signed, LengthValue::Auto)?;
+            }
+        }
+        Ok(out)
+    }
+
     #[inline(always)]
     fn box_length(
         &mut self,
@@ -50,7 +61,9 @@ impl CoreLayoutDriver {
         id: exact_core::SlotId,
         style: &ComputedStyle,
     ) -> Result<Option<(Rc<ComputedStyle>, Rc<BoxStyle>)>, CoreFault> {
-        if self.tables.is_some() || self.observations.is_some() {
+        if self.tables.as_deref().is_some_and(|t| t.affects(id))
+            || self.observations.as_deref().is_some_and(|o| o.affects(id))
+        {
             return Ok(None);
         }
         let Some(meta) = self.nodes.find(&super::slot_key(id)) else {
@@ -59,10 +72,21 @@ impl CoreLayoutDriver {
         let Some(key) = meta.key else {
             return Ok(None);
         };
-        if meta.kind != LayoutKind::Container || meta.style.insets == style.insets {
+        if meta.kind != LayoutKind::Container
+            || meta.style.insets == style.insets
+            || meta.style.width != style.width
+            || meta.style.height != style.height
+            || meta.style.position != style.position
+            || meta.style.display != style.display
+        {
             return Ok(None);
         }
         let old = meta.style.insets;
+        for (from, to) in old.into_iter().zip(style.insets) {
+            if from != to && !matches!((from, to), (StyleValue::Length(_), StyleValue::Length(_))) {
+                return Ok(None);
+            }
+        }
         let mut next = (*meta.style).clone();
         next.insets = style.insets;
         if next != *style {
@@ -72,9 +96,6 @@ impl CoreLayoutDriver {
         for (i, from) in old.into_iter().enumerate() {
             let to = style.insets[i];
             if from != to {
-                if !matches!((from, to), (StyleValue::Length(_), StyleValue::Length(_))) {
-                    return Ok(None);
-                }
                 solved.inset[i] = self.box_length(to, true, LengthValue::Auto)?;
             }
         }
@@ -84,14 +105,14 @@ impl CoreLayoutDriver {
     fn grouped_length(
         &mut self,
         value: StyleValue,
-        mounted: impl FnOnce([i32; 2]) -> i32,
+        mounted: impl FnOnce([i32; 3]) -> i32,
     ) -> Result<LengthValue, CoreFault> {
         let (fallback, inset) = match value {
             StyleValue::ControllerMargin(x) => (x, 0),
             StyleValue::ControllerPadding(x, y) => (x, y),
             _ => return self.box_length(value, true, LengthValue::Px(0.)),
         };
-        let slot = self.math_slot.ok_or(CoreFault::MalformedStyle)?;
+        let (slot, _) = self.math_slot.ok_or(CoreFault::MalformedStyle)?;
         self.observe_query(slot);
         let minimum = self.observations.as_ref().unwrap().queries[&slot].minimum_margins;
         let units = minimum
@@ -107,6 +128,9 @@ impl CoreLayoutDriver {
         limits: &mut [Option<i32>; 4],
     ) -> Result<[LengthValue; 4], CoreFault> {
         let initial = LengthValue::Px(0.);
+        if values == [StyleValue::Length(0); 4] {
+            return Ok([initial; 4]);
+        }
         let mut padding = [initial; 4];
         for (edge, value) in values.into_iter().enumerate() {
             if let StyleValue::Math(id) = value {
@@ -127,12 +151,22 @@ impl CoreLayoutDriver {
         style: &ComputedStyle,
     ) -> Result<BoxStyle, CoreFault> {
         let uniform_border = style.border.length(0)?.unwrap_or(0).max(0);
-        let painted = style.painted_border();
-        let border_side = |i: usize| -> Result<LayoutUnit, CoreFault> {
-            let sum = uniform_border
-                .checked_add(exact_core::layout_seam::point_units(painted[i])?)
-                .ok_or(CoreFault::IntegerOverflow)?;
-            Ok(LayoutUnit::from_raw(sum))
+        let sides = style.layout_border();
+        let border = if uniform_border == 0 && sides == [0.0; 4] {
+            LayoutSides::default()
+        } else {
+            let border_side = |i: usize| -> Result<LayoutUnit, CoreFault> {
+                let sum = uniform_border
+                    .checked_add(exact_core::layout_seam::point_units(sides[i])?)
+                    .ok_or(CoreFault::IntegerOverflow)?;
+                Ok(LayoutUnit::from_raw(sum))
+            };
+            LayoutSides {
+                top: border_side(0)?,
+                right: border_side(1)?,
+                bottom: border_side(2)?,
+                left: border_side(3)?,
+            }
         };
         if kind == LayoutKind::Scroll && style.flex_direction.reversed() {
             return Err(CoreFault::LayoutRefused(
@@ -143,29 +177,13 @@ impl CoreLayoutDriver {
         if kind == LayoutKind::Scroll && !style.written(StylePropId::OVERFLOW_Y) {
             ov[1] = 3;
         }
-        let overflow_axis = |code: u16| -> Result<Overflow, CoreFault> {
-            match code {
-                0 => Ok(Overflow::Visible),
-                1 => Ok(Overflow::Hidden),
-                2 => Ok(Overflow::Scroll),
-                3 => Ok(Overflow::Auto),
-                4 => Ok(Overflow::Clip),
-                _ => Err(CoreFault::MalformedStyle),
-            }
-        };
         let display = match style.display {
             CoreDisplay::Block => Display::Block,
             CoreDisplay::Flex => Display::Flex,
             CoreDisplay::None => Display::None,
             CoreDisplay::Grid => Display::Grid,
         };
-        let position = match style.position {
-            0 => Position::Static,
-            1 => Position::Relative,
-            2 => Position::Absolute,
-            3 => Position::Sticky,
-            _ => return Err(CoreFault::MalformedStyle),
-        };
+        let position = pick(&POSITION, u16::from(style.position))?;
         let writing = Writing {
             direction: match style.direction {
                 CoreDir::Ltr => Direction::Ltr,
@@ -175,8 +193,7 @@ impl CoreLayoutDriver {
         };
         let (ar_auto, ar_pair) = style.aspect_ratio();
         let mut aspect_ratio = ar_pair.and_then(|[w, h]| {
-            let r = w / h;
-            (w > 0. && h > 0. && r.is_finite() && r > 0.).then(|| AspectRatio::new(w, h))
+            exact_core::style_ir::valid_aspect_ratio([w, h]).then(|| AspectRatio::new(w, h))
         });
         let aspect_ratio_content_box = ar_auto && aspect_ratio.is_some();
         let leaf_sizing = match kind {
@@ -194,6 +211,13 @@ impl CoreLayoutDriver {
             },
             _ => LeafSizing::Intrinsic,
         };
+        if (LeafSizing::Replaced {
+            ratio_from_host: true,
+        }) == leaf_sizing
+        {
+            // The leaf answers with the natural ratio, or else with this one.
+            aspect_ratio = None;
+        }
         // A block or grid parent also reads preferred sizes. Only the basis
         // belongs to the flex item and requires a flex parent.
         let mut preferred = |value| match value {
@@ -222,65 +246,40 @@ impl CoreLayoutDriver {
         let mut out = BoxStyle {
             display,
             position,
-            inset: [
-                self.box_length(style.insets[0], true, LengthValue::Auto)?,
-                self.box_length(style.insets[1], true, LengthValue::Auto)?,
-                self.box_length(style.insets[2], true, LengthValue::Auto)?,
-                self.box_length(style.insets[3], true, LengthValue::Auto)?,
-            ],
+            inset: self.auto_lengths(style.insets, true)?,
             size,
-            min_size: [
-                self.box_length(style.limits[0][0], false, LengthValue::Auto)?,
-                self.box_length(style.limits[0][1], false, LengthValue::Auto)?,
-            ],
-            max_size: [
-                self.box_length(style.limits[1][0], false, LengthValue::Auto)?,
-                self.box_length(style.limits[1][1], false, LengthValue::Auto)?,
-            ],
+            min_size: self.auto_lengths(style.limits[0], false)?,
+            max_size: self.auto_lengths(style.limits[1], false)?,
             box_sizing: if style.border_box {
                 BoxSizing::BorderBox
             } else {
                 BoxSizing::ContentBox
             },
             padding: self.padding_lengths(style.padding, &mut limits)?,
-            margin: [
-                // A headerless first section starts at the controller’s list origin.
-                self.grouped_length(style.margin[0], |_| 0)?,
-                self.grouped_length(style.margin[1], |m| m[1])?,
-                self.box_length(style.margin[2], true, LengthValue::Px(0.))?,
-                self.grouped_length(style.margin[3], |m| m[0])?,
-            ],
-            border: LayoutSides {
-                top: border_side(0)?,
-                right: border_side(1)?,
-                bottom: border_side(2)?,
-                left: border_side(3)?,
-            },
-            overflow: [overflow_axis(ov[0])?, overflow_axis(ov[1])?],
+            border,
+            overflow: [pick(&OVERFLOW, ov[0])?, pick(&OVERFLOW, ov[1])?],
             flex_direction: match style.flex_direction {
                 CoreFlexDir::Row => FlexDirection::Row,
                 CoreFlexDir::Column => FlexDirection::Column,
                 CoreFlexDir::RowReverse => FlexDirection::RowReverse,
                 CoreFlexDir::ColumnReverse => FlexDirection::ColumnReverse,
             },
-            flex_wrap: match style.wrap {
-                0 => FlexWrap::Nowrap,
-                1 => FlexWrap::Wrap,
-                2 => FlexWrap::WrapReverse,
-                _ => return Err(CoreFault::MalformedStyle),
-            },
+            flex_wrap: pick(&FLEX_WRAP, u16::from(style.wrap))?,
             flex_grow: style.grow(),
             flex_shrink: style.shrink(),
             flex_basis,
             flex_item_keywords,
-            gap: [
-                self.box_length(style.gap[1], false, LengthValue::Px(0.))?,
-                self.box_length(style.gap[0], false, LengthValue::Px(0.))?,
-            ],
             align_items: match style.align {
                 Align::Start => AlignItems::Start,
                 Align::Center => AlignItems::Center,
                 Align::End => AlignItems::End,
+                // The initial value is `normal`, which a grid does not stretch
+                // images or boxes with a ratio for (CSS Grid 2 §6.2).
+                Align::Stretch
+                    if display == Display::Grid && !style.written(StylePropId::ALIGN) =>
+                {
+                    AlignItems::Normal
+                }
                 Align::Stretch => AlignItems::Stretch,
                 Align::FlexStart => AlignItems::FlexStart,
                 Align::FlexEnd => AlignItems::FlexEnd,
@@ -295,6 +294,20 @@ impl CoreLayoutDriver {
             aspect_ratio_content_box,
             ..Default::default()
         };
+        if style.margin != [StyleValue::Length(0); 4] {
+            out.margin = [
+                self.grouped_length(style.margin[0], |m| m[2])?,
+                self.grouped_length(style.margin[1], |m| m[1])?,
+                self.box_length(style.margin[2], true, LengthValue::Px(0.))?,
+                self.grouped_length(style.margin[3], |m| m[0])?,
+            ];
+        }
+        if style.gap != [StyleValue::Length(0); 2] {
+            out.gap = [
+                self.box_length(style.gap[1], false, LengthValue::Px(0.))?,
+                self.box_length(style.gap[0], false, LengthValue::Px(0.))?,
+            ];
+        }
         // A declared template with no linked resolver is refused, never laid out as none.
         if let Some(code) = style.justify_items() {
             out.grid_container.justify_items =
@@ -371,7 +384,7 @@ impl CoreLayoutDriver {
             crate::table::apply_cell_padding(style, self.terminal_tables, &mut out);
         }
         if out.is_scroll_container() && self.math.is_some() {
-            if let Some(slot) = self.math_slot {
+            if let Some((slot, _)) = self.math_slot {
                 self.record_padding(slot, limits);
             }
         }
@@ -385,6 +398,23 @@ fn pick<T: Copy>(table: &[T], index: u16) -> Result<T, CoreFault> {
         .copied()
         .ok_or(CoreFault::MalformedStyle)
 }
+
+const OVERFLOW: [Overflow; 5] = [
+    Overflow::Visible,
+    Overflow::Hidden,
+    Overflow::Scroll,
+    Overflow::Auto,
+    Overflow::Clip,
+];
+
+const POSITION: [Position; 4] = [
+    Position::Static,
+    Position::Relative,
+    Position::Absolute,
+    Position::Sticky,
+];
+
+const FLEX_WRAP: [FlexWrap; 3] = [FlexWrap::Nowrap, FlexWrap::Wrap, FlexWrap::WrapReverse];
 
 const INTRINSIC: [(SizeKeyword, IntrinsicSizeKeyword); 3] = [
     (SizeKeyword::MinContent, IntrinsicSizeKeyword::MinContent),

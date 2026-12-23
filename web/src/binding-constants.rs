@@ -1,10 +1,10 @@
 //! Evaluate a binding only after proving that every input is fixed at build time.
 use crate::{bindings::fixed_slot, plan::Plan};
-use exact_core_eval::{lower, run, Scope, Step, Trap};
+use exact_core_eval::{lower, run, ResourcePart, Scope, Step, Trap};
 use exact_plan::{Code, Opcode, SlotsId, Stdlib, Value};
 use std::collections::HashSet;
 
-pub(super) fn evaluate(plan: &Plan, code: Code) -> Option<Value> {
+pub(crate) fn evaluate(plan: &Plan, code: Code) -> Option<Value> {
     Constants {
         plan,
         slots: vec![Value::Unit; plan.slots.len()],
@@ -21,9 +21,16 @@ struct Constants<'a> {
     evaluating: HashSet<Code>,
 }
 
-struct ConstantScope<'a> {
-    slots: &'a [Value],
-    derives: &'a [Option<Value>],
+/// Each build-time proof supplies only its known inputs. A read outside
+/// that set traps, so the caller keeps the live expression.
+#[derive(Default)]
+pub(crate) struct ConstantScope<'a> {
+    /// Only the proof that checks every derive body may execute it at a read.
+    pub plan: Option<&'a exact_plan::Plan>,
+    pub slots: &'a [Value],
+    pub derives: &'a [Option<Value>],
+    pub resources: &'a [Option<Value>],
+    pub item: Option<(u16, Value)>,
 }
 
 impl Scope for ConstantScope<'_> {
@@ -41,8 +48,28 @@ impl Scope for ConstantScope<'_> {
             .ok_or(Trap::Malformed { pc })
     }
 
-    fn executable(&self, _id: u32) -> Option<std::rc::Rc<[Step]>> {
-        None
+    fn resource(&mut self, index: u32, part: ResourcePart, pc: usize) -> Result<Value, Trap> {
+        match part {
+            ResourcePart::Value => self
+                .resources
+                .get(index as usize)
+                .and_then(|v| v.clone())
+                .ok_or(Trap::Malformed { pc }),
+            _ => Err(Trap::Malformed { pc }),
+        }
+    }
+
+    fn item(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
+        match &self.item {
+            Some((d, value)) if *d == depth => Ok(value.clone()),
+            _ => Err(Trap::BadScope { pc, depth }),
+        }
+    }
+
+    fn executable(&self, id: u32) -> Option<std::rc::Rc<[Step]>> {
+        let plan = self.plan?;
+        let body = plan.derives.get(id as usize)?.body;
+        Some(lower(plan.code(body)).ok()?.into())
     }
 
     fn cut(&self, _region: Option<u32>) -> Option<u16> {
@@ -82,8 +109,10 @@ impl Constants<'_> {
         self.evaluating.remove(&code);
         let steps = lower(plan.code(code)).ok()?;
         let mut scope = ConstantScope {
+            plan: Some(plan),
             slots: &self.slots,
             derives: &self.derives,
+            ..Default::default()
         };
         run(&steps, plan, &mut scope).ok()
     }
@@ -91,39 +120,7 @@ impl Constants<'_> {
 
 fn pure(f: Stdlib) -> bool {
     use Stdlib::*;
-    matches!(
-        f,
-        Length
-            | IsEmpty
-            | ToString
-            | Floor
-            | Ceil
-            | Round
-            | Max
-            | Min
-            | Includes
-            | IndexOf
-            | StartsWith
-            | EndsWith
-            | Trim
-            | ToLowerCase
-            | ToUpperCase
-            | EncodeURIComponent
-            | Join
-            | Concat
-            | Flat
-            | Sum
-            | First
-            | At
-            | ReplaceAll
-            | EscapeHtml
-            | Split
-            | Slice
-            | ParseNumber
-            | ToFixed
-            | Range
-            | SortBy
-            | Sin
-            | Cos
-    )
+    // The evaluator traps localized calls outside the default locale.
+    exact_core_eval::calls::pure(f)
+        && !matches!(f, EncodeRouteSegment | FormatDecimal | CalendarDiff)
 }

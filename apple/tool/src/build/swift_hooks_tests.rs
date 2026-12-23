@@ -1,9 +1,9 @@
 use super::{DeliveryHooks, SwiftHooks, DELIVERY_HOOKS, ORIGIN_DELIVERY_HOOKS};
 
-fn keeps(hooks: SwiftHooks) -> bool {
+fn host_hooks(hooks: SwiftHooks) -> String {
     let mut out = String::new();
     hooks.emit_host_hooks(&mut out);
-    out.contains("exact_session_keep_turns(session)")
+    out
 }
 
 #[test]
@@ -14,11 +14,17 @@ fn a_resident_session_is_not_asked_to_keep_turn_records() {
 }
 
 #[test]
+fn the_label_fallback_uses_foundation_literal_equality() {
+    let mut links = String::new();
+    SwiftHooks::default().emit(&mut links);
+    assert!(links.contains("(label.text as NSString?)?.isEqual(to: t)"));
+}
+
+#[test]
 fn a_label_defers_only_to_the_controls_a_product_selects() {
     let hook = |hooks: SwiftHooks| {
-        let mut out = String::new();
-        hooks.emit_host_hooks(&mut out);
-        out.lines()
+        host_hooks(hooks)
+            .lines()
             .find(|line| line.contains("func drawsItsOwnText"))
             .map(str::to_owned)
     };
@@ -70,6 +76,7 @@ fn a_label_defers_only_to_the_controls_a_product_selects() {
 
 #[test]
 fn only_a_product_with_a_drive_caller_keeps_turn_records() {
+    let keeps = |hooks| host_hooks(hooks).contains("exact_session_keep_turns(session)");
     let default = SwiftHooks::default;
     assert!(!keeps(default()));
     assert!(keeps(SwiftHooks {
@@ -157,12 +164,6 @@ fn ibex_carrier_hooks_are_empty_stubs_until_opted_in() {
     assert!(super::GESTURE_BRIDGE_C_HEADER.contains(
         "bool exact_gesture_reorder_sync_snapshot(void *, const void *, ExactReorderVisit, double, void *, ExactReorderListQuery, ExactReorderHandleEmit);"
     ));
-    let (image_header, image_swift) = crate::build::images::image_api(false).unwrap();
-    assert!(image_header.contains(
-        "void exact_images_snapshot_visit_reorders(const void *, void *, ExactReorderRowEmit);"
-    ));
-    assert!(image_swift
-        .contains("let exact_snapshot_visit_reorders = exact_images_snapshot_visit_reorders"));
 
     let mut delivered = String::new();
     SwiftHooks {
@@ -338,7 +339,7 @@ fn fold_source_matches_the_selected_sdk() {
 }
 
 #[test]
-fn fold_env_selection_omits_hello_and_selects_fold_regions_and_splits_1245() {
+fn fold_env_selection_omits_hello_and_selects_fold_regions_1245() {
     let hello = contract::compile_path(&crate::root().join("apps/hello/app.contract")).unwrap();
     assert!(
         !crate::selection::fold_env(&hello),
@@ -381,12 +382,6 @@ fn fold_env_selection_omits_hello_and_selects_fold_regions_and_splits_1245() {
     .unwrap();
     assert!(crate::selection::fold_env(&segment_style_only));
 
-    let split_plan = contract::compile(
-        "routes nav\n  inbox \"/\" split Inbox width=240 minWidth=600 empty=Empty\n    item \"/item/:id: uint\" Item\n  notfound NotFound\ncomponent App\n  view\n    main\n      outlet\ncomponent Inbox\n  view\n    text \"Inbox\"\ncomponent Empty\n  view\n    text \"Empty\"\ncomponent Item\n  props\n    id: number\n  view\n    text `${id}`\ncomponent NotFound\n  props\n    url: string\n  view\n    text url\n",
-    )
-    .unwrap();
-    assert!(crate::selection::fold_env(&split_plan));
-
     for (name, ty, selected) in [
         ("pointer", "string", false),
         ("prefersReducedMotion", "bool", true),
@@ -411,15 +406,14 @@ fn fold_env_selection_omits_hello_and_selects_fold_regions_and_splits_1245() {
 #[test]
 fn view_types_follow_the_linked_hosts() {
     for (images, vectors) in [(true, false), (false, true), (false, false), (true, true)] {
-        let mut links = String::new();
-        SwiftHooks {
+        let links = host_hooks(SwiftHooks {
             images,
             vectors,
             ..SwiftHooks::default()
-        }
-        .emit_host_hooks(&mut links);
+        });
         assert_eq!(links.contains("return SceneImageView.self"), images);
         assert_eq!(links.contains("return SceneVectorView.self"), vectors);
+        assert_eq!(links.contains("func isVectorViewHook"), vectors);
         assert!(!links.contains("func installEditor"));
     }
 }
@@ -457,13 +451,13 @@ fn textarea_hooks_are_absent_by_default_and_selected_only_for_textarea_plans_124
     assert!(wired.contains("SceneFlag.fieldMultiline"));
     assert!(wired.contains("return SceneTextArea.self"));
     assert!(wired.contains("view.installTextArea(area)"));
-    assert!(wired.contains("func retireTextArea(_ view: SessionView"));
-    assert!(wired.contains("func disposeTextArea(_ view: SessionView"));
     assert!(wired.contains("func applyTextAreaGate(_ view: SessionView"));
     for editor in [&plain, &wired] {
-        assert!(editor.contains("func applyTextInputHints(_ id: UInt32"));
-        assert!(editor.contains("func textInputAlignmentFor(_ id: UInt32"));
-        assert!(editor.contains("func applyTextInputDirection(_ id: UInt32"));
+        assert!(!editor.contains("func retireTextArea("));
+        assert!(!editor.contains("func disposeTextArea("));
+        assert!(editor.contains(&super::text_input_hints(false)));
+        assert!(editor.contains(super::TEXT_INPUT_ALIGNMENT));
+        assert!(editor.contains(super::TEXT_INPUT_DIRECTION));
     }
     assert!(wired.contains("view is UITextView"));
 
@@ -518,7 +512,7 @@ fn modal_sheet_layout_hook_is_emitted_only_for_sheet_products() {
     let mut sheet_out = String::new();
     sheet_hooks.emit(&mut sheet_out);
     assert!(sheet_out
-        .contains("func sceneContentDidLayoutHook(_ view: SessionView, _ content: UIView)"));
+        .contains("func sceneContentDidLayoutHook(_ view: SessionView, _ content: UIView, layout: Bool = false)"));
     assert!(sheet_out.contains("func scheduleModalBoundsSyncHook(_ view: SessionView)"));
 }
 
@@ -732,10 +726,8 @@ fn only_dynamic_padding_selects_clearance_without_a_new_scene() {
 fn keyboard_host_hooks_are_absent_by_default_and_emitted_only_by_use() {
     let mut plain = String::new();
     SwiftHooks::default().emit(&mut plain);
-    assert!(
-        !plain.contains("KeyboardHost"),
-        "P9: default Links.swift must not mention KeyboardHost"
-    );
+    assert!(!plain.contains("KeyboardHost"));
+    assert!(!plain.contains("func animatingKeyboardResize("));
     assert!(!plain.contains("func prepareKeyboardHost("));
     assert!(!plain.contains("func recordKeyboardLayout("));
     assert!(!plain.contains("func observedKeyboardOverlap("));
@@ -756,6 +748,7 @@ fn keyboard_host_hooks_are_absent_by_default_and_emitted_only_by_use() {
     ] {
         let mut wired = String::new();
         hooks.emit(&mut wired);
+        assert!(wired.contains("KeyboardHost.animatingResize(view)"));
         assert!(wired.contains("func prepareKeyboardHost(_ screen: ScreenController)"));
         assert!(wired.contains(
             "func recordKeyboardLayout(_ screen: ScreenController, _ base: CGRect, _ minY: CGFloat?)"
@@ -1017,7 +1010,7 @@ component App:
             window_host: true,
             ..Default::default()
         };
-        hooks.select_header_search(crate::selection::header_search(&plan), &mut sources);
+        hooks.select_editors(crate::selection::header_search(&plan), true, &mut sources);
         hooks.emit(&mut links);
         assert_eq!(
             sources.iter().any(|p| p.ends_with("HeaderSearch.swift")),
@@ -1064,7 +1057,7 @@ component App:
             ..Default::default()
         };
         let mut sources = Vec::new();
-        hooks.select_header_search(crate::selection::header_search(&plan), &mut sources);
+        hooks.select_editors(crate::selection::header_search(&plan), true, &mut sources);
         let mut links = String::new();
         hooks.emit(&mut links);
         assert_eq!(
@@ -1117,7 +1110,7 @@ component App:
             ..Default::default()
         };
         let mut sources = Vec::new();
-        hooks.select_header_search(false, &mut sources);
+        hooks.select_editors(false, false, &mut sources);
         assert_eq!(
             sources.iter().any(|p| p.ends_with("Inspector.swift")),
             selected
@@ -1194,6 +1187,22 @@ fn plain_scroll_selects_reports_only_with_a_listener() {
     }
 }
 
+fn check_drag_hooks(plan: &exact_plan::Plan, drag: bool, drop: bool) {
+    let mut links = String::new();
+    SwiftHooks {
+        hrefs: crate::selection::hrefs(plan),
+        drag_links: crate::selection::drag_links(plan),
+        local_drops: crate::selection::local_drops(plan),
+        appearance: true,
+        ..Default::default()
+    }
+    .emit(&mut links);
+    assert_eq!(links.contains("UIDragInteractionDelegate"), drag);
+    assert_eq!(links.contains("UIDropInteractionDelegate"), drop);
+    assert_eq!(links.contains("struct DropPath"), drop);
+    assert_eq!(links.contains("func localDropHit("), drop);
+}
+
 #[test]
 fn draggable_link_is_opt_in() {
     for (attr, expected) in [
@@ -1215,19 +1224,11 @@ fn draggable_link_is_opt_in() {
             "component App:\n  view:\n    link href=\"/items\" {attr}:\n      text \"Items\"\n"
         ))
         .unwrap();
-        let hooks = SwiftHooks {
-            hrefs: crate::selection::hrefs(&plan),
-            drag_links: crate::selection::drag_links(&plan),
-            ..Default::default()
-        };
-        let mut links = String::new();
-        hooks.emit(&mut links);
-        assert_eq!(links.contains("UIDragInteractionDelegate"), expected);
+        check_drag_hooks(&plan, expected, false);
         assert_eq!(
             crate::selection::drag_assets(&plan),
             attr.contains("assets/")
         );
-        assert!(!links.contains("UIDropInteractionDelegate"));
     }
 }
 
@@ -1235,17 +1236,7 @@ fn draggable_link_is_opt_in() {
 fn local_drop_requires_a_destination_and_a_source() {
     let source = include_str!("../../tests/gestures/spring-links/app.contract");
     let plan = contract::compile(source).unwrap();
-    let hooks = SwiftHooks {
-        hrefs: crate::selection::hrefs(&plan),
-        drag_links: crate::selection::drag_links(&plan),
-        local_drops: crate::selection::local_drops(&plan),
-        appearance: true,
-        ..Default::default()
-    };
-    let mut links = String::new();
-    hooks.emit(&mut links);
-    assert!(links.contains("UIDropInteractionDelegate"));
-    assert!(links.contains("func localDropHit("));
+    check_drag_hooks(&plan, true, true);
     let without_offer = contract::compile(
         r#"component App:
   state count = 0
@@ -1259,6 +1250,7 @@ fn local_drop_requires_a_destination_and_a_source() {
     )
     .unwrap();
     assert!(!crate::selection::local_drops(&without_offer));
+    check_drag_hooks(&without_offer, false, false);
     for (extra, expected) in [
         ("", false),
         (r#", type="x-exact/landmark", data="42""#, true),
@@ -1276,6 +1268,7 @@ fn local_drop_requires_a_destination_and_a_source() {
         ))
         .unwrap();
         assert_eq!(crate::selection::local_drops(&observer), expected);
+        check_drag_hooks(&observer, true, expected);
     }
 }
 
@@ -1349,6 +1342,7 @@ fn reorder_reads_applied_credit_only_with_scroll_padding() {
             .emit(&mut out);
             let active = scroll && viewport && padding && (snap || (gestures && handle));
             assert_eq!(out.contains("struct SnapAreas {"), snap);
+            assert_eq!(out.contains("typealias SnapScrollBase = "), snap);
             assert_eq!(out.contains("func reorderCredit("), gestures || snap);
             assert_eq!(out.contains("scrollInsets.applied["), active);
             assert_eq!(out.contains("let edges: UIEdgeInsets"), active);
@@ -1465,32 +1459,41 @@ fn the_launch_hooks_open_a_session_only_through_the_part_the_reference_app_omits
 }
 
 #[test]
-fn viewport_scroll_keeps_the_selected_gesture_base() {
+fn viewport_scroll_selects_the_gesture_base_and_editor_reveal() {
     for (scroll, viewport, touch) in [
         (false, true, false),
         (true, false, true),
         (true, true, true),
         (true, true, false),
     ] {
-        let mut links = String::new();
-        SwiftHooks {
-            scroll,
-            viewport,
-            scroll_touch: touch,
-            ..Default::default()
+        for field in [false, true] {
+            let mut links = String::new();
+            SwiftHooks {
+                scroll,
+                viewport,
+                field,
+                button: true,
+                scroll_touch: touch,
+                ..Default::default()
+            }
+            .emit(&mut links);
+            for alias in ["SceneControlBase = UIControl", "SceneButtonBase = UIButton"] {
+                assert_eq!(links.contains(alias), !touch, "{alias}");
+            }
+            let base = if touch {
+                "SceneTapScroll"
+            } else {
+                "UIScrollView"
+            };
+            let active = scroll && viewport;
+            assert_eq!(links.contains("typealias ViewportScrollBase"), active);
+            let reveal = links.contains("KeyboardHost.prepareCaretReveal");
+            assert_eq!(reveal, active && field);
+            if active {
+                assert!(links.contains(&format!("typealias ViewportScrollBase = {base}")));
+            }
+            let expected = if active { "ViewportScroll" } else { base };
+            assert!(links.contains(&format!("typealias PlatformScroll = {expected}")));
         }
-        .emit(&mut links);
-        let base = if touch {
-            "SceneTapScroll"
-        } else {
-            "UIScrollView"
-        };
-        let active = scroll && viewport;
-        assert_eq!(links.contains("typealias ViewportScrollBase"), active);
-        if active {
-            assert!(links.contains(&format!("typealias ViewportScrollBase = {base}")));
-        }
-        let expected = if active { "ViewportScroll" } else { base };
-        assert!(links.contains(&format!("typealias PlatformScroll = {expected}")));
     }
 }

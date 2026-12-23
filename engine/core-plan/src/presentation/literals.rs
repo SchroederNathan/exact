@@ -8,14 +8,23 @@ use std::collections::BTreeSet;
 /// style operands private to presentation may change. A query or action can
 /// share either a string or a bytecode range with a label.
 pub fn interface(plan: &Plan) -> Result<Plan, String> {
+    literal_interface(plan, true)
+}
+
+/// A staged Android host can specialize layout and text support on any style value.
+pub fn text_interface(plan: &Plan) -> Result<Plan, String> {
+    literal_interface(plan, false)
+}
+
+fn literal_interface(plan: &Plan, allow_styles: bool) -> Result<Plan, String> {
     let mut fixed = plan.clone();
     for b in fixed.bindings.to_mut().iter_mut() {
-        if b.kind != BindingKind::Style
-            && !(b.kind == BindingKind::Prop && b.id == PropId::Text as u16)
+        if !(allow_styles && b.kind == BindingKind::Style
+            || b.kind == BindingKind::Prop && b.id == PropId::Text as u16)
         {
             continue;
         }
-        let mut body = instructions(plan.code(b.expr));
+        let mut body = exact_plan::bytecode::instructions_of(plan.code_at(b.expr));
         if let Some(Ok(i)) = body.next() {
             if matches!(i.op, Opcode::Str | Opcode::Number)
                 && body
@@ -42,16 +51,16 @@ pub fn interface(plan: &Plan) -> Result<Plan, String> {
             c.offset = *offset;
             return;
         }
-        let body = plan.code(*c);
-        if code.len() + body.len() > plan.code.len() {
+        let body = plan.code_at(*c);
+        if code.len() + body.len() > plan.code_len() {
             valid = false;
             return;
         }
         let offset = code.len() as u32;
         moved.insert(*c, offset);
         c.offset = offset;
-        code.extend_from_slice(body);
-        for instruction in instructions(body) {
+        code.extend_from_slice(&body);
+        for instruction in instructions(&body) {
             let Ok(i) = instruction else {
                 valid = false;
                 return;
@@ -70,7 +79,7 @@ pub fn interface(plan: &Plan) -> Result<Plan, String> {
     if !valid {
         return Err("Invalid code in a drawing plan.".into());
     }
-    fixed.code = code.into();
+    fixed.replace_code(code);
     for (index, used) in keep.into_iter().enumerate() {
         if !used {
             fixed.strings.set(index, "");
@@ -101,7 +110,7 @@ fn supported<const SELECT: u32>(
     let Some(rule) = crate::rule_of(binding, links.selected_columns::<SELECT>()) else {
         return false;
     };
-    let Ok(value) = crate::code::Scan::default().literal(plan.code(binding.expr)) else {
+    let Ok(value) = crate::code::Scan::default().literal(&plan.code_at(binding.expr)) else {
         return false;
     };
     matches!(

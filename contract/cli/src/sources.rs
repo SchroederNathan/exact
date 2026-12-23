@@ -18,8 +18,9 @@ pub(crate) use preflight::{
 };
 pub(crate) mod packages;
 mod refused;
+mod settings;
 mod static_data;
-pub(crate) use static_data::check_text_data_decls;
+pub(crate) use static_data::check_text_inputs;
 mod tail;
 pub(crate) use tail::graph_base_from_compiled;
 mod uses;
@@ -34,7 +35,7 @@ use crate::CompileError;
 use contract_syntax::scope::{rescope, Elsewhere, Kind, Scope, STATUS_CALLS};
 use contract_syntax::{File, NameSpans, Span, UseDecl};
 use load::digest;
-pub(crate) use load::{load_partial_in, load_partial_with_sources, migration_components};
+pub(crate) use load::{load_partial_in, load_partial_with_sources};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -53,7 +54,6 @@ thread_local! {
 #[derive(Clone)]
 pub(crate) struct Sources {
     pub(crate) allow_web_options: bool,
-    pub(crate) android_target: bool,
     /// Watch plans share GUI lowering but have their own root and tools.
     pub(crate) watch_entry: bool,
     paths: Vec<PathBuf>,
@@ -78,7 +78,9 @@ pub(crate) struct Sources {
     /// a row's written place against it (LLP 1122 D6), never the disk.
     pub(crate) texts: Vec<std::sync::Arc<str>>,
     pub(crate) manifest: Option<crate::Manifest>,
+    pub(crate) fetch_grants: Option<Box<crate::grants::FetchGrants>>,
     pub(crate) manifest_bytes: Vec<u8>,
+    pub(crate) api_bases: std::collections::BTreeMap<String, String>,
     pub(crate) package_admission: Vec<crate::module_targets::SavedPackage>,
     pub(crate) linked_locals: std::collections::BTreeSet<String>,
     pub(crate) absent_package_designs: HashSet<PathBuf>,
@@ -274,6 +276,12 @@ impl Loader<'_, '_> {
         Ok(())
     }
 
+    fn load_inputs(&mut self) -> Result<(), Vec<CompileError>> {
+        self.load_implicit_packages()?;
+        self.load_api_bases()?;
+        self.load_static_data()
+    }
+
     /// The program rooted at `path` (canonically `root_key`), loaded and scoped.
     fn finish(
         &mut self,
@@ -285,10 +293,7 @@ impl Loader<'_, '_> {
                 .map(|e| sources.resolve(e))
                 .collect::<Vec<_>>()
         };
-        if let Err(all) = authored.and_then(|()| self.load_implicit_packages()) {
-            return Err(resolve(&self.sources, all));
-        }
-        if let Err(all) = self.load_static_data() {
+        if let Err(all) = authored.and_then(|()| self.load_inputs()) {
             return Err(resolve(&self.sources, all));
         }
         self.check_collection_count(self.units.iter())?;
@@ -579,8 +584,7 @@ pub(crate) fn graph_base_in(
     let mut loader = Loader::new(cx, app_root, path, root_key.clone(), src, &root_key);
     let loaded = loader
         .load_source(&root_key, src, 0)
-        .and_then(|()| loader.load_implicit_packages())
-        .and_then(|()| loader.load_static_data());
+        .and_then(|()| loader.load_inputs());
     // The components' params (LLP 1121 D15), named as the build names them
     // (an icon param naming another): an icon param's SVG is read too.
     for unit in &mut loader.units {
@@ -598,13 +602,13 @@ pub(crate) fn graph_base_in(
         .iter()
         .flat_map(|u| contract_lower::params::identities(&u.file))
         .collect();
-    let mut images = Vec::new();
+    let mut images = contract_lower::SvgImages::default();
     let errors = match loaded {
         Err(all) => all,
         Ok(()) if loader.refused.errors.is_empty() => loader
             .scope()
             .map(|(file, _)| {
-                images = contract_lower::image_svg_paths(&file);
+                images = contract_lower::SvgImages::collect(&file);
             })
             .err()
             .unwrap_or_default(),
@@ -634,7 +638,7 @@ pub(crate) fn graph_base_in(
         root_key,
         sources: loader.sources,
         base,
-        images: images.into_iter().map(|path| app_root.join(path)).collect(),
+        images,
         params: contract_params,
         loaded_identities,
         identities,
@@ -656,6 +660,7 @@ struct Loader<'a, 'b> {
     cx: &'a mut CompileCx<'b>,
     file_load: crate::cache::FileLoad,
     app_root: &'a Path,
+    manifest_root: &'a Path,
     /// The root file as it was named: one linked into the app's tree is
     /// named where the link sits ([`linked_home`]).
     root_given: PathBuf,
@@ -711,10 +716,10 @@ impl<'a, 'b> Loader<'a, 'b> {
             cx,
             file_load,
             app_root,
+            manifest_root: app_root,
             root_given: path.to_path_buf(),
             sources: Sources {
                 allow_web_options: false,
-                android_target: false,
                 watch_entry: false,
                 paths: vec![first],
                 origins: vec![Origin::App],
@@ -722,7 +727,9 @@ impl<'a, 'b> Loader<'a, 'b> {
                 homes: Vec::new(),
                 texts: vec![src.into()],
                 manifest: None,
+                fetch_grants: None,
                 manifest_bytes: Vec::new(),
+                api_bases: Default::default(),
                 package_admission: Vec::new(),
                 linked_locals: Default::default(),
                 absent_package_designs: HashSet::new(),

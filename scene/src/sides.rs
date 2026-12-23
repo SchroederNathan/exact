@@ -13,12 +13,163 @@ pub(crate) fn range<T>(table: &[T], offset: u32, count: u32) -> Refused<&[T]> {
 }
 
 #[inline]
-fn text_slice(utf8: &[u8], offset: u32, count: u32) -> Refused<&str> {
+fn text_slice<'a>(
+    utf8: &'a [u8],
+    validated: Option<&'a str>,
+    offset: u32,
+    count: u32,
+) -> Refused<&'a str> {
     let bytes = range(utf8, offset, count)?;
     if bytes.is_empty() {
         return Ok("");
     }
-    core::str::from_utf8(bytes).map_err(|_| "a string is not UTF-8".into())
+    let start = offset as usize;
+    // Unreferenced bytes may be invalid. In that case validate only the slice.
+    match validated {
+        Some(s) => s.get(start..start + bytes.len()),
+        None => core::str::from_utf8(bytes).ok(),
+    }
+    .ok_or_else(|| "a string is not UTF-8".into())
+}
+
+/// Maximal inclusive `(first, last)` node ID runs with zero heap allocation for 0 or 1 run.
+pub(crate) enum Runs {
+    Empty,
+    Single([(u32, u32); 1]),
+    Many(Vec<(u32, u32)>),
+}
+
+impl Runs {
+    #[inline]
+    pub(crate) fn as_slice(&self) -> &[(u32, u32)] {
+        match self {
+            Self::Empty => &[],
+            Self::Single(one) => one,
+            Self::Many(many) => many,
+        }
+    }
+
+    fn from_sorted(ids: impl IntoIterator<Item = u32>) -> Self {
+        let mut ids = ids.into_iter();
+        let Some(first) = ids.next() else {
+            return Self::Empty;
+        };
+        let mut runs = Self::Empty;
+        let (mut start, mut prev) = (first, first);
+        for id in ids {
+            if id > prev.saturating_add(1) {
+                runs.push((start, prev));
+                start = id;
+            }
+            prev = id;
+        }
+        runs.push((start, prev));
+        runs
+    }
+
+    pub(crate) fn from_removals(removals: &[Removal]) -> Self {
+        let ids = removals.iter().map(|r| r.key as u32);
+        if ids.clone().is_sorted() {
+            return Self::from_sorted(ids);
+        }
+        let mut sorted: Vec<_> = ids.collect();
+        sorted.sort_unstable();
+        Self::from_sorted(sorted)
+    }
+
+    fn push(&mut self, run: (u32, u32)) {
+        match self {
+            Self::Empty => *self = Self::Single([run]),
+            Self::Single([first]) => *self = Self::Many(alloc::vec![*first, run]),
+            Self::Many(many) => many.push(run),
+        }
+    }
+}
+
+/// Sorted node IDs removed by a change, with O(1) lookup for single runs and compact ranges.
+pub(crate) struct GoneSet {
+    sorted: Vec<u32>,
+    runs: Runs,
+    bits: Vec<u64>,
+}
+
+impl GoneSet {
+    pub(crate) fn from_sorted(sorted: Vec<u32>) -> Self {
+        if sorted.is_empty() {
+            return Self { sorted, runs: Runs::Empty, bits: Vec::new() };
+        }
+        let runs = Runs::from_sorted(sorted.iter().copied());
+        let slice = runs.as_slice();
+        let bits = if slice.len() > 1 {
+            let min = slice[0].0;
+            let max = slice[slice.len() - 1].1;
+            let span = max - min;
+            // Keep the bitset no larger than the id vector for sparse removals.
+            if span <= 65_536 && (span as usize) < sorted.len().saturating_mul(32) {
+                let mut words = vec![0u64; ((span as usize) >> 6) + 1];
+                for &id in &sorted {
+                    let off = (id - min) as usize;
+                    words[off >> 6] |= 1u64 << (off & 63);
+                }
+                words
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+        Self { sorted, runs, bits }
+    }
+
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.sorted.is_empty()
+    }
+
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        self.sorted.len()
+    }
+
+    #[cfg(any(test, exact_chunked_rows))]
+    #[inline]
+    pub(crate) fn runs(&self) -> &[(u32, u32)] {
+        self.runs.as_slice()
+    }
+
+    #[inline]
+    pub(crate) fn iter(&self) -> core::slice::Iter<'_, u32> {
+        self.sorted.iter()
+    }
+
+    #[inline]
+    pub(crate) fn contains(&self, node: u32) -> bool {
+        let runs = self.runs.as_slice();
+        if runs.is_empty() {
+            return false;
+        }
+        let first = runs[0].0;
+        let last = runs[runs.len() - 1].1;
+        if node < first || node > last {
+            return false;
+        }
+        if runs.len() == 1 {
+            return true;
+        }
+        if !self.bits.is_empty() {
+            let off = (node - first) as usize;
+            return (self.bits[off >> 6] & (1u64 << (off & 63))) != 0;
+        }
+        self.sorted.binary_search(&node).is_ok()
+    }
+}
+
+#[inline]
+pub(crate) fn in_runs_cursor(runs: &[(u32, u32)], idx: &mut usize, key: u64) -> bool {
+    while *idx < runs.len() && u64::from(runs[*idx].1) < key {
+        *idx += 1;
+    }
+    *idx < runs.len() && key >= u64::from(runs[*idx].0)
 }
 
 fn push_side_row<R: Side>(r: &mut Revision, row: &R, text: &str, table_bit: u64) -> Refusal {
@@ -53,32 +204,67 @@ impl Visit for Feed<'_> {
     }
 }
 
+fn checked_text<'a, R: Side>(
+    row: &R,
+    utf8: &'a [u8],
+    validated: Option<&'a str>,
+) -> Refused<&'a str> {
+    row.validate()?;
+    if !R::HAS_TEXT {
+        return Ok("");
+    }
+    let (offset, count) = row.text();
+    let text = text_slice(utf8, validated, offset, count)?;
+    row.validate_text(text)?;
+    Ok(text)
+}
+
 /// A revision's side rows by key, with their strings.
-struct Decode<'a>(&'a Revision, Sides, Refusal);
+struct Decode<'a> {
+    revision: &'a Revision,
+    utf8_str: Option<&'a str>,
+    sides: Sides,
+    result: Refusal,
+}
 
 impl Visit for Decode<'_> {
     fn side<R: Side>(&mut self) {
-        let rows = R::rows(self.0);
+        let rows = R::rows(self.revision);
         if rows.is_empty() {
             return;
         }
-        let target = R::of_mut(&mut self.1);
-        for row in rows {
-            if let Err(e) = row.validate() {
-                self.2 = Err(e);
-                continue;
+        let utf8 = &self.revision.utf8;
+        let check = |row: &R| checked_text(row, utf8, self.utf8_str);
+        let target = R::of_mut(&mut self.sides);
+        #[cfg(any(test, exact_chunked_rows))]
+        {
+            let mut previous = None;
+            if rows.iter().all(|row| {
+                let key = row.key();
+                previous.replace(key).is_none_or(|p| p < key) && check(row).is_ok()
+            }) {
+                target.extend_sorted_text(rows.iter().map(|&row| {
+                    let mut clean = row;
+                    let (offset, count) = row.text();
+                    clean.set_text((0, 0));
+                    let text = if count == 0 {
+                        ""
+                    } else {
+                        text_slice(utf8, self.utf8_str, offset, count).expect("validated text")
+                    };
+                    (clean.key(), clean, text)
+                }));
+                return;
             }
-            let (offset, count) = row.text();
-            let text = text_slice(&self.0.utf8, offset, count).and_then(|t| {
-                row.validate_text(t)
-                    .map(|()| if t.is_empty() { String::new() } else { t.to_owned() })
-            });
-            let mut r = *row;
-            r.set_text((0, 0));
-            match text.map(|t| target.insert(r.key(), (r, t))) {
+        }
+        // Replay invalid or unordered rows in wire order. The last refusal wins.
+        for row in rows {
+            let mut clean = *row;
+            clean.set_text((0, 0));
+            match check(row).map(|text| target.insert(clean.key(), (clean, text.to_owned()))) {
                 Ok(None) => {}
-                Ok(Some(_)) => self.2 = Err(duplicate(R::TABLE, r.key())),
-                Err(e) => self.2 = Err(e),
+                Ok(Some(_)) => self.result = Err(duplicate(R::TABLE, clean.key())),
+                Err(e) => self.result = Err(e),
             }
         }
     }
@@ -88,8 +274,13 @@ impl Visit for Decode<'_> {
 /// tracking the bitmask of tables that actually carry rows.
 struct ValidateSides<'a> {
     revision: &'a Revision,
+    utf8_str: Option<&'a str>,
     present_mask: u64,
     result: Refusal,
+}
+
+fn accepts_side(table: Table) -> bool {
+    !cfg!(exact_text_root) || matches!(table, Table::Text | Table::Font)
 }
 
 impl Visit for ValidateSides<'_> {
@@ -98,30 +289,21 @@ impl Visit for ValidateSides<'_> {
         if rows.is_empty() {
             return;
         }
+        if !accepts_side(R::TABLE) {
+            self.result = Err("unexpected side table for a fixed text root".into());
+            return;
+        }
         self.present_mask |= Header::table_bit(R::TABLE as u32);
         let utf8 = &self.revision.utf8;
-        let check_text = R::HAS_TEXT;
+        let utf8_str = self.utf8_str;
+
         let mut prev_key: Option<u64> = None;
         let mut sorted = true;
         let saved_err = self.result.clone();
         for row in rows {
-            if let Err(e) = row.validate() {
+            if let Err(e) = checked_text(row, utf8, utf8_str) {
                 self.result = Err(e);
                 continue;
-            }
-            if check_text {
-                let (offset, count) = row.text();
-                let text = match text_slice(utf8, offset, count) {
-                    Ok(t) => t,
-                    Err(e) => {
-                        self.result = Err(e);
-                        continue;
-                    }
-                };
-                if let Err(e) = row.validate_text(text) {
-                    self.result = Err(e);
-                    continue;
-                }
             }
             let key = row.key();
             if let Some(prev) = prev_key {
@@ -142,23 +324,9 @@ impl Visit for ValidateSides<'_> {
             self.result = saved_err;
             let mut seen = alloc::collections::BTreeSet::new();
             for row in rows {
-                if let Err(e) = row.validate() {
+                if let Err(e) = checked_text(row, utf8, utf8_str) {
                     self.result = Err(e);
                     continue;
-                }
-                if check_text {
-                    let (offset, count) = row.text();
-                    let text = match text_slice(utf8, offset, count) {
-                        Ok(t) => t,
-                        Err(e) => {
-                            self.result = Err(e);
-                            continue;
-                        }
-                    };
-                    if let Err(e) = row.validate_text(text) {
-                        self.result = Err(e);
-                        continue;
-                    }
                 }
                 if !seen.insert(row.key()) {
                     self.result = Err(duplicate(R::TABLE, row.key()));
@@ -190,22 +358,36 @@ pub(crate) fn decode_nodes(r: &Revision) -> Refused<(Vec<u32>, Vec<Item>)> {
 
 pub(crate) fn decode(r: &Revision) -> Refused<Decoded> {
     let (roots, items) = decode_nodes(r)?;
-    let mut decode = Decode(r, Sides::default(), Ok(()));
+    let utf8_str = core::str::from_utf8(&r.utf8).ok();
+    let mut decode = Decode { revision: r, utf8_str, sides: Sides::default(), result: Ok(()) };
     each_side(&mut decode);
-    decode.2.map(|()| (roots, items, decode.1))
+    decode.result.map(|()| (roots, items, decode.sides))
 }
 
-pub(crate) fn validate_sides(r: &Revision) -> Refused<(u64, Rows<Entry>)> {
-    let mut check = ValidateSides { revision: r, present_mask: 0, result: Ok(()) };
+pub(crate) fn validate_sides(r: &Revision) -> Refused<(u64, Rows<Entry>, Option<&str>)> {
+    let utf8_str = core::str::from_utf8(&r.utf8).ok();
+    let mut check = ValidateSides { revision: r, utf8_str, present_mask: 0, result: Ok(()) };
     each_side(&mut check);
     check.result?;
+    if cfg!(exact_text_root) {
+        return Ok((check.present_mask, Rows::new(), utf8_str));
+    }
     let mut entries = Rows::new();
+    #[cfg(any(test, exact_chunked_rows))]
+    if !r.entries.is_empty() && r.entries.windows(2).all(|w| w[0].key() < w[1].key()) {
+        entries.extend_sorted_text(r.entries.iter().map(|row| {
+            let mut clean = *row;
+            clean.set_text((0, 0));
+            (clean.key(), clean, "")
+        }));
+        return Ok((check.present_mask, entries, utf8_str));
+    }
     for row in &r.entries {
         let mut clean = *row;
         clean.set_text((0, 0));
         entries.insert(clean.key(), (clean, String::new()));
     }
-    Ok((check.present_mask, entries))
+    Ok((check.present_mask, entries, utf8_str))
 }
 
 /// Diff `new` against `old` via a single sorted merge-join and encode changed rows and
@@ -213,7 +395,7 @@ pub(crate) fn validate_sides(r: &Revision) -> Refused<(u64, Rows<Entry>)> {
 pub(crate) struct DiffEncode<'a> {
     pub old: &'a Sides,
     pub new: &'a Sides,
-    pub wiped: &'a [u32],
+    pub wiped_runs: &'a [(u32, u32)],
     pub revision: &'a mut Revision,
     pub result: Refusal,
 }
@@ -229,15 +411,15 @@ impl Visit for DiffEncode<'_> {
         }
         let table = R::TABLE as u32;
         let table_bit = Header::table_bit(table);
-        let wiped = if R::BY_NODE { self.wiped } else { &[] };
-        let removed = |key: u64| wiped.binary_search(&(key as u32)).is_ok();
+        let wiped = if R::BY_NODE { self.wiped_runs } else { &[] };
         if old.is_empty() {
             self.result = feed_rows(self.revision, new);
             return;
         }
         if new.is_empty() {
+            let mut wi = 0usize;
             for &key in old.keys() {
-                if !removed(key) {
+                if !in_runs_cursor(wiped, &mut wi, key) {
                     self.revision.removals.push(Removal { key, table });
                     self.revision.header.tables |= table_bit;
                 }
@@ -245,64 +427,75 @@ impl Visit for DiffEncode<'_> {
             return;
         }
         #[cfg(any(test, exact_chunked_rows))]
-        if wiped.is_empty() {
+        {
             let rev = &mut *self.revision;
-            match Rows::diff_aligned(old, new, |change| match change {
-                crate::rows::RowDiff::Removed(ok) => {
-                    rev.removals.push(Removal { key: ok, table });
-                    rev.header.tables |= table_bit;
-                    Ok(())
-                }
-                crate::rows::RowDiff::Upsert(nv) => {
-                    push_side_row::<R>(rev, &nv.0, &nv.1, table_bit)
-                }
-            }) {
-                Ok(true) => return,
-                Err(e) => return self.result = Err(e),
-                Ok(false) => {}
+            if let Err(e) =
+                Rows::diff_chunks(old, new, wiped, R::HAS_TEXT, &mut |change| match change {
+                    crate::rows::RowDiff::Reserve(rows, bytes) => {
+                        R::rows_mut(rev).reserve(rows);
+                        if bytes > 0 {
+                            rev.utf8.reserve(bytes);
+                        }
+                        Ok(())
+                    }
+                    crate::rows::RowDiff::Removed(ok) => {
+                        rev.removals.push(Removal { key: ok, table });
+                        rev.header.tables |= table_bit;
+                        Ok(())
+                    }
+                    crate::rows::RowDiff::Upsert(nv) => {
+                        push_side_row::<R>(rev, &nv.0, &nv.1, table_bit)
+                    }
+                })
+            {
+                self.result = Err(e);
             }
         }
-        let mut oi = old.iter();
-        let mut ni = new.iter();
-        let mut cur_o = oi.next();
-        let mut cur_n = ni.next();
-        while let (Some((&ok, ov)), Some((&nk, nv))) = (cur_o, cur_n) {
-            if ok < nk {
-                if !removed(ok) {
+        #[cfg(not(any(test, exact_chunked_rows)))]
+        {
+            let mut wi = 0usize;
+            let mut oi = old.iter();
+            let mut ni = new.iter();
+            let mut cur_o = oi.next();
+            let mut cur_n = ni.next();
+            while let (Some((&ok, ov)), Some((&nk, nv))) = (cur_o, cur_n) {
+                if ok < nk {
+                    if !in_runs_cursor(wiped, &mut wi, ok) {
+                        self.revision.removals.push(Removal { key: ok, table });
+                        self.revision.header.tables |= table_bit;
+                    }
+                    cur_o = oi.next();
+                } else if nk < ok {
+                    if let Err(e) = push_side_row::<R>(self.revision, &nv.0, &nv.1, table_bit) {
+                        self.result = Err(e);
+                        return;
+                    }
+                    cur_n = ni.next();
+                } else {
+                    if in_runs_cursor(wiped, &mut wi, nk) || ov != nv {
+                        if let Err(e) = push_side_row::<R>(self.revision, &nv.0, &nv.1, table_bit) {
+                            self.result = Err(e);
+                            return;
+                        }
+                    }
+                    cur_o = oi.next();
+                    cur_n = ni.next();
+                }
+            }
+            while let Some((&ok, _)) = cur_o {
+                if !in_runs_cursor(wiped, &mut wi, ok) {
                     self.revision.removals.push(Removal { key: ok, table });
                     self.revision.header.tables |= table_bit;
                 }
                 cur_o = oi.next();
-            } else if nk < ok {
+            }
+            while let Some((_, nv)) = cur_n {
                 if let Err(e) = push_side_row::<R>(self.revision, &nv.0, &nv.1, table_bit) {
                     self.result = Err(e);
                     return;
                 }
                 cur_n = ni.next();
-            } else {
-                if removed(nk) || ov != nv {
-                    if let Err(e) = push_side_row::<R>(self.revision, &nv.0, &nv.1, table_bit) {
-                        self.result = Err(e);
-                        return;
-                    }
-                }
-                cur_o = oi.next();
-                cur_n = ni.next();
             }
-        }
-        while let Some((&ok, _)) = cur_o {
-            if !removed(ok) {
-                self.revision.removals.push(Removal { key: ok, table });
-                self.revision.header.tables |= table_bit;
-            }
-            cur_o = oi.next();
-        }
-        while let Some((_, nv)) = cur_n {
-            if let Err(e) = push_side_row::<R>(self.revision, &nv.0, &nv.1, table_bit) {
-                self.result = Err(e);
-                return;
-            }
-            cur_n = ni.next();
         }
     }
 }
@@ -314,11 +507,12 @@ impl Visit for DiffEncode<'_> {
 pub(crate) struct Pass<'a> {
     pub held: &'a mut Sides,
     pub revision: &'a Revision,
+    pub utf8_str: Option<&'a str>,
     pub removals: &'a [Removal],
     pub removal_mask: u64,
     pub active_mask: u64,
     /// Nodes this change removes; their rows go with them.
-    pub gone: &'a Ids,
+    pub gone: &'a GoneSet,
     /// Whether a node exists once the change is applied.
     pub after: &'a dyn Fn(u32) -> bool,
     pub commit: bool,
@@ -343,10 +537,9 @@ impl Visit for Pass<'_> {
         if self.commit && self.result.is_err() {
             return;
         }
-        if self.active_mask & Header::table_bit(R::TABLE as u32) == 0 {
-            return;
+        if accepts_side(R::TABLE) && self.active_mask & Header::table_bit(R::TABLE as u32) != 0 {
+            self.table::<R>(self.commit);
         }
-        self.table::<R>(self.commit);
     }
 }
 
@@ -361,38 +554,161 @@ fn refusal(table: Table, key: u64, removal: bool) -> String {
     }
 }
 
+/// Moving views replace these tables on every frame. The others omit the whole-block paths,
+/// which would add code to every app.
+const fn every_frame<R: Side>() -> bool {
+    #[cfg(exact_native)]
+    if matches!(R::TABLE, Table::Transform) {
+        return true;
+    }
+    matches!(R::TABLE, Table::Paint)
+}
+
 impl Sides {
+    /// A node removal retires all its side rows. A side removal touches just its table.
+    pub fn remove(&mut self, removal: Removal) {
+        struct Remove<'a>(&'a mut Sides, Removal);
+        impl Visit for Remove<'_> {
+            fn side<R: Side>(&mut self) {
+                if self.1.table == R::TABLE as u32
+                    || (self.1.table == Table::Node as u32 && R::BY_NODE)
+                {
+                    R::of_mut(self.0).remove(&self.1.key);
+                }
+            }
+        }
+        each_side(&mut Remove(self, removal));
+    }
+
+    /// Take over staged storage that fills an empty table or replaces every key of one that
+    /// changes on every frame.
+    pub fn merge(&mut self, src: Sides) {
+        struct Merge<'a>(&'a mut Sides, Sides);
+        impl Visit for Merge<'_> {
+            fn side<R: Side>(&mut self) {
+                let rows = R::of_mut(&mut self.1);
+                if rows.is_empty() {
+                    return;
+                }
+                let held = R::of_mut(self.0);
+                if held.is_empty()
+                    || (every_frame::<R>()
+                        && held.len() == rows.len()
+                        && held.keys().eq(rows.keys()))
+                {
+                    *held = core::mem::take(rows);
+                } else {
+                    held.extend(core::mem::take(rows));
+                }
+            }
+        }
+        each_side(&mut Merge(self, src));
+    }
+
+    /// Diff a single rebuilt node's side rows (`now`) against the held tables, recording upserts in `rows`
+    /// and removals in `removals`. Drain the scratch rows used by an in-place edit. Structural
+    /// changes keep their rebuilt rows to install after validation. Count the tables compared.
+    pub fn diff_node(
+        &self,
+        key: u64,
+        keep_order: bool,
+        now: &mut Sides,
+        drain: bool,
+        rows: &mut Sides,
+        removals: &mut Vec<Removal>,
+    ) -> u64 {
+        self.diff_nodes(&[key], keep_order, now, drain, rows, removals)
+    }
+
+    /// Visit the side tables once for a group of distinct rebuilt nodes.
+    pub fn diff_nodes(
+        &self,
+        keys: &[u64],
+        keep_order: bool,
+        now: &mut Sides,
+        drain: bool,
+        rows: &mut Sides,
+        removals: &mut Vec<Removal>,
+    ) -> u64 {
+        struct Changed<'a> {
+            keys: &'a [u64],
+            keep_order: bool,
+            held: &'a Sides,
+            now: &'a mut Sides,
+            drain: bool,
+            rows: &'a mut Sides,
+            removals: &'a mut Vec<Removal>,
+            compared: u64,
+        }
+        impl Visit for Changed<'_> {
+            fn side<R: Side>(&mut self) {
+                if !R::BY_NODE {
+                    return;
+                }
+                let (held_map, now_map) = (R::of(self.held), R::of_mut(self.now));
+                if held_map.is_empty() && now_map.is_empty() {
+                    return;
+                }
+                if self.keep_order && R::TABLE == Table::PaintOrder {
+                    if self.drain {
+                        for key in self.keys {
+                            now_map.remove(key);
+                        }
+                    }
+                    return;
+                }
+                self.compared += self.keys.len() as u64;
+                #[cfg(any(test, exact_chunked_rows))]
+                if every_frame::<R>() && self.drain && self.keys.len() > 1 {
+                    if let Some(block) = now_map.take_block(self.keys) {
+                        for (key, row) in block {
+                            if held_map.get(&key) != Some(&row) {
+                                R::of_mut(self.rows).insert(key, row);
+                            }
+                        }
+                        return;
+                    }
+                }
+                for &key in self.keys {
+                    let held = held_map.get(&key);
+                    let now = if self.drain {
+                        now_map.remove(&key).map(alloc::borrow::Cow::Owned)
+                    } else {
+                        now_map.get(&key).map(alloc::borrow::Cow::Borrowed)
+                    };
+                    match (held, now) {
+                        (_, Some(row)) if held != Some(row.as_ref()) => {
+                            R::of_mut(self.rows).insert(key, row.into_owned());
+                        }
+                        (Some(_), None) => self.removals.push(Removal::new(key, R::TABLE as u32)),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let mut diff =
+            Changed { keys, keep_order, held: self, now, drain, rows, removals, compared: 0 };
+        each_side(&mut diff);
+        diff.compared
+    }
+
     /// Remove the rows of departing nodes before installing their replacements.
     /// Returns the number of candidate keys examined across node tables.
     pub fn remove_nodes(&mut self, gone: &Ids) -> usize {
-        let Some(&first) = gone.first() else { return 0 };
-        let last = *gone.last().unwrap();
-        // Node numbers assigned to a window of rows often form one run.
-        // Distinct keys fill the interval exactly when there are no gaps.
-        let run = ((last - first) as usize == gone.len() - 1).then_some((first, last));
-        struct Departures<'a> {
-            ids: &'a Ids,
-            run: Option<(u32, u32)>,
-            #[cfg(test)]
-            searches: usize,
+        if gone.is_empty() {
+            return 0;
         }
-        impl Departures<'_> {
-            // Share the lookup across all record types.
-            #[inline(never)]
-            fn keep(&mut self, node: u32) -> bool {
-                if let Some((first, last)) = self.run {
-                    return !(first..=last).contains(&node);
-                }
-                #[cfg(test)]
-                {
-                    self.searches += 1;
-                }
-                !self.ids.contains(&node)
-            }
+        let sorted: Vec<u32> = gone.iter().copied().collect();
+        self.remove_gone(&GoneSet::from_sorted(sorted))
+    }
+
+    pub(crate) fn remove_gone(&mut self, gone: &GoneSet) -> usize {
+        if gone.is_empty() {
+            return 0;
         }
         struct Retire<'a> {
             sides: &'a mut Sides,
-            gone: Departures<'a>,
+            gone: &'a GoneSet,
             reads: usize,
         }
         impl Visit for Retire<'_> {
@@ -404,33 +720,21 @@ impl Sides {
                 if held.is_empty() {
                     return;
                 }
-                if held.len() < self.gone.ids.len() {
-                    self.reads += held.len();
-                    held.retain(|&key, _| self.gone.keep(key as u32));
-                    #[cfg(test)]
-                    held.count(|w| {
-                        w.retirement_searches += core::mem::take(&mut self.gone.searches)
-                    });
+                let held_len = held.len();
+                let gone_len = self.gone.len();
+                self.reads += held_len.min(gone_len);
+                #[cfg(any(test, exact_chunked_rows))]
+                held.remove_runs(self.gone);
+                #[cfg(not(any(test, exact_chunked_rows)))]
+                if held_len < gone_len {
+                    held.retain(|&key, _| !self.gone.contains(key as u32));
                 } else {
-                    #[cfg(any(test, exact_chunked_rows))]
-                    if let Some((first, last)) = self.gone.run {
-                        self.reads += self.gone.ids.len();
-                        held.remove_range(u64::from(first), u64::from(last));
-                        return;
-                    }
-                    for &node in self.gone.ids {
-                        self.reads += 1;
+                    for &node in self.gone.iter() {
                         held.remove(&u64::from(node));
                     }
                 }
             }
         }
-        let gone = Departures {
-            ids: gone,
-            run,
-            #[cfg(test)]
-            searches: 0,
-        };
         let mut retire = Retire { sides: self, gone, reads: 0 };
         each_side(&mut retire);
         retire.reads
@@ -441,7 +745,7 @@ impl Pass<'_> {
     #[inline(always)]
     fn table<R: Side>(&mut self, commit: bool) {
         let (held, incoming, table) = (R::of_mut(self.held), R::rows(self.revision), R::TABLE);
-        if self.removal_mask & Header::table_bit(table as u32) != 0 {
+        if !cfg!(exact_text_root) && self.removal_mask & Header::table_bit(table as u32) != 0 {
             for r in self.removals.iter().filter(|r| r.table == table as u32) {
                 #[cfg(any(test, exact_canvas_measure))]
                 {
@@ -450,7 +754,7 @@ impl Pass<'_> {
                 if commit {
                     held.remove(&r.key);
                 } else if !held.contains_key(&r.key)
-                    || (R::BY_NODE && self.gone.contains(&(r.key as u32)))
+                    || (R::BY_NODE && self.gone.contains(r.key as u32))
                 {
                     return self.result = Err(refusal(table, r.key, true));
                 }
@@ -466,11 +770,12 @@ impl Pass<'_> {
             }
             if !R::HAS_TEXT {
                 #[cfg(any(test, exact_chunked_rows))]
-                if held.is_empty() && incoming.windows(2).all(|pair| pair[0].key() < pair[1].key())
+                if (incoming.len() > 1 || held.is_empty())
+                    && incoming.windows(2).all(|pair| pair[0].key() < pair[1].key())
                 {
-                    held.populate_sorted(incoming.iter().map(|row| {
+                    held.extend_sorted_text(incoming.iter().map(|row| {
                         let clean = *row;
-                        (clean.key(), (clean, String::new()))
+                        (clean.key(), clean, "")
                     }));
                     return;
                 }
@@ -481,20 +786,28 @@ impl Pass<'_> {
                 return;
             }
             let utf8 = &self.revision.utf8;
+            let utf8_str = self.utf8_str;
+            let slice_of = |offset: u32, count: u32| -> &str {
+                if count == 0 {
+                    ""
+                } else {
+                    let start = offset as usize;
+                    let end = start + count as usize;
+                    match utf8_str {
+                        Some(s) => &s[start..end],
+                        None => core::str::from_utf8(&utf8[start..end]).unwrap(),
+                    }
+                }
+            };
             #[cfg(any(test, exact_chunked_rows))]
-            if held.is_empty() && incoming.windows(2).all(|pair| pair[0].key() < pair[1].key()) {
-                held.populate_sorted(incoming.iter().map(|row| {
+            if (incoming.len() > 1 || held.is_empty())
+                && incoming.windows(2).all(|pair| pair[0].key() < pair[1].key())
+            {
+                held.extend_sorted_text(incoming.iter().map(|row| {
                     let mut clean = *row;
                     let (offset, count) = clean.text();
                     clean.set_text((0, 0));
-                    let text = if count == 0 {
-                        String::new()
-                    } else {
-                        let start = offset as usize;
-                        let end = start + count as usize;
-                        core::str::from_utf8(&utf8[start..end]).unwrap().to_owned()
-                    };
-                    (clean.key(), (clean, text))
+                    (clean.key(), clean, slice_of(offset, count))
                 }));
                 return;
             }
@@ -502,13 +815,7 @@ impl Pass<'_> {
                 let mut clean = *row;
                 let (offset, count) = clean.text();
                 clean.set_text((0, 0));
-                let slice = if count == 0 {
-                    ""
-                } else {
-                    let start = offset as usize;
-                    let end = start + count as usize;
-                    core::str::from_utf8(&utf8[start..end]).unwrap()
-                };
+                let slice = slice_of(offset, count);
                 #[cfg(any(test, exact_chunked_rows))]
                 held.upsert_text(clean.key(), clean, slice);
                 #[cfg(not(any(test, exact_chunked_rows)))]

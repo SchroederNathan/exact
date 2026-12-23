@@ -1,4 +1,5 @@
 //! The origin's selected entries feed the same revision applier as any other product.
+use self::Presentation as View;
 #[cfg(test)]
 use super::clock::Seed;
 use crate::attempt::Certified;
@@ -8,6 +9,9 @@ use crate::probe::{EditDoor, Probe, ProbeWake};
 use crate::OriginEngine;
 use exact_apple_session::identifiers::{self, Cursor, Receive};
 use exact_engine_api::{Engine, Event, Verdict, Viewport};
+#[cfg(exact_native)]
+use exact_engine_api::{ShownIdentity, ShownInputs};
+use exact_engine_origin::Collecting as ViewEngine;
 use exact_scene::{Acknowledgement, Observation, Target};
 #[cfg(any(test, feature = "timer"))]
 use std::collections::VecDeque;
@@ -20,6 +24,8 @@ pub(super) struct Presentation {
     started: Certified,
     #[cfg(feature = "startup-probe")]
     started: exact_origin_start::Started<OriginEngine, EditDoor>,
+    #[cfg(exact_native)]
+    identity: ShownIdentity,
     error: String,
     output: String,
     #[cfg(any(test, feature = "timer"))]
@@ -47,7 +53,7 @@ struct HostClock {
 /// One posted arrival, at its session-clock reading.
 #[cfg(any(test, feature = "timer"))]
 enum Arrival {
-    /// A press or text on its displayed target.
+    /// An input on its displayed target.
     Input {
         at: f64,
         target: Target,
@@ -78,7 +84,11 @@ impl Presentation {
             let answers = started.answers();
             started.with_door(|writer| EditDoor::new(writer, answers, probe_wake))
         };
+        #[cfg(exact_native)]
+        let mut started = started;
         Box::into_raw(Box::new(Self {
+            #[cfg(exact_native)]
+            identity: started.engine.0.shown_identity(),
             started,
             error: String::new(),
             output: String::new(),
@@ -104,8 +114,28 @@ impl Presentation {
         Ok((0., super::clock::monotonic()))
     }
 
-    /// Keep the host reading where an opened session's clock reads zero.
-    fn opened(&mut self, opened: Option<(f64, Option<f64>)>) -> bool {
+    fn open_live<W: FnMut() -> std::time::SystemTime>(
+        &mut self,
+        url: *const u8,
+        len: usize,
+        wall: impl FnOnce() -> Option<W>,
+    ) -> bool {
+        let sampled = self.sampler();
+        #[cfg(test)]
+        let seed = self.clock.seed;
+        let opened = self.call(|engine| {
+            let (zero, sampler) = sampled?;
+            let opened = super::clock::open_live(
+                engine,
+                &location(url, len)?,
+                sampler,
+                wall,
+                #[cfg(test)]
+                seed,
+            )?;
+            Ok((zero, opened.1))
+        });
+        // Keep the host reading where an opened session's clock reads zero.
         #[cfg(any(test, feature = "timer"))]
         if let Some((zero, Some(offset))) = opened {
             self.clock.base = zero - offset;
@@ -129,7 +159,7 @@ impl Presentation {
     #[cfg(any(test, feature = "timer"))]
     fn settle(&mut self) -> bool {
         if self.clock.waiting.is_empty() {
-            return self.run();
+            return self.run_engine();
         }
         let mut settled = true;
         let mut first_error = None;
@@ -162,7 +192,9 @@ impl Presentation {
         };
         let error = std::mem::take(&mut self.error);
         let posted = match arrival {
-            Arrival::Input { target, input, .. } => self.post_input(target, input) && self.run(),
+            Arrival::Input { target, input, .. } => {
+                self.post_input(target, input) && self.run_engine()
+            }
             Arrival::Scroll { record, value, .. } => self.post_scroll(record, value),
             Arrival::Wake(_) => true,
             #[cfg(test)]
@@ -217,7 +249,7 @@ impl Presentation {
             |engine| engine.post(Event::Clock { by_ms: Some(by_ms) }),
             &[Verdict::Queued],
         );
-        sent && self.run()
+        sent && self.run_engine()
     }
 
     pub(super) fn pump(&mut self) {
@@ -236,7 +268,7 @@ impl Presentation {
         self.started.engine.0.slot(name)
     }
 
-    /// Post a press or text. A timed origin records it with its arrival for the deferred run.
+    /// A timed origin records input with its arrival for the deferred run.
     fn input(&mut self, target: Target, input: Event) -> bool {
         #[cfg(any(test, feature = "timer"))]
         if let Some(at) = self.arrival() {
@@ -249,21 +281,19 @@ impl Presentation {
     }
 
     fn post_input(&mut self, target: Target, input: Event) -> bool {
+        #[cfg(exact_native)]
+        let identity = self.identity;
         self.verdict(
             "post input against its displayed target",
             |engine| {
-                engine.post(match input {
-                    // AppKit activation already carries its displayed target.
-                    #[cfg(all(exact_native, exact_host_appkit))]
-                    Event::Native {
-                        kind: exact_scene::NativeEvent::Activate,
-                        ..
-                    } => input,
-                    _ => Event::Shown {
-                        revision: target.revision,
-                        generation: target.generation,
-                        input: Box::new(input),
-                    },
+                // Capturing the session retires direct posts, even for a targeted Activate.
+                #[cfg(exact_native)]
+                return engine.post_shown(identity, target.revision, target.generation, input);
+                #[cfg(not(exact_native))]
+                engine.post(Event::Shown {
+                    revision: target.revision,
+                    generation: target.generation,
+                    input: Box::new(input),
                 })
             },
             &[Verdict::Queued],
@@ -271,7 +301,7 @@ impl Presentation {
     }
 
     #[cfg(feature = "startup-probe")]
-    pub(crate) fn probe_engine(&self) -> &exact_engine_origin::Collecting {
+    pub(crate) fn probe_engine(&self) -> &ViewEngine {
         &self.started.engine.0
     }
 
@@ -281,22 +311,17 @@ impl Presentation {
     }
 
     fn post_scroll(&mut self, record: Observation, value: Vec<u8>) -> bool {
-        let sent = self.verdict(
-            "check the displayed scroll target",
-            |engine| engine.post(Event::Observed { record, value }),
-            &[Verdict::Queued],
-        );
-        sent && self.run()
-    }
-
-    fn run(&mut self) -> bool {
-        let ran = self.verdict(
-            "inspect the engine record",
-            Engine::run,
-            &[Verdict::Accepted, Verdict::Idle, Verdict::Dropped],
-        );
-        self.prune();
-        ran
+        let verdict = self
+            .started
+            .engine
+            .0
+            .post(Event::Observed { record, value });
+        if verdict != Verdict::Queued {
+            self.post_released();
+            self.error = format!("{verdict:?}; check the displayed scroll target");
+            return false;
+        }
+        self.run_engine()
     }
 
     fn prune(&mut self) {
@@ -304,49 +329,17 @@ impl Presentation {
         engine.forget_turns(engine.next_turn_index());
     }
 
-    fn call<T>(
-        &mut self,
-        f: impl FnOnce(&mut exact_engine_origin::Collecting) -> Result<T, String>,
-    ) -> Option<T> {
+    fn call<T>(&mut self, f: impl FnOnce(&mut ViewEngine) -> Result<T, String>) -> Option<T> {
         let result = f(&mut self.started.engine.0);
         self.post_released();
-        match result {
-            Ok(value) => Some(value),
-            Err(error) => {
-                self.error = error;
-                None
-            }
-        }
+        self.remember(result)
     }
-
-    fn verdict(
-        &mut self,
-        remedy: &str,
-        f: impl FnOnce(&mut exact_engine_origin::Collecting) -> Verdict,
-        accepted: &[Verdict],
-    ) -> bool {
-        self.call(|engine| {
-            let verdict = f(engine);
-            accepted
-                .contains(&verdict)
-                .then_some(())
-                .ok_or_else(|| format!("{verdict:?}; {remedy}"))
-        })
-        .is_some()
-    }
-}
-
-fn read<'a>(bytes: *const u8, len: usize) -> Result<&'a str, String> {
-    let bytes = if len == 0 {
-        &[]
-    } else {
-        // The applier lends this buffer for the duration of the entry.
-        unsafe { slice::from_raw_parts(bytes, len) }
-    };
-    std::str::from_utf8(bytes).map_err(|e| format!("{e}; supply UTF-8"))
 }
 
 macro_rules! entry {
+    ($origin:ident | $account:ident $args:tt -> $out:ty $body:block) => {
+        entry!($origin $args -> $out $body);
+    };
     ($name:ident($owner:ident $(, $argument:ident : $type:ty)*) -> $out:ty $body:block) => {
         // The applier calls on main with a live, exclusive session and readable inputs.
         #[no_mangle]
@@ -357,19 +350,18 @@ macro_rules! entry {
     };
 }
 
-fn location<'a>(url: *const u8, len: usize) -> Result<std::borrow::Cow<'a, str>, String> {
-    let url = read(url, len)?;
-    Ok(exact_apple_session::strip_app_scheme(url))
-}
+include!("../../src/origin_view.rs");
 
 entry!(exact_origin_view_open(s, url: *const u8, len: usize) -> bool {
+    s.call(|engine| super::clock::open_location(engine, &location(url, len)?)).is_some()
+});
+
+#[cfg(target_os = "macos")]
+entry!(exact_origin_view_refresh_wall_clock(s) -> bool {
     s.call(|engine| {
-        let url = location(url, len)?;
-        engine
-            .open(&url)
-            .map_err(|e| format!("unknown location {url}: {e:?}; open exact3:///"))
-    })
-    .is_some()
+        let (zone, _) = exact_apple_session::device_place();
+        super::clock::refresh_wall(engine, std::time::SystemTime::now, zone)
+    }).is_some()
 });
 
 entry!(exact_origin_view_open_wall(s, url: *const u8, len: usize) -> bool {
@@ -380,41 +372,11 @@ entry!(exact_origin_view_open_wall(s, url: *const u8, len: usize) -> bool {
 });
 
 entry!(exact_origin_view_open_clocked(s, url: *const u8, len: usize) -> bool {
-    let sampled = s.sampler();
-    #[cfg(test)]
-    let seed = s.clock.seed;
-    let opened = s.call(|engine| {
-        let (zero, sampler) = sampled?;
-        let wall = std::time::SystemTime::now;
-        let opened = super::clock::open_clocked(
-            engine,
-            &location(url, len)?,
-            sampler,
-            wall,
-            #[cfg(test)]
-            seed,
-        )?;
-        Ok((zero, opened.1))
-    });
-    s.opened(opened)
+    s.open_live(url, len, super::clock::with_wall(std::time::SystemTime::now))
 });
 
 entry!(exact_origin_view_open_monotonic(s, url: *const u8, len: usize) -> bool {
-    let sampled = s.sampler();
-    #[cfg(test)]
-    let seed = s.clock.seed;
-    let opened = s.call(|engine| {
-        let (zero, sampler) = sampled?;
-        let opened = super::clock::open_monotonic(
-            engine,
-            &location(url, len)?,
-            sampler,
-            #[cfg(test)]
-            seed,
-        )?;
-        Ok((zero, opened.1))
-    });
-    s.opened(opened)
+    s.open_live(url, len, super::clock::no_wall)
 });
 
 #[cfg(any(test, feature = "timer"))]
@@ -463,24 +425,14 @@ entry!(exact_origin_view_wake(s, now: f64) -> bool {
     true
 });
 
-entry!(exact_origin_view_resize(s, width: f32, height: f32, font: f32) -> bool {
-    s.verdict(
-        "supply positive finite viewport and body font",
-        |engine| engine.resize(Viewport { width, height, font }),
-        &[Verdict::Accepted],
-    )
-});
-
 #[cfg(any(test, feature = "timer"))]
 entry!(exact_origin_view_run(s) -> bool { s.settle() });
 
 #[cfg(not(any(test, feature = "timer")))]
-entry!(exact_origin_view_run(s) -> bool { s.run() });
+entry!(exact_origin_view_run(s) -> bool { s.run_engine() });
 
-entry!(exact_origin_view_take(s) -> *mut c_void {
-    s.call(Engine::take_revision)
-        .flatten()
-        .map_or(ptr::null_mut(), |revision| Box::into_raw(Box::new(revision)).cast())
+entry!(exact_origin_view_take_delivery_check(s) -> bool {
+    s.started.engine.0.take_delivery_check()
 });
 
 entry!(exact_origin_view_take_haptics(s, context: *mut c_void, emit: exact_apple_session::HapticEmit) -> () {
@@ -492,21 +444,10 @@ entry!(exact_origin_view_take_haptics(s, context: *mut c_void, emit: exact_apple
 entry!(exact_origin_view_identifiers(s, cursor: *mut Cursor, context: *mut c_void, receive: Receive) -> *mut Cursor {
     let engine = &s.started.engine.0;
     if engine.is_open() {
-        identifiers::read_test_identifiers(
-            |since, emit| engine.engine().test_identifiers(since, |s, i, n| emit(s, i, n)),
-            cursor,
-            context,
-            receive,
-        )
+        identifiers::read(engine.engine(), cursor, context, receive)
     } else {
         cursor
     }
-});
-
-entry!(exact_origin_view_error(s, len: *mut usize) -> *const u8 {
-    s.output = std::mem::take(&mut s.error);
-    *len = s.output.len();
-    s.output.as_ptr()
 });
 
 entry!(exact_origin_view_acknowledge(s, ack: *const Acknowledgement) -> bool {
@@ -529,16 +470,6 @@ entry!(exact_origin_view_scroll_quiet(s, node: u32, min: *mut f64, max: *mut f64
     true
 });
 
-// As on the account path, this core neither distinguishes interactive reports
-// nor rebinds a row in place. Keep both callbacks on the origin session.
-entry!(exact_origin_view_scroll_interactive(s, active: bool) -> () {
-    let _ = (s, active);
-});
-
-entry!(exact_origin_view_take_renewed(s, context: *mut c_void, emit: extern "C" fn(*mut c_void, u32)) -> () {
-    let _ = (s, context, emit);
-});
-
 entry!(exact_origin_view_scrolled(s, session: u64, generation: u32, target: *const Target, offset: f64, maximum: f64, completed: bool) -> bool {
     let (record, value) =
         exact_engine_api::scroll_observation(session, generation, *target, offset, maximum, completed);
@@ -556,22 +487,6 @@ entry!(exact_origin_view_scrolled(s, session: u64, generation: u32, target: *con
     s.post_scroll(record, value)
 });
 
-entry!(exact_origin_view_press(s, target: *const Target) -> bool {
-    let target = *target;
-    s.input(target, Event::Press { node: target.node })
-});
-
-entry!(exact_origin_view_text(s, target: *const Target, bytes: *const u8, len: usize) -> bool {
-    let target = *target;
-    match read(bytes, len) {
-        Ok(text) => s.input(target, Event::Text { node: target.node, text: text.into() }),
-        Err(error) => {
-            s.error = error;
-            false
-        }
-    }
-});
-
 entry!(exact_origin_view_field_edit_queued(s, node: u32, generation: u32) -> bool {
     #[cfg(any(test, feature = "timer"))]
     if s.holds_text(node, generation) {
@@ -581,75 +496,12 @@ entry!(exact_origin_view_field_edit_queued(s, node: u32, generation: u32) -> boo
 });
 
 #[cfg(exact_native)]
-entry!(exact_origin_view_native(
-    s,
-    target: *const Target,
-    kind: u32,
-    request: u64,
-    bytes: *const u8,
-    len: usize
-) -> bool {
-    let target = *target;
-    let Some(kind) = exact_scene::NativeEvent::of(kind) else {
-        s.error = format!("unknown native event kind {kind}");
-        return false;
-    };
-    let value = match read(bytes, len) {
-        Ok(text) => text.to_owned(),
-        Err(error) => {
-            s.error = error;
-            return false;
-        }
-    };
-    s.input(
-        target,
-        Event::Native {
-            target,
-            kind,
-            request,
-            value,
-        },
-    )
-});
-
-#[cfg(exact_native)]
 entry!(exact_origin_view_native_decision(s, out: *mut exact_scene::NativeDecision) -> bool {
     if out.is_null() {
         return false;
     }
     *out = s.started.engine.0.native_decision();
     true
-});
-
-#[cfg(exact_native)]
-entry!(exact_origin_view_acknowledge_dialogs(
-    s,
-    ack: *const Acknowledgement,
-    context: *mut c_void,
-    receive: extern "C" fn(*mut c_void, u32, bool)
-) -> bool {
-    match s.started.engine.0.acknowledge_dialogs(*ack) {
-        Ok(commands) => {
-            for cmd in commands {
-                if matches!(
-                    cmd.action,
-                    exact_engine_api::DialogAction::ShowModal
-                        | exact_engine_api::DialogAction::Close
-                ) {
-                    receive(
-                        context,
-                        cmd.target,
-                        cmd.action == exact_engine_api::DialogAction::ShowModal,
-                    );
-                }
-            }
-            true
-        }
-        Err(verdict) => {
-            s.error = format!("dialog acknowledgement {verdict:?}; acknowledge the applied revision");
-            false
-        }
-    }
 });
 
 #[cfg(exact_native)]
@@ -673,36 +525,10 @@ entry!(exact_origin_view_image_sizes(
     if n == 0 {
         return true;
     }
-    if records.is_null() || (arena.is_null() && len != 0) {
-        s.error = "image size records and source arena must be present; report the shown source".into();
+    let result = exact_apple_session::decode_image_sizes(records, n, arena, len);
+    let Some(decoded) = s.remember(result) else {
         return false;
-    }
-    let recs = slice::from_raw_parts(records, n);
-    let bytes = if len == 0 {
-        &[]
-    } else {
-        slice::from_raw_parts(arena, len)
     };
-    let mut decoded = Vec::with_capacity(n);
-    for r in recs {
-        let Some(source) = bytes
-            .get(r.source_offset as usize..)
-            .and_then(|b| b.get(..r.source_count as usize))
-            .and_then(|b| std::str::from_utf8(b).ok())
-        else {
-            s.error = "image size source is outside its UTF-8 arena; report the shown source".into();
-            return false;
-        };
-        decoded.push(exact_image_api::ImageSize {
-            session: r.session,
-            revision: r.revision,
-            node: r.node,
-            generation: r.generation,
-            width: r.width,
-            height: r.height,
-            source: source.into(),
-        });
-    }
     s.verdict(
         "report natural image sizes against an open origin session",
         |engine| engine.image_sizes(&decoded),

@@ -2,7 +2,7 @@
 use super::*;
 use std::{fs, io::Write, path::PathBuf};
 use windows::Win32::System::Threading::*;
-use windows_core::{Owned, HSTRING, PCWSTR, PWSTR};
+use windows_core::{HSTRING, PCWSTR};
 
 struct Fixture(PathBuf);
 
@@ -12,17 +12,9 @@ impl Drop for Fixture {
     }
 }
 
-struct Process(Owned<HANDLE>);
-
-impl Drop for Process {
-    fn drop(&mut self) {
-        unsafe {
-            if WaitForSingleObject(*self.0, 0) == WAIT_TIMEOUT {
-                let _ = TerminateProcess(*self.0, 1);
-            }
-        }
-    }
-}
+#[path = "../../../tests/desktop/process.rs"]
+mod process;
+use process::Process;
 
 #[test]
 #[ignore = "requires a signed-in Windows session for the editor and UI Automation"]
@@ -48,30 +40,7 @@ unsafe fn exercise(desktop: &HSTRING) -> Result<()> {
     .unwrap();
     drop(file);
     let start = |url: &str| -> Result<(Process, u32)> {
-        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<_>>();
-        let mut command = wide(&format!("\"{exe}\" \"{}\" {url}", fixture.0.display()));
-        let mut name: Vec<_> = desktop.iter().copied().chain([0]).collect();
-        let startup = STARTUPINFOW {
-            cb: size_of::<STARTUPINFOW>() as u32,
-            lpDesktop: PWSTR(name.as_mut_ptr()),
-            ..Default::default()
-        };
-        let mut info = PROCESS_INFORMATION::default();
-        CreateProcessW(
-            &HSTRING::from(exe),
-            Some(PWSTR(command.as_mut_ptr())),
-            None,
-            None,
-            false,
-            Default::default(),
-            None,
-            PCWSTR::null(),
-            &startup,
-            &mut info,
-        )?;
-        let process = Process(Owned::new(info.hProcess));
-        CloseHandle(info.hThread)?;
-        Ok((process, info.dwProcessId))
+        process::start(desktop, exe, &format!(r#""{}" {url}"#, fixture.0.display()))
     };
     let close = |stage: &str, app: Process, hwnd, success| -> Result<()> {
         PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0))?;
@@ -91,13 +60,27 @@ unsafe fn exercise(desktop: &HSTRING) -> Result<()> {
     assert!(FindWindowExW(Some(root), None, w!("ExactField"), None).is_err());
     close("Reading list", reading, root, true)?;
 
-    fs::write(&fixture.0, encode(include_str!("../../letter.contract"))).unwrap();
+    let letter = include_str!("../../letter.contract");
+    #[cfg(feature = "markdown")]
+    let letter = &letter
+        .replace("textarea value", r#"textarea markup="markdown" value"#)
+        .replace(
+            "A walk by the river?",
+            &format!(
+                "🦊 *First* ~~old~~ **one**{}**two** ~~new~~ *Last*",
+                r"\nplain".repeat(128) + r"\n"
+            ),
+        );
+    fs::write(&fixture.0, encode(letter)).unwrap();
     let (draft, pid) = start("/")?;
     let root = until("draft", || find(pid));
-    let subject = until("Subject", || {
-        let child = FindWindowExW(Some(root), None, w!("ExactField"), w!("Subject")).ok()?;
-        IsWindowVisible(child).as_bool().then_some(child)
-    });
+    let field = |what, label: PCWSTR| {
+        until(what, || {
+            let child = FindWindowExW(Some(root), None, w!("ExactField"), label).ok()?;
+            IsWindowVisible(child).as_bool().then_some(child)
+        })
+    };
+    let subject = field("Subject", w!("Subject"));
     let client: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
     let title = client.ElementFromHandle(subject)?;
     assert_eq!(title.CurrentProcessId()? as u32, pid);
@@ -106,6 +89,56 @@ unsafe fn exercise(desktop: &HSTRING) -> Result<()> {
     assert!(!value.CurrentIsReadOnly()?.as_bool());
     value.SetValue(&"東京 🦊".into())?;
     assert_eq!(value.CurrentValue()?.to_string(), "東京 🦊");
+    #[cfg(feature = "markdown")]
+    {
+        let body = field("Message", w!("Message"));
+        let text: IUIAutomationTextPattern = client
+            .ElementFromHandle(body)?
+            .GetCurrentPatternAs(UIA_TextPatternId)?;
+        let full = text.DocumentRange()?;
+        use windows::Win32::System::Variant::VARIANT;
+        let plain = full.FindText(&"plain".into(), true, false)?;
+        let cases = [
+            (
+                UIA_IsItalicAttributeId,
+                VARIANT::from(false),
+                VARIANT::from(true),
+                "First",
+                "Last",
+            ),
+            (
+                UIA_StrikethroughStyleAttributeId,
+                0.into(),
+                1.into(),
+                "old",
+                "new",
+            ),
+            (
+                UIA_FontWeightAttributeId,
+                400.into(),
+                700.into(),
+                "one",
+                "two",
+            ),
+        ];
+        for (id, absent, present, first, last) in cases {
+            let mixed = windows_core::IUnknown::try_from(&full.GetAttributeValue(id)?)?;
+            assert_eq!(mixed, client.ReservedMixedAttributeValue()?);
+            for (backward, word) in [(false, first), (true, last)] {
+                let found = full.FindAttribute(id, &present, backward)?;
+                assert_eq!(found.GetText(-1)?.to_string(), word);
+                assert_eq!(found.GetAttributeValue(id)?, present);
+            }
+            assert_eq!(plain.GetAttributeValue(id)?, absent);
+            assert!(plain.FindAttribute(id, &present, false).is_err());
+        }
+        assert!(full
+            .FindAttribute(UIA_StrikethroughStyleAttributeId, &3.into(), false)
+            .is_err());
+        assert!(full
+            .FindAttribute(UIA_FontWeightAttributeId, &600.into(), true)
+            .is_err());
+    }
     close("Letter", draft, root, true)?;
     assert!(value.CurrentValue().is_err());
 

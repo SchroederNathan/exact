@@ -37,7 +37,8 @@ pub use builtins::{
 pub use contact_shadows::{contact_shadows_list, ContactShadows};
 pub use presets::LookPreset;
 pub use scale::{list as scene_scale_list, scene_scale, ScaledScene};
-use schedule::{post_schedule, LitHooks, RegisteredPost, TimeHooks, LIT, TIME};
+pub use schedule::RegisteredPost;
+use schedule::{post_schedule, LitHooks, TimeHooks, LIT, TIME};
 pub use steps::{EffectStep, EffectSteps};
 
 const SLOTS: usize = 8;
@@ -131,6 +132,12 @@ pub trait Effect: Look + Data {
     /// Ordered fractional passes, when this effect needs neighbouring pixels.
     const STEPS: Option<&'static EffectSteps> = None;
     /// A namespaced effect function, or the complete step module when STEPS is set.
+    ///
+    /// With `GLOBALS` set, `post_world_ray(point, depth.x)` returns the pixel's ray in
+    /// the world as a `PostWorldRay`: its `origin`, unit `direction` and `distance` to
+    /// the first opaque surface, for a perspective or orthographic lens. `origin` is on
+    /// the near plane, which an orthographic lens has far behind the camera. In the
+    /// sky, where depth is 0, `distance` is `1e9`. The distance also needs `DEPTH`.
     const WGSL: &'static str;
     const FIELDS: &'static [SnippetField];
     fn parameters(&self, out: &mut Parameters);
@@ -148,6 +155,38 @@ impl ViewPost for ViewTick<'_> {
     }
 }
 
+#[cfg(not(exact_baked_shaders))]
+#[derive(Default)]
+struct Shader {
+    text: String,
+    world: bool,
+    ray: bool,
+    bilateral: bool,
+}
+
+#[cfg(not(exact_baked_shaders))]
+impl Shader {
+    // Each effect selects its helpers at compile time. Only the assembled module
+    // needs to remember which helpers an earlier effect has already included.
+    fn include<E: Effect>(&mut self) {
+        if !const { names(E::WGSL.as_bytes(), b"post_world_") } {
+            return;
+        }
+        if !self.world {
+            self.text.push_str(include_str!("world.wgsl"));
+            self.world = true;
+        }
+        if const { names(E::WGSL.as_bytes(), b"post_world_ray") } && !self.ray {
+            self.text.push_str(include_str!("world_ray.wgsl"));
+            self.ray = true;
+        }
+        if const { names(E::WGSL.as_bytes(), b"post_world_camera") } && !self.bilateral {
+            self.text.push_str(include_str!("bilateral.wgsl"));
+            self.bilateral = true;
+        }
+    }
+}
+
 struct Entry {
     steps: Option<Box<steps::RegisteredSteps>>,
     depth: bool,
@@ -158,7 +197,7 @@ struct Entry {
     pipelines: Option<[PipelineId; 6]>,
     scene_pipelines: Option<[PipelineId; 6]>,
     snippet: ShaderSnippet,
-    look: fn(&mut Registrar<'_>),
+    declare: fn(&mut Registrar<'_>, #[cfg(not(exact_baked_shaders))] &mut Shader),
     encode: fn(&ShaderSnippet, &OrderedChange<'_>, bool) -> Option<Vec<u8>>,
 }
 
@@ -203,16 +242,16 @@ impl Entry {
                     if E::STEPS.is_none() && !E::GLOBALS && !E::TIME {
                         test_validate::effect_snippet(E::NAME, E::WGSL);
                     }
-                    if E::STEPS.is_some() || E::GLOBALS || E::TIME {
-                        ShaderSnippet::module::<E>(E::NAME, E::WGSL, E::FIELDS)
-                    } else {
-                        ShaderSnippet::new::<E>(E::NAME, E::WGSL, E::FIELDS)
-                    }
+                    ShaderSnippet::new::<E>(E::NAME, E::WGSL, E::FIELDS)
                 }
             },
-            look: |r| match E::STEPS {
-                Some(_) => r.named_look::<E>(E::NAME),
-                None => r.look::<E>(),
+            declare: |r, #[cfg(not(exact_baked_shaders))] shader| {
+                match E::STEPS {
+                    Some(_) => r.named_look::<E>(E::NAME),
+                    None => r.look::<E>(),
+                }
+                #[cfg(not(exact_baked_shaders))]
+                shader.include::<E>();
             },
             encode: |snippet, change, starts_over| {
                 let (now, before) = change.pair::<E>()?;
@@ -255,12 +294,16 @@ impl Entry {
         &mut self,
         r: &mut Registrar<'_>,
         number: usize,
-        #[cfg(not(exact_baked_shaders))] source: &mut String,
+        #[cfg(not(exact_baked_shaders))] shader: &mut Shader,
         #[cfg(not(exact_baked_shaders))] seed: bool,
         #[cfg(not(exact_baked_shaders))] copied: bool,
         lit: bool,
     ) {
-        (self.look)(r);
+        (self.declare)(
+            r,
+            #[cfg(not(exact_baked_shaders))]
+            shader,
+        );
         // Only a native session that records selections needs the digest.
         if r.records_selection() {
             let kind = self.selection_kind(MULTI, lit);
@@ -272,13 +315,14 @@ impl Entry {
         }
         #[cfg(not(exact_baked_shaders))]
         {
-            let function = numbered("post_", number, "_effect");
+            let source = &mut shader.text;
+            let namespace = numbered("post_", number);
             source.push_str(&match seed {
                 #[cfg(debug_assertions)]
-                true => self.snippet.assemble_seeded(numbered("post_", number, "")),
-                _ => self.snippet.assemble(numbered("post_", number, "")),
+                true => self.snippet.assemble_seeded(namespace),
+                _ => self.snippet.assemble(namespace),
             });
-            source.push_str(&shader_stage::<true>(number, &function, copied));
+            source.push_str(&shader_stage::<true>(number, number, copied));
         }
         self.pipelines = Some(effect_pipelines(r, number, true));
     }
@@ -299,7 +343,7 @@ fn effect_pipelines(r: &mut Registrar<'_>, number: usize, depth: bool) -> [Pipel
     // Each source has an encoded target followed by a linear target.
     std::array::from_fn(|n| {
         let mut pipeline = Pipeline::new(Role::Color, "post_vertex", &[VertexFormat::Float32])
-            .fragment(numbered("post_fragment_", number, ""))
+            .fragment(numbered("post_fragment_", number))
             .depth_write(false)
             .samples(0, SOURCES[n / 2], Sampled::Color)
             .lazy();
@@ -343,14 +387,15 @@ fn parameters(copied: bool) -> &'static str {
 }
 
 #[cfg(not(exact_baked_shaders))]
-fn shader_stage<const DEPTH: bool>(number: usize, function: &str, copied: bool) -> String {
+fn shader_stage<const DEPTH: bool>(number: usize, effect: usize, copied: bool) -> String {
     let depth = if DEPTH {
         r#"    let limit = vec2i(exact_globals.viewport) - vec2i(1);
     let centre = textureLoad(post_depth, clamp(pixel, vec2i(0), limit), 0);
-    let left = textureLoad(post_depth, clamp(pixel - vec2i(i32(max(values[0].x, 1.0)), 0), vec2i(0), limit), 0);
-    let right = textureLoad(post_depth, clamp(pixel + vec2i(i32(max(values[0].x, 1.0)), 0), vec2i(0), limit), 0);
-    let up = textureLoad(post_depth, clamp(pixel - vec2i(0, i32(max(values[0].x, 1.0))), vec2i(0), limit), 0);
-    let down = textureLoad(post_depth, clamp(pixel + vec2i(0, i32(max(values[0].x, 1.0))), vec2i(0), limit), 0);
+    let offset = vec2i(i32(max(values[0].x, 1.0)), 0);
+    let left = textureLoad(post_depth, clamp(pixel - offset, vec2i(0), limit), 0);
+    let right = textureLoad(post_depth, clamp(pixel + offset, vec2i(0), limit), 0);
+    let up = textureLoad(post_depth, clamp(pixel - offset.yx, vec2i(0), limit), 0);
+    let down = textureLoad(post_depth, clamp(pixel + offset.yx, vec2i(0), limit), 0);
     let edge = max(max(abs(centre - left), abs(centre - right)), max(abs(centre - up), abs(centre - down)));
 "#
     } else {
@@ -367,18 +412,30 @@ fn shader_stage<const DEPTH: bool>(number: usize, function: &str, copied: bool) 
         depth,
         r#"    let sampled = textureLoad(post_colour, pixel, 0);
     let linear = select(sampled, vec4f(post_srgb_to_linear(sampled.rgb), sampled.a), stepped.y != 0u);
-    let effected = "#,
-        function,
-        r#"(linear, vec4f(centre, left, right, edge), exact_globals.viewport, at.xy / exact_globals.viewport, values);
+    let effected = post_"#,
+        &data::decimal(effect as u64),
+        r#"_effect(linear, vec4f(centre, left, right, edge), exact_globals.viewport, at.xy / exact_globals.viewport, values);
     return select(effected, vec4f(post_linear_to_srgb(effected.rgb), effected.a), stepped.z != 0u);
 }
 "#,
     ])
 }
 
-/// `before`, the effect's number, then `after`: a name in the post shader.
-fn numbered(before: &str, number: usize, after: &str) -> String {
-    data::text(&[before, &data::decimal(number as u64), after])
+/// Each name contains only one `p`, so a partial match can restart at the
+/// mismatched byte without skipping a possible start.
+#[cfg(not(exact_baked_shaders))]
+const fn names(wgsl: &[u8], name: &[u8]) -> bool {
+    let (mut at, mut same) = (0, 0);
+    while at < wgsl.len() && same < name.len() {
+        let next = wgsl[at] == name[same];
+        at += (next || same == 0) as usize;
+        same = if next { same + 1 } else { 0 };
+    }
+    same == name.len()
+}
+
+fn numbered(prefix: &str, number: usize) -> String {
+    data::text(&[prefix, &data::decimal(number as u64)])
 }
 
 struct Active {
@@ -389,13 +446,15 @@ struct Active {
     transitioning: bool,
 }
 
+type Schedule = (usize, [u32; 2], bool, bool, bool);
+
 #[derive(Default)]
 struct ViewState {
     linear: bool,
     retiring: bool,
     tick: Tick,
     active: Vec<Active>,
-    scheduled: Option<(usize, [u32; 2], bool, bool, bool)>,
+    scheduled: Option<Schedule>,
 }
 
 type BoxPost = fn(Post) -> Box<dyn Producer>;
@@ -433,7 +492,7 @@ impl Post {
     /// Enables float scenes for views that request them.
     #[inline]
     pub fn lit(mut self) -> Self {
-        self.box_lit = Some(|post| Box::new(RegisteredPost::<false, true>(post)));
+        self.box_lit = Some(|post| Box::new(RegisteredPost::<false, true>(post, [])));
         self.enable_lit();
         self
     }
@@ -478,9 +537,9 @@ impl Post {
         if E::STEPS.is_some() {
             self.box_steps = Some(|post| {
                 if post.lit.is_some() {
-                    Box::new(RegisteredPost::<true, true>(post))
+                    Box::new(RegisteredPost::<true, true>(post, []))
                 } else {
-                    Box::new(RegisteredPost::<true, false>(post))
+                    Box::new(RegisteredPost::<true, false>(post, []))
                 }
             });
         }
@@ -506,7 +565,7 @@ impl Post {
     }
 
     #[doc(hidden)]
-    pub fn registered<const MULTI: bool, const LIT: bool>(mut self) -> impl Producer {
+    pub fn registered<const MULTI: bool, const LIT: bool>(mut self) -> RegisteredPost<MULTI, LIT> {
         assert_eq!(
             MULTI,
             self.multi.is_some(),
@@ -520,7 +579,7 @@ impl Post {
             self.lit.is_some(),
             "declare the scene format of the post producer"
         );
-        RegisteredPost::<MULTI, LIT>(self)
+        RegisteredPost::<MULTI, LIT>(self, [])
     }
 }
 
@@ -652,7 +711,10 @@ impl Post {
         }
     }
 
-    fn register_with<const MULTI: bool, const LIT: bool>(&mut self, r: &mut Registrar<'_>) {
+    fn register_with<const MULTI: bool, const LIT: bool, const SCALE: bool>(
+        &mut self,
+        r: &mut Registrar<'_>,
+    ) {
         r.name("post");
         if MULTI {
             r.passes(&["post"]);
@@ -669,53 +731,29 @@ impl Post {
         r.payload(PAYLOAD_BYTES);
         self.geometry = Some(r.geometry(&[VertexFormat::Float32], vec![0; 12], None));
         #[cfg(not(exact_baked_shaders))]
-        let mut source = String::from(
-            r#"struct PostPayload { before: array<vec4f, 8>, now: array<vec4f, 8>, stepped: vec4u }
-@group(1) @binding(0) var<storage, read> post_payloads: array<PostPayload>;
-@group(2) @binding(0) var post_colour: texture_2d<f32>;
-@group(2) @binding(1) var post_depth: texture_depth_2d;
-struct PostVertex {
-    @builtin(position) position: vec4f,
-    @location(0) @interpolate(flat) payload: u32,
-}
-@vertex fn post_vertex(@builtin(vertex_index) i: u32, @builtin(instance_index) instance: u32) -> PostVertex {
-    let p = array(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
-    var out: PostVertex;
-    out.position = vec4f(p[i], 1.0, 1.0);
-    out.payload = exact_record(instance).payload;
-    return out;
-}
-// A parameter slot at the frame's phase, read from the payload in place.
-fn post_value(id: u32, stepped: u32, slot: u32) -> vec4f {
-    let before = post_payloads[id].before[slot];
-    let step = (stepped & (1u << slot)) != 0u;
-    return select(mix(before, post_payloads[id].now[slot], exact_globals.phase), before, step && exact_globals.phase < 1.0);
-}
-fn post_srgb_to_linear(x: vec3f) -> vec3f {
-    return select(x / 12.92, pow((x + vec3f(0.055)) / 1.055, vec3f(2.4)), x > vec3f(0.04045));
-}
-fn post_linear_to_srgb(x: vec3f) -> vec3f {
-    return select(x * 12.92, 1.055 * pow(max(x, vec3f(0.0)), vec3f(1.0 / 2.4)) - vec3f(0.055), x > vec3f(0.0031308));
-}
-"#,
-        );
+        let mut shader = Shader {
+            text: String::from(include_str!("post.wgsl")),
+            ..Shader::default()
+        };
         #[cfg(not(exact_baked_shaders))]
         if MULTI {
-            source.push_str("@group(2) @binding(2) var post_extra_0: texture_2d<f32>;\n");
+            shader
+                .text
+                .push_str("@group(2) @binding(2) var post_extra_0: texture_2d<f32>;\n");
         }
         let seed = self.seeded_with(PostSeed::Unscoped);
         let copied = self.seeded_with(PostSeed::PayloadCopied);
         // The shader's selection: whether it is lit and which seeds it holds, then
         // each effect by its snippet's digest, in order; an effect a game writes is
         // selected as a built-in is.
-        let seeds = u32::from(seed) | u32::from(copied) << 1;
+        let seeds = u32::from(seed) | u32::from(copied) << 1 | u32::from(SCALE) << 2;
         r.shader_part(1, &[u32::from(self.lit.is_some()), seeds]);
         for (number, entry) in self.entries.iter_mut().enumerate() {
             entry.register::<MULTI>(
                 r,
                 number,
                 #[cfg(not(exact_baked_shaders))]
-                &mut source,
+                &mut shader,
                 #[cfg(not(exact_baked_shaders))]
                 seed,
                 #[cfg(not(exact_baked_shaders))]
@@ -729,10 +767,9 @@ fn post_linear_to_srgb(x: vec3f) -> vec3f {
                 if entry.has_colour_only_entry() {
                     let variant = count + number;
                     #[cfg(not(exact_baked_shaders))]
-                    {
-                        let function = numbered("post_", number, "_effect");
-                        source.push_str(&shader_stage::<false>(variant, &function, copied));
-                    }
+                    shader
+                        .text
+                        .push_str(&shader_stage::<false>(variant, number, copied));
                     entry.scene_pipelines = Some(effect_pipelines(r, variant, false));
                 }
             }
@@ -743,7 +780,7 @@ fn post_linear_to_srgb(x: vec3f) -> vec3f {
             steps::register(
                 &mut self.entries,
                 #[cfg(not(exact_baked_shaders))]
-                &mut source,
+                &mut shader.text,
                 drop_single_depth,
                 r,
                 pipelines,
@@ -751,52 +788,50 @@ fn post_linear_to_srgb(x: vec3f) -> vec3f {
         }
         #[cfg(not(exact_baked_shaders))]
         {
+            if SCALE {
+                shader.text.push_str(include_str!("scale.wgsl"));
+            }
             #[cfg(test)]
-            test_validate::shader("post", &source, self.time.is_some());
-            r.shader(source);
+            test_validate::shader("post", &shader.text, self.time.is_some());
+            r.shader(shader.text);
         }
         #[cfg(exact_baked_shaders)]
         r.shader_baked();
     }
 
-    fn schedule_with<const MULTI: bool, const LIT: bool>(
+    fn schedule_with<const MULTI: bool, const LIT: bool, const N: usize>(
         &mut self,
         view: exact_game_core::ViewId,
         pixels: [u32; 2],
         reversed: bool,
         skipped: bool,
         has_hud: bool,
+        filter: &[scale::Stretch; N],
     ) -> Option<Vec<ScheduledPass>> {
         let narrow = self.seeded_with(PostSeed::NarrowTargets);
         let producer_depth = self.seeded_with(PostSeed::ProducerChoosesDepth);
         let state = self.views.get_mut(view.0)?;
+        // A resize can keep the same rounded scene but change whether it needs filtering.
         let next = (state.active.len(), pixels, reversed, skipped, has_hud);
         if state.scheduled == Some(next) {
             return None;
         }
         state.scheduled = Some(next);
-        let mut passes = if LIT {
-            (self.lit.expect("lit post hooks").schedule)(
-                state,
-                &self.entries,
-                narrow,
-                producer_depth,
-            )
-        } else {
-            post_schedule::<false>(
-                state.active.len() as u32,
-                pixels,
-                reversed,
-                skipped,
-                narrow,
-                false,
-                true,
-                has_hud,
-                false,
-            )
-        };
-        if MULTI {
-            steps::expand(state, &self.entries, &mut passes);
+        let linear = LIT && state.linear;
+        let depth = !LIT
+            || !(linear || producer_depth)
+            || state.active.iter().any(|a| self.entries[a.entry].depth);
+        let coverage = linear && state.active.iter().any(|a| self.entries[a.entry].coverage);
+        let size = filter
+            .first()
+            .map_or(pixels, |s| scale::extent(pixels, s.percent));
+        let scene = (state.active.len(), size, reversed, skipped, has_hud);
+        let mut passes = post_schedule::<LIT>(scene, narrow, linear, depth, coverage);
+        if MULTI && self.multi.is_some() {
+            steps::expand(state, &self.entries, size, &mut passes);
+        }
+        if N > 0 && size != pixels && !skipped && !state.active.is_empty() {
+            scale::resolve(&mut passes, size, has_hud);
         }
         Some(passes)
     }

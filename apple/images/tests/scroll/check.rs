@@ -105,7 +105,6 @@ unsafe fn scroll_checked<const SEED: u8>(
 ) -> bool {
     scroll_input::<SEED>(
         &mut *raw.cast::<ImageSession>(),
-        Some(dispatch_shown),
         session,
         t,
         offset,
@@ -116,8 +115,12 @@ unsafe fn scroll_checked<const SEED: u8>(
 
 impl Host {
     fn new() -> Self {
+        Self::open(&fixture(true))
+    }
+
+    fn open(plan: &[u8]) -> Self {
         let mut host = Self(
-            ImageSession::build::<true>(SESSION, engine)
+            ImageSession::build::<true>(SESSION, || engine_for(plan))
                 .unwrap()
                 .into_raw(),
         );
@@ -130,7 +133,7 @@ impl Host {
         unsafe { &mut *self.0.cast::<ImageSession>() }
     }
 
-    fn publish(&mut self) {
+    fn take(&mut self) -> Acknowledgement {
         let raw = unsafe { exact_images_take(self.0) };
         assert!(!raw.is_null(), "expected a new publication");
         let revision = unsafe { Box::from_raw(raw.cast::<Revision>()) };
@@ -138,12 +141,16 @@ impl Host {
         assert!(!shown.is_null());
         unsafe { captured::exact_shown_identity_release(shown) };
         let h = revision.header;
-        assert!(unsafe {
-            exact_images_acknowledge(
-                self.0,
-                &Acknowledgement::new(h.session, h.revision, h.generation),
-            )
-        });
+        Acknowledgement::new(h.session, h.revision, h.generation)
+    }
+
+    fn acknowledge(&mut self, ack: Acknowledgement) {
+        assert!(unsafe { exact_images_acknowledge(self.0, &ack) });
+    }
+
+    fn publish(&mut self) {
+        let ack = self.take();
+        self.acknowledge(ack);
     }
 
     fn target(&mut self, name: &str) -> Target {
@@ -200,6 +207,252 @@ impl Host {
             panic!("missing edges: {result:?}")
         };
         text
+    }
+}
+
+#[test]
+fn safe_area_changes_reuse_the_core_projection_for_images() {
+    for rows in [8, 512] {
+        let source = format!(
+            r#"component App:
+  view:
+    column width="100%" height="100%" box-sizing="border-box" padding-top="env(safe-area-inset-top)":
+      scroll height=100 testId="port" flex-shrink=0:
+        image "symbol:star" width=16 height=16
+        for i in range({rows}) key=i:
+          text `Row ${{i}}` height=44 flex-shrink=0
+"#
+        );
+        let plan = contract::compile(&source).unwrap().encode();
+        let mut control = engine_for(&plan).unwrap();
+        let mut engine = engine_for(&plan).unwrap();
+        control.open("/").unwrap();
+        engine.open("/").unwrap();
+        let mut images = ImageScene::new(SESSION).unwrap();
+        let sites = |engine: &CoreEngine| engine.table_work().unwrap().sites_projected;
+        let mut previous = Vec::new();
+        for top in [0., 62., 24., 0.] {
+            let mut sample = engine.viewport_sample();
+            sample.safe_area.top = top;
+            let before = (sites(&control), sites(&engine));
+            let changed = engine.resize_with_sample(sample);
+            assert_eq!(control.resize_with_sample(sample), changed);
+            if changed == Verdict::Accepted {
+                assert!(engine.project_companion_snapshot().unwrap().is_none());
+            }
+            let core = control.take_image_revision().unwrap().unwrap().header;
+            let image = images
+                .take_with_access(&mut engine, true)
+                .unwrap()
+                .unwrap()
+                .header;
+            let work = (sites(&control) - before.0, sites(&engine) - before.1);
+            assert_eq!(work.1, work.0, "{rows} rows at inset {top}");
+            if cfg!(debug_assertions) && changed == Verdict::Accepted && before.0 != 0 {
+                assert!(work.0 <= 2, "{rows} rows at inset {top}");
+            }
+            eprintln!(
+                "{rows} rows, top {top}: {} core sites, {} with images",
+                work.0, work.1
+            );
+            let held = images.producer.snapshot().tables();
+            let port = held
+                .items
+                .iter()
+                .find(|i| i.node.flags & scene::flag::SCROLLS != 0)
+                .unwrap();
+            assert_eq!((port.node.y, port.node.height), (top, 100.));
+            assert_eq!(held.sides.images.len(), 1);
+            let prior = sites(&engine);
+            assert_eq!(held, images.project_live(&engine).unwrap().unwrap());
+            if cfg!(debug_assertions) {
+                assert!(sites(&engine) >= prior + rows as u64);
+            }
+            assert_eq!(
+                control.acknowledge(Acknowledgement::new(
+                    core.session,
+                    core.revision,
+                    core.generation
+                )),
+                Verdict::Accepted
+            );
+            assert_eq!(
+                images.acknowledge(
+                    &mut engine,
+                    Acknowledgement::new(image.session, image.revision, image.generation)
+                ),
+                Verdict::Accepted
+            );
+            let text = images.retained_text();
+            assert_eq!(text.len(), rows);
+            if !previous.is_empty() {
+                let copied = text.iter().zip(previous).filter(|(a, b)| **a != *b).count();
+                assert_eq!(copied, 0, "{rows} rows at inset {top}");
+            }
+            previous = text;
+            let prior = sites(&engine);
+            assert_eq!(engine.resize_with_sample(sample), Verdict::Idle);
+            assert!(images.take(&mut engine).unwrap().is_none());
+            assert_eq!(sites(&engine), prior);
+        }
+    }
+}
+
+#[test]
+fn image_scroll_reuses_the_presented_rows_for_offset_only_reports() {
+    for rows in [8, 512] {
+        let source = format!(
+            r#"component App:
+  view:
+    column width="100%":
+      image "symbol:star" width=16 height=16
+      scroll height=100 testId="port":
+        for i in range({rows}) key=i:
+          text `Row ${{i}}` height=44 flex-shrink=0
+"#
+        );
+        let mut host = Host::open(&contract::compile(&source).unwrap().encode());
+        let port = host.target("port");
+        let projected = |host: &mut Host| {
+            host.session()
+                .base
+                .engine()
+                .unwrap()
+                .engine
+                .table_work()
+                .unwrap()
+                .sites_projected
+        };
+        let start = host.turns().len();
+        let maximum = 44. * f64::from(rows) - 100.;
+        let before = projected(&mut host);
+        for offset in 1..=8 {
+            assert!(unsafe {
+                SCROLL_ENTRY(host.0, SESSION, &port, f64::from(offset), maximum, false)
+            });
+        }
+        let added = projected(&mut host) - before;
+        let turns = host.turns();
+        assert_eq!(turns.len(), start + 8);
+        assert!(turns[start..]
+            .iter()
+            .all(|turn| turn.verdict == Verdict::Accepted));
+        assert_eq!(added, 0, "{rows} rows, eight offsets");
+        // Demonstrate that an unnecessary projection would trip the work check.
+        if cfg!(debug_assertions) {
+            let engine = &host.session().base.engine().unwrap().engine;
+            engine.project_tables().unwrap().unwrap();
+            assert!(projected(&mut host) >= before + rows as u64);
+        }
+    }
+}
+
+#[test]
+fn scroll_completion_follows_the_acknowledged_frame_until_replacement() {
+    let src = r#"component App:
+  state count = 0
+  action settled:
+    count = count + 1
+  view:
+    column width="100%":
+      image "symbol:star" width=16 height=16
+      text `Count: ${count}` testId="count"
+      scroll height=100 testId="list" scrollend=settled:
+        view height=600 flex-shrink=0
+"#;
+    let mut host = Host::open(&contract::compile(src).unwrap().encode());
+    let list = host.target("list");
+    let count = host.target("count");
+    let finish = |host: &Host, offset| {
+        assert!(unsafe { SCROLL_ENTRY(host.0, SESSION, &list, offset, 500., true) });
+    };
+    finish(&host, 65.);
+    assert_eq!(host.edges(count), ["Count: 1"]);
+    let ack = host.take();
+    assert_ne!(list.revision, ack.revision);
+    finish(&host, 95.);
+    assert_eq!(host.edges(count), ["Count: 2"]);
+    assert_eq!(host.turns().last().unwrap().verdict, Verdict::Accepted);
+    host.acknowledge(ack);
+    finish(&host, 120.);
+    assert!(dropped(host.turns().last().unwrap(), list));
+    let next = host.take();
+    finish(&host, 150.);
+    assert!(dropped(host.turns().last().unwrap(), list));
+    host.acknowledge(next);
+    assert_eq!(host.edges(count), ["Count: 2"]);
+}
+
+#[test]
+fn moving_insets_recheck_accessibility_when_the_host_changes_mode() {
+    let source = r#"component App:
+  view:
+    column:
+      image "symbol:star" width=16 height=16
+      column height=150 box-sizing="border-box" padding-top="env(safe-area-inset-top)":
+        button "Selected" role="checkbox" aria-checked=true
+"#;
+    let mut engine = engine_for(&contract::compile(source).unwrap().encode()).unwrap();
+    engine.open("/").unwrap();
+    let mut images = ImageScene::new(SESSION).unwrap();
+    for (top, accessible) in [(0., false), (62., true), (24., false)] {
+        let mut sample = engine.viewport_sample();
+        sample.safe_area.top = top;
+        engine.resize_with_sample(sample);
+        let h = images
+            .take_with_access(&mut engine, accessible)
+            .unwrap()
+            .unwrap()
+            .header;
+        let shown = images.producer.snapshot().tables();
+        assert_eq!(
+            shown.sides.roles.values().any(|(role, _)| role.state != 0),
+            accessible
+        );
+        assert_eq!(
+            images.acknowledge(
+                &mut engine,
+                Acknowledgement::new(h.session, h.revision, h.generation)
+            ),
+            Verdict::Accepted
+        );
+    }
+}
+
+#[test]
+fn a_tint_edit_alone_or_with_a_moving_inset_reaches_one_image_frame() {
+    let src = r#"component App:
+  state red = false
+  action toggle:
+    red = !red
+  view:
+    column:
+      image "assets/photo.png" testId="photo" width=16 height=16 -exact-tint-color=(red ? "red" : "blue")
+      column height=150 box-sizing="border-box" padding-top="env(safe-area-inset-top)":
+        button "Swap" press=toggle testId="swap"
+"#;
+    let mut host = Host::open(&contract::compile(src).unwrap().encode());
+    let photo = host.target("photo").node;
+    for (top, expected) in [
+        (0., 0xff0000ff),
+        (0., 0x0000ffff),
+        (62., 0xff0000ff),
+        (24., 0x0000ffff),
+    ] {
+        let swap = host.target("swap");
+        assert!(host.press(swap) && unsafe { exact_images_run(host.0) });
+        if top != 0. {
+            let engine = &mut host.session().base.engine().unwrap().engine;
+            let mut sample = engine.viewport_sample();
+            sample.safe_area.top = top;
+            assert_eq!(engine.resize_with_sample(sample), Verdict::Accepted);
+        }
+        host.publish();
+        let shown = host.session().images.producer.snapshot();
+        assert_eq!(shown.item(swap.node).unwrap().node.y, top);
+        let (style, _) = shown.row::<scene::ImageStyle>(photo).unwrap();
+        assert_eq!((style.light, style.dark), (expected, expected));
+        assert!(unsafe { exact_images_take(host.0) }.is_null());
     }
 }
 
@@ -278,6 +531,7 @@ fn older_scroll_drops_when_the_same_list_replaces_its_rows() {
 
 #[test]
 fn core_also_drops_the_middle_offset_after_rows_are_replaced() {
+    #[cfg(not(target_os = "ios"))]
     use exact_apple_inputs::entries::exact_session_scrolled;
     use exact_apple_session::{exact_session_press, exact_session_run, Session as PlainSession};
     let mut base =
@@ -327,6 +581,15 @@ fn core_also_drops_the_middle_offset_after_rows_are_replaced() {
         current.item(first.node).unwrap().node.generation,
         first.generation
     );
+    // The plain reference entry is absent from the iOS image product.
+    #[cfg(target_os = "ios")]
+    {
+        let h = snapshot.header;
+        let (record, value) =
+            exact_engine_api::scroll_observation(h.session, h.generation, first, 115., 200., false);
+        assert!(base.post(Event::Observed { record, value }) && unsafe { exact_session_run(raw) });
+    }
+    #[cfg(not(target_os = "ios"))]
     assert!(unsafe {
         exact_session_scrolled(
             raw,
@@ -553,12 +816,7 @@ fn stale_press_with_a_full_queue<const SEED: bool>(
     ))
     .unwrap()
     .encode();
-    let mut host = Host(
-        ImageSession::build::<true>(SESSION, || engine_for(&plan))
-            .unwrap()
-            .into_raw(),
-    );
-    host.publish();
+    let mut host = Host::open(&plan);
     let stale = host.target("removed-action");
     let remove = host.target("remove");
     assert!(host.press(remove) && unsafe { exact_images_run(host.0) });
@@ -854,4 +1112,270 @@ component App:
     )
     .is_empty());
     assert!(unsafe { exact_images_take(host.0) }.is_null());
+}
+
+#[cfg(exact_native)]
+fn placement_host(source: &str) -> Host {
+    let plan = contract::compile(source).unwrap().encode();
+    let host = Host(
+        ImageSession::build::<true>(SESSION, || engine_for(&plan))
+            .unwrap()
+            .into_raw(),
+    );
+    unsafe { captured::both::place_lists(host.0, 0.5) };
+    host
+}
+
+#[cfg(all(exact_native, target_os = "ios"))]
+#[test]
+fn an_image_list_opens_at_the_end_and_retires_the_answered_request() {
+    let mut host = placement_host(include_str!("placement.contract"));
+    host.publish();
+    let list = host.target("feed");
+    let frame = host.session().images.producer.snapshot();
+    let h = frame.header;
+    let (row, _) = frame
+        .row::<scene::ScrollPlacement>(list.node)
+        .expect("missing opening placement");
+    assert_eq!(
+        (row.node, row.kind, row.sequence, row.input_epoch),
+        (list.node, 0, 1, 0)
+    );
+    assert!(unsafe {
+        placed(
+            host.0,
+            h.session,
+            h.generation,
+            &list,
+            1,
+            0,
+            0,
+            0.,
+            600.,
+            false,
+        )
+    });
+    host.publish();
+    let frame = host.session().images.producer.snapshot();
+    assert!(frame.row::<scene::ScrollPlacement>(list.node).is_none());
+    assert!(unsafe { exact_images_take(host.0) }.is_null());
+}
+
+#[cfg(exact_native)]
+fn placement_host_with_tab(source: &str) -> Host {
+    // Portable hosts admit the same list when it opens at the start.
+    let source = source
+        .replace(" scroll-start=\"end\"", "")
+        .replace(
+            "action append",
+            "state chosen = false\n  action choose\n    chosen = !chosen\n  action append",
+        )
+        .replace(
+            "button \"Append\"",
+            r#"button "Choose" role="tab" aria-selected=chosen press=choose testId="choose"
+      button "Append""#,
+        );
+    placement_host(&source)
+}
+
+#[cfg(exact_native)]
+fn skip_role_change(host: &mut Host) {
+    // The basic image publisher omits role state. Core advances under the same frame.
+    let choose = host.target("choose");
+    let inner = |host: &mut Host| {
+        host.session()
+            .images
+            .inner_revision(choose.revision)
+            .unwrap()
+    };
+    let before = inner(host);
+    assert!(host.press(choose));
+    assert!(unsafe { exact_images_run(host.0) });
+    assert!(unsafe { exact_images_take(host.0) }.is_null());
+    assert!(inner(host) > before);
+}
+
+#[cfg(all(exact_native, any(exact_host_appkit, target_os = "ios")))]
+#[test]
+fn an_image_list_delivers_the_reveal_bound_to_its_append_once() {
+    let source = include_str!("placement.contract")
+        .replace("list virtualized", "list id=\"feed\" virtualized")
+        .replace(
+            "count = count + 2",
+            "count = count + 2\n    scrollIntoView(\"feed\", 18, block=\"start\")",
+        );
+    let mut host = placement_host_with_tab(&source);
+    host.publish();
+    skip_role_change(&mut host);
+    let append = host.target("append");
+    assert!(host.press(append));
+    assert!(unsafe { exact_images_run(host.0) });
+    let raw = unsafe { exact_images_take(host.0) };
+    assert!(!raw.is_null());
+    let revision = unsafe { Box::from_raw(raw.cast::<Revision>()) };
+    let h = revision.header;
+    let inner = host.session().images.inner_revision(h.revision).unwrap();
+    assert_ne!(inner, h.revision);
+    let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+    let drain = |shown: Acknowledgement| unsafe {
+        acknowledge_host_commands(host.0, &shown, ptr::null_mut(), None)
+    };
+    assert_eq!(drain(ack), 0, "a frame in flight cannot deliver commands");
+    assert!(unsafe { exact_images_acknowledge(host.0, &ack) });
+    assert_eq!(
+        drain(Acknowledgement {
+            revision: inner,
+            ..ack
+        }),
+        0
+    );
+    assert_eq!(
+        drain(Acknowledgement {
+            session: h.session + 1,
+            ..ack
+        }),
+        0
+    );
+    assert_eq!(
+        drain(Acknowledgement {
+            generation: h.generation + 1,
+            ..ack
+        }),
+        0
+    );
+    assert_eq!(
+        drain(ack),
+        1,
+        "the image acknowledgement lost the row reveal"
+    );
+    assert_eq!(
+        drain(ack),
+        0,
+        "the same acknowledgement replayed the reveal"
+    );
+}
+
+#[cfg(all(exact_native, any(exact_host_appkit, target_os = "ios")))]
+#[test]
+fn an_image_list_keeps_a_reveal_when_the_image_tables_do_not_change() {
+    let source = include_str!("placement.contract")
+        .replace("list virtualized", "list id=\"feed\" virtualized")
+        .replace(
+            "count = count + 2",
+            "chosen = !chosen\n    scrollIntoView(\"feed\", 1, block=\"start\")",
+        );
+    let mut host = placement_host_with_tab(&source);
+    host.publish();
+    skip_role_change(&mut host);
+    let append = host.target("append");
+    assert!(host.press(append));
+    assert!(unsafe { exact_images_run(host.0) });
+    host.publish();
+    let h = host.session().images.producer.snapshot().header;
+    let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+    assert_eq!(
+        unsafe { acknowledge_host_commands(host.0, &ack, ptr::null_mut(), None) },
+        1
+    );
+}
+
+// UIKit answers a placement through the image publisher.
+#[cfg(all(exact_native, not(exact_host_appkit)))]
+#[test]
+fn image_placement_answers_and_gestures_follow_the_displayed_revision() {
+    let mut host = placement_host_with_tab(include_str!("placement.contract"));
+    let raw = host.0;
+
+    let snapshot = unsafe { snapshot::exact_snapshot_create() };
+    let present = |host: &mut Host| unsafe {
+        #[cfg(feature = "reports")]
+        let revision = exact_images_take_paired(host.0);
+        #[cfg(not(feature = "reports"))]
+        let revision = exact_images_take(host.0);
+        assert!(!revision.is_null(), "missing image publication");
+        assert!(snapshot::exact_snapshot_apply(snapshot, revision));
+        revision::exact_revision_release(revision);
+        let h = *snapshot::exact_snapshot_header(snapshot);
+        let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+        assert!(exact_images_acknowledge(host.0, &ack));
+        let node = host.target("feed").node;
+        let item = snapshot::exact_snapshot_node(snapshot, node)
+            .as_ref()
+            .unwrap();
+        let list = Target::new(h.revision, node, item.generation);
+        let row = snapshot::exact_snapshot_row(
+            snapshot,
+            scene::Table::ScrollPlacement as u32,
+            node.into(),
+        );
+        (
+            h,
+            list,
+            row.cast::<scene::ScrollPlacement>().as_ref().copied(),
+        )
+    };
+    let (h, list, row) = present(&mut host);
+    assert!(row.is_none());
+    let shown = unsafe { exact_images_shown_identity(host.0) };
+    assert!(!shown.is_null());
+    unsafe { captured::exact_shown_identity_release(shown) };
+    skip_role_change(&mut host);
+    let notice = |target: Target| unsafe {
+        placed(
+            raw,
+            h.session,
+            h.generation,
+            &target,
+            0,
+            7,
+            0,
+            0.,
+            0.,
+            false,
+        )
+    };
+    assert!(notice(list));
+    assert!(unsafe { scroll(raw, h.session, &list, 600., 600., true) });
+    let append = host.target("append");
+    assert!(host.press(append));
+    assert!(notice(list), "rest must drain the earlier append");
+
+    let (h, list, row) = present(&mut host);
+    let row = row.expect("an append while pinned must follow the end");
+    assert_eq!((row.node, row.kind, row.input_epoch), (list.node, 0, 7));
+    assert_ne!(row.sequence, 0);
+    let answer = |target: Target| unsafe {
+        placed(
+            raw,
+            h.session,
+            h.generation,
+            &target,
+            row.sequence,
+            row.input_epoch,
+            row.run,
+            row.total.into(),
+            680.,
+            false,
+        )
+    };
+    let inner = host.session().images.inner_revision(h.revision).unwrap();
+    assert_ne!(inner, list.revision);
+    assert!(answer(Target::new(inner, list.node, list.generation)));
+    assert!(
+        unsafe { exact_images_take(host.0) }.is_null(),
+        "an unpublished image revision retired the row"
+    );
+    assert!(answer(Target::new(
+        list.revision,
+        list.node,
+        list.generation + 1
+    )));
+    assert!(
+        unsafe { exact_images_take(raw) }.is_null(),
+        "another mount retired the row"
+    );
+    assert!(answer(list));
+    assert!(present(&mut host).2.is_none(), "the answered row survived");
+    assert!(unsafe { exact_images_take(host.0) }.is_null());
+    unsafe { snapshot::exact_snapshot_free(snapshot) };
 }

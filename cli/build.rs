@@ -52,6 +52,8 @@ struct Arg {
     required: bool,
     #[serde(default)]
     positional: bool,
+    #[serde(default)]
+    omit_if_absent: bool,
     help: String,
     /// An integer's bounds, both inclusive and both required.
     min: Option<i64>,
@@ -76,8 +78,7 @@ struct Row {
     hosts: Vec<String>,
     #[serde(default)]
     engine: bool,
-    #[serde(default)]
-    host_optional: bool,
+    without_host: Option<String>,
     target: Option<Target>,
     #[serde(default)]
     flags: Vec<Flag>,
@@ -139,7 +140,7 @@ fn main() {
         let _ = writeln!(
             ops,
             "    OpSpec {{\n        verb: {:?},\n        summary: {:?},\n        description: {:?},\n        \
-             handler: {},\n        hosts: &{:?},\n        engine: {},\n        host_optional: {},\n        target: {target},\n        flags: &[{}],\n        \
+             handler: {},\n        hosts: &{:?},\n        engine: {},\n        without_host: {:?},\n        target: {target},\n        flags: &[{}],\n        \
              args: &[{}],\n        side_effects: &[{}],\n        progress: Progress::{},\n        cancellation: Cancellation::{},\n        \
              refusals: &[{}],\n        output: {:?},\n        refused: {:?},\n    }},",
             row.verb,
@@ -155,11 +156,11 @@ fn main() {
             },
             row.hosts,
             row.engine,
-            row.host_optional,
+            row.without_host,
             flags(&row.flags),
             row.args.iter().map(|a| format!(
-                "ArgSpec {{ name: {:?}, kind: ArgKind::{}, required: {}, positional: {}, help: {:?}, range: {:?} }}",
-                a.name, variant(&a.kind), a.required, a.positional, a.help, a.min.zip(a.max)
+                "ArgSpec {{ name: {:?}, kind: ArgKind::{}, required: {}, positional: {}, omit_if_absent: {}, help: {:?}, range: {:?} }}",
+                a.name, variant(&a.kind), a.required, a.positional, a.omit_if_absent, a.help, a.min.zip(a.max)
             )).collect::<Vec<_>>().join(", "),
             row.side_effects.iter().map(|s| format!("SideEffect::{}", variant(s))).collect::<Vec<_>>().join(", "),
             variant(&row.progress),
@@ -244,9 +245,9 @@ fn check_row(
             ));
         }
     }
-    if row.host_optional && (row.engine || row.hosts.is_empty()) {
+    if row.without_host.is_some() && (row.engine || row.hosts.is_empty()) {
         fail(&format!(
-            "{at}: `host_optional` requires at least one host and cannot combine with `engine`"
+            "{at}: `without_host` requires at least one host and cannot combine with `engine`"
         ));
     }
     let mut own = BTreeSet::new();

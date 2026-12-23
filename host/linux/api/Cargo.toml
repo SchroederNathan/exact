@@ -6,6 +6,7 @@ license.workspace = true
 publish = false
 
 [features]
+local-photos = ["dep:jpeg-decoder"]
 commands = []
 transfers = ["commands"]
 activities = ["query-clock", "dep:exact-plan-analysis"]
@@ -22,7 +23,7 @@ queries = ["facts"]
 wall-clock = ["facts", "dep:exact-origin-state"]
 query-clock = ["queries", "wall-clock"]
 script = ["dep:exact-js-ibex"]
-account = ["dep:exact-auth-oauth"]
+account = ["dep:exact-auth-oauth", "dep:url"]
 
 [dependencies]
 exact-delivery = { path = "../../../delivery", optional = true }
@@ -30,6 +31,7 @@ contract = { path = "../../../contract/cli", optional = true }
 exact-plan-analysis = { path = "../../../plan/analysis", optional = true }
 exact-origin-state = { path = "../../../engine/origin-state", optional = true }
 exact-js-ibex = { path = "../../../js/ibex", optional = true }
+url = { version = "2", optional = true }
 exact-auth-oauth = { path = "../../../auth/oauth", optional = true }
 exact-motion = { path = "../../../motion" }
 exact-core-link = { path = "../../../engine/core-link" }
@@ -45,4 +47,5 @@ serde_json = "1"
 http = "1"
 png = "0.18"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "webp"]}
+jpeg-decoder = { version = "0.3.2", default-features = false, optional = true }
 sha2 = "0.10"

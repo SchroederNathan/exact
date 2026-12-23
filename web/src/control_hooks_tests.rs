@@ -114,6 +114,35 @@ fn seeded_writer_is_linked_only_by_a_control_that_writes() {
     assert!(needs.iter().any(|p| p == "readonly"), "{needs:?}");
 }
 
+/// A bound sibling links the writer. Only a reader or a binding on the first
+/// field gives that field a record (LLP 1172.011.000 §1).
+#[test]
+fn seeded_constant_text_nothing_reads_is_not_managed() {
+    let states = "  state draft = \"kept\"\n  state last = \"\"\n";
+    let actions = "  action note(text: string)\n    last = text\n";
+    for tag in ["input", "textarea"] {
+        let managed = |field: &str| {
+            let (html, needs) = published(
+                states,
+                actions,
+                &format!(
+                    "      {tag} {field} aria-label=\"Field\"\n      input value=draft aria-label=\"Bound\"\n      text last\n"
+                ),
+            );
+            assert!(html.contains("function controlRepair("), "{html}");
+            // The row writer marks a managed field in its row, the direct writer on its node.
+            let marked = html.contains(&format!("{{tag:'{tag}',control:2,key:'n1'"))
+                || html.contains("n1._control=2");
+            assert_eq!(needs.iter().any(|p| p == "settle"), marked, "{tag} {field}");
+            marked
+        };
+        assert!(!managed("value=\"set\" keydown=note"));
+        assert!(managed("value=\"set\" input=note"));
+        assert!(managed("value=\"set\" change=note"));
+        assert!(managed("value=draft keydown=note"));
+    }
+}
+
 #[test]
 fn single_line_writer_follows_managed_controls() {
     let actions = "  state draft = \"\"\n  action edit(v: string)\n    draft = v\n";
@@ -1021,6 +1050,7 @@ component App:
     });
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
     let html = std::fs::read_to_string(out.path().join("site/index.html")).unwrap();
+    assert!(!html.contains("node.selectionEnd"), "a range has no caret");
     let slider = html
         .find("level-slider\",value:")
         .expect("routed range vnode must be emitted");
@@ -1029,4 +1059,39 @@ component App:
         !slice.contains(r#"event:["click","Listener"]"#),
         "routed range input must not emit click event metadata: {slice}"
     );
+}
+
+/// A routed release runs a lone `input=` handler as a press. Its action still takes the value
+/// of its control: a boolean from a checkbox, a number from a slider. A list makes the page
+/// print its rows in a flat view.
+#[test]
+fn a_lowered_input_hands_over_the_value_of_its_control() {
+    let page = concat!(
+        "routes nav\n  tab home \"/\"\n  tab other \"/other\"\n\n",
+        "component App\n",
+        "  state on = false\n",
+        "  state level = 1\n",
+        "  action flip(v: bool)\n    on = v\n",
+        "  action slide(v: number)\n    level = v\n",
+        "  view\n",
+        "    column\n",
+        "      input type=\"checkbox\" checked=on input=flip aria-label=\"On\"\n",
+        "      input type=\"range\" value=level min=0 max=9 input=slide aria-label=\"Level\"\n",
+    );
+    let list = "      for n in [1, 2] key=n\n        text `${n}`\n";
+    let manifest = r#"{"name":"Controls","app":{"id":"test.controls","name":"Controls"}}"#;
+    for source in [page.to_owned(), format!("{page}{list}")] {
+        let compiled = contract::compile(&source).unwrap();
+        let lowered = crate::routes::lowered_inputs(&Plan::new(&compiled), false);
+        assert_eq!(lowered.len(), 2);
+        let (dir, built) = crate::tests::build_app(manifest, &source, false);
+        assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+        let html = std::fs::read_to_string(dir.path().join("out/index.html")).unwrap();
+        for payload in [
+            "const p0=e.target.checked;",
+            "const p0=controlNumber(e.target.value,e.target.step,e.target.min,e.target.max);",
+        ] {
+            assert_eq!(html.matches(payload).count(), 1, "{payload}: {html}");
+        }
+    }
 }

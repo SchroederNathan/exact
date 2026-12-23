@@ -32,7 +32,7 @@ component App:
   action toggle:
     shown = !shown
   action edit(value: string):
-    query = value
+    query = value.slice(0, 2)
   action onEdit(v: string):
     draft = v
     edits = edits + 1
@@ -367,6 +367,28 @@ fn field_width_follows_the_published_reset() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn unchanged_bound_value_settles_after_the_last_edit() {
+    let mut field = FieldReconcileState::default();
+    assert!(field.on_engine_text("abcd"));
+    assert!(field.on_user_type("abcde"));
+    assert!(field.on_post_complete(false));
+    assert_eq!(field.live_text, "abcd");
+
+    // A later edit returns to the original value while an earlier reply is held.
+    assert!(field.on_user_type("abcde"));
+    assert!(field.on_user_type("abcdef"));
+    assert!(!field.on_engine_text("other"));
+    assert!(!field.on_post_complete(true));
+    assert!(!field.on_engine_text("abcd"));
+    field.composing = true;
+    assert!(!field.on_post_complete(false));
+    assert_eq!(field.live_text, "abcdef");
+    assert!(field.on_composition_ended());
+    assert_eq!(field.live_text, "abcd");
+    assert!(!field.on_user_type("abcd"));
+}
+
 fn run_e9_composition_journey(seed: CompositionSeed) -> Result<(), String> {
     // 1. Active IME composition holds concurrent engine text updates instead of clobbering
     //    marked text (mirroring `ExactFieldHost.kt` `reconcileEngineText`).
@@ -506,7 +528,45 @@ fn android_real_ime_composition_and_seeded_regressions() {
         ),
     )
     .expect("write app.json");
-    fs::write(app_dir.join("app.contract"), IME_PROBE_APP).expect("write app.contract");
+    // Only the APK selects the field command reader. The wire probes also run without it.
+    let app = IME_PROBE_APP
+        .replace(
+            "  action toggle:",
+            r#"  action mountBlur:
+    shown = true
+    blur()
+  action blurSearch:
+    shown = true
+    blur("search")
+  action openEditor:
+    showModal("editor")
+    focus("query")
+    blur("other")
+  action dismissKeyboard:
+    blur()
+  action blurQuery:
+    blur("query")
+  action done:
+    close("editor")
+    focus("compose")
+  action toggle:"#,
+        )
+        .replace("input value=query", "input id=\"search\" value=query")
+        .replace("input value=draft", "input id=\"compose\" value=draft")
+        + r#"      row:
+        button "Blur" press=mountBlur testId="mount-blur"
+        button "Blur search" press=blurSearch testId="blur-search"
+      button "Open editor" press=openEditor testId="open-editor"
+      dialog id="editor" closedby="any" width=320 height=200:
+        column:
+          input id="other" aria-label="Other" height=48
+          input id="query" input=edit aria-label="Query" testId="query" height=48
+          row:
+            button "Hide keyboard" press=dismissKeyboard testId="hide-keyboard"
+            button "Blur query" press=blurQuery testId="blur-query"
+          button "Done" press=done testId="done"
+"#;
+    fs::write(app_dir.join("app.contract"), app).expect("write app.contract");
 
     let apk = stage.path().join("ime-probe-app.apk");
     let build_out = Command::new(root.join("android/hybrid/build.sh"))
@@ -555,9 +615,27 @@ fn android_real_ime_composition_and_seeded_regressions() {
         panic!("timed out waiting for initial IME probe tree on {serial}: {last:#?}")
     });
 
-    let mut hidden = initial;
+    let mut tree = initial;
+    for button in ["mount-blur", "blur-search"] {
+        let (x, y) = find_by_id(&tree, button).unwrap().center();
+        tap(&serial, x, y);
+        let blurred = wait_for_tree(&serial, Duration::from_secs(10), |nodes| {
+            find_by_id(nodes, "search").is_some()
+        })
+        .expect("Search should mount in the turn that blurs it");
+        assert!(
+            !find_by_id(&blurred, "search").unwrap().focused,
+            "queued autofocus overrode {button} on the new editor"
+        );
+        let (x, y) = find_by_id(&blurred, "toggle").unwrap().center();
+        tap(&serial, x, y);
+        tree = wait_for_tree(&serial, Duration::from_secs(10), |nodes| {
+            find_by_id(nodes, "search").is_none() && find_by_id(nodes, "ime-field").is_some()
+        })
+        .expect("the blurred Search should unmount");
+    }
     for expected in ["7", "77"] {
-        let (x, y) = find_by_id(&hidden, "toggle").unwrap().center();
+        let (x, y) = find_by_id(&tree, "toggle").unwrap().center();
         tap(&serial, x, y);
         wait_for_tree(&serial, Duration::from_secs(10), |nodes| {
             find_by_id(nodes, "search").is_some_and(|n| n.focused)
@@ -572,15 +650,62 @@ fn android_real_ime_composition_and_seeded_regressions() {
             find_by_id(nodes, "search").is_some_and(|n| n.text == expected && n.focused)
         })
         .expect("the newly mounted Search field should receive typing");
+        if expected == "77" {
+            let (ok, out, err) = adb(&serial, &["shell", "input", "keyevent", "KEYCODE_MOVE_END"]);
+            assert!(ok, "move to the end of the remounted field: {out} {err}");
+            let (ok, out, err) = adb(&serial, &["shell", "input", "text", "89"]);
+            assert!(ok, "adb input text failed: {out} {err}");
+            wait_for_tree(&serial, Duration::from_secs(10), |nodes| {
+                find_by_id(nodes, "search").is_some_and(|n| n.text == "77" && n.focused)
+            })
+            .expect("Search must discard the suffix even when the action leaves query unchanged");
+        }
         let (x, y) = find_by_id(&shown, "toggle").unwrap().center();
         tap(&serial, x, y);
-        hidden = wait_for_tree(&serial, Duration::from_secs(10), |nodes| {
+        tree = wait_for_tree(&serial, Duration::from_secs(10), |nodes| {
             find_by_id(nodes, "search").is_none() && find_by_id(nodes, "ime-field").is_some()
         })
         .expect("Search should unmount");
     }
 
-    let field = find_by_id(&hidden, "ime-field").expect("ime-field EditText");
+    // A command may arrive before the opening or uncovered window has input focus.
+    for (button, editor, focused) in [
+        ("open-editor", "query", true),
+        ("hide-keyboard", "query", false),
+        ("done", "ime-field", true),
+        ("open-editor", "query", true),
+        ("blur-query", "query", false),
+        ("done", "ime-field", true),
+    ] {
+        if button == "hide-keyboard" {
+            let (ok, out, err) = adb(&serial, &["shell", "input", "text", "123"]);
+            assert!(ok, "adb input text failed: {out} {err}");
+        }
+        let (x, y) = find_by_id(&tree, button)
+            .expect("missing dialog action")
+            .center();
+        tap(&serial, x, y);
+        tree = wait_for_tree(&serial, Duration::from_secs(10), |nodes| {
+            find_by_id(nodes, editor).is_some_and(|n| n.focused == focused)
+                && adb(&serial, &["shell", "dumpsys", "input_method"])
+                    .1
+                    .contains(if focused {
+                        "mInputShown=true"
+                    } else {
+                        "mInputShown=false"
+                    })
+        })
+        .unwrap_or_else(|last| panic!("focus and keyboard after {button}: {last:#?}"));
+        if button == "hide-keyboard" {
+            assert_eq!(
+                find_by_id(&tree, editor).unwrap().text,
+                "123",
+                "the same action must leave an unbound editor alone"
+            );
+        }
+    }
+
+    let field = find_by_id(&tree, "ime-field").expect("ime-field EditText");
     assert_eq!(
         field.class, "android.widget.EditText",
         "native editable input must mount a real android.widget.EditText"
@@ -669,6 +794,7 @@ fn android_real_ime_composition_and_seeded_regressions() {
         overwrite_err.contains("marked text overwritten during active IME composition"),
         "unexpected overwrite error: {overwrite_err}"
     );
+    eprintln!();
     eprintln!("seed refused: android-ime-composition :: {overwrite_err}");
 
     let repeat_err = run_e9_composition_journey(CompositionSeed::RepeatCompositionCommit)

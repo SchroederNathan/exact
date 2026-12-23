@@ -1,5 +1,5 @@
 //! Commands run as written, in a recorded process group that is always reaped.
-use std::io::{Read, Seek};
+use std::io::{BufWriter, Read, Seek, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -213,15 +213,31 @@ fn process_lstart(pid: i32) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+// Darwin can return EPERM while the last members of a group are still exiting.
 #[cfg(unix)]
-fn leader_matches(pgid: i32, token: &str, lstart: &str) -> Option<bool> {
-    let out = run_ps(&["-ww", "-o", "lstart=,args=", "-p", &pgid.to_string()])?;
+fn gone(pid: i32) -> bool {
+    let result = unsafe { libc::kill(pid, 0) };
+    result != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+/// None means the leader's identity is unavailable. Keep the record and retry.
+#[cfg(unix)]
+fn group_matches(pgid: i32, token: &str, lstart: &str) -> Option<bool> {
+    if gone(-pgid) {
+        return Some(false);
+    }
+    // Surviving members reserve the group ID after the leader is reaped.
+    if gone(pgid) {
+        return Some(true);
+    }
+    let out = run_ps(&["-ww", "-o", "stat=,lstart=,args=", "-p", &pgid.to_string()])?;
     let text = String::from_utf8_lossy(&out.stdout);
-    let line = text.trim();
-    if line.is_empty() {
+    let (state, line) = text.trim().split_once(char::is_whitespace)?;
+    // An exiting or zombie leader can lose its command line before it disappears.
+    if state.starts_with('Z') || state.contains('E') {
         return None;
     }
-    let start_ok = lstart.is_empty() || line.starts_with(lstart);
+    let start_ok = lstart.is_empty() || line.trim_start().starts_with(lstart);
     let token_ok = token.is_empty() || line.contains(token);
     Some(start_ok && token_ok)
 }
@@ -236,17 +252,17 @@ impl Drop for Watch {
         }
         let _ = self.watcher.wait();
         let until = Instant::now() + Duration::from_secs(5);
-        while unsafe { libc::kill(-pgid, 0) == 0 } && Instant::now() < until {
+        while !gone(-pgid) {
+            if Instant::now() >= until {
+                return;
+            }
             unsafe {
                 libc::kill(-pgid, libc::SIGKILL);
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        // Retain the record if any group member survived so outer cleanup observes it.
-        if unsafe { libc::kill(-pgid, 0) } != 0 {
-            if let Some(path) = self.record.take() {
-                let _ = std::fs::remove_file(path);
-            }
+        if let Some(path) = self.record.take() {
+            let _ = std::fs::remove_file(path);
         }
     }
 }
@@ -265,7 +281,7 @@ fn reap_child_groups_for(directory: &Path, limit: Duration) -> Result<(), String
             .flatten()
             .filter_map(|entry| {
                 let pgid = entry.file_name().to_str()?.parse::<i32>().ok()?;
-                if pgid <= 0 {
+                if pgid <= 1 {
                     return None;
                 }
                 let path = entry.path();
@@ -276,31 +292,22 @@ fn reap_child_groups_for(directory: &Path, limit: Duration) -> Result<(), String
                 Some((pgid, path, token.to_owned(), lstart.to_owned()))
             })
             .collect();
-        if pending.is_empty() {
-            return Ok(());
-        }
         let until = Instant::now() + limit;
         loop {
             pending.retain(|(pgid, path, token, lstart)| {
-                if unsafe { libc::kill(-*pgid, 0) } != 0 {
-                    let _ = std::fs::remove_file(path);
-                    return false;
-                }
-                match leader_matches(*pgid, token, lstart) {
+                match group_matches(*pgid, token, lstart) {
                     Some(false) => {
-                        // Leader PID was reused by an unrelated process; do not signal it.
                         let _ = std::fs::remove_file(path);
-                        return false;
+                        false
                     }
-                    Some(true) | None => {
-                        if Instant::now() < until {
-                            unsafe {
-                                libc::kill(-*pgid, libc::SIGKILL);
-                            }
+                    Some(true) if Instant::now() < until => {
+                        unsafe {
+                            libc::kill(-*pgid, libc::SIGKILL);
                         }
+                        true
                     }
+                    _ => true,
                 }
-                true
             });
             if pending.is_empty() {
                 return Ok(());
@@ -374,13 +381,14 @@ fn run_observed(
 }
 
 fn run_observed_with(
-    command: Command,
+    mut command: Command,
     expired: impl FnMut() -> bool,
     stop: impl Fn() -> Option<String>,
     merged: bool,
     observe: impl FnOnce(&[u8]),
     start_watch: impl FnOnce() -> Result<Option<Watch>, String>,
 ) -> Result<Output, String> {
+    command.stdin(Stdio::null());
     run_observed_with_utf8(command, expired, stop, merged, merged, observe, start_watch)
 }
 
@@ -401,7 +409,6 @@ fn run_observed_with_utf8(
     let mut log = tempfile::tempfile().map_err(log_error)?;
     let mut errors = (!merged).then(tempfile::tempfile).transpose().map_err(log_error)?;
     command
-        .stdin(Stdio::null())
         .stdout(log.try_clone().map_err(log_error)?)
         .stderr(errors.as_ref().unwrap_or(&log).try_clone().map_err(log_error)?);
     let start = Instant::now();
@@ -771,7 +778,7 @@ pub(crate) fn capture_lossy(
     envs: &[(&str, &Path)],
     deadline: Option<Instant>,
 ) -> Result<String, String> {
-    capture_unless_utf8(root, args, envs, deadline, || None, None, true)
+    capture_output(helper(root, args, envs), args, deadline, || None, true)
 }
 
 /// Captures a helper's stdout within the run's deadline; failures include both streams.
@@ -802,23 +809,51 @@ pub(crate) fn capture_unless(
     stop: impl Fn() -> Option<String>,
     environment: Option<&BlockingEnvironment>,
 ) -> Result<String, String> {
-    capture_unless_utf8(root, args, envs, deadline, stop, environment, false)
+    let mut command = helper(root, args, envs);
+    if let Some(environment) = environment {
+        environment.apply(&mut command);
+    }
+    capture_output(command, args, deadline, stop, false)
 }
 
-fn capture_unless_utf8(
+fn helper(root: &Path, args: &[&str], envs: &[(&str, &Path)]) -> Command {
+    let mut command = Command::new(args[0]);
+    command.args(&args[1..]).current_dir(root).envs(envs.iter().map(|(k, v)| (k, v)));
+    command.stdin(Stdio::null());
+    command
+}
+
+/// A seekable stdin cannot stall the deadline watcher on a full pipe.
+pub(crate) fn path_input<'a>(paths: impl IntoIterator<Item = &'a String>) -> Result<Stdio, String> {
+    let error = |e| process_error(e, || "prepare Git path list".into());
+    let mut writer = BufWriter::new(tempfile::tempfile().map_err(error)?);
+    for path in paths {
+        write!(writer, "{path}\0").map_err(error)?;
+    }
+    let mut file = writer.into_inner().map_err(|e| error(e.into_error()))?;
+    file.rewind().map_err(error)?;
+    Ok(file.into())
+}
+
+pub(crate) fn capture_with_input(
     root: &Path,
     args: &[&str],
     envs: &[(&str, &Path)],
     deadline: Option<Instant>,
+    input: Stdio,
+) -> Result<String, String> {
+    let mut command = helper(root, args, envs);
+    command.stdin(input);
+    capture_output(command, args, deadline, || None, false)
+}
+
+fn capture_output(
+    command: Command,
+    args: &[&str],
+    deadline: Option<Instant>,
     stop: impl Fn() -> Option<String>,
-    environment: Option<&BlockingEnvironment>,
     lossy: bool,
 ) -> Result<String, String> {
-    let mut command = Command::new(args[0]);
-    command.args(&args[1..]).current_dir(root).envs(envs.iter().map(|(k, v)| (k, v)));
-    if let Some(environment) = environment {
-        environment.apply(&mut command);
-    }
     let expired = || deadline.is_some_and(|d| Instant::now() >= d);
     let output =
         run_observed_with_utf8(command, expired, stop, false, lossy, |_| {}, Watch::start)?;

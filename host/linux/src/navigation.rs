@@ -1,12 +1,13 @@
 //! Visibility of the applied scene. A newer router value can be waiting on the frame clock.
+use crate::paint::Palette;
 use exact_core_engine::TerminalCompanion;
-use exact_scene::{Paint, PaintOrder, Snapshot};
+use exact_scene::{PaintOrder, Snapshot};
 use std::collections::BTreeSet;
 use std::ops::Range;
 
 #[derive(Default)]
 pub(crate) struct Navigation {
-    hidden: BTreeSet<u32>,
+    pub hidden: BTreeSet<u32>,
     transparent: BTreeSet<u32>,
     pub expand: Vec<(u32, i32)>,
     pub visit: u64,
@@ -19,6 +20,7 @@ impl Navigation {
         scene: &Snapshot,
         companion: &TerminalCompanion,
         selected: Option<Range<u32>>,
+        palette: Palette,
     ) -> Self {
         let mut result = Self::default();
         let mut stack = Vec::new();
@@ -79,28 +81,23 @@ impl Navigation {
             let Some(route) = scene.item(node) else {
                 continue;
             };
-            let Some(&header) = route.children.iter().find(|n| {
-                companion
-                    .nodes
-                    .get(n)
-                    .is_some_and(|m| m.semantic_tag.as_deref() == Some("header"))
-            }) else {
-                continue;
-            };
+            let children = route
+                .children
+                .iter()
+                .filter_map(|&id| Some((id, companion.nodes.get(&id)?)));
+            let header = children
+                .clone()
+                .find(|(_, m)| m.semantic_tag.as_deref() == Some("header"));
+            let Some((header, _)) = header else { continue };
             match nav.bar.as_str() {
                 "none" => {
                     result.hidden.insert(header);
-                    if let Some(name) = nav.scroll.as_deref() {
-                        if let Some(&scroll) = route.children.iter().find(|n| {
-                            companion
-                                .nodes
-                                .get(n)
-                                .is_some_and(|m| m.id.as_deref() == Some(name))
-                        }) {
-                            if let Some(h) = scene.item(header) {
-                                result.expand.push((scroll, h.node.height.round() as i32));
-                            }
-                        }
+                    let Some(name) = &nav.scroll else { continue };
+                    let scroll = children
+                        .into_iter()
+                        .find(|(_, m)| m.id.as_ref() == Some(name));
+                    if let (Some((scroll, _)), Some(h)) = (scroll, scene.item(header)) {
+                        result.expand.push((scroll, h.node.height.round() as i32));
                     }
                 }
                 "transparent" => {
@@ -120,11 +117,7 @@ impl Navigation {
             let Some(parent) = scene.parent(node).and_then(|id| scene.item(id)) else {
                 continue;
             };
-            let Some(item) = scene.item(node) else {
-                continue;
-            };
-            let n = &item.node;
-            let Some((p, _)) = scene.row::<Paint>(node) else {
+            let Some(n) = scene.item(node).map(|item| &item.node) else {
                 continue;
             };
             if companion
@@ -135,15 +128,18 @@ impl Navigation {
                 || n.y > 0.
                 || n.x + n.width < parent.node.width
                 || n.y + n.height < parent.node.height
-                || p.background_light & 255 != 255
-                || [
-                    p.top_left_x,
-                    p.top_right_x,
-                    p.bottom_left_x,
-                    p.bottom_right_x,
-                ]
-                .iter()
-                .any(|&r| r > 0.)
+            {
+                continue;
+            }
+            let local = palette.at(scene, companion, Some(node));
+            let Some(p) = local.box_paint(scene, node) else {
+                continue;
+            };
+            if p.background_light & 255 != 255
+                || p.top_left_x > 0.
+                || p.top_right_x > 0.
+                || p.bottom_left_x > 0.
+                || p.bottom_right_x > 0.
             {
                 continue;
             }
@@ -162,16 +158,8 @@ impl Navigation {
     }
 
     pub fn covered(&self, scene: &Snapshot, node: u32) -> bool {
-        if self.hidden.is_empty() {
-            return false;
-        }
-        let mut at = Some(node);
-        while let Some(id) = at {
-            if self.hidden.contains(&id) {
-                return true;
-            }
-            at = scene.parent(id);
-        }
-        false
+        !self.hidden.is_empty()
+            && std::iter::successors(Some(node), |&id| scene.parent(id))
+                .any(|id| self.hidden.contains(&id))
     }
 }

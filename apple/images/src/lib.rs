@@ -2,12 +2,11 @@
 pub use exact_apple_inputs::captured;
 pub use exact_apple_inputs::{entries as inputs, transport};
 use exact_apple_session::captured_session::{read, Session};
-use exact_apple_session::{CoreEngine, Measure, SessionLoader, StyledMeasure};
+use exact_apple_session::{return_if, CoreEngine, Measure, SessionLoader, StyledMeasure};
 #[cfg(exact_native)]
 use exact_apple_session::{ExactReorderRow, ExactReorderRowEmit};
 pub use exact_core_scene::Target;
 use exact_engine_api::*;
-use exact_image_api::*;
 use exact_scene as scene;
 use scene::{Array, Header, Revision};
 use std::{ffi::c_void, ptr, slice};
@@ -41,28 +40,8 @@ enum Pending {
     Shown(ShownIdentity, Target, Event, #[cfg(exact_native)] bool),
 }
 
-#[cfg(exact_native)]
-type Dispatch = fn(&ImageScene, &mut CoreEngine, ShownIdentity, Target, Event, bool) -> Verdict;
-#[cfg(not(exact_native))]
-type Dispatch = fn(&ImageScene, &mut CoreEngine, ShownIdentity, Target, Event) -> Verdict;
-
-fn dispatch_shown(
-    images: &ImageScene,
-    engine: &mut CoreEngine,
-    shown: ShownIdentity,
-    target: Target,
-    event: Event,
-    #[cfg(exact_native)] secure: bool,
-) -> Verdict {
-    images.dispatch_shown(
-        engine,
-        shown,
-        target,
-        event,
-        #[cfg(exact_native)]
-        secure,
-    )
-}
+#[path = "../../src/image_sizes.rs"]
+mod image_sizes;
 
 impl ImageSession {
     fn build<const OPEN: bool>(
@@ -103,9 +82,8 @@ impl ImageSession {
         queued: &mut bool,
     ) -> bool {
         *queued = false;
-        if self.shown != Some(shown) || (!SKIP_TARGET && !self.accepts_shown_target(target)) {
-            return true;
-        }
+        return_if!(self.shown != Some(shown) => true);
+        return_if!(!SKIP_TARGET && !self.accepts_shown_target(target) => true);
         #[cfg(exact_native)]
         let secure = field && self.shown_field_secure(target);
         *queued = self.post_pending(event, |event| {
@@ -156,10 +134,7 @@ impl ImageSession {
         self.base.record(Ok(()))
     }
 
-    fn run_next<const SEED: u8>(
-        &mut self,
-        dispatch: Option<Dispatch>,
-    ) -> Result<(Verdict, bool), String> {
+    fn run_next<const SEED: u8>(&mut self) -> Result<(Verdict, bool), String> {
         let Some(pending) = self.pending.front() else {
             return run_captured(&mut self.base, Engine::run);
         };
@@ -187,9 +162,7 @@ impl ImageSession {
                 #[cfg(test)]
                 if SEED == POP_THEN_POST {
                     let verdict = engine.post(event);
-                    if verdict != Verdict::Queued {
-                        return Err(post_error(verdict));
-                    }
+                    return_if!(verdict != Verdict::Queued => Err(post_error(verdict)));
                     self.pending.pop_front();
                     return run_captured(&mut self.base, Engine::run);
                 }
@@ -201,8 +174,7 @@ impl ImageSession {
                 }
                 let images = &self.images;
                 run_captured(&mut self.base, |loaded| {
-                    dispatch.expect("the companion selected shown input")(
-                        images,
+                    images.dispatch_shown(
                         &mut loaded.engine,
                         shown,
                         target,
@@ -232,12 +204,8 @@ impl ImageSession {
         result
     }
 
-    fn run<const SEED: u8>(
-        &mut self,
-        dispatch: Option<Dispatch>,
-        ran: &mut bool,
-    ) -> Result<Verdict, String> {
-        let (verdict, recorded) = self.run_next::<SEED>(dispatch)?;
+    fn run<const SEED: u8>(&mut self, ran: &mut bool) -> Result<Verdict, String> {
+        let (verdict, recorded) = self.run_next::<SEED>()?;
         *ran |= recorded;
         match verdict {
             Verdict::Accepted
@@ -245,20 +213,30 @@ impl ImageSession {
             | Verdict::Dropped
             | Verdict::WrongSession
             | Verdict::StaleGeneration => Ok(verdict),
-            v => Err(format!("turn {v:?}; inspect the image input and queue")),
+            v => {
+                if recorded && v == Verdict::CommitRefused {
+                    if let Some(error) = self.base.engine()?.engine.inset_error() {
+                        return Err(error);
+                    }
+                }
+                Err(format!("turn {v:?}; inspect the image input and queue"))
+            }
         }
     }
 
     #[cfg(any(not(feature = "shown-archive"), feature = "reports", test))]
-    fn drain<const SEED: u8>(
-        &mut self,
-        dispatch: Option<Dispatch>,
-        ran: &mut bool,
-    ) -> Result<(), String> {
+    fn drain<const SEED: u8>(&mut self, ran: &mut bool) -> Result<(), String> {
         while !self.pending.is_empty() || self.base.engine()?.engine.posted_len() != 0 {
-            self.run::<SEED>(dispatch, ran)?;
+            self.run::<SEED>(ran)?;
         }
         Ok(())
+    }
+
+    fn run_shown(&mut self, ran: &mut bool) -> bool {
+        match self.run::<0>(ran) {
+            Ok(Verdict::WrongSession | Verdict::StaleGeneration | Verdict::Dropped) => true,
+            result => self.base.record(result.map(|_| ())),
+        }
     }
 
     fn take(&mut self, accessible: bool) -> *mut c_void {
@@ -325,41 +303,12 @@ unsafe fn sizes(
     arena: *const u8,
     len: usize,
 ) -> bool {
-    if n == 0 {
-        return true;
-    }
+    return_if!(n == 0 => true);
     // A batch of cleared sources has an empty arena, which may be null.
-    if records.is_null() || (arena.is_null() && len != 0) {
-        return s.base.record(Err(
-            "image size records and source arena must be present; report the shown source".into(),
-        ));
-    }
-    let bytes: &[u8] = if len == 0 {
-        &[]
-    } else {
-        slice::from_raw_parts(arena, len)
+    let sizes = match image_sizes::decode_image_sizes(records, n, arena, len) {
+        Ok(sizes) => sizes,
+        Err(message) => return s.base.record(Err(message.into())),
     };
-    let mut sizes = Vec::with_capacity(n);
-    for r in slice::from_raw_parts(records, n) {
-        let text = bytes
-            .get(r.source_offset as usize..)
-            .and_then(|b| b.get(..r.source_count as usize))
-            .and_then(|b| std::str::from_utf8(b).ok());
-        let Some(source) = text else {
-            return s.base.record(Err(
-                "image size source is outside its UTF-8 arena; report the shown source".into(),
-            ));
-        };
-        sizes.push(ImageSize {
-            session: r.session,
-            revision: r.revision,
-            node: r.node,
-            generation: r.generation,
-            source: source.into(),
-            width: r.width,
-            height: r.height,
-        });
-    }
     let v = s.base.engine().ok().map_or(Verdict::Ended, |e| {
         s.images.sizes::<0>(&mut e.engine, &sizes)
     });
@@ -441,7 +390,6 @@ const DUPLICATE_INPUT: u8 = 6;
 #[cfg(any(feature = "reports", test))]
 unsafe fn scroll_input<const SEED: u8>(
     s: &mut ImageSession,
-    dispatch: Option<Dispatch>,
     session: u64,
     target: *const Target,
     offset: f64,
@@ -457,7 +405,7 @@ unsafe fn scroll_input<const SEED: u8>(
         ));
     }
     if SEED != SKIP_EARLIER_INPUT {
-        if let Err(error) = s.drain::<SEED>(dispatch, &mut false) {
+        if let Err(error) = s.drain::<SEED>(&mut false) {
             return s.base.record(Err(error));
         }
     }
@@ -511,9 +459,7 @@ impl ImageSession {
         queued: &mut bool,
     ) -> bool {
         *queued = false;
-        if self.shown != Some(shown) {
-            return true;
-        }
+        return_if!(self.shown != Some(shown) => true);
         let result = (|| {
             let Event::Native { kind, value, .. } = &event else {
                 return Err("native queue requires a native input".to_string());
@@ -528,9 +474,7 @@ impl ImageSession {
                 self.pending.len(),
                 Event::Press { node: target.node },
             );
-            if verdict != Verdict::Queued {
-                return Err(post_error(verdict));
-            }
+            return_if!(verdict != Verdict::Queued => Err(post_error(verdict)));
             let mut queue = engine.engine.take_posted_events();
             queue.pop().expect("the native reservation was appended");
             self.pending.extend(queue.into_iter().map(Pending::Engine));
@@ -551,9 +495,7 @@ impl ImageSession {
 
 #[cfg(exact_native)]
 fn reserve_input(engine: &mut SessionLoader<CoreEngine>, held: usize, event: Event) -> Verdict {
-    if held == 0 {
-        return engine.post(event);
-    }
+    return_if!(held == 0 => engine.post(event));
     let posted = engine.engine.posted_len();
     // Account for earlier companion records using the engine's queue limit.
     // The temporary entries never leave this borrow or reach dispatch.

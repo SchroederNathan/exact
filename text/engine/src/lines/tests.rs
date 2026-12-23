@@ -1,5 +1,54 @@
 use super::*;
 
+#[derive(Default)]
+pub(super) struct AtomicBreakWork {
+    classifications: usize,
+    candidates: usize,
+    checks: usize,
+    repeat_check: bool,
+}
+
+impl AtomicBreakWork {
+    pub(super) fn classify(&mut self) {
+        self.classifications += 1;
+    }
+
+    pub(super) fn edge_check(&mut self, overflows: impl FnOnce() -> bool) {
+        self.candidates += 1;
+        self.checks += 1;
+        if self.repeat_check {
+            self.checks += 1;
+            core::hint::black_box(overflows());
+        }
+    }
+}
+
+#[test]
+fn fitting_plain_words_only_need_the_final_break_classified() {
+    let text = "x ".repeat(64);
+    let mut shaper = DeterministicShaper { em: 1. };
+    let p = Prepared::new(
+        &Items::plain(&text),
+        &[TextStyle::default()],
+        Settings {
+            width: LayoutUnit::from_raw(150 * 64),
+            ..Settings::default()
+        },
+        &mut shaper,
+    )
+    .unwrap();
+    for step in [1, u32::MAX] {
+        let mut job = p.job();
+        let line = loop {
+            if let Poll::Ready(line) = job.next(&p, &mut shaper, None, &mut Budget::new(step)) {
+                break line.unwrap();
+            }
+        };
+        assert_eq!(line.bytes, 0..text.len());
+        assert_eq!(job.atomic_break_work.classifications, 1);
+    }
+}
+
 #[test]
 fn closing_edge_checks_each_fitting_soft_candidate_once() {
     use exact_layout::{NodeKey, VerticalAlign};
@@ -262,5 +311,51 @@ fn a_whole_joining_run_is_charged_even_when_only_one_glyph_paints() {
             "joining run {len}: {total} paint steps, peak {peak}, {:?}",
             started.elapsed()
         );
+    }
+}
+
+#[test]
+fn prepared_prefix_and_editable_clusters_match_styled_flow() {
+    let text = "hello world spaced text";
+    let style = TextStyle {
+        letter_spacing: LayoutUnit::from_raw(96),
+        word_spacing: LayoutUnit::from_raw(192),
+        ..Default::default()
+    };
+    let settings = Settings {
+        width: LayoutUnit::from_raw(100 * 64),
+        ..Default::default()
+    };
+    let mut split = Items::default();
+    split.push_text(&text[..6], 0, 0);
+    split.push_text(&text[6..], 6, 1);
+    let mut shaper = DeterministicShaper { em: 7.25 };
+    let plain = Prepared::new_editable(
+        &Items::plain(text),
+        std::slice::from_ref(&style),
+        settings.clone(),
+        &mut shaper,
+    )
+    .unwrap();
+    let styled =
+        Prepared::new_editable(&split, &[style.clone(), style], settings, &mut shaper).unwrap();
+    let mut widths = vec![0.0];
+    for byte in text.bytes() {
+        let advance = 7.25 + 1.5 + if byte == b' ' { 3.0 } else { 0.0 };
+        widths.push(widths.last().unwrap() + advance);
+    }
+    for prepared in [&plain, &styled] {
+        assert_eq!(prepared.prefix, widths);
+        let clusters = &prepared.edit.as_ref().unwrap().cluster_starts;
+        assert!(clusters.iter().copied().eq(0..=text.len() as u32));
+    }
+    assert_eq!(plain.breaks, styled.breaks);
+    let expected = plain.layout(&mut shaper, None);
+    let actual = styled.layout(&mut shaper, None);
+    assert_eq!(expected.len(), actual.len());
+    for (a, b) in expected.iter().zip(&actual) {
+        assert_eq!(a.bytes, b.bytes);
+        assert_eq!(a.used, b.used);
+        assert_eq!(a.glyphs, b.glyphs);
     }
 }

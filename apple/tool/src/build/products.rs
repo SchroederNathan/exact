@@ -1,20 +1,46 @@
 use super::*;
 
+pub(super) fn is_dialog_fixture(source: &Path) -> bool {
+    let fixtures = root().join("apple/tool/tests/dialog_access");
+    ["app.contract", "sheet.contract", "nested.contract"]
+        .iter()
+        .any(|file| source == fixtures.join(file))
+}
+
+pub(super) fn app_source(app: &str) -> PathBuf {
+    root().join(format!("apps/{app}/app.contract"))
+}
+
+impl Options {
+    pub(super) fn link_standalone(
+        self,
+        app: &str,
+        source: &Path,
+        action: BuildAction<'_>,
+    ) -> Result<Product> {
+        app_product_at(self, (app, source), true, false, None, action, None)
+    }
+}
+
 /// The archive is prebuilt separately. This operation runs only the compiler and SDK tools.
 pub fn build(options: Options) -> Result<Product> {
     build_app(options, "hello")
 }
 
+pub(crate) fn build_preparing(
+    options: Options,
+    source: &Path,
+    prebuild: fn(bool) -> Result<PathBuf>,
+) -> Result<Product> {
+    options.link_standalone("hello", source, BuildAction::PrepareAndLink(prebuild))
+}
+
 pub fn build_app(options: Options, app: &str) -> Result<Product> {
-    build_app_from(
-        options,
-        app,
-        &root().join(format!("apps/{app}/app.contract")),
-    )
+    build_app_from(options, app, &app_source(app))
 }
 
 pub fn build_resident(session: &str, out: &Path) -> Result<resident::Publication> {
-    build_resident_from(session, out, &root().join("apps/notes/app.contract"))
+    build_resident_from(session, out, &app_source("notes"))
 }
 pub fn build_resident_from(
     session: &str,
@@ -26,28 +52,14 @@ pub fn build_resident_from(
 
 /// Build an app source and the manifest beside it with the same selected archives.
 pub fn build_app_from(options: Options, app: &str, source: &Path) -> Result<Product> {
-    app_product_at(
-        options,
-        (app, source),
-        true,
-        false,
-        None,
-        BuildAction::Link,
-        None,
-    )
+    options.link_standalone(app, source, BuildAction::Link)
 }
+
 #[doc(hidden)]
 pub fn build_image_field_probe(options: Options, app: &str, source: &Path) -> Result<Product> {
-    app_product_at(
-        options,
-        (app, source),
-        true,
-        false,
-        None,
-        BuildAction::LinkImageFieldProbe,
-        None,
-    )
+    options.link_standalone(app, source, BuildAction::LinkImageFieldProbe)
 }
+
 #[doc(hidden)]
 pub fn product_directory(name: &str) -> PathBuf {
     let shared = format!("target/skelios/{name}");
@@ -61,8 +73,7 @@ pub fn product_directory(name: &str) -> PathBuf {
 
 /// Compile the selected Swift and C sources with the target SDK, without linking an app.
 pub fn compile_app(options: Options, app: &str) -> Result<()> {
-    let source = root().join(format!("apps/{app}/app.contract"));
-    compile_app_from(options, app, &source)
+    compile_app_from(options, app, &app_source(app))
 }
 
 /// Compile the selected Swift and C sources for `source` with the target SDK, without linking.
@@ -77,7 +88,7 @@ pub(super) fn app_product(
     transport: bool,
     unused: bool,
 ) -> Result<Product> {
-    let source = root().join(format!("apps/{app}/app.contract"));
+    let source = app_source(app);
     let action = BuildAction::Link;
     app_product_at(
         options,
@@ -95,7 +106,7 @@ pub(super) fn app_product_at(
     source: (&str, &Path),
     transport: bool,
     unused: bool,
-    resident: Option<(&str, &Path, ResidentKind)>,
+    resident: Option<(&str, &Path, &prebuilt::Recipe)>,
     action: BuildAction<'_>,
     selected_canvas: Option<&canvas::CanvasProduct>,
 ) -> Result<Product> {

@@ -7,7 +7,7 @@ use common::gpu::{attach, draw, open};
 use common::*;
 use exact_game_2d::{
     glyph_bitmap, hud_list, Alignment, Atlas, HudAnchor, HudNumber, HudRect, HudSprite, HudText,
-    PixelArt, Sprite, Sprites,
+    Picture, PixelArt, Region, Sprite, Sprites,
 };
 use exact_game_3d::{Material, Shape as Shape3d, Solid, Solids, Sun};
 use exact_game_core::math::{Pose, Quat, Vec2, Vec3};
@@ -17,8 +17,8 @@ use exact_game_post::{
     ToneMap, ViewPost,
 };
 use exact_game_render_core::{
-    Changes, ClipId, Draw, Pass, Pipeline, Place, Producer, Records, Registrar, RenderFault,
-    Renderer, Reported, Role, ScheduledPass, ViewMath, MAX_CLIPS,
+    Changes, ClipId, Draw, Filter, Pass, Pipeline, Place, Producer, Records, Registrar,
+    RenderFault, Renderer, Reported, Role, ScheduledPass, ViewMath, MAX_CLIPS,
 };
 use exact_gpu_device::{Capabilities, Device, SampleCount};
 use exact_gpu_wgpu::WgpuDevice;
@@ -344,6 +344,7 @@ fn check_lit_hud(multi_post: bool, yaw: f32, fault: Option<RenderFault>, surface
     if let Some(f) = fault {
         r.inject(f);
     }
+    let _ = fault;
     r.advance(&mut sim, &mut [&mut v], 1, &Settings::default());
     let pixels = render_once(&mut device, &mut r, &sim, &v, surface, true);
     // HudRect at (4, 4) size (24, 20) -> center (16, 14) must be bright RED on top of 3D box.
@@ -612,7 +613,12 @@ fn check_world_sprites_msaa_pixel_art_and_recovery() {
             let px_after = render_once(&mut recovered, &mut r, &sim, &v, 31, true);
             assert!(
                 near(px_at(&px_after, 128, 16, 14), RED, 30),
-                "HUD after rebuild"
+                "HUD rectangle after rebuild"
+            );
+            let sprite = px_at(&px_after, 128, 114, 14);
+            assert!(
+                near(sprite, GREEN, 30),
+                "expected green HUD atlas cell after rebuild, got {sprite:?}"
             );
         }
     }
@@ -1024,6 +1030,27 @@ impl Game for BadHudGame {
                         10.0,
                     ]));
             }
+            5 => {
+                let mut icon = HudSprite::rect(0, 0, 8, 8, Vec2::ZERO, Vec2::splat(8.0));
+                icon.region = Region::Layer {
+                    filter: Filter::Nearest,
+                    layer: 0,
+                    rect: [0, 0, 8, 8],
+                };
+                v.instance("s").look(icon);
+            }
+            6 => {
+                let mut icon = HudSprite::cell(0, Vec2::ZERO, Vec2::splat(8.0));
+                icon.region = Region::Picture {
+                    picture: Picture(1),
+                    frame: 0,
+                };
+                v.instance("s").look(icon);
+            }
+            7 => {
+                v.instance("s")
+                    .look(HudSprite::rect(0, 0, 9, 8, Vec2::ZERO, Vec2::splat(8.0)));
+            }
             _ => {}
         }
     }
@@ -1118,13 +1145,17 @@ fn screen_hud_forget_view_handles_clipped_views_without_panic_and_reuses_payload
 }
 
 #[test]
-fn screen_hud_refuses_non_finite_or_non_positive_look_fields() {
+fn screen_hud_refuses_look_fields_it_cannot_draw() {
+    let hud_region = "`HudSprite` needs `Region::Cell` or `Region::Rect` from `ScreenHud::atlas`";
     for (case, needle) in [
         (0u8, "HudRect requires finite"),
         (1, "HudSprite requires finite"),
         (2, "must be positive and finite"),
         (3, "must be positive"),
         (4, "HUD clip rectangle requires finite"),
+        (5, hud_region),
+        (6, hud_region),
+        (7, "(0, 0, 9x8) is empty or outside the 8x8 atlas"),
     ] {
         expect_refusal(needle, || {
             let mut sim =

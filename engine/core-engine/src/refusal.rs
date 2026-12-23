@@ -1,10 +1,27 @@
 //! A refusal belongs to the recorded turn. An action keeps the evaluator's diagnostic,
 //! including the operand and byte offset when the fault came from its body.
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
+use alloc::{format, string::String};
 use exact_core_plan::{ActionError, ReadSite, Trap};
 use exact_plan::{ActionsId, Plan};
+
+exact_core::layout_diagnostics! {
+    pub(super) fn describe_insets<const DATA: bool, const SELECT: u32>(
+        error: &mut String, session: &exact_core_plan::Session<DATA, SELECT>,
+    ) {
+        use core::fmt::Write;
+        let Some(driver) = session.core().layout_driver() else { return };
+        for &(id, index, before, after) in driver.inset_changes() {
+            let edge = ["top", "right", "bottom", "left", "keyboard"][index];
+            match session.display_site(id).1 {
+                Some(name) => write!(error, " Reader `{name}`"),
+                None => write!(error, " Reader {}.{}", id.slot, id.generation),
+            }.unwrap();
+            let from = f64::from(before) / 64.;
+            let to = f64::from(after) / 64.;
+            write!(error, " {edge} {from} → {to} pt.").unwrap();
+        }
+    }
+}
 
 #[derive(Debug)]
 pub struct ActionRefusal {
@@ -52,6 +69,9 @@ impl ActionRefusal {
             ActionError::Trap(trap) => trap.message(plan),
             ActionError::NonFiniteValue { name } | ActionError::NonFiniteDerive { name } => {
                 return format!("NonFiniteValue {{ name: {name:?} }}")
+            }
+            ActionError::MalformedStyle { binding } => {
+                return exact_core_plan::style_refusal(plan, *binding)
             }
             ActionError::SlotType { slot } => format!("the write to `{slot}` has the wrong type"),
             ActionError::ArgumentType { param, .. } => {
@@ -128,6 +148,7 @@ impl Reason {
                     ReadSite::Binding(_) => "binding.trap",
                 },
                 ActionError::Trap(_) => "action.trap",
+                ActionError::MalformedStyle { .. } => "binding.style",
                 ActionError::SlotType { .. } => "action.slot-type",
                 ActionError::NonFiniteValue { .. } => "action.non-finite-value",
                 ActionError::NonFiniteDerive { .. } => "action.non-finite-derive",

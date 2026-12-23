@@ -3,6 +3,7 @@ import Foundation
 final class Revision: SceneRevision {
   let raw: UnsafeMutableRawPointer
   var header: ExactSceneHeader { exact_revision_header(raw).pointee }
+  var tableMask: UInt64 { sceneTableMask(exact_revision_header(raw).pointee.tables) }
   init(_ raw: UnsafeMutableRawPointer) { self.raw = raw }
   #if CANVAS
     private var combined: CanvasFrame?
@@ -62,6 +63,16 @@ final class Snapshot {
 
   #if os(macOS)
     var hiddenRoots = Set<UInt32>()
+    var seenTables: UInt64 = ~0
+    @inline(__always) func hasTable(_ table: SceneTable) -> Bool {
+      seenTables & (1 << min(table.rawValue, 63)) != 0
+    }
+
+    @inline(__always) func withChildren<R>(_ id: UInt32, _ body: (UnsafeBufferPointer<UInt32>) -> R)
+      -> R
+    {
+      body(slice { exact_snapshot_children(raw, id, $0) })
+    }
   #endif
   #if SNAP || os(macOS)
     private(set) var snapAreas = SnapAreas()
@@ -146,19 +157,17 @@ final class Snapshot {
   }
   func font(_ id: UInt32) -> Float? { exact_snapshot_font(raw, id)?.pointee.size }
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
-    exact_snapshot_row(raw, table.rawValue, UInt64(id))?.assumingMemoryBound(to: T.self).pointee
+    #if os(macOS)
+      guard hasTable(table) else { return nil }
+    #endif
+    return exact_snapshot_row(raw, table.rawValue, UInt64(id))?.assumingMemoryBound(to: T.self)
+      .pointee
   }
 
   #if APPEARANCE || os(macOS)
-    func baseTier(_ n: ExactSceneNode) -> SceneTier {
-      n.tier { table in
-        guard let ptr = exact_snapshot_row(raw, table.rawValue, UInt64(n.node)) else {
-          return false
-        }
-        guard table == .paintorder else { return true }
-        let order = ptr.assumingMemoryBound(to: ExactScenePaintOrder.self).pointee
-        return order.rank != 1 || order.isolated != 0
-      }
+    var liveTables: UInt64 { sceneLiveTables(exact_snapshot_header(raw)) }
+    func baseTier(_ n: ExactSceneNode, _ tables: UInt64) -> SceneTier {
+      n.tier(activeTables: tables) { exact_snapshot_row(raw, $0.rawValue, UInt64(n.node)) }
     }
   #endif
 }

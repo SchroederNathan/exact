@@ -197,6 +197,29 @@ fn seeded_large_package_prepares_the_display_on_the_caller() {
         .unwrap();
 }
 
+#[cfg(feature = "wayland-desktop")]
+#[test]
+#[ignore = "requires EXACT_WAYLAND=direct with no GTK display"]
+fn seeded_large_direct_package_opens_without_gtk() {
+    let dir = tempfile::tempdir().unwrap();
+    let caption = "x".repeat(1 << 20);
+    let source = format!("component App:\n  view:\n    text \"{caption}\"\n");
+    let plan = contract::compile(&source).unwrap();
+    let app = api::describe(dir.path(), &plan, false).unwrap();
+    let bytes = api::encode(&app, &plan).unwrap();
+    assert!(bytes.len() >= 1 << 20);
+    let entry = LaunchUrl::default();
+    let (opened, _) = Package(bytes.clone())
+        .open::<false>(api::Provider::Plain, false, &entry)
+        .unwrap();
+    assert_eq!(opened.id, app.id);
+
+    let error = Package(bytes)
+        .open::<false>(api::Provider::Plain, true, &entry)
+        .err();
+    assert_eq!(error.as_deref(), Some("wrong Linux host or launch mode"));
+}
+
 #[test]
 fn seeded_large_package_reports_the_package_error_first() {
     let run = |result: Result<u32, String>| {
@@ -204,6 +227,35 @@ fn seeded_large_package_reports_the_package_error_first() {
     };
     assert_eq!(run(Err("package".into())), Err("package".into()));
     assert_eq!(run(Ok(42)), Err("display".into()));
+}
+
+#[test]
+fn seeded_window_skips_theme_probes_only_for_literal_pictures() {
+    use super::super::Options;
+
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/apple-images");
+    for (child, skip) in [
+        (r#"image "assets/sample.png""#, true),
+        (
+            "svg width=30 height=30 aria-label=\"Indicator\":\n        circle cx=15 cy=15 r=10",
+            true,
+        ),
+        ("if on:\n        image \"assets/sample.png\"", true),
+        ("if on:\n        image \"symbol:home\"", false),
+        (r#"image (on ? "symbol:refresh" : "symbol:add")"#, false),
+        (
+            "image \"assets/sample.png\"\n      if on:\n        text \"Later\"",
+            false,
+        ),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state on = false\n  view:\n    column:\n      {child}\n"
+        ))
+        .unwrap();
+        let app = api::describe(&root, &plan, false).unwrap();
+        let options = Options::single(&app, &plan, LaunchUrl::default(), false);
+        assert_eq!(options.skip_theme_row, skip, "{child}");
+    }
 }
 
 #[gtk4::test]
@@ -227,6 +279,6 @@ fn seeded_window_measures_the_theme_unless_only_boxes_are_possible() {
         let dir = tempfile::tempdir().unwrap();
         let app = api::describe(dir.path(), &plan, false).unwrap();
         let options = Options::single(&app, &plan, LaunchUrl::default(), false);
-        assert_eq!(text::theme_row(options.boxes_only), expected, "{child}");
+        assert_eq!(text::theme_row(options.skip_theme_row), expected, "{child}");
     }
 }

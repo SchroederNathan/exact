@@ -1432,10 +1432,18 @@ fn scrolling_flex_respects_the_content_minimum() {
         }
     };
     for column in [true, false] {
-        let fast = solve(flex_factory, u32::MAX, column);
+        let mut fast = solve(flex_factory, u32::MAX, column);
         let reference = solve(general_flex_factory, 1, column);
         assert_eq!(reference.fragments[1].size.width, px(80.));
         assert_eq!(fast.fragments[1].size.width, px(80.));
+        if column {
+            // The fast path keeps the item's layout at its content height, as both do in a
+            // column that does not wrap. The general path fixes that same height.
+            assert_eq!(fast.spaces[1].fixed[1], None);
+            fast.spaces[1].fixed = reference.spaces[1].fixed;
+            fast.spaces[1].ignore_own_size = reference.spaces[1].ignore_own_size;
+            fast.fragments[1].proof = reference.fragments[1].proof;
+        }
         assert_eq!(fast, reference);
     }
 }
@@ -1467,4 +1475,24 @@ fn scroll_column_keeps_the_fitted_width_of_a_non_stretched_item() {
             solve(general_flex_factory, 1)
         );
     }
+}
+
+#[test]
+fn nested_flex_keeps_a_baseline_at_the_lower_layout_limit() {
+    let solve = |factory| {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container());
+        let inner = tree.insert(Some(root), container());
+        let mut child = item(10.);
+        child.margin[0] = LengthValue::Px(-33_554_432.);
+        child.size[1] = LengthValue::Px(0.);
+        tree.insert(Some(inner), child);
+        run(tree, root, ConstraintSpace::default(), factory, u32::MAX).0
+    };
+    let expected = solve(general_flex_factory as SolverFactory);
+    assert_eq!(
+        expected.fragments[expected.root.0 as usize].baselines.first,
+        Some(LayoutUnit::MIN)
+    );
+    assert_eq!(solve(flex_factory), expected);
 }

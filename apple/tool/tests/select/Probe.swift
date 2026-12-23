@@ -8,17 +8,21 @@ final class Snapshot {
   var size: Float?
   var value = "p"
   var options: [UInt32] = [2, 3]
+  var disabled: Set<UInt32> = [2]
+  var values: [UInt32: String] = [2: "l", 3: "p"]
+  var portraitTitle = "Portrait"
   func children(_ id: UInt32) -> [UInt32] { options }
-  func text(_ id: UInt32) -> String { id == 1 ? value : id == 2 ? "Landscape" : "Portrait" }
-  func name(_ id: UInt32) -> String { id == 2 ? "l" : "p" }
+  func text(_ id: UInt32) -> String { id == 1 ? value : id == 2 ? "Landscape" : portraitTitle }
+  func name(_ id: UInt32) -> String { values[id] ?? "" }
   func font(_ id: UInt32) -> Float? { size }
   func node(_ id: UInt32) -> ExactSceneNode? {
     if id == 1 { return select }
     var option = ExactSceneNode()
-    if id == 2 { option.flags = SceneFlag.disabled }
+    if disabled.contains(id) { option.flags = SceneFlag.disabled }
     return option
   }
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
+    if table == .label && values[id] != nil { return ExactSceneLabel() as? T }
     if table == .fieldinsets { return insets as? T }
     if table == .textstyle { return style as? T }
     return table == .textcolour ? ink as? T : nil
@@ -66,8 +70,25 @@ struct Probe {
     precondition(button.titleLabel!.frame.minX > button.bounds.midX)
     precondition(button.titleLabel!.textAlignment == .right)
     let initialX = button.titleLabel!.frame.maxX
+    var handlerCalls = 0
+    var observedDirection: UIUserInterfaceLayoutDirection?
+    var observedInsets: NSDirectionalEdgeInsets?
+    button.configurationUpdateHandler = { current in
+      let face = current.configuration
+      precondition(face != nil)
+      observedDirection = current.effectiveUserInterfaceLayoutDirection
+      observedInsets = face?.contentInsets
+      handlerCalls += 1
+    }
+    button.setNeedsUpdateConfiguration()
+    button.layoutIfNeeded()
+    handlerCalls = 0
     scene.insets = ExactSceneFieldInsets(node: 1, top: 3, right: 7, bottom: 5, left: 19)
     sync()
+    precondition(
+      handlerCalls > 0
+        && observedInsets == NSDirectionalEdgeInsets(top: 3, leading: 19, bottom: 5, trailing: 7),
+      "inset reset must preserve and rerun configurationUpdateHandler")
     precondition(abs(initialX - button.titleLabel!.frame.maxX - 7) <= 1)
     precondition(
       button.configuration?.contentInsets
@@ -76,13 +97,36 @@ struct Probe {
     button.semanticContentAttribute = .forceRightToLeft
     scene.select.flags = SceneFlag.layoutRtl
     scene.style.alignment = SceneKernelTextAlign.left.rawValue + 1
+    handlerCalls = 0
     sync()
+    precondition(
+      handlerCalls > 0 && observedDirection == .rightToLeft
+        && observedInsets == NSDirectionalEdgeInsets(top: 3, leading: 7, bottom: 5, trailing: 19),
+      "direction reset must preserve and rerun configurationUpdateHandler")
     precondition(button.effectiveUserInterfaceLayoutDirection == .rightToLeft)
     precondition(button.titleLabel!.frame.maxX < button.bounds.midX)
     precondition(button.titleLabel!.textAlignment == .left)
     precondition(
       button.configuration?.contentInsets
         == NSDirectionalEdgeInsets(top: 3, leading: 7, bottom: 5, trailing: 19))
+    // Flip direction with equal horizontal insets so only faceDirection triggers the reset.
+    let symmetric = NSDirectionalEdgeInsets(top: 3, leading: 11, bottom: 5, trailing: 11)
+    scene.insets = ExactSceneFieldInsets(node: 1, top: 3, right: 11, bottom: 5, left: 11)
+    scene.style.alignment = 0
+    sync()
+    precondition(button.configuration?.contentInsets == symmetric)
+    precondition(button.titleLabel!.frame.minX > button.bounds.midX)
+    scene.select.flags = 0
+    handlerCalls = 0
+    observedDirection = nil
+    observedInsets = nil
+    sync()
+    precondition(
+      handlerCalls > 0 && observedDirection == .leftToRight && observedInsets == symmetric,
+      "direction-only reset must preserve and rerun configurationUpdateHandler")
+    precondition(button.effectiveUserInterfaceLayoutDirection == .leftToRight)
+    precondition(button.titleLabel!.frame.maxX < button.bounds.midX)
+    precondition(button.configuration?.contentInsets == symmetric)
     scene.insets = nil
     scene.select.flags = SceneFlag.disabled
     scene.style.alignment = SceneKernelTextAlign.center.rawValue + 1
@@ -96,7 +140,7 @@ struct Probe {
     precondition(button.titleLabel!.font.pointSize == 23)
     scene.value = "other"
     sync()
-    precondition(button.currentTitle == "other")
+    precondition(button.currentTitle == "other" && !button.changesSelectionAsPrimaryAction)
     scene.options = [2]
     scene.value = "l"
     sync()
@@ -131,10 +175,51 @@ struct Probe {
     button.sendAction(items[1])
     precondition(host.choices == ["p"], "ignore callbacks from the replaced menu")
     let retained = button.menu!.children.first as! UIAction
+    precondition(button.configurationUpdateHandler != nil)
     host.resetRecycledSelect(button)
     button.sendAction(retained)
     precondition(button.menu == nil && !button.changesSelectionAsPrimaryAction)
-    precondition(button.configuration == nil && button.currentTitle == nil)
+    precondition(
+      button.configuration == nil && button.configurationUpdateHandler == nil
+        && button.currentTitle == nil)
     precondition(host.choices == ["p"])
+
+    scene.value = ""
+    scene.options = [2, 3]
+    scene.disabled = []
+    scene.values[3] = ""
+    sync()
+    let empty = button.menu!.children[1] as! UIAction
+    precondition(button.currentTitle == "Portrait" && empty.state == .on)
+    button.sendAction(empty)
+    precondition(host.choices == ["p", ""])
+    scene.values[3] = nil
+    sync()
+    precondition(button.currentTitle == "Landscape")
+    scene.disabled = [2]
+    sync()
+    precondition(button.currentTitle == "Portrait", "skip the disabled first option")
+    button.sendAction(button.menu!.children[1] as! UIAction)
+    precondition(host.choices == ["p", "", "Portrait"])
+    scene.disabled = [2, 3]
+    sync()
+    precondition(button.currentTitle == "Landscape", "all options are disabled")
+    scene.disabled = []
+    scene.values[3] = ""
+    scene.portraitTitle = ""
+    sync()
+    precondition(button.menu?.children.count == 2)
+    button.sendAction(button.menu!.children[1] as! UIAction)
+    precondition(host.choices == ["p", "", "Portrait", ""])
+
+    let decomposed = "\u{304b}\u{3099}"
+    scene.portraitTitle = "Portrait"
+    scene.values = [2: "\u{304c}", 3: decomposed]
+    scene.value = decomposed
+    sync()
+    let selected = button.menu!.children[1] as! UIAction
+    precondition(button.currentTitle == "Portrait" && selected.state == .on)
+    button.sendAction(selected)
+    precondition(host.choices.last!.utf8.elementsEqual(decomposed.utf8))
   }
 }

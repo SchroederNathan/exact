@@ -26,7 +26,7 @@ mod header_bar;
 mod launch;
 pub(crate) mod line_height;
 mod miswiring;
-mod names;
+pub(crate) mod names;
 mod navigation_back;
 mod nested_header;
 mod parts;
@@ -84,7 +84,7 @@ pub(crate) fn with_text_styles(
     let (mut seen, mut platform) = (BTreeSet::new(), Vec::new());
     let mut transform_drag = false;
     while let Some((node, in_root, back)) = stack.pop() {
-        let (children, in_root, back): (Vec<&Node>, bool, Option<&str>) = match node {
+        match node {
             Node::Element {
                 tag,
                 positional,
@@ -122,9 +122,9 @@ pub(crate) fn with_text_styles(
                 // A route that says it has no bar (LLP 1115.000 D5.2) draws its header as written.
                 let no_bar = literal(attrs, "navigationBar") == Some("none");
                 if route && !no_bar {
-                    header_bar::route_header(children, &[], &mut out);
-                    nested_header::nested_header(children, &mut out);
                     let styles = &checked.file.styles;
+                    header_bar::route_header(children, &[], styles, &mut out);
+                    nested_header::nested_header(children, &mut out);
                     fixed_beside::fixed_beside((tag, attrs), children, styles, &mut out);
                 }
                 if let (true, Some(name)) = (route, back) {
@@ -134,16 +134,20 @@ pub(crate) fn with_text_styles(
                     tabs::single_tab(node, &mut out);
                     tabs::search_tab(node, &mut out);
                 }
-                let back = if keyed && !in_root {
+                let next_back = if keyed && !in_root {
                     literal(attrs, "navigationBack").filter(|name| !name.is_empty())
                 } else {
                     back
                 };
-                (children.iter().collect(), in_root || keyed, back)
+                let next_in_root = in_root || keyed;
+                stack.extend(children.iter().rev().map(|n| (n, next_in_root, next_back)));
             }
-            other => (other.child_lists().flatten().collect(), in_root, back),
-        };
-        stack.extend(children.into_iter().rev().map(|n| (n, in_root, back)));
+            other => {
+                for list in other.child_lists().rev() {
+                    stack.extend(list.iter().rev().map(|n| (n, in_root, back)));
+                }
+            }
+        }
     }
     (checked.file.styles.iter()).for_each(|s| line_height::multiplier(&s.attrs, &mut out));
     out.extend(screens::screen_by_state(checked));
@@ -177,10 +181,11 @@ pub(crate) fn with_text_styles(
     launch::launch_identity(root, checked.file, &mut out);
     // @ref LLP 1240.002 D4 — gating a `keep` resource on `!pending(r)` / `r is Ok` hides commit 0.
     launch::keep_gated_by_pending(root, &mut out);
-    width::width_padding(&root.view, &checked.file.styles, &mut out);
+    let styles = width::StyleIndex::new(&checked.file.styles);
+    width::width_padding(&root.view, &styles, &mut out);
     scroll_bound::scroll_grows(&root.view, &checked.file.styles, &mut out);
     container::flex_on_block(&root.view, &checked.file.styles, &mut out);
-    width::text_px_width(&root.view, &checked.file.styles, lowered, &mut out);
+    width::text_px_width(&root.view, &styles, lowered, &mut out);
     svg::use_foreign_object(&root.view, &mut out);
     out.extend(
         contract_analyze::warnings(checked)
@@ -232,6 +237,33 @@ struct Tokens {
 
 fn has(attrs: &[Attr], name: &str) -> bool {
     attrs.iter().any(|a| a.name == name)
+}
+
+fn styled_attrs(tag: &str, attrs: &[Attr], styles: &[StyleDecl]) -> Option<Vec<Attr>> {
+    let unwritten: Vec<_> = crate::tags::tag(tag)?
+        .fixed_styles
+        .iter()
+        .map(|(id, value)| (*id, Expr::Str((*value).into(), Span::default())))
+        .collect();
+    let class = crate::class::rows(
+        attrs,
+        &|name| {
+            styles
+                .iter()
+                .find(|s| s.name == name)
+                .map(|s| s.attrs.as_slice())
+        },
+        &unwritten,
+    )
+    .ok()?
+    .map(|(_, rows)| rows)
+    .unwrap_or_default();
+    Some(
+        class
+            .into_iter()
+            .chain(attrs.iter().filter(|a| a.name != "class").cloned())
+            .collect(),
+    )
 }
 
 /// An attribute's value when it is a string literal (the last one written).
@@ -692,6 +724,25 @@ fn visit_clock_entries(
     }
 }
 
+fn visit_send_argument(file: &contract_syntax::File, arg: &Expr, visit: &mut impl FnMut(&Expr)) {
+    let inner = match arg {
+        Expr::Some(value, _) => value.as_ref(),
+        _ => arg,
+    };
+    match inner {
+        Expr::Call(name, fields, _) if crate::shape_types::is_module_call(file, name) => {
+            for field in fields {
+                let value = match field {
+                    Expr::NamedArg(_, value, _) => value.as_ref(),
+                    _ => field,
+                };
+                visit_send_argument(file, value, visit);
+            }
+        }
+        _ => visit(arg),
+    }
+}
+
 /// `type-performance-now-persisted`: a value made from `performanceNow()`
 /// without `epochAtZero` added, given to a source by a `send` or kept in a
 /// persisted state (LLP 1116 D6, D5).
@@ -807,8 +858,12 @@ fn performance_now(root: &Component, file: &contract_syntax::File, out: &mut Vec
     let mut found = Vec::new();
     visit_clock_entries(&clock, &entries, |stmt, locals| {
         if let Stmt::Send { source, args, .. } = stmt {
-            for arg in args.iter().filter(|a| clock.mark(a, locals, 4)) {
-                found.push((arg.span(), source.clone()));
+            for arg in args {
+                visit_send_argument(file, arg, &mut |value| {
+                    if clock.mark(value, locals, 4) {
+                        found.push((value.span(), source.clone()));
+                    }
+                });
             }
         }
     });

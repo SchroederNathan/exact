@@ -42,7 +42,9 @@ impl LayoutJob {
             pass_serial: _,
             last_root_run_serial: _,
             current,
-            spare_work: _, // Non-owning reusable scratch frame pool.
+            spare_work: _,      // Non-owning reusable scratch frame pool.
+            cold_dispatch: _,   // Non-owning stateless dispatch handles for built-in solvers.
+            builtin_solvers: _, // Cached registry capability probe flags.
             retired,
             reclaim_next,
             accepted,
@@ -51,6 +53,8 @@ impl LayoutJob {
             shaping,
             shaper: _, // Session-local host shaper; holds no transactional tree state.
             inline_cache: _, // Non-owning epoch/version-keyed plain-text PreparedCore LRU cache.
+            caches_peak: _, // Non-owning high-water mark for post-burst cache eviction.
+            deferred: _, // Marks on caches and roots; holds no fragment.
             any_patched_descendant: _, // Conservative hint: false implies no observed node has has_patched_descendant.
         } = state;
         let mut out = format!("session {session} generation {generation}\n");
@@ -67,15 +71,15 @@ impl LayoutJob {
         for (key, o) in &observed {
             let _ = writeln!(
                 out,
-                "observed {key:?} parent {:?} at {:?} run {} serial {} ineligible {} patched below {} standing {} lost {} accepted {:?}",
+                "observed {key:?} parent {:?} at {:?} run {} serial {} missed {:?} patched below {} standing {} mixed {} accepted {:?}",
                 o.parent(),
                 o.parent_epoch,
                 o.parent_run,
                 o.run_serial,
-                o.ineligible,
+                o.missed,
                 o.has_patched_descendant,
                 o.standing,
-                o.lost,
+                o.mixed,
                 o.accepted(),
             );
             if let Some(id) = o.accepted() {
@@ -171,6 +175,7 @@ fn txn_text(txn: &TxnState, out: &mut String) {
         turn_begun,
         flushed_since_turn: _,
         dirty,
+        other_dirty: _,
         dirty_set,
         undo,
         observed_saved,

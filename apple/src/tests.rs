@@ -1,5 +1,5 @@
 use super::*;
-struct Measured;
+pub(crate) struct Measured;
 impl Platform for Measured {
     fn measure(&self, text: &str, size: f32, width: f32) -> Metrics {
         let count = text.chars().count() as f32;
@@ -1203,12 +1203,9 @@ fn the_wake_record_follows_the_committed_result() {
         "component App\n  state on = false\n  action toggle\n    on = !on\n  view\n    button press=toggle wakelock=(on ? \"screen\" : \"none\")\n      text \"Play\"\n",
     )
     .unwrap();
-    let boot = Session::boot::<true>(&plan.encode(), 3, 390., 700., 17., Box::new(Measured));
-    if cfg!(all(exact_host_appkit, not(exact_wakelock))) {
-        assert!(matches!(boot, Err(message) if message.contains("prop.wakelock")));
-        return;
-    }
-    let mut s = boot.unwrap();
+    // These non-product test sessions link the wake reader on AppKit too.
+    let mut s =
+        Session::boot::<true>(&plan.encode(), 3, 390., 700., 17., Box::new(Measured)).unwrap();
     let read = |session: &Session| {
         let mut record = WakeRecord::default();
         assert!(unsafe { exact_session_wakelock(session, &mut record) });
@@ -1301,6 +1298,62 @@ fn non_ibex_session_keeps_zero_uptime_anchor() {
     assert_eq!(session.uptime_at_zero(), 0.);
 }
 
+#[test]
+fn orientationlock_commits_late_feedback_and_a_withdrawal_without_a_visual_delta() {
+    let plan = contract::compile(
+        r#"component App
+  state locked = true
+  action toggle
+    locked = !locked
+  view
+    button press=toggle orientationlock=(locked ? "current" : "none")
+      text "Change"
+"#,
+    )
+    .unwrap();
+    let boot = Session::boot::<true>(&plan.encode(), 9, 390., 700., 17., Box::new(Measured));
+    if cfg!(exact_host_appkit) {
+        assert!(matches!(boot, Err(message) if message.contains("prop.orientationlock")));
+        return;
+    }
+    let mut session = boot.unwrap();
+    let sample = |observed| OrientationSample {
+        manifest: 13,
+        platform: 15,
+        natural: 1,
+        observed,
+    };
+    let read = |s: &mut Session, observed| {
+        let mut record = OrientationRecord::default();
+        assert!(unsafe { exact_session_orientationlock(s, sample(observed), &mut record) });
+        record
+    };
+    let frame = presented(&mut session);
+    let node = frame
+        .nodes
+        .iter()
+        .find(|row| row.flags & exact_scene::flag::PRESSABLE != 0)
+        .unwrap()
+        .node;
+    let pending = read(&mut session, 0);
+    assert_eq!(pending.mask, 13);
+    let locked = read(&mut session, 4);
+    assert_eq!(locked.mask, 4);
+    assert!(locked.revision > pending.revision);
+    assert_eq!(read(&mut session, 8), locked);
+    assert!(session.post(Event::Press { node }));
+    assert!(session.run());
+    assert!(session.take().is_none());
+    let withdrawn = read(&mut session, 8);
+    assert_eq!(withdrawn.mask, 13);
+    assert_eq!(withdrawn.incarnation, locked.incarnation);
+    assert_eq!(withdrawn.revision, locked.revision + 1);
+    let mut kept = withdrawn;
+    assert!(!unsafe { exact_session_orientationlock(ptr::null_mut(), sample(1), &mut kept) });
+    assert!(!unsafe { exact_session_orientationlock(&mut session, sample(3), &mut kept) });
+    assert_eq!(kept, withdrawn);
+}
+
 static BUNDLE: &[u8] = b"immutable plan";
 
 #[no_mangle]
@@ -1315,4 +1368,80 @@ fn only_the_complete_bundle_can_outlive_a_constructor() {
     assert!(core::ptr::eq(bytes, BUNDLE));
     assert!(bundled_plan(&BUNDLE[..BUNDLE.len() - 1]).is_none());
     assert!(bundled_plan(&BUNDLE.to_vec()).is_none());
+    assert!(core::ptr::eq(&*BootBytes::from(BUNDLE), BUNDLE));
+    for input in [&BUNDLE[..BUNDLE.len() - 1], &BUNDLE.to_vec()] {
+        let plan = BootBytes::from(input);
+        assert_eq!(&*plan, input);
+        assert_ne!(plan.as_ptr(), input.as_ptr());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn translations_use_the_device_place_without_exact_time() {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../semantics/corpus/localized/texts.contract");
+    let plan =
+        contract::compile_path_source(&file, "component App:\n  view:\n    text t(\"plain\")\n")
+            .unwrap();
+    let mut session =
+        Session::boot::<false>(&plan.encode(), 1, 390., 700., 17., Box::new(Measured)).unwrap();
+    let loaded = session.engine().unwrap();
+    loaded.engine.set_wall_clock(|facts| {
+        core_product::clock_place::apply(facts, "UTC", "fr_CA");
+        Ok((0., 0.))
+    });
+    loaded.open("/").unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&presented(&mut session).utf8),
+        "Sans paramètres"
+    );
+    let engine = &mut session.engine().unwrap().engine;
+    engine.set_wall_clock(|facts| {
+        core_product::clock_place::apply(facts, "UTC", "en_US");
+        Ok((0., 0.))
+    });
+    engine.refresh_wall_clock().unwrap();
+    assert!(session.run(), "{}", session.error);
+    assert_eq!(
+        String::from_utf8_lossy(&presented(&mut session).utf8),
+        "No placeholders"
+    );
+}
+
+#[test]
+fn staged_workspace_table_uses_the_installed_declaration() {
+    let words = include_str!("../../host/macos/tests/words/app.contract");
+    let schema = "vocabulary\0café\0cafe\u{301}\0reads\0last";
+    let accepts = |source: &str| {
+        let bytes = contract::compile(source).unwrap().encode();
+        unsafe {
+            core_product::exact_mac_table_matches(
+                bytes.as_ptr(),
+                bytes.len(),
+                schema.as_ptr(),
+                schema.len(),
+            )
+        }
+    };
+    assert!(accepts(&words.replace("Last Read", "Most Recent")));
+    assert!(!accepts(&words.replace("id=\"last\"", "id=\"reads\"")));
+    assert!(!accepts(
+        &words.replace("id=\"cafe\u{301}\"", "id=\"café\"")
+    ));
+    assert!(!accepts(&words.replace("id=\"last\"", "id=\"changed\"")));
+    assert!(!accepts(
+        &words.replace("id=\"last\"", "id=\"last\" colspan=2")
+    ));
+    let fifth = words
+        .replace(
+            "            tbody:",
+            "                th id=\"last\":\n                  text \"Extra\"\n            tbody:",
+        )
+        .replace(
+            "text w.last",
+            "text w.last\n                  td:\n                    text w.last",
+        );
+    assert!(!accepts(&fifth));
+    assert!(!accepts(&words.replace("vocabulary", "other")));
 }

@@ -189,6 +189,32 @@ fn a_served_source_refuses_authorization_before_open() {
     );
 }
 
+#[test]
+fn served_http_refusal_supplies_both_failure_fields() {
+    for source in [
+        PRODUCTS,
+        include_str!("../tests/fixtures/paged_served.contract"),
+    ] {
+        let declared = source.replace("  url ", "  refusal \"error\"\n  url ");
+        for (input, body, expected) in [
+            (source, r#"{"reason":"gone"}"#, "gone"),
+            (&declared, r#"{"error":"gone"}"#, "gone"),
+            (&declared, r#"{"error":"gone","reason":"late"}"#, "late"),
+        ] {
+            let (_dir, mut engine) = opened(input);
+            let work = source_work(&mut engine);
+            let reply = Reply::Response {
+                status: 404,
+                headers: vec![],
+                body: body.as_bytes().to_vec(),
+            };
+            assert_eq!(engine.deliver(&work.capability, reply), Verdict::Accepted);
+            let (code, _, reason) = failure(&engine).unwrap();
+            assert_eq!((code.as_str(), reason.as_str()), (expected, expected));
+        }
+    }
+}
+
 /// The same replies down the served road and the ordinary declared source's road give the
 /// same code and reason. The served road may add the row and field to the message.
 #[test]
@@ -301,11 +327,7 @@ fn bounded(maximum: u32) -> (tempfile::TempDir, Collecting) {
     let (mut plan, decl) = (app.plan.plan().clone(), app.plan.declaration().clone());
     let source = plan.fetches[0].source.0 as usize;
     let list = plan.type_(plan.sources[source].ty).clone();
-    plan.types.push(list);
-    let none = exact_plan::ListMaximaRow { maximum: 0 };
-    plan.list_maxima.resize(plan.types.len(), none);
-    plan.list_maxima.last_mut().unwrap().maximum = maximum;
-    plan.sources[source].ty = TypesId(plan.types.len() as u32 - 1);
+    plan.sources[source].ty = plan.append_type(list, maximum);
     let bytes = CollectionPlan::encode(&plan, std::slice::from_ref(&decl)).unwrap();
     let viewport = exact_engine_api::Viewport {
         width: 390.,

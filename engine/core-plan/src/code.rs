@@ -1,21 +1,21 @@
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
-use exact_plan::{bytes::Reader, BindingsRow, Opcode, Plan, Stdlib, StrId};
+use crate::sites::{node_bindings, BindingKey};
+use alloc::{vec, vec::Vec};
+use exact_plan::{bytecode::Instruction, bytes::Reader, BindingsRow, Opcode, Plan, Stdlib, StrId};
 
-pub(crate) struct Instruction {
-    pub op: Opcode,
-    pub operand: u64,
-    #[cfg_attr(exact_core_no_std, allow(dead_code))]
-    pub second: u64,
-    pub third: u64,
-    pub string: Option<StrId>,
-    pub function: Option<Stdlib>,
-}
 #[derive(Default)]
 pub(crate) struct Scan {
     #[cfg(test)]
     pub instructions: usize,
+}
+
+pub(crate) fn any_instruction(plan: &Plan, mut pred: impl FnMut(Instruction) -> bool) -> bool {
+    let mut hit = false;
+    plan.each_code(&mut |code| {
+        if !hit {
+            hit = Scan::instructions(&plan.code_at(code)).any(&mut pred);
+        }
+    });
+    hit
 }
 
 // Contract inlines ordinary action calls. Inspect the resulting body once at
@@ -23,23 +23,23 @@ pub(crate) struct Scan {
 fn action_command(
     plan: &exact_plan::Plan,
     id: exact_plan::ActionsId,
-    matches: impl Fn(&str) -> bool,
+    matches: impl Fn(&str, u64) -> bool,
 ) -> bool {
-    let (bytes, _) = plan.read_code(plan.code(plan.action(id).body));
-    let mut hit = false;
-    Scan::default().walk(bytes, |ins| {
-        if ins.op == Opcode::Command {
-            hit |= matches(plan.str(ins.string.unwrap()));
-        }
-    });
-    hit
+    Scan::instructions(&plan.read_code_at(plan.action(id).body).0).any(|ins| {
+        ins.op == Opcode::Command && matches(plan.str(StrId(ins.args[0] as u32)), ins.args[1])
+    })
 }
+
+#[path = "code_wheel.rs"]
+mod wheel;
+pub(crate) use wheel::conditional_wheel_veto;
+pub use wheel::wheel_consumption;
 
 pub(crate) fn non_key_stop(plan: &exact_plan::Plan) -> bool {
     use exact_plan::EventKind::{Key, Keycapture};
     plan.handlers.iter().any(|h| {
         !matches!(h.event, Key | Keycapture)
-            && action_command(plan, h.action, |name| name == "stopPropagation")
+            && action_command(plan, h.action, |name, _| name == "stopPropagation")
     })
 }
 
@@ -55,7 +55,7 @@ pub fn bubbling_keys(
         .filter(|h| {
             let params = plan.action(h.action).params;
             params.len > h.args.len + 1
-                || action_command(plan, h.action, |name| {
+                || action_command(plan, h.action, |name, _| {
                     matches!(name, "stopPropagation" | "preventDefault")
                 })
         })
@@ -78,7 +78,28 @@ pub fn native_action_entries(
         .chain(plan.tools.iter().map(|t| t.action))
         .chain(plan.sequences.iter().filter_map(|s| s.ended))
         .chain(plan.mutations.iter().filter_map(|m| m.then))
+        .chain(plan.mutation_failures.iter().map(|m| m.action))
         .filter(move |action| seen.insert(*action))
+}
+
+pub(super) fn text_export(name: &str, n: u64) -> bool {
+    name == "saveFile" && n == 4
+}
+
+fn has_save_file(plan: &Plan) -> bool {
+    plan.strings.iter().any(|s| s == "saveFile") && plan.module_named("saveFile").is_none()
+}
+
+/// Only a callable text overload needs a native save panel.
+pub fn text_export_required(plan: &Plan) -> bool {
+    has_save_file(plan)
+        && native_action_entries(plan).any(|action| action_command(plan, action, text_export))
+}
+
+/// The archive must also recognize an unused declaration when it checks the bundled plan.
+#[cfg(not(exact_core_no_std))]
+pub fn declares_text_export(plan: &Plan) -> bool {
+    has_save_file(plan) && crate::any_command(plan, text_export)
 }
 
 /// The native writer implements only the SDK's unit effect taking { text: string }.
@@ -126,17 +147,10 @@ fn clipboard_required_for<const PACKAGES: bool>(plan: &exact_plan::Plan) -> bool
     if plan.modules.is_empty() && !plan.strings.iter().any(|s| s == "copyText") {
         return false;
     }
-    let mut scan = Scan::default();
     native_action_entries(plan).any(|action| {
-        let (bytes, _) = plan.read_code(plan.code(plan.action(action).body));
-        let mut writes = false;
-        scan.walk(bytes, |ins| {
-            writes |= ins.op == Opcode::Command
-                && ins
-                    .string
-                    .is_some_and(|id| clipboard_command_for::<PACKAGES>(plan, plan.str(id)));
-        });
-        writes
+        action_command(plan, action, |name, _| {
+            clipboard_command_for::<PACKAGES>(plan, name)
+        })
     })
 }
 
@@ -196,23 +210,13 @@ impl Scan {
         }
     }
 
-    pub fn walk(&mut self, bytes: &[u8], mut f: impl FnMut(Instruction)) {
+    pub(crate) fn instructions(bytes: &[u8]) -> impl Iterator<Item = Instruction> + '_ {
         // Called only on a row range accepted by Plan::validate.
-        let mut r = Reader::new(bytes);
-        while !r.is_empty() {
-            let (op, args) = exact_core_eval::instruction(&mut r).expect("validated instruction");
-            let i = Instruction {
-                op,
-                operand: args[0],
-                second: args[1],
-                third: args[2],
-                string: op
-                    .operands()
-                    .iter()
-                    .position(|o| matches!(o, exact_plan::Operand::Str))
-                    .map(|at| StrId(args[at] as u32)),
-                function: (op == Opcode::Call).then(|| Stdlib::from_wire(args[0] as u8).unwrap()),
-            };
+        exact_plan::bytecode::instructions(bytes).map(|step| step.expect("validated instruction"))
+    }
+
+    pub fn walk(&mut self, bytes: &[u8], mut f: impl FnMut(Instruction)) {
+        for i in Self::instructions(bytes) {
             #[cfg(test)]
             {
                 self.instructions += 1;
@@ -228,9 +232,9 @@ impl Scan {
             count += 1;
             returned = i.op == Opcode::Return;
             match i.op {
-                Opcode::Bool => value = Some(Value::Bool(i.operand != 0)),
-                Opcode::Str => value = i.string.map(Value::Str),
-                Opcode::Number => value = Some(Value::Number(f64::from_bits(i.operand))),
+                Opcode::Bool => value = Some(Value::Bool(i.args[0] != 0)),
+                Opcode::Str => value = Some(Value::Str(StrId(i.args[0] as u32))),
+                Opcode::Number => value = Some(Value::Number(i.number)),
                 Opcode::Return => {}
                 op => error = ExpressionError::Opcode(op),
             }
@@ -259,31 +263,18 @@ fn settlement_order<const DATA: bool, const SELECT: u32>(
     let mut order = exact_core::demand::bindings::DependencyOrder::new(n + resources);
     let mut dependencies = |i, body| {
         let mut reads_producer = false;
-        Scan::default().walk(p.code(body), |s| {
+        Scan::default().walk(&p.code_at(body), |s| {
             let source = match s.op {
-                Opcode::LoadDerive => s.operand as usize,
+                Opcode::LoadDerive => s.args[0] as usize,
                 Opcode::LoadResource
                 | Opcode::CurrentResource
                 | Opcode::FailedResource
                 | Opcode::FailureResource
-                    if DATA && deferred(s.operand as usize) =>
+                    if DATA && deferred(s.args[0] as usize) =>
                 {
                     return
                 }
-                Opcode::LoadResource
-                | Opcode::PendingResource
-                | Opcode::FailedResource
-                | Opcode::FailureResource
-                | Opcode::CurrentResource
-                | Opcode::HasMoreResource
-                | Opcode::CappedResource
-                | Opcode::PendingMoreResource
-                | Opcode::FailedMoreResource
-                | Opcode::FailureMoreResource
-                    if DATA =>
-                {
-                    n + s.operand as usize
-                }
+                op if DATA && exact_core_eval::reads_resource(op) => n + s.args[0] as usize,
                 _ => return,
             };
             order.reads(i, source);
@@ -356,13 +347,11 @@ pub fn resource_evaluation_order(plan: &exact_plan::Plan) -> Result<Vec<usize>, 
 const MAX_CHOICE_DEPTH: usize = 32;
 
 mod domain {
-    use super::Scan;
-    use crate::direct;
-    #[cfg(exact_core_no_std)]
-    #[allow(unused_imports)]
-    use crate::vocab::no_std_prelude::*;
+    use super::{node_bindings, BindingKey, Scan};
+    use crate::{direct, vocab::StyleId};
     use alloc::collections::BTreeSet;
-    use exact_plan::{BindingsRow, Opcode, Plan, SlotsId, Value};
+    use alloc::vec::Vec;
+    use exact_plan::{BindingsRow, Code, Opcode, Plan, SlotsId, Value};
     fn literal(p: &Plan, op: Opcode, arg: u64) -> Option<Value> {
         match op {
             Opcode::Number => Some(Value::Number(f64::from_bits(arg))),
@@ -386,8 +375,10 @@ mod domain {
         (op == Opcode::Return).then_some((steps, ret))
     }
 
+    mod keywords;
+
     fn display(b: &BindingsRow) -> bool {
-        b.kind == exact_plan::BindingKind::Style && b.id == crate::vocab::StyleId::Display as u16
+        b.is_style(crate::vocab::StyleId::Display)
     }
 
     // The some arm discards the bound payload. The none arm pops the option
@@ -429,7 +420,7 @@ mod domain {
     }
 
     pub(crate) fn local_display_guard<const OPTIONAL: bool>(p: &Plan, b: &BindingsRow) -> bool {
-        let Some((steps, ret)) = decode(p.code(b.expr)) else {
+        let Some((steps, ret)) = decode(&p.code_at(b.expr)) else {
             return false;
         };
         // A derive can hide a slot from this scan. Route enforcement writes a bool to its hold slot.
@@ -449,7 +440,7 @@ mod domain {
     pub fn optional_displays(p: &Plan) -> u32 {
         if p.bindings.iter().any(|b| {
             display(&b)
-                && decode(p.code(b.expr))
+                && decode(&p.code_at(b.expr))
                     .and_then(|(steps, ret)| optional_display(p, &b, &steps, ret))
                     .is_some()
         }) {
@@ -459,10 +450,60 @@ mod domain {
         }
     }
 
+    /// The open product reader accepts plain styles, numeric widths and RGB
+    /// literals. The shorthand repeats its guard on all three components.
+    pub fn plain_list_border(p: &Plan, style: Code, width: Code, ink: Code) -> bool {
+        let style = border_choice(p, style, |v| matches!(v.as_str(), Some("solid" | "none")));
+        let width = border_choice(
+            p,
+            width,
+            |v| matches!(v, Value::Number(n) if *n == f64::from(*n as u16)),
+        );
+        let ink = border_choice(p, ink, |v| {
+            v.as_str()
+                .and_then(|s| s.strip_prefix('#'))
+                .is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        });
+        width == ink && style.is_some_and(|guard| width.is_some_and(|w| w.is_empty() || w == guard))
+    }
+
+    // A literal has an empty guard. A direct choice returns its entire predicate
+    // so the three comparisons include slot, item and threshold.
+    fn border_choice(p: &Plan, expr: Code, accepts: fn(&Value) -> bool) -> Option<Vec<Step>> {
+        use exact_plan::Stdlib;
+        use Opcode::{Call, Gt, Jump, JumpIfFalse, LoadItem, LoadSlot, Number, Str};
+        let (mut steps, ret) = decode(&p.code_at(expr))?;
+        let valid = |(_, op, arg)| literal(p, op, arg).is_some_and(|v| accepts(&v));
+        if let [one] = steps.as_slice() {
+            return valid(*one).then(Vec::new);
+        }
+        let [guard @ .., (_, JumpIfFalse, target), yes, (_, Jump, end), no] = steps.as_slice()
+        else {
+            return None;
+        };
+        if *target != no.0 || *end != ret || !valid(*yes) || !valid(*no) {
+            return None;
+        }
+        let [(_, LoadSlot, slot), test @ ..] = guard else {
+            return None;
+        };
+        let direct = match test {
+            [(_, Str | LoadItem, _), (_, Call, f)] => *f == Stdlib::Includes as u64,
+            [(_, Call, f), (_, Number, _), (_, Gt, _)] => *f == Stdlib::Length as u64,
+            _ => false,
+        };
+        let row = p.slots.get(*slot as usize)?;
+        if !direct || row.owner.is_some() || p.type_(row.ty).kind != exact_plan::TypeKind::List {
+            return None;
+        }
+        steps.truncate(guard.len());
+        Some(steps)
+    }
+
     /// Numeric literals that can reach the result, including both arms of a choice.
     /// A value read from mutable state or computed at runtime has no such bound.
     pub fn literal_numbers(p: &Plan, row: &BindingsRow) -> Option<Vec<f64>> {
-        let (steps, ret) = decode(p.code(row.expr))?;
+        let (steps, ret) = decode(&p.code_at(row.expr))?;
         let mut values = Vec::new();
         branch::<0>(p, row, &steps, ret, &mut values, &mut BTreeSet::new(), 0)?;
         values
@@ -495,6 +536,27 @@ mod domain {
         if depth == super::MAX_CHOICE_DEPTH {
             return None;
         }
+        if const { crate::links::positions(SELECT) } && row.is_style(StyleId::PositionType) {
+            if let [body @ .., (bind, Opcode::BindLocal, _), (_, Opcode::LoadLocal, 0), (_, Opcode::DropLocal, _)] =
+                steps
+            {
+                if body.iter().any(|&(_, op, _)| op == Opcode::BindLocal) {
+                    return None;
+                }
+                return branch::<SELECT>(p, row, body, *bind, values, seen, depth + 1);
+            }
+            if let [(_, Opcode::LoadSlot, slot)] = steps {
+                let id = SlotsId(*slot as u32);
+                return self::values::<SELECT>(p, row, Some(id), true, true, |v| {
+                    values.push(v);
+                    Some(())
+                });
+            }
+            if let Some(pair) = keywords::matched(p, steps, join) {
+                values.extend(pair);
+                return Some(());
+            }
+        }
         // Only discard cleanup shared by every arm. A jump can skip the
         // last arm's inlined helper and land after its local bindings end.
         let (mut steps, mut join) = (steps, join);
@@ -519,7 +581,7 @@ mod domain {
                 return Some(());
             }
             let body = alternative_body(p, (*derive_id).try_into().ok()?)?;
-            let (inner, ret) = decode(p.code(body))?;
+            let (inner, ret) = decode(&p.code_at(body))?;
             return branch::<SELECT>(p, row, &inner, ret, values, seen, depth + 1);
         }
         let value = match steps {
@@ -565,57 +627,23 @@ mod domain {
                     op,
                     Opcode::LoadSlot
                         | Opcode::LoadDerive
-                        | Opcode::LoadResource
-                        | Opcode::PendingResource
-                        | Opcode::FailedResource
-                        | Opcode::CurrentResource
-                        | Opcode::HasMoreResource
-                        | Opcode::CappedResource
-                        | Opcode::PendingMoreResource
-                        | Opcode::FailedMoreResource
-                        | Opcode::FailureMoreResource
                         | Opcode::PendingMutation
                         | Opcode::FailedMutation
                         | Opcode::LoadItem
                         | Opcode::LoadIndex
                         | Opcode::LoadBound
                         | Opcode::LoadParam
-                        | Opcode::Field
-                        | Opcode::Str
-                        | Opcode::Number
-                        | Opcode::Bool
-                        | Opcode::Some
-                        | Opcode::None
-                        | Opcode::Add
-                        | Opcode::Sub
-                        | Opcode::Mul
-                        | Opcode::Div
-                        | Opcode::Rem
-                        | Opcode::Neg
-                        | Opcode::Eq
-                        | Opcode::Ne
-                        | Opcode::Lt
-                        | Opcode::Le
-                        | Opcode::Gt
-                        | Opcode::Ge
-                        | Opcode::Not
-                        | Opcode::LoadLocal
-                        | Opcode::BindLocal
-                        | Opcode::DropLocal
-                        | Opcode::Unwrap
-                        | Opcode::Pop
-                        | Opcode::Concat
-                        | Opcode::List
-                        | Opcode::Record
-                ) || (jump
-                    && at < arg
-                    && arg <= *decision
-                    && (arg == *decision || guard.binary_search_by_key(&arg, |s| s.0).is_ok()))
+                ) || exact_core_eval::local_expression(op)
+                    || exact_core_eval::ResourcePart::from_opcode(op).is_some()
+                    || (jump
+                        && at < arg
+                        && arg <= *decision
+                        && (arg == *decision || guard.binary_search_by_key(&arg, |s| s.0).is_ok()))
                     || (p.surface == "terminal"
                         && (jump || op == Opcode::Map)
                         && (arg <= *decision || arg == *other))
                     || (const { SELECT & crate::GUARD_CALLS != 0 }
-                        && super::guard_call(row, op, arg))
+                        && super::guard_call(row, op, arg).is_some())
             })
         {
             return None;
@@ -660,7 +688,7 @@ mod domain {
     pub(crate) fn value_expr(p: &Plan, b: &BindingsRow) -> Option<exact_plan::Code> {
         let mut expr = b.expr;
         for _ in 0..8 {
-            let Some(derive_id) = direct(p.code(expr), Opcode::LoadDerive) else {
+            let Some(derive_id) = direct(&p.code_at(expr), Opcode::LoadDerive) else {
                 break;
             };
             expr = alternative_body(p, derive_id)?;
@@ -671,13 +699,18 @@ mod domain {
     pub(crate) fn values<const SELECT: u32>(
         p: &Plan,
         b: &BindingsRow,
+        nested_slot: Option<SlotsId>,
         allow_identical_arms: bool,
         strict_slots: bool,
         mut add: impl FnMut(Value) -> Option<()>,
     ) -> Option<()> {
         let expr = value_expr(p, b)?;
-        let Some(slot) = direct(p.code(expr), Opcode::LoadSlot).map(SlotsId) else {
-            let (steps, ret) = decode(p.code(expr))?;
+        let slot = match nested_slot {
+            Some(id) => Some(id),
+            None => direct(&p.code_at(expr), Opcode::LoadSlot).map(SlotsId),
+        };
+        let Some(slot) = slot else {
+            let (steps, ret) = decode(&p.code_at(expr))?;
             if const { SELECT & crate::OPTIONAL_DISPLAY != 0 } && expr == b.expr && display(b) {
                 if let Some(pair) = optional_display(p, b, &steps, ret) {
                     return pair.into_iter().try_for_each(add);
@@ -686,10 +719,20 @@ mod domain {
             let mut values = Vec::new();
             branch::<SELECT>(p, b, &steps, ret, &mut values, &mut BTreeSet::new(), 0)?;
             let repeated_policy = b.kind == exact_plan::BindingKind::Style
-                && b.id == crate::vocab::StyleId::SafeArea as u16
-                && steps.len() > 1;
-            let single = allow_identical_arms || crate::paint::rotates(b) || super::press_cue(b);
-            if values.len() < 2 && !single && !repeated_policy {
+                && (b.id == StyleId::SafeArea as u16 && steps.len() > 1
+                    || b.id == StyleId::Transition as u16);
+            let single = allow_identical_arms
+                || crate::paint::rotates(b)
+                || b.is_style(StyleId::PressHaptic);
+            // Identical blur alternatives still need the text reader when the
+            // guard calls a function. Keep the ordinary choice rule otherwise.
+            let filter_call = || {
+                SELECT & crate::GUARD_CALLS != 0
+                    && b.is_style(StyleId::Filter)
+                    && branch::<0>(p, b, &steps, ret, &mut Vec::new(), &mut BTreeSet::new(), 0)
+                        .is_none()
+            };
+            if values.len() < 2 && !single && !repeated_policy && !filter_call() {
                 return None;
             }
             return values.into_iter().try_for_each(add);
@@ -699,7 +742,7 @@ mod domain {
         {
             return None;
         }
-        let initial = Scan::default().literal(p.code(p.slot(slot).init)).ok()?;
+        let initial = Scan::scalar(&p.code_at(p.slot(slot).init))?;
         add(match initial {
             crate::code::Value::Number(n) => Value::Number(n),
             crate::code::Value::Str(s) => Value::str(p.str(s)),
@@ -710,8 +753,12 @@ mod domain {
             .iter()
             .filter(|r| r.writes.iter().any(|i| p.write(i).slot == slot))
         {
-            let code = p.code(action.body);
-            let mut r = exact_plan::bytes::Reader::new(code);
+            let code = p.code_at(action.body);
+            if const { crate::links::positions(SELECT) } && b.is_style(StyleId::PositionType) {
+                keywords::stores(p, b, slot, &code, &mut add)?;
+                continue;
+            }
+            let mut r = exact_plan::bytes::Reader::new(&code);
             let mut last = None;
             while !r.is_empty() {
                 let (op, args) = exact_core_eval::instruction(&mut r).ok()?;
@@ -724,7 +771,7 @@ mod domain {
                         && b.expr == expr
                         && display(b)
                     {
-                        for value in display_toggle(p, slot, code)? {
+                        for value in display_toggle(p, slot, &code)? {
                             add(value)?;
                         }
                         continue 'writers;
@@ -744,7 +791,7 @@ mod domain {
     pub fn display_toggles(p: &Plan) -> u32 {
         if p.bindings.iter().any(|b| {
             display(&b)
-                && direct(p.code(b.expr), Opcode::LoadSlot).is_some()
+                && direct(&p.code_at(b.expr), Opcode::LoadSlot).is_some()
                 && super::closed_values(p, &b, |_| Some(())).is_none()
                 && super::guarded_values::<{ crate::DISPLAY_TOGGLE }>(p, &b, |_| Some(())).is_some()
         }) {
@@ -767,10 +814,8 @@ mod domain {
         // Region arms use a separate table of baked style alternatives.
         if !p.regions.is_empty()
             && p.nodes.iter().filter(|n| n.arm.is_some()).any(|n| {
-                n.bindings.iter().any(|id| {
-                    let b = p.binding(id);
-                    display(&b) && direct(p.code(b.expr), LoadSlot) == Some(slot.0)
-                })
+                node_bindings(p, &n)
+                    .any(|b| display(&b) && direct(&p.code_at(b.expr), LoadSlot) == Some(slot.0))
             })
         {
             return None;
@@ -793,302 +838,14 @@ mod domain {
     }
 }
 
-pub use domain::{display_toggles, literal_numbers, optional_displays};
+pub use domain::{display_toggles, literal_numbers, optional_displays, plain_list_border};
 pub(crate) use domain::{external_slot, local_display_guard, value_expr, values as binding_values};
 
-/// A slot can belong to an enclosing instance. Late slots and the route
-/// hold do not supply an ordinary state value when a guard first runs.
-pub(crate) fn guard_slot<const COMPONENTS: bool>(
-    p: &exact_plan::Plan,
-    arm: Option<exact_plan::ArmsId>,
-    id: exact_plan::SlotsId,
-) -> Option<exact_plan::TypesId> {
-    let slot = p.slot(id);
-    (!slot.late
-        && p.route_hold_slot() != Some(id)
-        && slot
-            .owner
-            .is_none_or(|owner| crate::grid_guard_in_scope::<COMPONENTS>(p, arm, owner)))
-    .then_some(slot.ty)
-}
-
-pub(crate) use scalar::boolean_choice;
+pub(crate) use scalar::{boolean_choice, filter_choice};
 #[cfg(not(exact_core_no_std))]
 pub(crate) use scalar::{frame_kind, scalar_choice};
 
-mod scalar {
-    use alloc::{
-        collections::{BTreeMap, BTreeSet},
-        vec::Vec,
-    };
-    use exact_plan::{
-        bytecode::instructions, ArmsId, BindingsRow, Opcode as Op, Plan, SlotsId, TypeKind as Kind,
-        TypesId,
-    };
-
-    fn input_type<const COMPONENTS: bool>(
-        p: &Plan,
-        arm: Option<ArmsId>,
-        op: Op,
-        id: u32,
-        rotation: bool,
-    ) -> Option<TypesId> {
-        match op {
-            Op::LoadSlot => super::guard_slot::<COMPONENTS>(p, arm, SlotsId(id)),
-            Op::LoadDerive => {
-                let row = p.derives.get(id as usize)?;
-                if row.unsettled {
-                    // Inlining can leave a Boolean argument in the caller's row.
-                    // Check visibility at every read, even for a body already checked.
-                    return (rotation
-                        && p.type_(row.ty).kind == Kind::Bool
-                        && crate::grid_guard_in_scope::<COMPONENTS>(p, arm, row.owner?))
-                    .then_some(row.ty);
-                }
-                row.owner.is_none().then_some(row.ty)
-            }
-            _ => None,
-        }
-    }
-
-    pub(crate) fn boolean_choice<const COMPONENTS: bool>(
-        p: &Plan,
-        arm: Option<ArmsId>,
-        b: &BindingsRow,
-    ) -> bool {
-        result::<COMPONENTS>(p, arm, b, None, &mut BTreeSet::new(), 0) == Some(Kind::Bool)
-    }
-
-    #[cfg(not(exact_core_no_std))]
-    pub(crate) fn scalar_choice(p: &Plan, arm: Option<ArmsId>, b: &BindingsRow) -> bool {
-        matches!(
-            result::<true>(p, arm, b, None, &mut BTreeSet::new(), 0),
-            Some(Kind::Number | Kind::String)
-        )
-    }
-
-    // The domain walk bounds the returned values. Check the stack on every path
-    // to a decision, including predicates and alternatives inside derives.
-    fn result<const COMPONENTS: bool>(
-        plan: &Plan,
-        arm: Option<ArmsId>,
-        b: &BindingsRow,
-        expected: Option<TypesId>,
-        seen: &mut BTreeSet<(u32, usize)>,
-        depth: usize,
-    ) -> Option<Kind> {
-        if depth == super::MAX_CHOICE_DEPTH {
-            return None;
-        }
-        let rotation = crate::paint::rotates(b);
-        let mut checked_input = |reader, op, id| {
-            let ty = input_type::<COMPONENTS>(plan, reader, op, id, rotation)?;
-            if op == Op::LoadDerive && seen.insert((id, depth)) {
-                let inner = BindingsRow {
-                    expr: super::domain::alternative_body(plan, id)?,
-                    ..*b
-                };
-                let owner = plan.derives[id as usize].owner;
-                let row = plan.type_(ty);
-                if result::<COMPONENTS>(plan, owner, &inner, Some(ty), seen, depth + 1)? != row.kind
-                {
-                    return None;
-                }
-                if row.kind == Kind::String && !row.fields.is_empty() {
-                    super::binding_closed_values(plan, &inner, |v| {
-                        v.conforms(plan, ty).then_some(())
-                    })?;
-                }
-            }
-            Some(ty)
-        };
-        let mut stack = Vec::new();
-        let mut joins: BTreeMap<usize, (Vec<Kind>, u64)> = BTreeMap::new();
-        // Short-circuit guards save their left Boolean until the deciding arm
-        // uses or drops it. Both paths must return to the same local scope.
-        let mut locals = 0u64;
-        let mut falls_through = true;
-        let mut ops = instructions(plan.code(b.expr));
-        while let Some(step) = ops.next() {
-            let step = step.ok()?;
-            let incoming = joins.remove(&step.pc);
-            if !falls_through {
-                (stack, locals) = incoming?;
-                falls_through = true;
-            } else if incoming.is_some_and(|(other, depth)| other != stack || depth != locals) {
-                return None;
-            }
-            let arg = step.args[0];
-            let kind = match step.op {
-                Op::Bool => Kind::Bool,
-                Op::Str => Kind::String,
-                Op::Number if f64::from_bits(arg).is_finite() => Kind::Number,
-                Op::LoadSlot | Op::LoadDerive => {
-                    let ty = checked_input(arm, step.op, arg as u32)?;
-                    let row = plan.type_(ty);
-                    if matches!(row.kind, Kind::List | Kind::Option) && Some(ty) != expected {
-                        return None;
-                    }
-                    row.kind
-                }
-                Op::LoadItem | Op::LoadBound | Op::LoadIndex => {
-                    let project = |item| {
-                        let row = plan.type_(item);
-                        if step.op != Op::LoadItem || row.kind != Kind::Record {
-                            return Some(row.kind);
-                        }
-                        // Only the item read may reach this projection. A jump into
-                        // Field could put a different record on the stack.
-                        let field = ops.next()?.ok()?;
-                        if field.op != Op::Field
-                            || joins.contains_key(&field.pc)
-                            || field.args[0] >= u64::from(row.fields.len)
-                        {
-                            return None;
-                        }
-                        let id = exact_plan::FieldsId(row.fields.start + field.args[0] as u32);
-                        Some(plan.type_(plan.field(id).ty).kind)
-                    };
-                    frame_input::<COMPONENTS>(plan, arm, step.op, arg, &mut checked_input, project)?
-                }
-                Op::BindLocal if stack.pop()? == Kind::Bool => {
-                    locals += 1;
-                    continue;
-                }
-                Op::LoadLocal if arg < locals => Kind::Bool,
-                Op::DropLocal => {
-                    locals = locals.checked_sub(1)?;
-                    continue;
-                }
-                Op::List | Op::Some | Op::None => {
-                    let ty = expected?;
-                    let row = plan.type_(ty);
-                    let count = match (step.op, row.kind) {
-                        (Op::List, Kind::List) => arg,
-                        (Op::Some, Kind::Option) => 1,
-                        (Op::None, Kind::Option) => 0,
-                        _ => return None,
-                    };
-                    let item = plan.type_(row.elem?);
-                    if stack.len() as u64 != count
-                        || plan.list_length_violation(ty, stack.len()).is_some()
-                        || !matches!(item.kind, Kind::Bool | Kind::Number | Kind::String)
-                        || !item.fields.is_empty()
-                        || stack.iter().any(|k| *k != item.kind)
-                    {
-                        return None;
-                    }
-                    stack.clear();
-                    row.kind
-                }
-                Op::Neg if stack.last() == Some(&Kind::Number) => continue,
-                Op::Not if stack.last() == Some(&Kind::Bool) => continue,
-                Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge => {
-                    let right = stack.pop()?;
-                    if stack.pop()? != right
-                        || (right == Kind::Bool && !matches!(step.op, Op::Eq | Op::Ne))
-                    {
-                        return None;
-                    }
-                    Kind::Bool
-                }
-                Op::JumpIfFalse | Op::Jump => {
-                    // A short-circuit expression on the right of a comparison
-                    // leaves its left operand on the stack across both jumps.
-                    falls_through = step.op == Op::JumpIfFalse;
-                    if falls_through && stack.pop()? != Kind::Bool {
-                        return None;
-                    }
-                    if stack.len() > super::MAX_CHOICE_DEPTH
-                        || joins
-                            .insert(arg as usize, (stack.clone(), locals))
-                            .is_some_and(|(other, depth)| other != stack || depth != locals)
-                    {
-                        return None;
-                    }
-                    continue;
-                }
-                Op::Return => {
-                    return match stack.as_slice() {
-                        [kind] if locals == 0 && joins.is_empty() && ops.next().is_none() => {
-                            Some(*kind)
-                        }
-                        _ => None,
-                    };
-                }
-                _ => return None,
-            };
-            // A list or option can only be the subject's result, never an operand.
-            match kind {
-                Kind::Bool | Kind::Number | Kind::String => {}
-                Kind::List | Kind::Option if stack.is_empty() && expected.is_some() => {}
-                _ => return None,
-            }
-            stack.push(kind);
-        }
-        None
-    }
-
-    // Selection only needs to know what a successfully settled subject can publish.
-    // Admission also checks the subject body before trusting its declared type.
-    #[cfg(not(exact_core_no_std))]
-    pub(crate) fn frame_kind(p: &Plan, arm: Option<ArmsId>, op: Op, depth: u64) -> Option<Kind> {
-        frame_input::<true>(
-            p,
-            arm,
-            op,
-            depth,
-            |owner, op, id| input_type::<true>(p, owner, op, id, false),
-            |item| Some(p.type_(item).kind),
-        )
-    }
-
-    fn frame_input<const COMPONENTS: bool>(
-        p: &Plan,
-        arm: Option<ArmsId>,
-        op: Op,
-        depth: u64,
-        input: impl FnOnce(Option<ArmsId>, Op, u32) -> Option<TypesId>,
-        project: impl FnOnce(TypesId) -> Option<Kind>,
-    ) -> Option<Kind> {
-        let source = crate::display_scope::guard_source::<COMPONENTS>(p, arm, depth, op)?;
-        if op == Op::LoadIndex {
-            return Some(Kind::Number);
-        }
-        let body = p.code(source.subject);
-        for load in [Op::LoadSlot, Op::LoadDerive] {
-            if let Some(id) = crate::direct(body, load) {
-                let row = p.type_(input(source.arm, load, id)?);
-                return match (op, row.kind) {
-                    (Op::LoadItem, Kind::List) | (Op::LoadBound, Kind::Option) => {
-                        project(row.elem?)
-                    }
-                    _ => None,
-                };
-            }
-        }
-        let mut kind = None;
-        let mut count = 0;
-        let mut ops = instructions(body);
-        loop {
-            let i = ops.next()?.ok()?;
-            let next = match i.op {
-                Op::Bool => Kind::Bool,
-                Op::Str => Kind::String,
-                Op::Number if f64::from_bits(i.args[0]).is_finite() => Kind::Number,
-                Op::Neg if kind == Some(Kind::Number) => continue,
-                Op::List if op == Op::LoadItem && count == i.args[0] => break,
-                Op::Some if op == Op::LoadBound && count == 1 => break,
-                _ => return None,
-            };
-            if kind.replace(next).is_some_and(|k| k != next) {
-                return None;
-            }
-            count += 1;
-        }
-        (ops.next()?.ok()?.op == Op::Return && ops.next().is_none()).then_some(kind?)
-    }
-}
+mod scalar;
 
 // Check all paths against core-eval’s callback rules. Plan validation keeps
 // jumps forward and within the callback or at its end.
@@ -1165,7 +922,7 @@ pub(crate) fn offset_values(
 ) -> bool {
     use exact_plan::{SlotsId, TypeKind};
     use Opcode::{Jump, JumpIfFalse, LoadDerive, LoadSlot, Number, Str};
-    let (expr, ty) = match crate::direct(p.code(b.expr), LoadDerive) {
+    let (expr, ty) = match crate::direct(&p.code_at(b.expr), LoadDerive) {
         Some(id) => {
             let Some(row) = p.derives.get(id as usize) else {
                 return false;
@@ -1177,7 +934,7 @@ pub(crate) fn offset_values(
         }
         None => (b.expr, None),
     };
-    let Some((steps, _)) = domain::decode(p.code(expr)) else {
+    let Some((steps, _)) = domain::decode(&p.code_at(expr)) else {
         return false;
     };
     let [(_, LoadSlot, id), rest @ ..] = steps.as_slice() else {
@@ -1203,12 +960,7 @@ pub(crate) fn offset_values(
         else {
             return false;
         };
-        if op != other
-            || !matches!(
-                Scan::default().literal(p.code(slot.init)),
-                Ok(Value::Bool(_))
-            )
-        {
+        if op != other || !matches!(Scan::scalar(&p.code_at(slot.init)), Some(Value::Bool(_))) {
             return false;
         }
         ty
@@ -1228,12 +980,12 @@ pub(crate) fn offset_values(
 }
 
 /// Both literal arms of a slot test in the binding or its settled derive,
-/// with their string offsets. Admission prepares the arms with `guarded_values`.
+/// with their string offsets. Only a direct test of a shared boolean identifies a guard slot.
 pub(crate) fn string_choice<'a>(
     p: &'a exact_plan::Plan,
     b: &exact_plan::BindingsRow,
-) -> Option<[(u32, &'a str); 2]> {
-    let (expr, ty) = match crate::direct(p.code(b.expr), Opcode::LoadDerive) {
+) -> Option<(Option<exact_plan::SlotsId>, [(u32, &'a str); 2])> {
+    let (expr, ty) = match crate::direct(&p.code_at(b.expr), Opcode::LoadDerive) {
         // A component argument can replace the body of an at-read derive.
         Some(id) => {
             let row = p.derives.get(id as usize).filter(|row| !row.unsettled)?;
@@ -1241,7 +993,7 @@ pub(crate) fn string_choice<'a>(
         }
         None => (b.expr, None),
     };
-    let (steps, ret) = domain::decode(p.code(expr))?;
+    let (steps, ret) = domain::decode(&p.code_at(expr))?;
     let [guard @ .., (_, Opcode::JumpIfFalse, target), (yes, Opcode::Str, left), (_, Opcode::Jump, end), (no, Opcode::Str, right)] =
         steps.as_slice()
     else {
@@ -1256,6 +1008,7 @@ pub(crate) fn string_choice<'a>(
         }
         _ => return None,
     };
+    let id = exact_plan::SlotsId(*slot as u32);
     let slot = p.slots.get(*slot as usize)?;
     // Settled derives run before late initialization and outside component instances.
     if ty.is_some() && (slot.late || slot.owner.is_some()) {
@@ -1272,7 +1025,8 @@ pub(crate) fn string_choice<'a>(
         let offset = expr.offset.checked_add(u32::try_from(pc).ok()?)?;
         Some((offset.checked_add(1)?, word))
     };
-    Some([literal(*yes, *left)?, literal(*no, *right)?])
+    let guard = (kind == exact_plan::TypeKind::Bool && slot.owner.is_none()).then_some(id);
+    Some((guard, [literal(*yes, *left)?, literal(*no, *right)?]))
 }
 
 pub fn closed_values(
@@ -1280,7 +1034,7 @@ pub fn closed_values(
     b: &exact_plan::BindingsRow,
     add: impl FnMut(exact_plan::Value) -> Option<()>,
 ) -> Option<()> {
-    domain::values::<0>(p, b, false, false, add)
+    domain::values::<0>(p, b, None, false, false, add)
 }
 
 /// A helper can construct a fixed CSS expression after lowering its arguments
@@ -1304,8 +1058,8 @@ pub fn fixed_template(
             None
         }
     }
-    let code = p.code(b.expr);
-    let mut reader = exact_plan::bytes::Reader::new(code);
+    let code = p.code_at(b.expr);
+    let mut reader = exact_plan::bytes::Reader::new(&code);
     let mut steps = Vec::new();
     let mut joined = false;
     while !reader.is_empty() {
@@ -1344,19 +1098,25 @@ pub(crate) fn guarded_values<const SELECT: u32>(
     b: &exact_plan::BindingsRow,
     add: impl FnMut(exact_plan::Value) -> Option<()>,
 ) -> Option<()> {
-    domain::values::<SELECT>(p, b, false, false, add)
+    let position = const { crate::links::positions(SELECT) }
+        && b.is_style(crate::vocab::StyleId::PositionType)
+        && crate::literal_value(p, b).is_none();
+    domain::values::<SELECT>(p, b, None, position, position, add)
 }
 
-/// Whether an instruction of a guard is a call the table's `guards` block admits for the
-/// style the binding sets. A product whose links do not select the block holds none of
-/// this.
+/// Local to rotation checks, independent of the product's property mask.
+pub const VIEWPORT_GUARD: u32 = 1;
+
+/// Return the call only when the binding's style admits it in the guards table.
 #[inline(never)]
-pub(crate) fn guard_call(b: &exact_plan::BindingsRow, op: Opcode, function: u64) -> bool {
-    op == Opcode::Call
-        && b.kind == exact_plan::BindingKind::Style
-        && crate::support::GUARD_CALLS
-            .iter()
-            .any(|&(style, call)| style == b.id && Stdlib::from_wire(function as u8) == Some(call))
+fn guard_call(b: &BindingsRow, op: Opcode, function: u64) -> Option<Stdlib> {
+    if op != Opcode::Call || b.kind != exact_plan::BindingKind::Style {
+        return None;
+    }
+    let call = Stdlib::from_wire(function as u8)?;
+    crate::support::GUARD_CALLS
+        .contains(&(b.id, call))
+        .then_some(call)
 }
 
 /// Returns the direct static literal [`exact_plan::Value`] of a binding expression (matching
@@ -1365,7 +1125,7 @@ pub fn binding_literal_value(
     p: &exact_plan::Plan,
     b: &exact_plan::BindingsRow,
 ) -> Option<exact_plan::Value> {
-    if p.code(b.expr) == [Opcode::None as u8, Opcode::Return as u8] {
+    if p.code_at(b.expr) == [Opcode::None as u8, Opcode::Return as u8] {
         return Some(exact_plan::Value::Option(None));
     }
     crate::literal_value(p, b)
@@ -1393,22 +1153,13 @@ pub fn binding_closed_values_with<const SELECT: u32>(
     if let Some(value) = binding_literal_value(p, b) {
         return add(value);
     }
-    domain::values::<SELECT>(p, b, allow_identical_arms, true, add)
+    domain::values::<SELECT>(p, b, None, allow_identical_arms, true, add)
 }
 
 /// An authored press action or link can turn a label into a press target.
 pub fn has_press_action(plan: &exact_plan::Plan, node: &exact_plan::NodesRow) -> bool {
-    node.handlers
-        .iter()
-        .any(|id| plan.handler(id).event == exact_plan::EventKind::Press)
-        || node.bindings.iter().map(|id| plan.binding(id)).any(|b| {
-            b.kind == exact_plan::BindingKind::Prop && b.id == crate::vocab::PropId::Href as u16
-        })
-}
-
-fn press_cue(binding: &exact_plan::BindingsRow) -> bool {
-    binding.kind == exact_plan::BindingKind::Style
-        && binding.id == crate::vocab::StyleId::PressHaptic as u16
+    crate::sites::press_handler(plan, node)
+        || node_bindings(plan, node).any(|b| b.is_prop(crate::vocab::PropId::Href))
 }
 
 /// A host needs a press cue if any reachable value can request feedback.
@@ -1418,10 +1169,10 @@ pub fn active_press_cue(plan: &Plan, binding: &BindingsRow) -> bool {
 
 pub(crate) fn selected_press_cue<const SELECT: u32>(p: &Plan, b: &BindingsRow, mask: u32) -> bool {
     let silent = |v: exact_plan::Value| (v.as_str() == Some("none")).then_some(());
-    press_cue(b)
+    b.is_style(crate::vocab::StyleId::PressHaptic)
         && match SELECT & mask & crate::GUARD_CALLS {
-            0 => domain::values::<0>(p, b, true, true, silent),
-            _ => domain::values::<SELECT>(p, b, true, true, silent),
+            0 => domain::values::<0>(p, b, None, true, true, silent),
+            _ => domain::values::<SELECT>(p, b, None, true, true, silent),
         }
         .is_none()
 }
@@ -1455,14 +1206,14 @@ pub(crate) fn word_domain<const REJECT_NUMBERS: bool>(
     b: &exact_plan::BindingsRow,
     mut valid: impl FnMut(&str) -> bool,
 ) -> bool {
-    if let Ok(value) = Scan::default().literal(p.code(b.expr)) {
+    if let Ok(value) = Scan::default().literal(&p.code_at(b.expr)) {
         return match value {
             Value::Str(id) => valid(p.str(id)),
             Value::Number(_) => !REJECT_NUMBERS,
             Value::Bool(_) => true,
         };
     }
-    domain::values::<0>(p, b, true, false, |value| {
+    domain::values::<0>(p, b, None, true, false, |value| {
         let accepted = match value {
             exact_plan::Value::Number(_) => !REJECT_NUMBERS,
             _ => value.as_str().is_none_or(&mut valid),

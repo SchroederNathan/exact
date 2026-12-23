@@ -24,6 +24,8 @@ pub struct Fragment {
     pub border: LayoutSides,
     pub bfc_block_offset: Option<LayoutUnit>,
     pub self_collapsing: bool,
+    /// A leading-margin measurement ends at the first break in collapse.
+    /// Its strut carries both signs up to that break.
     pub end_margin_strut: MarginStrut,
     pub exclusions_out: Option<ExclusionSpaceId>,
     pub break_token: Option<BreakTokenId>,
@@ -76,8 +78,15 @@ pub struct IntrinsicInput {
     /// Ask for inline content with the box's preferred inline size ignored.
     /// A positioned caller transfers the preferred ratio after this measurement.
     pub ignore_preferred_inline_size: bool,
+    /// A flex content basis can depend on this width before the item's
+    /// block size is definite for descendants.
+    pub ignore_preferred_block_size: bool,
     /// Measure the inline content before applying the box's inline min/max.
     pub ignore_inline_bounds: bool,
+    /// The caller reads only `max_content`. A solver may answer with a lower bound
+    /// for `min_content` instead of measuring it, and a text leaf asks its host for
+    /// no minimum.
+    pub max_content_only: bool,
 }
 impl IntrinsicInput {
     /// Strip fields that `node` and its subtree cannot read when computing intrinsic sizes.
@@ -144,6 +153,7 @@ pub struct LeafMemo {
     pub env: EnvRevision,
     pub min_w: i32,
     pub max_w: i32,
+    pub invariant_from: i32,
     pub nat_h: i32,
     pub nat_baseline: i32,
     pub nat_block_cap: i32,
@@ -160,7 +170,8 @@ impl LeafMemo {
             epoch,
             env,
             min_w: NO_LEAF_UNIT,
-            max_w: 0,
+            max_w: NO_LEAF_UNIT,
+            invariant_from: NO_LEAF_UNIT,
             nat_h: 0,
             nat_baseline: NO_LEAF_UNIT,
             nat_block_cap: NO_LEAF_UNIT,
@@ -242,10 +253,14 @@ impl Pending {
     }
     #[inline]
     fn pop_front(&mut self) -> Option<Release> {
-        match self.first.pop_front() {
+        let work = match self.first.pop_front() {
             None if self.after != 0 => self.refill(),
             work => work,
+        };
+        if self.first.capacity() > RELEASE_PER_CHARGE && self.is_empty() {
+            self.first = VecDeque::new();
         }
+        work
     }
     #[inline(never)]
     fn refill(&mut self) -> Option<Release> {
@@ -376,6 +391,15 @@ impl Storage {
     fn retain_space_inner(&mut self, id: SpaceId) {
         let space = self.spaces.retain(id);
         let (exclusions, token) = (space.exclusions, space.incoming_break);
+        self.retain_edges(exclusions, token);
+    }
+    fn retain_space_edges(&mut self, id: SpaceId) {
+        let space = self.spaces.get(id).expect("unknown space");
+        let (exclusions, token) = (space.exclusions, space.incoming_break);
+        self.retain_edges(exclusions, token);
+    }
+    #[inline(always)]
+    fn retain_edges(&mut self, exclusions: Option<ExclusionSpaceId>, token: Option<BreakTokenId>) {
         if let Some(e) = exclusions {
             self.exclusions.retain(e);
         }
@@ -383,15 +407,24 @@ impl Storage {
             self.breaks.retain(t.0);
         }
     }
-    fn retain_space_edges(&mut self, id: SpaceId) {
-        let space = self.spaces.get(id).expect("unknown space");
-        let (exclusions, token) = (space.exclusions, space.incoming_break);
-        if let Some(e) = exclusions {
+    /// The name of the next fragment, `f`, with what it names besides its space retained.
+    #[inline(always)]
+    fn name_next(&mut self, f: &Fragment) -> FragmentId {
+        if let Some(e) = f.exclusions_out {
+            core::hint::cold_path();
             self.exclusions.retain(e);
         }
-        if let Some(t) = token {
+        if let Some(l) = f.lines {
+            core::hint::cold_path();
+            self.lines.as_mut().unwrap().retain(l.0);
+        }
+        if let Some(t) = f.break_token {
+            core::hint::cold_path();
             self.breaks.retain(t.0);
         }
+        let id = FragmentId(self.next);
+        self.next = self.next.checked_add(1).expect("fragment arena exhausted");
+        id
     }
     /// The last reference frees the list a line a step: the table, which only an arena
     /// that held lines has, hands back the steps.
@@ -482,7 +515,10 @@ pub struct FragmentArena {
 }
 impl Default for FragmentArena {
     fn default() -> Self {
-        let mut store = Storage::default();
+        let mut store = Storage {
+            fragments: crate::pages::Pages::with_first_page_capacity(128),
+            ..Storage::default()
+        };
         // Space zero is the session's permanent unconstrained space.
         store
             .spaces
@@ -494,30 +530,19 @@ impl Default for FragmentArena {
 }
 impl FragmentArena {
     pub fn insert(&self, mut f: Fragment) -> FragmentId {
-        f.children.hold(self);
-        f.children.give();
+        f.children.take_into(self);
         let mut s = self.store.borrow_mut();
         if f.scroll.is_some() {
             f.clamp_baselines(s.spaces.get(f.key.0).expect("unknown space").writing);
         }
         s.retain_space_inner(f.key.0);
-        if let Some(e) = f.exclusions_out {
-            s.exclusions.retain(e)
-        }
-        if let Some(l) = f.lines {
-            s.lines.as_mut().unwrap().retain(l.0)
-        }
-        if let Some(t) = f.break_token {
-            s.breaks.retain(t.0);
-        }
-        let id = FragmentId(s.next);
-        s.next = s.next.checked_add(1).expect("fragment arena exhausted");
-        s.fragments.insert_fresh(id, (f, 1));
+        let id = s.name_next(&f);
+        s.fragments.insert_fresh_with(id, || (f, 1));
         id
     }
     /// Interns `space` (normalized against `deps` and `hints`), stamps `f.key = (space_id, epoch)`,
     /// and inserts `f` in a single arena borrow without a separate retain/release pair.
-    #[inline]
+    #[inline(never)]
     pub fn insert_in_space(
         &self,
         space: &ConstraintSpace,
@@ -526,34 +551,19 @@ impl FragmentArena {
         epoch: Epoch,
         mut f: Fragment,
     ) -> FragmentId {
-        f.children.hold(self);
-        f.children.give();
+        f.children.take_into(self);
         if f.scroll.is_some() {
             f.clamp_baselines(space.writing);
         }
-        let norm = space.normalize_for(deps, hints);
-        let hash = crate::space::fast_hash(&norm);
         let mut s = self.store.borrow_mut();
-        let space_id = s.spaces.intern_hashed(norm, hash);
-        if let Some(e) = norm.exclusions {
-            s.exclusions.retain(e);
-        }
-        if let Some(t) = norm.incoming_break {
-            s.breaks.retain(t.0);
+        let space_id = s.spaces.intern_for(space, deps, hints);
+        if space.exclusions.is_some() || space.incoming_break.is_some() {
+            core::hint::cold_path();
+            s.retain_space_edges(space_id);
         }
         f.key = (space_id, epoch);
-        if let Some(e) = f.exclusions_out {
-            s.exclusions.retain(e);
-        }
-        if let Some(l) = f.lines {
-            s.lines.as_mut().unwrap().retain(l.0);
-        }
-        if let Some(t) = f.break_token {
-            s.breaks.retain(t.0);
-        }
-        let id = FragmentId(s.next);
-        s.next = s.next.checked_add(1).expect("fragment arena exhausted");
-        s.fragments.insert_fresh(id, (f, 1));
+        let id = s.name_next(&f);
+        s.fragments.insert_fresh_with(id, || (f, 1));
         id
     }
     /// Interns `space` (normalized against `deps` and `hints`) and constructs a simple leaf
@@ -575,15 +585,10 @@ impl FragmentArena {
         bfc_block_offset: Option<LayoutUnit>,
         proof: HeightProof,
     ) -> FragmentId {
-        let norm = space.normalize_for(deps, hints);
-        let hash = crate::space::fast_hash(&norm);
         let mut s = self.store.borrow_mut();
-        let space_id = s.spaces.intern_hashed(norm, hash);
-        if let Some(e) = norm.exclusions {
-            s.exclusions.retain(e);
-        }
-        if let Some(t) = norm.incoming_break {
-            s.breaks.retain(t.0);
+        let space_id = s.spaces.intern_for(space, deps, hints);
+        if space.exclusions.is_some() || space.incoming_break.is_some() {
+            s.retain_space_edges(space_id);
         }
         let id = FragmentId(s.next);
         s.next = s.next.checked_add(1).expect("fragment arena exhausted");
@@ -613,23 +618,22 @@ impl FragmentArena {
         id
     }
     pub fn get(&self, id: FragmentId) -> Rc<Fragment> {
-        Rc::new(
-            self.store
-                .borrow()
-                .fragments
-                .get(&id)
-                .expect("unknown fragment")
-                .0
-                .clone(),
-        )
+        Rc::new(self.borrow(id).clone())
+    }
+    /// Borrows a fragment by reference without cloning.
+    /// Drop the returned guard before mutating the arena.
+    #[inline]
+    pub fn borrow(&self, id: FragmentId) -> core::cell::Ref<'_, Fragment> {
+        core::cell::Ref::map(self.store.borrow(), |s| {
+            &s.fragments.get(&id).expect("unknown fragment").0
+        })
     }
     /// Reads a fragment by reference without cloning.
     /// The closure must not mutate the arena.
-    #[inline]
+    #[inline(always)]
     pub fn with<R>(&self, id: FragmentId, f: impl FnOnce(&Fragment) -> R) -> R {
         let store = self.store.borrow();
-        let frag = &store.fragments.get(&id).expect("unknown fragment").0;
-        f(frag)
+        f(&store.fragments.get(&id).expect("unknown fragment").0)
     }
     /// If `parent` has a non-provisional child fragment at `index` for `node`,
     /// returns `(child_id, epoch)`.
@@ -803,23 +807,21 @@ impl FragmentArena {
     ) -> SpaceId {
         let mut s = self.store.borrow_mut();
         let id = s.spaces.intern_for(v, deps, hints);
-        s.retain_space_edges(id);
+        if v.exclusions.is_some() || v.incoming_break.is_some() {
+            s.retain_space_edges(id);
+        }
         id
     }
     #[inline]
-    pub(crate) fn lookup_space_hashed(&self, norm: &ConstraintSpace, hash: u64) -> Option<SpaceId> {
-        self.store.borrow().spaces.lookup_hashed(norm, hash)
+    pub(crate) fn lookup_normalized_space(&self, norm: &ConstraintSpace) -> Option<SpaceId> {
+        self.store.borrow().spaces.lookup_normalized(norm)
     }
     #[inline]
-    pub(crate) fn intern_space_hashed(&self, norm: ConstraintSpace, hash: u64) -> SpaceId {
+    pub(crate) fn intern_normalized_space(&self, norm: &ConstraintSpace) -> SpaceId {
         let mut s = self.store.borrow_mut();
-        let (exclusions, token) = (norm.exclusions, norm.incoming_break);
-        let id = s.spaces.intern_hashed(norm, hash);
-        if let Some(e) = exclusions {
-            s.exclusions.retain(e);
-        }
-        if let Some(t) = token {
-            s.breaks.retain(t.0);
+        let id = s.spaces.intern_normalized(norm);
+        if norm.exclusions.is_some() || norm.incoming_break.is_some() {
+            s.retain_space_edges(id);
         }
         id
     }
@@ -832,6 +834,36 @@ impl FragmentArena {
     }
     pub(crate) fn retain_space(&self, id: SpaceId) {
         self.store.borrow_mut().retain_space_inner(id);
+    }
+    #[inline]
+    pub(crate) fn retain_fragment_space(&self, frag: FragmentId) -> SpaceId {
+        let mut s = self.store.borrow_mut();
+        let id = s.fragments.get(&frag).expect("unknown fragment").0.key.0;
+        s.retain_space_inner(id);
+        id
+    }
+    #[inline]
+    pub(crate) fn drain_releases_direct(&self, limit: usize) -> usize {
+        let mut storage = self.store.borrow_mut();
+        if storage.pending.is_empty() {
+            return 0;
+        }
+        for i in 0..limit {
+            let Some(work) = storage.pending.pop_front() else {
+                return i;
+            };
+            if let Release::Items(mut items) = work {
+                drop(storage);
+                let more = items.step();
+                storage = self.store.borrow_mut();
+                if more {
+                    storage.pending.push_back(Release::Items(items));
+                }
+            } else {
+                storage.release_one(work);
+            }
+        }
+        limit
     }
     pub fn intern_exclusions(&self, v: ExclusionSpace) -> Option<ExclusionSpaceId> {
         self.store.borrow_mut().exclusions.intern(v)
@@ -1041,23 +1073,7 @@ impl ReleaseQueue {
         self.0.store.borrow().pending.is_empty()
     }
     pub fn drain(&mut self, limit: usize) -> usize {
-        let mut storage = self.0.store.borrow_mut();
-        for i in 0..limit {
-            let Some(work) = storage.pending.pop_front() else {
-                return i;
-            };
-            if let Release::Items(mut items) = work {
-                drop(storage);
-                let more = items.step();
-                storage = self.0.store.borrow_mut();
-                if more {
-                    storage.pending.push_back(Release::Items(items));
-                }
-            } else {
-                storage.release_one(work);
-            }
-        }
-        limit
+        self.0.drain_releases_direct(limit)
     }
 }
 

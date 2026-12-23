@@ -15,13 +15,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const PKG: &str = "org.exact.bidiprobe";
-const DUMP_PATH: &str = "/sdcard/exact-bidi-probe.xml";
 
 const BIDI_PROBE_APP: &str = r##"
 component App:
   state draft = ""
   state edits = 0
+  state firstEdit = ""
   action onEdit(v: string):
+    if edits == 0:
+      firstEdit = v
     draft = v
     edits = edits + 1
   action serverUpdate:
@@ -32,7 +34,7 @@ component App:
       input value=draft input=onEdit autocapitalize="none" placeholder="BiDi" aria-label="BiDi field" width=300 height=56 background-color="#ffffff" testId="bidi-field"
       button press=serverUpdate width=240 height=52 background-color="#e2e8f0" testId="btn-update":
         text "Server Update"
-      text `State | v=${draft} | n=${edits}` font-size=16 testId="bidi-state"
+      text `State | v=${draft} | n=${edits} | first=${firstEdit}` font-size=16 testId="bidi-state"
 "##;
 
 const INSTRUMENTATION_KT: &str = r##"
@@ -49,7 +51,6 @@ import android.view.accessibility.AccessibilityNodeProvider
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
-import android.widget.EditText
 
 class BidiProbeInstrumentation : Instrumentation() {
     override fun onCreate(arguments: Bundle?) {
@@ -60,73 +61,59 @@ class BidiProbeInstrumentation : Instrumentation() {
     override fun onStart() {
         val results = Bundle()
         val errors = ArrayList<String>()
+        fun reportErrors() {
+            results.putString("error", errors.joinToString(" ; "))
+            finish(Activity.RESULT_CANCELED, results)
+        }
         try {
             val intent = Intent(targetContext, ExactActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             }
             val activity = startActivitySync(intent) as ExactActivity
-            waitForSync(activity)
-
-            val edit = waitForEditText(activity, 10_000L)
-                ?: throw AssertionError("ExactEditText did not mount")
-            val canvas = findCanvasView(activity.window.decorView)
-                ?: throw AssertionError("ExactCanvasView did not mount")
-
-            // Verify first-strong BiDi direction is configured on native EditText.
-            var textDir = 0
-            runOnMainSync { textDir = edit.textDirection }
-            if (textDir != View.TEXT_DIRECTION_FIRST_STRONG) {
-                errors.add("EditText textDirection=$textDir expected TEXT_DIRECTION_FIRST_STRONG")
+            val canvas = awaitView<ExactCanvasView>(activity)
+            val edit = awaitView<ExactFieldHost.ExactEditText>(activity)
+            if (onUi { edit.textDirection } != View.TEXT_DIRECTION_FIRST_STRONG) {
+                errors.add("EditText did not use TEXT_DIRECTION_FIRST_STRONG")
             }
 
-            // Wait for initial engine state.
-            val initialState = waitForStateText(canvas, 10_000L) { it == "State | v= | n=0" }
-            if (initialState != "State | v= | n=0") {
-                errors.add("initial state mismatch: $initialState")
-            }
+            fun state() = onUi { node(canvas, "bidi-state")?.second?.text?.toString().orEmpty() }
+            val empty = "State | v= | n=0 | first="
+            val initial = await(::state) { it == empty }
+            if (initial != empty) errors.add("initial state mismatch: $initial")
 
-            // Focus the real ExactEditText and bind its real InputConnectionWrapper.
-            var ic: InputConnection? = null
-            runOnMainSync {
-                edit.requestFocus()
-                ic = edit.onCreateInputConnection(EditorInfo())
-            }
-            val conn = ic ?: throw AssertionError("onCreateInputConnection returned null")
+            // Android can replace the connection between main-thread turns.
+            fun keyboard() = checkNotNull(edit.onCreateInputConnection(EditorInfo()))
+            onUi { edit.requestFocus() }
 
-            // Journey 1: Atomic mixed-direction batch composition.
-            // Finishing Arabic composing text and immediately starting Latin composing text
-            // inside one batch must NOT leak an intermediate commit to the engine.
-            runOnMainSync {
-                conn.beginBatchEdit()
+            // An intermediate commit may be visible here or only in the next frame's first edit.
+            onUi {
+                val conn = keyboard()
+                check(conn.beginBatchEdit() && edit.inImeBatchEdit)
                 conn.setComposingText("\u0645\u0631\u062d\u0628", 1)
                 conn.finishComposingText()
                 conn.setComposingText(" Exact", 1)
                 conn.endBatchEdit()
             }
-            Thread.sleep(250L)
-            var live1 = ""
-            var selStart1 = -1
-            var selEnd1 = -1
-            var compStart1 = -1
-            runOnMainSync {
-                live1 = edit.text?.toString() ?: ""
-                selStart1 = edit.selectionStart
-                selEnd1 = edit.selectionEnd
-                val editable = edit.text
-                compStart1 = if (editable != null) BaseInputConnection.getComposingSpanStart(editable) else -1
+            fun expectComposition(value: String, caret: Int, composing: Boolean, reason: String) = onUi {
+                val text = checkNotNull(edit.text)
+                val start = BaseInputConnection.getComposingSpanStart(text)
+                if (text.toString() != value || edit.selectionStart != caret ||
+                    edit.selectionEnd != caret || (start >= 0) != composing
+                ) {
+                    errors.add("$reason: live=$text sel=(${edit.selectionStart},${edit.selectionEnd}) comp=$start")
+                }
             }
-            val stateAfterBatch = readStateText(canvas)
-            if (live1 != "\u0645\u0631\u062d\u0628 Exact" || selStart1 != 10 || selEnd1 != 10 || compStart1 < 0) {
-                errors.add("atomic BiDi batch corrupted live/selection/composing: live=$live1 sel=($selStart1,$selEnd1) comp=$compStart1")
-            }
-            if (stateAfterBatch != "State | v= | n=0") {
-                errors.add("mid-batch commit leaked during mixed-direction composition: $stateAfterBatch")
+            expectComposition("\u0645\u0631\u062d\u0628 Exact", 10, true, "atomic BiDi batch corrupted live/selection/composing")
+            val stateAfterBatch = state()
+            if (stateAfterBatch != empty) {
+                errors.add("unexpected state while composing: $stateAfterBatch")
             }
 
             // Journey 2: Commit mixed Arabic + Latin + digits + Hebrew in one atomic batch.
             val expectedMixed = "\u0645\u0631\u062d\u0628\u0627 Exact 42 \u05e9\u05dc\u05d5\u05dd"
-            runOnMainSync {
-                conn.beginBatchEdit()
+            onUi {
+                val conn = keyboard()
+                check(conn.beginBatchEdit() && edit.inImeBatchEdit)
                 conn.commitText(" Exact 42 ", 1)
                 conn.setSelection(0, 4)
                 conn.commitText("\u0645\u0631\u062d\u0628\u0627", 1)
@@ -135,197 +122,167 @@ class BidiProbeInstrumentation : Instrumentation() {
                 conn.commitText("\u05e9\u05dc\u05d5\u05dd", 1)
                 conn.endBatchEdit()
             }
-            val stateAfterCommit = waitForStateText(canvas, 5_000L) {
-                it.startsWith("State | v=$expectedMixed | n=")
+            fun expectEdit(value: String, count: Int, reason: String): String {
+                val prefix = "State | v=$value | n="
+                val result = await(::state) { it.startsWith(prefix) }
+                if (result != "$prefix$count | first=$expectedMixed") errors.add("$reason: $result")
+                return result
             }
-            var live2 = ""
-            var selStart2 = -1
-            var selEnd2 = -1
-            var compStart2 = -1
-            runOnMainSync {
-                live2 = edit.text?.toString() ?: ""
-                selStart2 = edit.selectionStart
-                selEnd2 = edit.selectionEnd
-                val editable = edit.text
-                compStart2 = if (editable != null) BaseInputConnection.getComposingSpanStart(editable) else -1
+            expectEdit(expectedMixed, 1, "mixed-direction delivery mismatch")
+            expectComposition(expectedMixed, expectedMixed.length, false, "mixed-direction commit wrong")
+
+            fun expectSelection(start: Int, end: Int, reason: String) = onUi {
+                val matches = edit.selectionStart == start && edit.selectionEnd == end
+                if (!matches) errors.add("$reason: expected ($start,$end) got (${edit.selectionStart},${edit.selectionEnd})")
+                matches
             }
-            if (live2 != expectedMixed || selStart2 != expectedMixed.length || selEnd2 != expectedMixed.length || compStart2 >= 0) {
-                errors.add("mixed-direction commit wrong: live=$live2 sel=($selStart2,$selEnd2) comp=$compStart2")
+            onUi {
+                edit.restoreSelection(9, 6)
+                val shorter = ExactFieldHost.ExactEditText(activity)
+                shorter.setText("a\uD83D\uDE03")
+                shorter.restoreSelection(9, 2)
+                if (shorter.selectionStart != 3 || shorter.selectionEnd != 1) {
+                    errors.add("shortened UTF-16 range: expected (3,1) got (${shorter.selectionStart},${shorter.selectionEnd})")
+                }
             }
-            if (stateAfterCommit != "State | v=$expectedMixed | n=1") {
-                errors.add("mixed-direction delivery mismatch: $stateAfterCommit")
-            }
+            expectSelection(9, 6, "restoring a backward selection collapsed it")
 
             // Journey 3: Mid-string selection across RTL/LTR boundary stays preserved across
             // authoritative engine update (draft = "مرحبا Exact 99 שלום").
             val expectedUpdated = "\u0645\u0631\u062d\u0628\u0627 Exact 99 \u05e9\u05dc\u05d5\u05dd"
-            runOnMainSync {
-                conn.setSelection(6, 11)
+            onUi { keyboard().setSelection(6, 11) }
+            val selected = expectSelection(6, 11, "pre-update BiDi selection failed")
+            val clicked = onUi {
+                val button = node(canvas, "btn-update")?.first ?: return@onUi false
+                canvas.accessibilityNodeProvider.performAction(button, AccessibilityNodeInfo.ACTION_CLICK, null)
             }
-            var preSelS = -1
-            var preSelE = -1
-            runOnMainSync {
-                preSelS = edit.selectionStart
-                preSelE = edit.selectionEnd
+            if (!clicked) errors.add("failed to click btn-update via CanvasAccessibility")
+            var updatedLive = ""
+            val updated = await(::state) {
+                updatedLive = onUi { edit.text.toString() }
+                updatedLive == expectedUpdated && it.startsWith("State | v=$expectedUpdated | n=")
             }
-            if (preSelS != 6 || preSelE != 11) {
-                errors.add("pre-update BiDi selection failed: ($preSelS,$preSelE)")
+            // A late edit can change the count or first value even after the server update.
+            val expectedState = "State | v=$expectedUpdated | n=1 | first=$expectedMixed"
+            if (updatedLive != expectedUpdated || updated != expectedState) {
+                errors.add("authoritative BiDi update did not sync: field=$updatedLive state=$updated")
             }
-            val clicked = clickVirtualButton(canvas, "${targetContext.packageName}:id/btn-update")
-            if (!clicked) {
-                errors.add("failed to click btn-update via CanvasAccessibility")
+            if (selected && clicked && updatedLive == expectedUpdated) {
+                expectSelection(6, 11, "authoritative BiDi update clobbered mid-string selection")
             }
-            val updatedLive = waitForEditTextValue(edit, 5_000L, expectedUpdated)
-            var postSelS = -1
-            var postSelE = -1
-            runOnMainSync {
-                postSelS = edit.selectionStart
-                postSelE = edit.selectionEnd
-            }
-            if (updatedLive != expectedUpdated) {
-                errors.add("authoritative BiDi update did not sync to EditText: $updatedLive")
-            }
-            if (postSelS != 6 || postSelE != 11) {
-                errors.add("authoritative BiDi update clobbered mid-string selection: expected (6,11) got ($postSelS,$postSelE)")
-            }
+            if (errors.isNotEmpty()) return reportErrors()
 
             // Journey 4: Replace mid-string selection via composing span + finishComposingText.
             val expectedReplaced = "\u0645\u0631\u062d\u0628\u0627 App 99 \u05e9\u05dc\u05d5\u05dd"
-            runOnMainSync {
+            onUi {
+                val conn = keyboard()
                 conn.setComposingText("App", 1)
                 conn.finishComposingText()
             }
-            val stateAfterReplace = waitForStateText(canvas, 5_000L) {
-                it.startsWith("State | v=$expectedReplaced | n=")
-            }
-            var live4 = ""
-            var selStart4 = -1
-            var selEnd4 = -1
-            runOnMainSync {
-                live4 = edit.text?.toString() ?: ""
-                selStart4 = edit.selectionStart
-                selEnd4 = edit.selectionEnd
-            }
-            if (live4 != expectedReplaced || selStart4 != 9 || selEnd4 != 9) {
-                errors.add("mid-string BiDi replacement wrong: live=$live4 sel=($selStart4,$selEnd4)")
-            }
-            if (stateAfterReplace != "State | v=$expectedReplaced | n=2") {
-                errors.add("mid-string BiDi replacement delivery wrong: $stateAfterReplace")
-            }
+            expectEdit(expectedReplaced, 2, "mid-string BiDi replacement delivery wrong")
+            expectComposition(expectedReplaced, 9, false, "mid-string BiDi replacement wrong")
 
-            results.putString("final_live", live4)
-            results.putString("final_state", stateAfterReplace)
-            if (errors.isEmpty()) {
-                results.putString("status", "ok")
-                finish(Activity.RESULT_OK, results)
-            } else {
-                results.putString("error", errors.joinToString(" ; "))
-                finish(Activity.RESULT_CANCELED, results)
+            // A closed connection may never balance its nested batch.
+            onUi {
+                val first = keyboard()
+                first.setSelection(expectedReplaced.length, expectedReplaced.length)
+                check(first.beginBatchEdit() && first.beginBatchEdit())
+                check(first.commitText("!", 1))
+                first.closeConnection()
+                check(!edit.inImeBatchEdit)
             }
+            expectEdit("$expectedReplaced!", 3, "lost edit on close")
+
+            // Replacement alone releases committed text before the old connection closes.
+            lateinit var old: InputConnection
+            onUi {
+                old = keyboard()
+                check(old.beginBatchEdit())
+                check(old.commitText("?", 1))
+                keyboard()
+                check(!edit.inImeBatchEdit)
+            }
+            expectEdit("$expectedReplaced!?", 4, "lost edit on replacement")
+
+            // Neither a late end nor a late close can release the new batch.
+            onUi {
+                val next = keyboard()
+                check(next.beginBatchEdit())
+                old.endBatchEdit()
+                check(edit.inImeBatchEdit)
+                check(next.commitText(" ", 1))
+                old.closeConnection()
+                check(edit.inImeBatchEdit)
+                check(next.commitText("日", 1))
+                next.endBatchEdit()
+            }
+            val afterSwap = "$expectedReplaced!? 日"
+            expectEdit(afterSwap, 5, "lost edit on swap")
+
+            // Android can create the replacement before the old connection clears the span.
+            fun composeAcrossSwap(text: String, end: (InputConnection) -> Unit) = onUi {
+                val composing = keyboard()
+                check(composing.beginBatchEdit())
+                check(composing.setComposingText(text, 1))
+                keyboard()
+                check(BaseInputConnection.getComposingSpanStart(checkNotNull(edit.text)) >= 0)
+                end(composing)
+            }
+            composeAcrossSwap("本") { it.closeConnection() }
+            expectEdit("${afterSwap}本", 6, "lost composition on late close")
+            composeAcrossSwap("語") {
+                it.finishComposingText()
+                it.endBatchEdit()
+            }
+            val finalText = "${afterSwap}本語"
+            val finalState = expectEdit(finalText, 7, "lost composition on late finish")
+            expectComposition(finalText, finalText.length, false, "wrong final text or selection")
+            if (errors.isNotEmpty()) return reportErrors()
+            results.putString("final_state", finalState)
+            results.putString("status", "ok")
+            finish(Activity.RESULT_OK, results)
         } catch (t: Throwable) {
             results.putString("error", "${t.javaClass.simpleName}: ${t.message}")
             finish(Activity.RESULT_CANCELED, results)
         }
     }
 
-    private fun waitForSync(activity: Activity) {
-        val deadline = System.currentTimeMillis() + 5_000L
-        while (System.currentTimeMillis() < deadline) {
-            if (findCanvasView(activity.window.decorView) != null) return
-            Thread.sleep(50L)
-        }
+    private fun <T> onUi(block: () -> T): T {
+        var result: Result<T>? = null
+        runOnMainSync { result = runCatching(block) }
+        return checkNotNull(result).getOrThrow()
     }
 
-    private fun waitForEditText(activity: Activity, timeoutMs: Long): ExactFieldHost.ExactEditText? {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
-            var found: ExactFieldHost.ExactEditText? = null
-            runOnMainSync { found = findEditText(activity.window.decorView) }
-            if (found != null) return found
+    private fun <T> await(read: () -> T, ready: (T) -> Boolean): T {
+        val deadline = android.os.SystemClock.uptimeMillis() + 10_000L
+        while (true) {
+            val value = read()
+            if (ready(value) || android.os.SystemClock.uptimeMillis() >= deadline) return value
             Thread.sleep(100L)
         }
-        return null
     }
 
-    private fun findEditText(view: View): ExactFieldHost.ExactEditText? {
-        if (view is ExactFieldHost.ExactEditText) return view
+    private fun descendants(view: View): Sequence<View> = sequence {
+        yield(view)
         if (view is ViewGroup) {
-            for (i in 0 until view.childCount) {
-                val hit = findEditText(view.getChildAt(i))
-                if (hit != null) return hit
-            }
+            for (i in 0 until view.childCount) yieldAll(descendants(view.getChildAt(i)))
+        }
+    }
+
+    private inline fun <reified T : View> awaitView(activity: Activity): T {
+        val read = { onUi { descendants(activity.window.decorView).filterIsInstance<T>().firstOrNull() } }
+        return checkNotNull(await(read) { it != null }) { "${T::class.java.simpleName} did not mount" }
+    }
+
+    private fun node(canvas: ExactCanvasView, name: String): Pair<Int, AccessibilityNodeInfo>? {
+        val provider = canvas.accessibilityNodeProvider
+        provider.createAccessibilityNodeInfo(AccessibilityNodeProvider.HOST_VIEW_ID)
+        val target = "${targetContext.packageName}:id/$name"
+        for (id in 1..64) {
+            val info = provider.createAccessibilityNodeInfo(id) ?: continue
+            if (info.viewIdResourceName == target) return id to info
         }
         return null
-    }
-
-    private fun findCanvasView(view: View): ExactCanvasView? {
-        if (view is ExactCanvasView) return view
-        if (view is ViewGroup) {
-            for (i in 0 until view.childCount) {
-                val hit = findCanvasView(view.getChildAt(i))
-                if (hit != null) return hit
-            }
-        }
-        return null
-    }
-
-    private fun readStateText(canvas: ExactCanvasView): String {
-        var found = ""
-        runOnMainSync {
-            val provider = canvas.accessibilityNodeProvider
-            provider.createAccessibilityNodeInfo(AccessibilityNodeProvider.HOST_VIEW_ID)
-            val targetId = "${targetContext.packageName}:id/bidi-state"
-            for (vid in 1..64) {
-                val info = provider.createAccessibilityNodeInfo(vid) ?: continue
-                if (info.viewIdResourceName == targetId) {
-                    found = info.text?.toString() ?: ""
-                    break
-                }
-            }
-        }
-        return found
-    }
-
-    private fun waitForStateText(
-        canvas: ExactCanvasView,
-        timeoutMs: Long,
-        pred: (String) -> Boolean,
-    ): String {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        var last = ""
-        while (System.currentTimeMillis() < deadline) {
-            last = readStateText(canvas)
-            if (pred(last)) return last
-            Thread.sleep(100L)
-        }
-        return last
-    }
-
-    private fun waitForEditTextValue(edit: EditText, timeoutMs: Long, expected: String): String {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        var last = ""
-        while (System.currentTimeMillis() < deadline) {
-            runOnMainSync { last = edit.text?.toString() ?: "" }
-            if (last == expected) return last
-            Thread.sleep(100L)
-        }
-        return last
-    }
-
-    private fun clickVirtualButton(canvas: ExactCanvasView, fullId: String): Boolean {
-        var ok = false
-        runOnMainSync {
-            val provider = canvas.accessibilityNodeProvider
-            provider.createAccessibilityNodeInfo(AccessibilityNodeProvider.HOST_VIEW_ID)
-            for (vid in 1..64) {
-                val info = provider.createAccessibilityNodeInfo(vid) ?: continue
-                if (info.viewIdResourceName == fullId) {
-                    ok = provider.performAction(vid, AccessibilityNodeInfo.ACTION_CLICK, null)
-                    break
-                }
-            }
-        }
-        return ok
     }
 }
 "##;
@@ -425,7 +382,6 @@ struct InstalledApk {
 impl Drop for InstalledApk {
     fn drop(&mut self) {
         let _ = adb(&self.serial, &["shell", "am", "force-stop", &self.pkg]);
-        let _ = adb(&self.serial, &["shell", "rm", "-f", DUMP_PATH]);
         let _ = adb(&self.serial, &["uninstall", &self.pkg]);
     }
 }
@@ -845,6 +801,25 @@ fn parse_bounds_center(xml: &str, resource_id: &str) -> Option<(i32, i32)> {
     Some(((l + r) / 2, (t + b) / 2))
 }
 
+// A busy device can report success without writing a dump. Never reuse an old screen.
+fn await_screen<T>(serial: &str, label: &str, read: impl Fn(&str) -> Option<T>) -> T {
+    let dump = r#"f=$(mktemp /data/local/tmp/exact-bidi.XXXXXX) || exit 1
+trap 'rm -f "$f"' EXIT
+uiautomator dump "$f" >&2 && test -s "$f" && cat "$f""#;
+    let until = Instant::now() + Duration::from_secs(30);
+    loop {
+        let (ok, xml, err) = adb(serial, &["shell", dump]);
+        if let Some(value) = ok.then(|| read(&xml)).flatten() {
+            return value;
+        }
+        assert!(
+            Instant::now() < until,
+            "missing {label} on {serial}: {err} {xml}"
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
 fn verify_outside_process_shipping_bidi(serial: &str, shipping_apk: &Path) {
     let _ = adb(serial, &["shell", "am", "force-stop", PKG]);
     let _ = adb(serial, &["uninstall", PKG]);
@@ -864,53 +839,65 @@ fn verify_outside_process_shipping_bidi(serial: &str, shipping_apk: &Path) {
     assert!(ok, "shipping APK launch failed on {serial}: {out} {err}");
 
     let btn_id = format!("{PKG}:id/btn-update");
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let mut center = None;
-    let mut last_xml = String::new();
-    while Instant::now() < deadline {
-        let (dump_ok, _, _) = adb(serial, &["shell", "uiautomator", "dump", DUMP_PATH]);
-        if dump_ok {
-            let (cat_ok, xml, _) = adb(serial, &["shell", "cat", DUMP_PATH]);
-            if cat_ok {
-                if let Some(pt) = parse_bounds_center(&xml, &btn_id) {
-                    center = Some(pt);
-                    break;
-                }
-                last_xml = xml;
-            }
-        }
-        thread::sleep(Duration::from_millis(250));
-    }
-    let (bx, by) = center.unwrap_or_else(|| {
-        panic!(
-            "btn-update did not appear in outside-process uiautomator dump; last xml={last_xml:?}"
-        )
-    });
+    let (bx, by) = await_screen(serial, &btn_id, |xml| parse_bounds_center(xml, &btn_id));
     let (ok, out, err) = adb(
         serial,
         &["shell", "input", "tap", &bx.to_string(), &by.to_string()],
     );
     assert!(ok, "adb input tap failed: {out} {err}");
 
-    let expected_bidi =
-        "\u{0645}\u{0631}\u{062d}\u{0628}\u{0627} Exact 99 \u{05e9}\u{05dc}\u{05d5}\u{05dd}";
-    let expected_state = format!("State | v={expected_bidi} | n=0");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline {
-        let (dump_ok, _, _) = adb(serial, &["shell", "uiautomator", "dump", DUMP_PATH]);
-        if dump_ok {
-            let (cat_ok, xml, _) = adb(serial, &["shell", "cat", DUMP_PATH]);
-            if cat_ok
-                && xml.contains(&expected_state)
-                && xml.contains(&format!("text=\"{expected_bidi}\""))
-            {
-                return;
-            }
-            last_xml = xml;
-        }
-        thread::sleep(Duration::from_millis(250));
-    }
-    panic!("outside-process uiautomator dump did not observe expected BiDi state {expected_state:?}; last xml={last_xml:?}");
+    let bidi = "مرحبا Exact 99 שלום";
+    let state = format!("text=\"State | v={bidi} | n=0 | first=\"");
+    let field = format!("text=\"{bidi}\"");
+    await_screen(serial, &state, |xml| {
+        (xml.contains(&state) && xml.contains(&field)).then_some(())
+    });
+}
+
+const FIRST_PREFIX: &str = "\u{0645}\u{0631}\u{062d}\u{0628}";
+const MIXED_COMMIT: &str =
+    "\u{0645}\u{0631}\u{062d}\u{0628}\u{0627} Exact 42 \u{05e9}\u{05dc}\u{05d5}\u{05dd}";
+const COLLAPSED: &str =
+    "authoritative BiDi update clobbered mid-string selection: expected (6,11) got (19,19)";
+
+fn caught_bidi_seed(output: &str) -> bool {
+    let delivery = format!("mixed-direction delivery mismatch: State | v={MIXED_COMMIT} | n=");
+    output.lines().any(|line| {
+        let Some(errors) = line.strip_prefix("INSTRUMENTATION_RESULT: error=") else {
+            return false;
+        };
+        let mut failures = errors.split(" ; ");
+        failures.clone().any(|error| error == COLLAPSED)
+            && failures.any(|error| {
+                error
+                    .strip_prefix(&delivery)
+                    .and_then(|state| state.split_once(" | first="))
+                    .is_some_and(|(count, first)| {
+                        first == FIRST_PREFIX && count.parse::<u32>().is_ok_and(|n| n > 1)
+                    })
+            })
+    })
+}
+
+#[test]
+fn the_seed_requires_both_the_partial_edit_and_the_collapsed_selection() {
+    let observed = format!("INSTRUMENTATION_RESULT: first_edit={FIRST_PREFIX}\nINSTRUMENTATION_RESULT: selection_after_update=19,19");
+    assert!(!caught_bidi_seed(&observed));
+    let prefix = "INSTRUMENTATION_RESULT: error=";
+    let leak = format!(
+        "mixed-direction delivery mismatch: State | v={MIXED_COMMIT} | n=4 | first={FIRST_PREFIX}"
+    );
+    let both = format!("{prefix}{leak} ; {COLLAPSED}");
+    assert!(caught_bidi_seed(&both));
+    assert!(!caught_bidi_seed(&format!("{prefix}{leak}")));
+    assert!(!caught_bidi_seed(&format!("{prefix}{COLLAPSED}")));
+    assert!(!caught_bidi_seed(&both.replace("n=4", "n=1")));
+    assert!(!caught_bidi_seed(&both.replace("19,19", "6,11")));
+    let complete = both.replace(
+        &format!("first={FIRST_PREFIX}"),
+        &format!("first={MIXED_COMMIT}"),
+    );
+    assert!(!caught_bidi_seed(&complete));
 }
 
 #[test]
@@ -940,9 +927,13 @@ fn android_rtl_bidi_composition_and_selection_witnesses() {
         code, -1,
         "unseeded RTL/BiDi instrumentation failed (code={code}):\n{output}"
     );
-    let expected_final = "State | v=\u{0645}\u{0631}\u{062d}\u{0628}\u{0627} App 99 \u{05e9}\u{05dc}\u{05d5}\u{05dd} | n=2";
+    let replaced =
+        "\u{0645}\u{0631}\u{062d}\u{0628}\u{0627} App 99 \u{05e9}\u{05dc}\u{05d5}\u{05dd}";
+    let expected_final = format!(
+        "INSTRUMENTATION_RESULT: final_state=State | v={replaced}!? 日本語 | n=7 | first={MIXED_COMMIT}"
+    );
     assert!(
-        output.contains(expected_final),
+        output.lines().any(|line| line == expected_final),
         "unseeded instrumentation output missing final BiDi state {expected_final:?}:\n{output}"
     );
 
@@ -957,7 +948,7 @@ fn android_rtl_bidi_composition_and_selection_witnesses() {
         "seeded",
         Some(&|src: &str| {
             let a = "if (edit is ExactEditText && edit.inImeBatchEdit) return true";
-            let b = "if (imeBatchDepth == 0) onCompositionChanged?.invoke()";
+            let b = "if (!inImeBatchEdit) onCompositionChanged?.invoke()";
             let c = "edit.inImeBatchEdit || (s != null";
             let d = "edit.setSelection(selection.first, selection.second)";
             assert!(src.contains(a), "anchor a missing");
@@ -976,11 +967,11 @@ fn android_rtl_bidi_composition_and_selection_witnesses() {
         "seeded RTL/BiDi regression unexpectedly passed (code={seeded_code}):\n{seeded_output}"
     );
     assert!(
-        seeded_output.contains("mid-batch commit leaked")
-            && seeded_output.contains("clobbered mid-string selection"),
+        caught_bidi_seed(&seeded_output),
         "seeded failure did not catch both BiDi batch leak and selection clobber:\n{seeded_output}"
     );
 
+    eprintln!();
     eprintln!(
         "seed refused: android-rtl-bidi-composition :: mixed-direction composition leaked mid-batch commit and clobbered BiDi selection"
     );

@@ -1,9 +1,13 @@
+use crate::control_emission::optional;
+use crate::events::Template;
 use crate::{expr::Scope, plan::Plan, route_scroll::entry_tabs, visit_writes};
-use exact_plan::bytecode::instructions;
 use exact_plan::{ArmsId, Opcode, RegionKind, RegionsId, SlotsId, StrId, TypesId};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 type SlotKey<'p> = (Vec<&'p str>, &'p str, [u8; 32]);
 struct OwnSlot<'p> {
@@ -12,68 +16,70 @@ struct OwnSlot<'p> {
     key: SlotKey<'p>,
 }
 
-fn frame_paths(plan: &Plan, start_arm: ArmsId) -> Vec<Vec<ArmsId>> {
-    let mut out = Vec::new();
-    let mut stack: Vec<(Option<exact_plan::NodesId>, Option<ArmsId>, Vec<ArmsId>)> =
-        vec![(None, Some(start_arm), Vec::new())];
-    while let Some((mut node, mut arm, mut path)) = stack.pop() {
-        loop {
-            if let Some(n) = node {
-                let row = plan.node(n);
-                (node, arm) = (row.parent, row.arm);
-                continue;
-            }
-            let Some(a) = arm else {
-                out.push(path);
-                break;
-            };
-            path.push(a);
-            let region_id = plan.arm(a).region;
-            if let Some((def_idx, _)) = plan
-                .component_defs
-                .iter()
-                .enumerate()
-                .find(|(_, d)| plan.arm(d.arm).region == region_id)
-            {
-                let def_id = exact_plan::ComponentDefsId(def_idx as u32);
-                for u in plan.component_uses.iter().filter(|u| u.def == def_id) {
-                    stack.push((u.parent, u.arm, path.clone()));
-                }
-                break;
-            }
-            if let Some(uf) = plan.component_use_frames.iter().find(|uf| {
-                uf.slot_arm
-                    .is_some_and(|sa| plan.arm(sa).region == region_id)
-            }) {
-                let u = plan.component_use(uf.use_id);
-                (node, arm) = (u.parent, u.arm);
-                continue;
-            }
-            let region = plan.region(region_id);
-            (node, arm) = (region.parent, region.arm);
+type Callers = BTreeMap<RegionsId, Vec<Option<ArmsId>>>;
+
+fn callers(plan: &Plan) -> Callers {
+    let mut callers = Callers::new();
+    for def in &plan.component_defs {
+        callers.insert(plan.arm(def.arm).region, Vec::new());
+    }
+    for site in &plan.component_uses {
+        let arm = plan.component_def(site.def).arm;
+        callers
+            .entry(plan.arm(arm).region)
+            .or_default()
+            .push(plan.caller_arm(site));
+    }
+    for frame in &plan.component_use_frames {
+        if let Some(arm) = frame.slot_arm {
+            let site = plan.component_use(frame.use_id);
+            callers
+                .entry(plan.arm(arm).region)
+                .or_insert_with(|| vec![plan.caller_arm(site)]);
         }
     }
-    out
+    callers
+}
+
+// Every path must belong to a visit, and two uses cannot own the same route.
+fn arm_frame<'p>(
+    plan: &'p Plan,
+    start_arm: ArmsId,
+    callers: &Callers,
+) -> Option<(usize, Vec<&'p str>)> {
+    let mut depth = None;
+    let mut routes = BTreeSet::new();
+    let mut stack = vec![(Some(start_arm), Vec::new())];
+    'paths: while let Some((start, mut path)) = stack.pop() {
+        for (arm, region) in plan.arm_path(start) {
+            path.push(arm);
+            if let Some(parents) = callers.get(&region) {
+                stack.extend(parents.iter().map(|&parent| (parent, path.clone())));
+                continue 'paths;
+            }
+        }
+        #[cfg(test)]
+        crate::census::record_visit(&plan.facts.publication_work.owner_paths);
+        let (path_depth, path_routes) = path_frame(plan, &path)?;
+        (*depth.get_or_insert(path_depth) == path_depth
+            && path_routes.into_iter().all(|route| routes.insert(route)))
+        .then_some(())?;
+    }
+    Some((depth?, routes.into_iter().collect()))
 }
 
 fn path_frame<'p>(plan: &'p Plan, path: &[ArmsId]) -> Option<(usize, Vec<&'p str>)> {
-    let mut idx = 0;
-    let stack = loop {
-        let a = *path.get(idx)?;
-        let id = plan.arm(a).region;
-        if plan.region(id).kind == RegionKind::Each {
-            break id;
-        }
-        idx += 1;
-    };
+    let mut loops = path
+        .iter()
+        .map(|&a| plan.arm(a).region)
+        .enumerate()
+        .filter(|&(_, id)| plan.region(id).kind == RegionKind::Each);
+    let (idx, stack) = loops.next()?;
     let tabs = entry_tabs(plan, stack)?;
     let mut allowed = tabs;
-    for &a in &path[idx + 1..] {
-        let id = plan.arm(a).region;
-        if plan.region(id).kind == RegionKind::Each && allowed.take() != Some(id) {
-            return None;
-        }
-    }
+    loops
+        .all(|(_, id)| allowed.take() == Some(id))
+        .then_some(())?;
     let depth = 1 + usize::from(tabs.is_some());
     let mut routes: Vec<_> = plan.routes.iter().map(|r| plan.str(r.name)).collect();
     for &a in &path[..idx] {
@@ -81,43 +87,14 @@ fn path_frame<'p>(plan: &'p Plan, path: &[ArmsId]) -> Option<(usize, Vec<&'p str
             routes.retain(|&route| (route == name) == equal);
         }
     }
-    routes.sort_unstable();
     Some((depth, routes))
-}
-
-fn slot_frame<'p>(plan: &'p Plan, slot: SlotsId) -> Option<(usize, Vec<&'p str>)> {
-    let owner = plan.slot(slot).owner?;
-    let paths = frame_paths(plan, owner);
-    if paths.is_empty() {
-        return None;
-    }
-    let mut depth = None;
-    let mut routes = Vec::new();
-    for path in &paths {
-        let (path_depth, path_routes) = path_frame(plan, path)?;
-        if *depth.get_or_insert(path_depth) != path_depth {
-            return None;
-        }
-        if path_routes.iter().any(|r| routes.contains(r)) {
-            return None;
-        }
-        routes.extend(path_routes);
-    }
-    routes.sort_unstable();
-    Some((depth?, routes))
 }
 
 fn route_guard<'p>(plan: &'p Plan, arm: ArmsId, stack: RegionsId) -> Option<(&'p str, bool)> {
     let region = plan.region(plan.arm(arm).region);
-    if region.kind != RegionKind::When {
-        return None;
-    }
-    let code = instructions(plan.code(region.subject))
-        .collect::<Result<Vec<_>, _>>()
-        .ok()?;
-    let [first, second, third, compare, end] = code.as_slice() else {
-        return None;
-    };
+    (region.kind == RegionKind::When).then_some(())?;
+    let code = crate::plan::decode(plan, region.subject).ok()?;
+    let [first, second, third, compare, end] = code.as_array()?;
     let (item, field, name) = if first.op == Opcode::Str {
         (second, third, first)
     } else {
@@ -184,15 +161,22 @@ fn type_key(
 }
 
 fn eligible<'p>(plan: &'p Plan, check_sensitive: bool) -> Result<Vec<OwnSlot<'p>>, String> {
-    if plan.router.is_none() {
+    if plan.router.is_none() || crate::admission::auth::declared(plan) {
         return Ok(Vec::new());
     }
     let reached = crate::resource::slots(plan);
+    let mut owners = BTreeMap::new();
+    let callers = std::cell::LazyCell::new(|| callers(plan));
     let slots: Vec<_> = reached
         .iter()
         .enumerate()
         .filter_map(|(i, &id)| {
-            slot_frame(plan, SlotsId(id)).map(|(depth, routes)| (i, SlotsId(id), depth, routes))
+            let owner = plan.slot(SlotsId(id)).owner?;
+            let (depth, routes) = owners
+                .entry(owner)
+                .or_insert_with(|| arm_frame(plan, owner, &callers))
+                .as_ref()?;
+            Some((i, SlotsId(id), *depth, routes.clone()))
         })
         .collect();
     if slots.is_empty() || check_sensitive && visit_writes::first_sensitive_field(plan).is_some() {
@@ -226,13 +210,9 @@ pub(crate) fn build_note(
     map: &contract::SourceMap,
     app: &Path,
 ) -> Option<exact_diag::Diagnostic> {
-    if plan.router.is_none() || !plan.slots.iter().any(|slot| slot.owner.is_some()) {
-        return None;
-    }
+    (plan.router.is_some() && plan.slots.iter().any(|slot| slot.owner.is_some())).then_some(())?;
     let site = visit_writes::first_sensitive_field(plan)?;
-    if eligible(plan, false).ok()?.is_empty() {
-        return None;
-    }
+    (!eligible(plan, false).ok()?.is_empty()).then_some(())?;
     let id = exact_diag::Id {
         name: "web.kept-values-disabled",
         class: exact_diag::Class::Finding,
@@ -242,9 +222,7 @@ pub(crate) fn build_note(
     let mut message = String::from(
         "Kept values are off for this publication because it contains a sensitive field (LLP 1172.007.000 D1).",
     );
-    if crate::route_scroll::path_rules(plan).is_some() {
-        message.push_str(" A focus or scroll path is kept only for the document's life when an enclosing repetition belongs to neither the router's stack nor its tabs.");
-    }
+    message.push_if(crate::route_scroll::path_rules(plan).is_some(), " A focus or scroll path is kept only for the document's life when an enclosing repetition belongs to neither the router's stack nor its tabs.");
     let mut note = exact_diag::Diagnostic::new(id, message);
     note.range = crate::provenance::range(map, site, app).ok();
     note.doc = "llp/1172.007.000-the-web-route-session.spec.md#9-decisions".into();
@@ -258,10 +236,18 @@ fn restore_bounds(plan: &Plan, slots: &[OwnSlot<'_>]) -> String {
         .enumerate()
         .filter_map(|(position, slot)| {
             let ty = plan.slot(SlotsId(reached[slot.index])).ty;
-            if !crate::list_maximum::contains(plan, ty) {
-                return None;
-            }
             let value = format!("row[{position}]");
+            let guard = match plan.type_(ty).kind {
+                exact_plan::TypeKind::Number => Some(format!(
+                    "typeof {value}!=='number'||!Number.isFinite({value})"
+                )),
+                exact_plan::TypeKind::Bool => Some(format!("typeof {value}!=='boolean'")),
+                _ => None,
+            };
+            if let Some(bad) = guard {
+                return Some(format!("if({position} in row&&({bad}))delete {value};"));
+            }
+            crate::list_maximum::contains(plan, ty).then_some(())?;
             let check = crate::list_maximum::admit(plan, ty, value.clone(), "kept value");
             Some(format!(
                 "if({position} in row)try{{{check};}}catch{{delete {value};}}"
@@ -271,19 +257,25 @@ fn restore_bounds(plan: &Plan, slots: &[OwnSlot<'_>]) -> String {
 }
 
 pub(crate) fn scope_key(plan: &Plan) -> Result<(String, bool), String> {
-    let mut key = super::record_key(plan);
+    let fingerprint = |key: serde_json::Value| {
+        let hash = Sha256::digest(key.to_string());
+        format!("{hash:x}")[..16].to_owned()
+    };
     let slots = eligible(plan, true)?;
-    let own = !slots.is_empty();
-    if own {
-        key.as_array_mut()
-            .expect("route scope key")
-            .push(json!(slots
-                .iter()
-                .map(|slot| &slot.key)
-                .collect::<Vec<_>>()));
+    if slots.is_empty() {
+        let key = plan
+            .facts
+            .view
+            .unowned_scope
+            .get_or_init(|| fingerprint(super::record_key(plan)));
+        return Ok((key.clone(), false));
     }
-    let fingerprint = format!("{:x}", Sha256::digest(key.to_string()));
-    Ok((fingerprint[..16].to_owned(), own))
+    let mut key = super::record_key(plan);
+    let layout = slots.iter().map(|slot| &slot.key).collect::<Vec<_>>();
+    key.as_array_mut()
+        .expect("route scope key")
+        .push(json!(layout));
+    Ok((fingerprint(key), true))
 }
 
 pub(super) fn session(plan: &Plan, source: &str, dev: bool) -> Result<String, String> {
@@ -372,11 +364,9 @@ pub(super) fn instances(
     let runtime = super::select_template(&runtime, "kept-bindings", plan.facts.binding_graph.get());
     let bounds = restore_bounds(plan, &slots.kept);
     let runtime = super::select_template(&runtime, "kept-bounds", !bounds.is_empty());
-    let bounds = if bounds.is_empty() {
-        String::new()
-    } else {
+    let bounds = optional(!bounds.is_empty(), || {
         format!("function keptBounds(row){{{bounds}return row;}}")
-    };
+    });
     format!(
         "{}const routeOwn={},keptWidth={};{bounds}{}",
         source.lines().map(str::trim).collect::<String>(),
@@ -414,10 +404,10 @@ pub(crate) fn standalone(plan: &Plan) -> bool {
             .all(|r| !plan.str(r.pattern).contains(':'))
         && plan.slots.iter().all(|s| s.owner.is_none())
         && plan.derives.iter().all(|d| d.owner.is_none())
-        && !plan.bindings.iter().any(|b| {
-            b.kind == exact_plan::BindingKind::Prop
-                && b.id == exact_kernel_style::PropId::NavigationKey as u16
-        })
+        && !crate::plan::has_prop(
+            plan.bindings.iter(),
+            exact_kernel_style::PropId::NavigationKey,
+        )
         && plan
             .router
             .is_some_and(|router| crate::mutation::unread_router(plan, router))

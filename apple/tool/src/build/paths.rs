@@ -28,7 +28,7 @@ pub(super) fn link_paths(args: &mut Vec<String>) {
 }
 
 /// Runtime availability alone cannot hide UIKit declarations from an older SDK.
-pub fn fold_sdk_source(sdk: &str) -> Result<PathBuf> {
+pub(super) fn sdk_version(sdk: &str) -> Result<(u32, u32)> {
     #[derive(serde::Deserialize)]
     struct Settings<'a> {
         #[serde(rename = "Version")]
@@ -44,7 +44,11 @@ pub fn fold_sdk_source(sdk: &str) -> Result<PathBuf> {
     let number = |part: &str| part.parse::<u32>().map_err(|e| invalid(&e));
     let major = number(parts.next().unwrap_or_default())?;
     let minor = number(parts.next().unwrap_or("0"))?;
-    let source = if (major, minor) >= (27, 1) {
+    Ok((major, minor))
+}
+
+pub fn fold_sdk_source(sdk: &str) -> Result<PathBuf> {
+    let source = if sdk_version(sdk)? >= (27, 1) {
         "FoldHinge.swift"
     } else {
         "FoldContinuous.swift"
@@ -56,8 +60,7 @@ pub fn fold_sdk_source(sdk: &str) -> Result<PathBuf> {
 /// app's own data, answered at once.
 pub(super) fn list_fixtures(app_dir: &Path) -> Result<String> {
     let row = |prefix: &str, file: &str| -> Result<serde_json::Value> {
-        let body =
-            fs::read_to_string(app_dir.join("data").join(file)).map_err(|e| e.to_string())?;
+        let body = fs::read_to_string(app_dir.join("data").join(file))?;
         Ok(serde_json::json!({"prefix": prefix, "method": "GET", "body": body}))
     };
     let mut rows = (1..=4)
@@ -74,13 +77,5 @@ pub(super) fn list_fixtures(app_dir: &Path) -> Result<String> {
 
 #[doc(hidden)]
 pub fn build_scroll_only_automation_seed(app: &str, source: &Path) -> Result<Product> {
-    app_product_at(
-        Options::release(true),
-        (app, source),
-        true,
-        false,
-        None,
-        BuildAction::LinkScrollOnlyAutomationSeed,
-        None,
-    )
+    Options::release(true).link_standalone(app, source, BuildAction::LinkScrollOnlyAutomationSeed)
 }

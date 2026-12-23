@@ -23,14 +23,16 @@ internal fun wallClockHost(
 internal fun createWithWallClock(
     plan: ByteArray, sharedApp: Long, sid: Long, primary: Boolean, rooted: Boolean,
     initialUrl: String, savedNav: ByteArray?, kept: ByteArray?, ibc: ByteArray?,
-    window: WindowSample, measurer: TextMeasurer, waker: AuthFenceWaker,
+    window: WindowSample, measurer: TextMeasurer, waker: AuthFenceWaker, context: Context?,
 ): Long {
     if (ROOT_SETTINGS) check(sharedApp != 0L) { "Persisted state requires a shared Android app session" }
     val clock = ExactWallClock.sample()
+    val version = context?.let { installedVersion(it) }
     val created = WallClockNative.create(
         plan, sharedApp, sid, primary, rooted, initialUrl, savedNav, kept, ibc,
         window.width, window.height, window.font, window.top, window.right, window.bottom, window.left,
         measurer, waker, clock.epochMs, clock.utcOffsetMinutes, clock.timeZone, clock.locale, clock.formatLocale,
+        version?.first, version?.second,
     )
     check(created != 0L) { "Could not open the Android clock session" }
     return created
@@ -43,6 +45,7 @@ internal object WallClockNative {
         width: Float, height: Float, font: WindowFont, top: Float, right: Float, bottom: Float, left: Float,
         measurer: TextMeasurer, waker: AuthFenceWaker,
         epochMs: Double, utcOffsetMinutes: Double, timeZone: String, locale: String, formatLocale: String,
+        version: String?, build: String?,
     ): Long
 
     @JvmStatic external fun refresh(
@@ -67,14 +70,14 @@ internal data class WallClockSnapshot(
         WallClockNative.refresh(handle, nowMs, epochMs, utcOffsetMinutes, timeZone, locale, formatLocale)
 }
 
-/** Refresh a live session on time, zone and locale changes and after a pause (LLP 1027.000.000). */
+/** Refresh a live session on time, zone, offset and locale changes and after a pause (LLP 1027.000.000). */
 internal class ExactWallClock(
     private val context: Context,
     private val owner: OwnerGate,
     private val handleProvider: () -> Long,
     private val elapsedMs: () -> Long,
     private val onChanged: () -> Unit,
-) {
+) : OffsetWake() {
     @Volatile private var destroyed = false
     private var pausedOnce = false
     private var receiver: BroadcastReceiver? = null
@@ -102,6 +105,7 @@ internal class ExactWallClock(
             context.registerReceiver(r, filter)
         }
         receiver = r
+        if (WATCH_OFFSET) watchOffset(owner, handleProvider, elapsedMs, onChanged)
     }
 
     fun onPause() {
@@ -120,6 +124,7 @@ internal class ExactWallClock(
 
     fun onDestroy() {
         destroyed = true
+        if (WATCH_OFFSET) cancelOffset()
         val r = receiver ?: return
         receiver = null
         try {
@@ -130,6 +135,7 @@ internal class ExactWallClock(
 
     private fun postRefresh(overrideZoneId: String? = null) {
         if (destroyed) return
+        if (WATCH_OFFSET) armOffset(resolveTimeZone(overrideZoneId))
         owner.post {
             if (destroyed || owner.isClosed()) return@post
             val h = handleProvider()

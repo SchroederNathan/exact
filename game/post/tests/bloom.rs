@@ -147,7 +147,9 @@ fn moving_source_and_resolution() {
         let offset = quarter as f32 / 4.;
         let energy = |order| {
             pixels(patch::image([64, 64], 8., order, offset))
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|p| linear(p[0]))
                 .sum::<f64>()
         };
@@ -165,7 +167,13 @@ fn moving_source_and_resolution() {
     assert!(energies.iter().all(|e| *e > 0.) && change(&energies) <= 0.05);
     #[cfg(debug_assertions)]
     {
-        let energy = |p: Vec<u8>| p.chunks_exact(4).map(|pixel| linear(pixel[0])).sum::<f64>();
+        let energy = |p: Vec<u8>| {
+            p.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|pixel| linear(pixel[0]))
+                .sum::<f64>()
+        };
         let seeded = mutated(
             patch::image([64, 64], 8., 1, 0.25),
             "weight.x * weight.y",
@@ -204,6 +212,46 @@ fn moving_source_and_resolution() {
             "holding radius in pixels must lose the scaled halo"
         );
     }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn grade_keeps_overflowing_highlights_local_before_bloom() {
+    // A device may saturate half-float writes. Supply both signs at the texture read.
+    let scene = |bits: &str| {
+        mutated(
+            patch::frame([64, 64], 65504., 10),
+            "let sampled = textureLoad(post_colour, pixel, 0);",
+            &format!(
+                "let raw = textureLoad(post_colour, pixel, 0);
+                let rg = select(raw.rg, unpack2x16float({bits}), raw.r == 65504.0);
+                let sampled = vec4f(rg, raw.ba);"
+            ),
+        )
+    };
+    let reference = pixels(scene("0xfbff7bffu"));
+    let at = |x: usize| reference[4 * (32 * 64 + x)];
+    assert!(at(32) > 180 && at(40) >= 12 && at(63) <= 1);
+    let difference = |actual: &[u8]| {
+        actual
+            .iter()
+            .zip(&reference)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap()
+    };
+    let overflow = || scene("0xfc007c00u");
+    let error = difference(&pixels(overflow()));
+    assert!(
+        error <= 1,
+        "overflow changed the graded picture by {error}/255"
+    );
+    let unbounded = mutated(
+        overflow(),
+        "clamp(colour.rgb, vec3f(-65504.0), vec3f(65504.0))",
+        "colour.rgb",
+    );
+    assert!(difference(&pixels(unbounded)) > 1);
 }
 
 #[test]
@@ -367,7 +415,9 @@ fn current_scene(size: [u32; 2], order: u32) {
         assert_eq!(pixels.len(), (4 * size[0] * size[1]) as usize);
         assert!(
             pixels
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .all(|c| c[..3].iter().all(|v| v.abs_diff(want) <= 1) && c[3] == 255),
             "size {size:?} effect order {order} frame {n}: expected {want}, got {:?}",
             &pixels[..4]
@@ -390,7 +440,9 @@ fn a_quarter_size_effect_finishes_in_either_position() {
             );
             let want = if order == 6 { 188u8 } else { 156u8 };
             assert!(pixels(skipped)
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .any(|c| c[0].abs_diff(want) > 1));
         }
     }

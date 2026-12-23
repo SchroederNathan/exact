@@ -84,7 +84,7 @@ impl Key {
 }
 
 /// The named keys a chord may end in, beside a single character and F1 to F35.
-const NAMED: [&str; 14] = [
+const NAMED: [&str; 21] = [
     "Enter",
     "Tab",
     "Escape",
@@ -99,6 +99,13 @@ const NAMED: [&str; 14] = [
     "End",
     "PageUp",
     "PageDown",
+    "BrowserBack",
+    "BrowserForward",
+    "MediaPlay",
+    "MediaPause",
+    "MediaPlayPause",
+    "MediaTrackNext",
+    "MediaTrackPrevious",
 ];
 
 /// Whether one chord as ARIA spells it (`K`, `Control+Plus`, `Meta++`, `F13`,

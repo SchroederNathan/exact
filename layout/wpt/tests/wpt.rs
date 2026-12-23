@@ -56,6 +56,7 @@ struct Run {
     reading: Reading,
     /// The converter's reading of the document as HTML, for the browser replay.
     html: Option<String>,
+    check_ahem_at_load: bool,
 }
 
 impl Run {
@@ -65,6 +66,7 @@ impl Run {
             area: None,
             reading: Reading::default(),
             html: None,
+            check_ahem_at_load: false,
         }
     }
 }
@@ -78,6 +80,7 @@ fn evaluate(
 ) -> Run {
     let mut area = None;
     let mut html_reading = None;
+    let mut check_ahem_at_load = false;
     let result = catch_unwind(AssertUnwindSafe(|| {
         let html = Html::parse_document(source);
         document::encoding(source, &html)?;
@@ -90,6 +93,10 @@ fn evaluate(
             return Ok::<_, String>((outcome, reading));
         }
         let case = model::convert(&doc, path, files, font)?;
+        check_ahem_at_load = matches!(
+            doc.ahem,
+            document::AhemLoad::SubgridAtLoad | document::AhemLoad::FlexAtLoad
+        );
         let checks = Checks::new(&doc, &case)?;
         area = Some(case.area);
         html_reading = Some(reading::html(&doc, &case.reading));
@@ -118,6 +125,7 @@ fn evaluate(
             area,
             reading,
             html: html_reading,
+            check_ahem_at_load,
         },
         Ok(Err(reason)) => Run::unsupported(reason),
         Err(payload) => {
@@ -131,6 +139,7 @@ fn evaluate(
                 area,
                 reading: Reading::default(),
                 html: None,
+                check_ahem_at_load: false,
             }
         }
     }
@@ -508,17 +517,20 @@ A<br>AB<br>B
     fn seeded_viewport_propagation_requires_room_on_both_axes() {
         let page = r#"<style>body{overflow:auto}</style>
             <div id="t" style="width:20px;height:40px" data-expected-height="40"></div>"#;
-        admit(page, CHECK);
-        for (small, large) in [
-            ("width:20px", "width:900px"),
-            ("height:40px", "height:700px"),
-        ] {
-            refuse(&page.replace(small, large), CHECK, "scrollbar geometry");
+        for overflow in ["auto", "scroll"] {
+            let page = page.replace("auto", overflow);
+            admit(&page, CHECK);
+            for (small, large) in [
+                ("width:20px", "width:900px"),
+                ("height:40px", "height:700px"),
+            ] {
+                refuse(&page.replace(small, large), CHECK, "scrollbar geometry");
+            }
         }
         refuse(
-            &page.replace("overflow:auto", "overflow:scroll"),
+            &page.replace("overflow:auto", "overflow:scroll;display:none"),
             CHECK,
-            "value overflow-x",
+            "scrollbar geometry",
         );
     }
 
@@ -531,6 +543,28 @@ A<br>AB<br>B
         admit(page, ready);
         refuse(page, CHECK, "font");
         refuse(&page.replace("10px Ahem", "10px monospace"), ready, "font");
+    }
+
+    #[test]
+    fn seeded_checks_cannot_select_the_readings_inline_styles() {
+        let page = r#"<style>.row {display:flex;width:24px}</style>
+            <div class="row" id="a" style="width:30px" data-expected-width="30"></div>
+            <div class="row" data-expected-width="24"></div>"#;
+        for before in [
+            "",
+            "document.body.offsetHeight;",
+            "document.getElementById('a').style.width = '30px';",
+        ] {
+            let check =
+                |selector: &str| format!("<script>{before}checkLayout('{selector}')</script>");
+            admit(page, &check(".row"));
+            admit(page, &check(".row, div[style-key]"));
+            for selector in ["div[style]", "div[STYLE^=width]", ".row, div[style|=width]"] {
+                refuse(page, &check(selector), "style selector");
+            }
+            let unfinished = format!("<script>{before}checkLayout('div[style]', false)</script>");
+            refuse(page, &unfinished, "checkLayout sequence");
+        }
     }
 
     #[test]

@@ -1,11 +1,6 @@
 import ObjectiveC
 import UIKit
 
-@inline(__always)
-private func applyControllerMinimum<T: UIView>(_: T, _: UInt32, _: UIViewController) -> Bool {
-  false
-}
-
 @MainActor
 func arrangementCapability(_ host: SessionView) -> UInt32 {
   if #available(iOS 27.1, *) { return 1 << 31 }
@@ -45,73 +40,30 @@ func syncArrangements(_ host: SessionView, _ revision: Revision) {
 }
 
 @MainActor
-private final class MeasuredPane: UIViewController {
-  weak var host: SessionView?
-  let node: UInt32
-  let generation: UInt32
-  private var pending = false
-
-  init(_ host: SessionView, _ id: UInt32, _ generation: UInt32) {
-    self.host = host
-    self.node = id
-    self.generation = generation
-    super.init(nibName: nil, bundle: nil)
+func reportArrangedOwners(_ host: SessionView, in tabs: UITabBarController? = nil) {
+  guard #available(iOS 27.1, *), let state = Arrangements.installed(host) else { return }
+  for pane in state.roots.values where tabs == nil || pane.tabBarController === tabs {
+    pane.report()
   }
+}
 
-  required init?(coder: NSCoder) { nil }
-
-  override func loadView() {
-    view = UIView()
-    view.clipsToBounds = true
-    view.backgroundColor = .systemBackground
-  }
-
-  override func viewDidLayoutSubviews() {
-    super.viewDidLayoutSubviews()
-    report()
-  }
-
-  override func viewSafeAreaInsetsDidChange() {
-    super.viewSafeAreaInsetsDidChange()
-    report()
-  }
-
-  override func viewLayoutMarginsDidChange() {
-    super.viewLayoutMarginsDidChange()
-    report()
-  }
-
-  override func viewDidAppear(_ animated: Bool) {
-    super.viewDidAppear(animated)
-    report()
-  }
-
-  // UIKit can change bounds and insets in the same layout pass.
-  func report() {
-    guard !pending, viewIfLoaded?.window != nil else { return }
-    pending = true
-    DispatchQueue.main.async { [weak self] in
-      guard let self else { return }
-      self.pending = false
-      guard let host = self.host, let session = host.session,
-        self.view.window != nil, host.snapshot?.node(self.node)?.generation == self.generation,
-        arrangedParent(host, self.node) === self.view
-      else { return }
-      host.reportContentOwner(
-        self.view, rect: self.view.safeAreaLayoutGuide.layoutFrame,
-        node: self.node, generation: self.generation, session: session)
+private final class SecondaryPaneView: UIView {
+  var contentHeight: CGFloat? {
+    didSet {
+      if oldValue != contentHeight { invalidateIntrinsicContentSize() }
     }
   }
 
-  func releaseOwner() {
-    let id = ExactContentOwnerId(node: node, generation: generation)
-    DispatchQueue.main.async { [weak host] in
-      guard let host, let session = host.session,
-        host.snapshot?.node(id.node)?.generation == id.generation,
-        arrangedParent(host, id.node) == nil
-      else { return }
-      if exact_session_update_owner(session, id, nil) > 0 { host.take() }
-    }
+  override var intrinsicContentSize: CGSize {
+    guard let contentHeight else { return super.intrinsicContentSize }
+    return CGSize(
+      width: UIView.noIntrinsicMetric,
+      height: contentHeight + safeAreaInsets.top + safeAreaInsets.bottom)
+  }
+
+  override func safeAreaInsetsDidChange() {
+    super.safeAreaInsetsDidChange()
+    if contentHeight != nil { invalidateIntrinsicContentSize() }
   }
 }
 
@@ -119,21 +71,22 @@ private final class MeasuredPane: UIViewController {
 @MainActor
 private final class Arrangements {
   private static let key = unsafeBitCast(Arrangements.self, to: UnsafeRawPointer.self)
-  var roots: [UInt32: MeasuredPane] = [:]
+  var roots: [UInt32: ContentPane] = [:]
 
   @MainActor
   private final class Pair {
     let controller = UIArrangementViewController()
-    let panes: [MeasuredPane]
+    let panes: [ContentPane]
     let bar = ArrangementBar()
     var ownerNode: UInt32 = 0
 
-    init(_ panes: [MeasuredPane]) {
+    init(_ panes: [ContentPane]) {
       self.panes = panes
       controller.setViewController(panes[0], for: .primary)
       controller.setViewController(panes[1], for: .secondary)
     }
   }
+
   private var pairs: [UInt32: Pair] = [:]
 
   static func installed(_ host: SessionView) -> Arrangements? {
@@ -166,7 +119,7 @@ private final class Arrangements {
     for pair in pairs.values {
       let container = pair.controller.viewIfLoaded
       guard let container, container.window != nil else { continue }
-      func path(_ pane: MeasuredPane) -> [UIView] {
+      func path(_ pane: ContentPane) -> [UIView] {
         var views: [UIView] = []
         var current = pane.viewIfLoaded
         while let view = current, view !== container {
@@ -178,8 +131,8 @@ private final class Arrangements {
       }
       let first = path(pair.panes[0])
       let second = path(pair.panes[1])
-      if first.isEmpty { hidden.insert(pair.panes[0].node) }
-      if second.isEmpty { hidden.insert(pair.panes[1].node) }
+      if first.isEmpty { hidden.insert(pair.panes[0].root) }
+      if second.isEmpty { hidden.insert(pair.panes[1].root) }
       guard let a = first.first, let b = second.first,
         let (left, right) = zip(first.reversed(), second.reversed()).first(where: { $0 !== $1 }),
         let siblings = left.superview?.subviews,
@@ -191,7 +144,7 @@ private final class Arrangements {
       let (upper, lower) = inFront ? (a, b) : (b, a)
       guard upper.isOpaque, upper.convert(upper.bounds, to: lower).contains(lower.bounds)
       else { continue }
-      hidden.insert(pair.panes[inFront ? 1 : 0].node)
+      hidden.insert(pair.panes[inFront ? 1 : 0].root)
     }
     return hidden
   }
@@ -210,7 +163,8 @@ private final class Arrangements {
       let settings = changed.contains(id) ? readSettings(scene, id) : pair?.bar.settings
       let children = scene.children(id)
       guard binding != nil, let settings, children.count == 2,
-        children.allSatisfy({ host.views[$0] is UIScrollView }),
+        let primary = host.views[children[0]] as? UIScrollView,
+        let secondary = host.views[children[1]] as? UIScrollView,
         let (owner, ownerNode) = owner(host, scene, id),
         let (target, frame) = host.views[id].map({ ($0, $0.bounds) }) ?? host.placement(id)
       else {
@@ -219,36 +173,52 @@ private final class Arrangements {
       }
       if let pair,
         pair.controller.parent !== owner
-          || !children.elementsEqual(pair.panes.map(\.node))
-          || pair.panes.contains(where: { scene.node($0.node)?.generation != $0.generation })
+          || !children.elementsEqual(pair.panes.map(\.root))
+          || pair.panes.contains(where: { scene.node($0.root)?.generation != $0.generation })
       {
         state.remove(host, id, pair)
       }
       if state.pairs[id] == nil {
-        let panes = children.compactMap { child in
-          scene.node(child).map { MeasuredPane(host, child, $0.generation) }
+        guard let first = scene.node(children[0]), let second = scene.node(children[1]) else {
+          continue
         }
-        guard panes.count == 2 else { continue }
-        let pair = Pair(panes)
+        let pair = Pair([
+          ContentPane(host, children[0], first.generation, mounted: arrangedParent),
+          ContentPane(
+            host, children[1], second.generation,
+            makePaneView: { SecondaryPaneView() }, mounted: arrangedParent),
+        ])
         state.pairs[id] = pair
-        for pane in panes { state.roots[pane.node] = pane }
+        for pane in pair.panes { state.roots[pane.root] = pane }
         owner.addChild(pair.controller)
       }
       guard let pair = state.pairs[id] else { continue }
       let controller = pair.controller
-      for pane in pair.panes where applyControllerMinimum(host, pane.node, pane) {
+      for pane in pair.panes where applyControllerMinimum(host, pane.root, pane) {
         pane.report()
       }
       let initial = pair.bar.settings == nil
       if controller.view.superview !== target { target.addSubview(controller.view) }
       if controller.view.frame != frame { controller.view.frame = frame }
-      if settings.layout != pair.bar.settings?.layout {
+      let fitted = settings.layout == "vertical-fit"
+      (pair.panes[1].view as? SecondaryPaneView)?.contentHeight =
+        fitted ? secondary.contentSize.height : nil
+      if settings.resolvedLayout != pair.bar.settings?.resolvedLayout {
         let animated =
           !initial && controller.view.window != nil && !UIAccessibility.isReduceMotionEnabled
-        switch settings.layout {
+        switch settings.resolvedLayout {
         case "horizontal":
           controller.updateArrangement(.split.axes(.horizontal), animated: animated)
-        case "vertical": controller.updateArrangement(.split.axes(.vertical), animated: animated)
+        case "vertical", "vertical-fit":
+          var split = UISplitArrangement().axes(.vertical)
+          if fitted {
+            var properties = split.defaultViewProperties
+            properties.height.minimum = .absolute(44)
+            properties.height.preferred = .intrinsic
+            properties.height.maximum = .fractional(1)
+            split.setViewProperties(properties, for: .secondary)
+          }
+          controller.updateArrangement(split, animated: animated)
         case "overlay": controller.updateArrangement(.overlay, animated: animated)
         default: controller.updateArrangement(.split, animated: animated)
         }
@@ -257,10 +227,7 @@ private final class Arrangements {
         controller.didMove(toParent: owner)
         for child in children { host.mount(child, ordering: false) }
       }
-      pair.bar.apply(
-        settings, to: owner,
-        primary: host.views[children[0]] as? UIScrollView,
-        secondary: host.views[children[1]] as? UIScrollView)
+      pair.bar.apply(settings, to: owner, primary: primary, secondary: secondary)
       pair.ownerNode = ownerNode
       syncBlankLargeTitle(host, owner, ownerNode)
     }
@@ -286,10 +253,7 @@ private final class Arrangements {
     let payload = stringBytes {
       exact_snapshot_side_text(scene.raw, SceneTable.nativeviewdata.rawValue, UInt64(id), $0)
     }
-    let prefix = "arranged-panes\0"
-    guard payload.hasPrefix(prefix) else { return nil }
-    let data = Data(payload.dropFirst(prefix.count).utf8)
-    return try? JSONDecoder().decode(ArrangementSettings.self, from: data)
+    return ArrangementSettings.decode(payload, prefix: "arranged-panes\0")
   }
 
   private func remove(_ host: SessionView, _ id: UInt32, _ pair: Pair) {
@@ -303,9 +267,9 @@ private final class Arrangements {
       }
     }
     pair.controller.willMove(toParent: nil)
-    for pane in pair.panes where roots[pane.node] === pane {
-      roots[pane.node] = nil
-      host.mount(pane.node)
+    for pane in pair.panes where roots[pane.root] === pane {
+      roots[pane.root] = nil
+      host.mount(pane.root)
       pane.releaseOwner()
     }
     pair.controller.view.removeFromSuperview()
@@ -313,5 +277,4 @@ private final class Arrangements {
   }
 }
 
-@MainActor @inline(__always)
-private func syncBlankLargeTitle<T: UIView>(_: T, _: UIViewController, _: UInt32) {}
+@MainActor private func syncBlankLargeTitle(_: some UIView, _: UIViewController, _: UInt32) {}

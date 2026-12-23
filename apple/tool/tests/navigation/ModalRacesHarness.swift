@@ -49,7 +49,7 @@ func exact_session_dismiss_modal(
 func exact_session_back(_ raw: UnsafeMutableRawPointer?) -> Bool { true }
 
 @MainActor @inline(__always)
-func sceneContentDidLayoutHook(_ view: SessionView, _ content: UIView) {
+func sceneContentDidLayoutHook(_ view: SessionView, _ content: UIView, layout: Bool = false) {
   if let c = content as? SceneContent { view.sceneContentDidLayout(c) }
 }
 @MainActor @inline(__always)
@@ -74,6 +74,7 @@ final class SessionView: UIView {
   var pendingModalBarHidden: [UInt32: Bool] = [:]
   var interactiveReconcileOutlets: [UInt32: ObjectIdentifier] = [:]
   var interactiveReconcileModals: [UInt32: ObjectIdentifier] = [:]
+  var postedPops: [ObjectIdentifier: ObjectIdentifier] = [:]
   var interactiveDivergedNavs: [ObjectIdentifier: ObjectIdentifier] = [:]
   var interactiveChromeCoords: [ObjectIdentifier: ObjectIdentifier] = [:]
   var refused: String?
@@ -93,7 +94,7 @@ final class SessionView: UIView {
   func publishWindowActivity() {}
   func drainWindowIntents() {}
   func syncSplitColumns(
-    _ outlet: UInt32, _ entries: [ExactSceneEntry],
+    _ outlet: UInt32, _ entries: [ExactSceneEntry], animatePush _: Bool,
     _ build: (ExactSceneEntry) -> UIViewController,
     _ makeNav: (UInt32) -> UINavigationController
   ) -> Bool { false }
@@ -103,59 +104,6 @@ final class SessionView: UIView {
   func splitColumnOwner(_ nav: UINavigationController) -> (outlet: UInt32, column: UInt32)? { nil }
   func splitColumnNav(_ outlet: UInt32, _ column: UInt32) -> UINavigationController? { nil }
   func teardownSplitColumns(_ outlet: UInt32) {}
-}
-
-final class InteractiveModalDismissAnimator: NSObject, UIViewControllerAnimatedTransitioning {
-  func transitionDuration(using transitionContext: UIViewControllerContextTransitioning?)
-    -> TimeInterval
-  { 0.3 }
-  func animateTransition(using transitionContext: UIViewControllerContextTransitioning) {
-    guard let fromView = transitionContext.view(forKey: .from) else {
-      transitionContext.completeTransition(!transitionContext.transitionWasCancelled)
-      return
-    }
-    let height = transitionContext.containerView.bounds.height
-    UIView.animate(
-      withDuration: transitionDuration(using: transitionContext),
-      animations: { fromView.frame.origin.y = height },
-      completion: { _ in
-        let completed = !transitionContext.transitionWasCancelled
-        if !completed { fromView.frame.origin.y = 0 }
-        transitionContext.completeTransition(completed)
-      })
-  }
-}
-
-final class InteractiveModalDelegate: NSObject, UIViewControllerTransitioningDelegate {
-  var animator: InteractiveModalDismissAnimator?
-  var driver: UIPercentDrivenInteractiveTransition?
-
-  func animationController(forDismissed dismissed: UIViewController)
-    -> UIViewControllerAnimatedTransitioning?
-  { animator }
-  func interactionControllerForDismissal(using animator: UIViewControllerAnimatedTransitioning)
-    -> UIViewControllerInteractiveTransitioning?
-  { driver }
-}
-
-final class GuardedPresenterVC: UIViewController {
-  var dismissCalledDuringPresent = 0
-  override func dismiss(animated flag: Bool, completion: (() -> Void)? = nil) {
-    var cur = presentedViewController
-    var childPresenting = false
-    while let vc = cur {
-      if vc.isBeingPresented {
-        childPresenting = true
-        break
-      }
-      cur = vc.presentedViewController
-    }
-    if isBeingPresented || childPresenting {
-      dismissCalledDuringPresent += 1
-      return
-    }
-    super.dismiss(animated: flag, completion: completion)
-  }
 }
 
 @main
@@ -215,20 +163,6 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func check(_ cond: Bool, _ msg: String) {
       if !cond { failures.append(msg) }
     }
-    func waitUntil(timeoutMs: UInt64 = 2500, _ predicate: () -> Bool) async -> Bool {
-      let deadline = Date(timeIntervalSinceNow: Double(timeoutMs) / 1000.0)
-      while !predicate() && Date() < deadline {
-        try? await Task.sleep(nanoseconds: 10_000_000)
-      }
-      return predicate()
-    }
-    func drain() async {
-      for _ in 0..<3 {
-        await withCheckedContinuation { cont in
-          DispatchQueue.main.async { cont.resume() }
-        }
-      }
-    }
 
     let snap = Snapshot()
     let home = ExactSceneEntry(
@@ -286,6 +220,13 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       strip.contentSize = CGSize(width: width - 40, height: 100)
       check(strip.adjustedContentInset.left >= 100, "strip missing controller clearance")
       check(canPop() == false, "content Back took a drag inside the inset strip")
+      let inset = strip.adjustedContentInset
+      let fitting = width - inset.left - inset.right
+      strip.contentSize.width = fitting
+      check(canPop() == true, "a strip fitting the safe area blocked content Back")
+      strip.contentSize.width += 1 / strip.traitCollection.displayScale
+      check(canPop() == false, "content Back took the last pixel of travel")
+      strip.contentSize.width = width - 40
       strip.isScrollEnabled = false
       check(canPop() == true, "disabled strip blocked content Back")
       strip.isScrollEnabled = true
@@ -588,27 +529,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         writeReport(failures: failures)
         return
       }
-      let delegate = InteractiveModalDelegate()
-      let animator = InteractiveModalDismissAnimator()
-      let driver = UIPercentDrivenInteractiveTransition()
-      delegate.animator = animator
-      delegate.driver = driver
-      nav60.transitioningDelegate = delegate
-
-      rootVC.dismiss(animated: true)
-      let enteredInteractive = await waitUntil(timeoutMs: 1000) {
-        nav60.isBeingDismissed && nav60.transitionCoordinator?.isInteractive == true
-      }
-      check(enteredInteractive, "cancelled_swipe: did not enter interactive modal dismissal")
-      driver.update(0.35)
-
-      // Retire modal 60 and request modal 70 while user is mid interactive swipe-down.
-      install([home, sheetNext], animate: true)
-
-      // User cancels swipe-down!
-      delegate.driver = nil
-      delegate.animator = nil
-      driver.cancel()
+      let entered = await cancelSwipe(nav60) { install([home, sheetNext], animate: true) }
+      check(entered, "cancelled_swipe: did not enter interactive modal dismissal")
 
       let recovered = await waitUntil(timeoutMs: 3000) {
         nav60.presentingViewController == nil && nav60.viewControllers.isEmpty

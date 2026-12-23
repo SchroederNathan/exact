@@ -483,7 +483,26 @@ fn vertical_contents_counts_only_text_that_produces_a_box() {
 }
 
 #[test]
-fn moving_an_intrinsic_keyword_between_formatting_contexts_updates_admission() {
+fn two_flex_basis_keywords_on_one_box_are_refused() {
+    let mut style = BoxStyle::default();
+    style
+        .flex_item_keywords
+        .set_basis(Some(IntrinsicSizeKeyword::FitContent));
+    for keyword in [SizeKeyword::Stretch, SizeKeyword::Content] {
+        style.flex_basis = LengthValue::Keyword(keyword);
+        assert_eq!(
+            style.layout_refusal("", &TextStyle::default()),
+            Some(LayoutRefusal::UnlinkedSolver(keyword.name()))
+        );
+    }
+}
+
+#[test]
+fn moving_an_intrinsic_width_between_formatting_contexts_updates_admission() {
+    let mut style = BoxStyle::default();
+    style
+        .flex_item_keywords
+        .set_preferred(0, Some(IntrinsicSizeKeyword::FitContent));
     let flex = BoxStyle {
         display: Display::Flex,
         ..Default::default()
@@ -492,10 +511,6 @@ fn moving_an_intrinsic_keyword_between_formatting_contexts_updates_admission() {
         display: Display::Contents,
         ..Default::default()
     };
-    let mut style = BoxStyle::default();
-    style
-        .flex_item_keywords
-        .set_basis(Some(IntrinsicSizeKeyword::FitContent));
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, flex.clone());
     let group = tree.insert(Some(root), wrapper.clone());
@@ -554,7 +569,7 @@ fn an_intrinsic_keyword_edited_in_place_updates_admission_and_undoing_restores_i
     let mut keyword = BoxStyle::default();
     keyword
         .flex_item_keywords
-        .set_basis(Some(IntrinsicSizeKeyword::FitContent));
+        .set_preferred(0, Some(IntrinsicSizeKeyword::FitContent));
     let releases = LayoutReleases::default();
     let mut job = releases.job(
         1,
@@ -683,5 +698,47 @@ fn a_large_reply_is_checked_across_slices_before_it_can_be_reused() {
                 panic!("expected the checked metric result of the cancelled layout: {other:?}")
             }
         }
+    }
+}
+
+#[test]
+fn configured_questions_bypass_only_their_own_solver_pool() {
+    struct Counter(i32);
+    impl SolverFrame for Counter {
+        fn prepare_for_pool(&mut self) -> bool {
+            assert_ne!(self.0, 42, "configured solver entered the pool");
+            true
+        }
+
+        fn recycle(&mut self, _: NodeKey, _: &QuestionKind) -> bool {
+            self.0 += 1;
+            true
+        }
+
+        fn step(&mut self, ctx: &mut StepContext<'_>, _: &mut Budget) -> FrameStep {
+            let mut fragment = Fragment {
+                node: ctx.node,
+                key: ctx.key.unwrap(),
+                ..Default::default()
+            };
+            fragment.size.width = raw(self.0);
+            FrameStep::Finish(FrameAnswer::Layout(ctx.arena.insert(fragment)))
+        }
+    }
+    let mut tree = SimpleTree::default();
+    let [first, special, last] = [(); 3].map(|_| tree.insert(None, BoxStyle::default()));
+    let registry =
+        SolverRegistry::new(|_, _| Ok(Box::new(Counter(1)))).with_configured_factory(move |q| {
+            if q.node == special {
+                Some(Ok(Box::new(Counter(42))))
+            } else {
+                None
+            }
+        });
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry);
+    for (key, value) in [(first, 1), (special, 42), (last, 2)] {
+        start(&mut job, key);
+        let root = run(&mut job).root;
+        assert_eq!(job.arena().get(root).size.width, raw(value));
     }
 }

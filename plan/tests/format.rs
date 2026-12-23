@@ -319,7 +319,7 @@ fn a_static_plan_lends_pools_and_rows_until_mutated() {
     assert!(matches!(decoded.data, std::borrow::Cow::Borrowed(_)));
     assert!(bytes.as_ptr_range().contains(&decoded.data.as_ptr()));
     assert!(matches!(owned.data, std::borrow::Cow::Owned(_)));
-    assert!(matches!(decoded.code, std::borrow::Cow::Borrowed(_)));
+    assert_eq!(decoded.code_owned_bytes(), 0);
     assert!(bytes.as_ptr_range().contains(&decoded.code.as_ptr()));
     assert!(!decoded.bindings.is_empty());
     assert!(!decoded.nodes.is_empty());
@@ -956,11 +956,10 @@ fn a_huge_announced_count_reserves_little_before_it_is_refused() {
 #[test]
 fn a_count_is_bounded_by_max_count_and_the_bytes_left() {
     use exact_plan::bytes::MAX_COUNT;
-    // A pool over 16 MiB, as a large app's code pool is, reads; a count over
-    // `MAX_COUNT` is refused even when the bytes are there.
-    let at = |n: usize| {
-        let mut bytes = (n as u32).to_le_bytes().to_vec();
-        bytes.resize(4 + MAX_COUNT + 1, 0);
+    // Leave enough bytes for every count so only the format limit can reject it.
+    let mut bytes = vec![0; 4 + MAX_COUNT + 1];
+    let mut at = |n: usize| {
+        bytes[..4].copy_from_slice(&(n as u32).to_le_bytes());
         Reader::new(&bytes).count()
     };
     assert_eq!(at((1 << 24) + 1908), Ok((1 << 24) + 1908));
@@ -1495,3 +1494,6 @@ fn seeded_format7_unadmitted_tables_and_malformed_directory_fail_closed() {
     zero_rows[first_entry_at + 2] = 0;
     assert_eq!(Plan::decode(&zero_rows), Err(PlanError::BadCount(0)));
 }
+
+#[path = "format/paged.rs"]
+mod paged;

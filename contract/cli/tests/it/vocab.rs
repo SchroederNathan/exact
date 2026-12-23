@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 
 mod entries;
 
-fn vocab(args: &[&str]) -> Output {
+pub(super) fn vocab(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_contract"))
         .arg("vocab")
         .args(args)
@@ -14,7 +14,7 @@ fn vocab(args: &[&str]) -> Output {
         .unwrap()
 }
 
-fn stdout(output: &Output) -> String {
+pub(super) fn stdout(output: &Output) -> String {
     assert!(output.status.success(), "{output:?}");
     String::from_utf8(output.stdout.clone()).unwrap()
 }
@@ -290,7 +290,11 @@ fn an_exact_name_is_looked_up_and_the_platforms_spellings_name_it() {
     let out = stdout(&vocab(&["-exact-fit"]));
     assert!(out.contains("-exact-fit: style attribute"), "{out}");
     assert!(out.contains("enum none|shrink, default none"), "{out}");
-    assert!(out.contains("adjustsFontSizeToFitWidth"), "{out}");
+    let json: Value = serde_json::from_str(&stdout(&vocab(&["--json", "-exact-fit"]))).unwrap();
+    let note = json["attribute"]["note"].as_str().expect("host support");
+    assert!(out.contains(note), "{out}");
+    assert!(note.contains("No app target"), "{note}");
+    assert!(note.contains(r#"text-overflow="ellipsis""#), "{note}");
     for old in ["adjustsFontSizeToFit", "minimumScaleFactor"] {
         let output = vocab(&[old]);
         assert_eq!(output.status.code(), Some(1), "{output:?}");
@@ -353,27 +357,32 @@ fn header_states_when_it_is_the_navigation_bar() {
 /// word an author writes to choose another.
 #[test]
 fn button_states_the_platforms_default_style_per_host() {
-    for name in ["button", "buttonStyle"] {
-        let out = stdout(&vocab(&[name]));
-        for part in [
-            "plain tinted text on iOS",
-            "a push button on macOS",
-            "bordered on the web",
-        ] {
-            assert!(out.contains(part), "{name}: {part}: {out}");
-        }
-    }
     let button = stdout(&vocab(&["button"]));
+    let style = stdout(&vocab(&["buttonStyle"]));
+    let output = stdout(&vocab(&["--json", "buttonStyle", "web-look"]));
+    let entries: Value = serde_json::from_str(&output).unwrap();
+    let note = entries[0]["attribute"]["note"].as_str().unwrap();
+    let recipe = entries[1]["recipe"]["text"].as_str().unwrap();
+    for help in [recipe, note] {
+        assert!(help.contains("The web ignores `buttonStyle`"), "{help}");
+    }
+    for part in [
+        "plain tinted text on iOS",
+        "a push button on macOS",
+        "the browser's default",
+    ] {
+        assert!(note.contains(part), "{part}: {note}");
+    }
+    assert!(
+        button.contains(note) && style.contains(note),
+        "{button}\n{style}"
+    );
     for part in ["`buttonStyle=\"filled\"`", "`destructive=true`"] {
         assert!(button.contains(part), "{part}: {button}");
     }
-    let doc: Value = serde_json::from_str(&stdout(&vocab(&["--json", "buttonStyle"]))).unwrap();
-    assert!(
-        doc["attribute"]["note"]
-            .as_str()
-            .is_some_and(|n| n.contains("plain tinted text on iOS")),
-        "{doc}"
-    );
+    for part in ["appearance=\"none\"", "background-color=", "control: paint"] {
+        assert!(recipe.contains(part), "{part}: {recipe}");
+    }
 }
 
 #[test]
@@ -475,6 +484,16 @@ fn contextual_attributes_are_refused_elsewhere() {
         ("beforeinput", "view", "beforeinput=done"),
         ("name", "view", "name=\"station\""),
         ("markup", "view", "markup=\"markdown\""),
+        (
+            "-exact-lift-shape",
+            "view",
+            r#"-exact-lift-shape="inset(0)""#,
+        ),
+        (
+            "-exact-lift-background",
+            "view",
+            r#"-exact-lift-background="auto""#,
+        ),
         ("draggable", "view", "draggable=true"),
         (
             "dataTransfer",
@@ -569,9 +588,14 @@ fn collection_edges_name_the_required_shape_and_the_plain_feed_alternative() {
 
 #[test]
 fn a_hyphenated_name_no_built_in_has_says_so_before_the_module_note() {
-    let out = stdout(&vocab(&["outline-width"]));
+    let style = stdout(&vocab(&["outline-width"]));
     assert!(
-        out.starts_with("outline-width: not a built-in tag or attribute, so a built-in tag refuses an attribute of that name; a hyphenated tag"),
+        style.starts_with("outline-width: style attribute"),
+        "{style}"
+    );
+    let out = stdout(&vocab(&["sample-panel"]));
+    assert!(
+        out.starts_with("sample-panel: not a built-in tag or attribute, so a built-in tag refuses an attribute of that name; a hyphenated tag"),
         "{out}"
     );
     let data = stdout(&vocab(&["data-row"]));
@@ -859,7 +883,7 @@ fn no_name_prints_the_card_and_all_prints_every_table() {
         "EmptyState(symbol=\"symbol:sparkles\"",
         "test steps",
         "expect text \"id\"",
-        "ops: exact <verb> [web|ios] drives the app's session",
+        "ops: exact <verb> [web|ios] (target = test ID)",
         "press <target>",
         "persist",
         "negative `min` adds ± to `inputmode=\"decimal\"`",
@@ -1052,12 +1076,6 @@ fn the_grammars_words_each_answer_in_under_a_kilobyte() {
             answer.len()
         );
     }
-    let stepper = stdout(&vocab(&["stepper"]));
-    assert!(
-        stepper.contains("UIStepper") && stepper.contains("NSStepper"),
-        "{stepper}"
-    );
-    assert!(stepper.contains("appearance=\"textfield\""), "{stepper}");
 }
 
 #[test]
@@ -1120,6 +1138,7 @@ fn every_concepts_code_compiles_and_its_names_are_its_own() {
         "action",
         "stepper",
         "menu",
+        "search",
         "menubar",
         "::placeholder",
         "glass",
@@ -1229,32 +1248,6 @@ fn text_width_vocabulary_names_the_accessibility_warning_and_rem_repair() {
     }
 }
 
-#[test]
-fn screen_lock_help_reports_the_engine_admission_in_both_formats() {
-    // UIKit reads the wake result (LLP 1172.008.001 D2); orientation stays refused (D3).
-    for (name, samples) in [
-        (
-            "wakelock",
-            &[
-                "display: none",
-                "UIKit keeps",
-                "AppKit, Android and the web refuse",
-            ][..],
-        ),
-        (
-            "orientationlock",
-            &["manifest's `orientation`", "UIKit and Android refuse"][..],
-        ),
-    ] {
-        let text = stdout(&vocab(&[name]));
-        let doc: Value = serde_json::from_str(&stdout(&vocab(&[name, "--json"]))).unwrap();
-        let note = doc["attribute"]["note"].as_str().unwrap_or_default();
-        assert!(samples.iter().all(|s| note.contains(s)), "{doc}");
-        assert!(text.contains(note), "{text}");
-        assert!(text.contains("\"none\""), "{text}");
-    }
-}
-
 /// LLP 1116.021 D1: a recipe's name answers with the whole recipe, in its
 /// place among the other names, so a screen's lookups are one call; a recipe
 /// two names reach prints once, and a pattern's name says what it has and
@@ -1262,7 +1255,8 @@ fn screen_lock_help_reports_the_engine_admission_in_both_formats() {
 #[test]
 fn a_recipe_name_prints_the_recipe_in_its_place() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../reference/docs");
-    let form = std::fs::read_to_string(format!("{root}/recipes/grouped-form.md")).unwrap();
+    let file = std::fs::read_to_string(format!("{root}/recipes/grouped-form.md")).unwrap();
+    let form = file[file.find("# Recipe: ").unwrap()..].to_owned();
     let out = stdout(&vocab(&[
         "swipe",
         "grouped-form",
@@ -1430,7 +1424,9 @@ fn every_recipe_and_pattern_answers_by_name() {
         };
         let out = stdout(&vocab(&[name]));
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(out.contains(&text), "{name}: add it to vocab/recipes.rs");
+        let recipe = &text[text.find("# Recipe: ").unwrap()..];
+        assert!(out.contains(recipe), "{name}: add it to vocab/recipes.rs");
+        assert!(!out.contains("<!-- Published"), "{name}: {out}");
         recipes += 1;
     }
     assert!(recipes > 20, "{recipes} recipes");

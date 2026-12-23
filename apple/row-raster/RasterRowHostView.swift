@@ -52,7 +52,7 @@ final class RasterRowHostView: UIView {
       layer.isOpaque = isOpaque
     }
     if layer.contentsScale != scale { layer.contentsScale = scale }
-    layer.contents = image
+    if (layer.contents as AnyObject?) !== image { layer.contents = image }
     let interactive = !hitRects.isEmpty
     if isUserInteractionEnabled != interactive { isUserInteractionEnabled = interactive }
     if interactive && tapRecognizer == nil {
@@ -66,10 +66,10 @@ final class RasterRowHostView: UIView {
   }
 
   func clearForReuse() {
-    layer.contents = nil
-    hitRects.removeAll(keepingCapacity: true)
+    if layer.contents != nil { layer.contents = nil }
+    if !hitRects.isEmpty { hitRects.removeAll(keepingCapacity: true) }
     onTap = nil
-    isUserInteractionEnabled = false
+    if isUserInteractionEnabled { isUserInteractionEnabled = false }
     tapRecognizer?.isEnabled = false
   }
 
@@ -133,12 +133,13 @@ extension RowRasterHost {
     let visMax = scroll.contentOffset.y + port * 1.5
     let vel = currentScrollVelocity(scrollId)
     var ready: [(rowId: UInt32, nodeGeneration: UInt32)] = []
+    var stale: [UInt32] = []
     for (rowId, entry) in deferredAssetRepaints where entry.scrollId == scrollId {
       guard let rowNode = scene.node(rowId),
         rowNode.generation == entry.nodeGeneration,
         activeTiles[rowId]?.nodeGeneration == entry.nodeGeneration
       else {
-        deferredAssetRepaints.removeValue(forKey: rowId)
+        stale.append(rowId)
         continue
       }
       if vel >= 10_000 { continue }
@@ -146,6 +147,7 @@ extension RowRasterHost {
         ready.append((rowId, entry.nodeGeneration))
       }
     }
+    for rowId in stale { deferredAssetRepaints.removeValue(forKey: rowId) }
     guard !ready.isEmpty else { return }
     let scale = currentScale(view)
     for item in ready {
@@ -172,67 +174,35 @@ extension RowRasterHost {
       let fresh = captureRowIfEligible(
         rowId: rowId, rowNode: rowNode, view: view, snapshot: scene, scale: scale)
     else { return true }
-    if fresh.snapshot.key == activeTiles[rowId]?.key {
-      if !fresh.pendingAssets.isEmpty && warmingAssets[rowId] == nil {
-        scheduleAssetWarm(
-          rowId: rowId, nodeGeneration: nodeGeneration, pendingAssets: fresh.pendingAssets,
-          view: view)
+    if fresh.snapshot.key != activeTiles[rowId]?.key {
+      if fresh.pendingAssets.isEmpty { warmDecodedImages.removeValue(forKey: rowId) }
+      guard let cached = shelf.cachedImage(for: fresh.snapshot.key) else {
+        // A shared in-flight key or budget refusal must stay pending so the next scroll
+        // or completion picks up the cached tile and replaces the placeholder.
+        return enqueueRaster(fresh)
       }
-      return true
+      installTile(fresh, cached, view, scene, warmAssets: false)
     }
-    if fresh.pendingAssets.isEmpty {
-      warmDecodedImages.removeValue(forKey: rowId)
-    }
-    if let cached = shelf.cachedImage(for: fresh.snapshot.key) {
-      installTile(
-        rowId: rowId, nodeGeneration: nodeGeneration, snapshotKey: fresh.snapshot.key,
-        isOpaque: fresh.snapshot.isOpaque, image: cached, scale: scale,
-        subtree: fresh.subtree, hitRects: fresh.hitRects, decodedImages: fresh.decodedImages,
-        view: view, scene: scene)
-      if !fresh.pendingAssets.isEmpty && warmingAssets[rowId] == nil {
-        scheduleAssetWarm(
-          rowId: rowId, nodeGeneration: nodeGeneration, pendingAssets: fresh.pendingAssets,
-          view: view)
-      }
-      return true
-    }
-    if enqueueRaster(rowId: rowId, nodeGeneration: nodeGeneration, captured: fresh) {
-      return true
-    }
-    // Shared-key `.alreadyInFlight` or budget refusal: stay pending so the next scroll/completion
-    // pass picks up the cached tile instead of stranding the placeholder.
-    return false
+    if warmingAssets[rowId] == nil { scheduleAssetWarm(fresh, view: view) }
+    return true
   }
 
-  func scheduleAssetWarm(
-    rowId: UInt32,
-    nodeGeneration: UInt32,
-    pendingAssets: [RowRasterPendingAsset],
-    view: SessionView
-  ) {
+  func scheduleAssetWarm(_ row: CapturedRow, view: SessionView) {
+    let pendingAssets = row.pendingAssets
     guard !pendingAssets.isEmpty else { return }
+    let rowId = row.id
+    let nodeGeneration = row.generation
     cancelWarmAssets(rowId, view: view)
-    let onScreen: Bool
-    let skipRemoteLookahead: Bool
-    let scrollVel: CGFloat
-    if let scene = view.snapshot, let rowNode = scene.node(rowId) {
-      let scrollId = scene.parent(rowId)
-      if scrollId >= 0, let scroll = view.views[UInt32(scrollId)] as? UIScrollView,
-        scroll.bounds.height > 0
-      {
-        onScreen = !isFarOffscreen(rowFrame: rowNode.frame, scroll: scroll)
-        scrollVel = currentScrollVelocity(UInt32(scrollId))
-        skipRemoteLookahead = (!onScreen && scrollVel >= 1_500) || scrollVel >= 10_000
-      } else {
-        onScreen = true
-        scrollVel = 0
-        skipRemoteLookahead = false
-      }
-    } else {
-      onScreen = true
-      scrollVel = 0
-      skipRemoteLookahead = false
+    var onScreen = true
+    var scrollVel: CGFloat = 0
+    if let scene = view.snapshot, let rowNode = scene.node(rowId),
+      let parent = UInt32(exactly: scene.parent(rowId)),
+      let scroll = view.views[parent] as? UIScrollView, scroll.bounds.height > 0
+    {
+      onScreen = !isFarOffscreen(rowFrame: rowNode.frame, scroll: scroll)
+      scrollVel = currentScrollVelocity(parent)
     }
+    let skipRemoteLookahead = (!onScreen && scrollVel >= 1_500) || scrollVel >= 10_000
     // Sort larger images (e.g. hero photos) before small thumbnails so visible hero regions
     // claim HTTP socket slots first under high-latency / choppy networks.
     let orderedAssets =
@@ -257,12 +227,10 @@ extension RowRasterHost {
         // Retain the decoded CGImage on the row even if `ImageLoader.decoded` skipped caching
         // (e.g., > decodedLimit) or later evicted it under memory pressure.
         if let cgImage {
-          var perRow = self.warmDecodedImages[rowId] ?? [:]
-          perRow[asset.nodeId] = (
+          self.warmDecodedImages[rowId, default: [:]][asset.nodeId] = (
             generation: asset.nodeGeneration, cgImage: cgImage, mode: asset.mode,
             radius: asset.cornerRadius
           )
-          self.warmDecodedImages[rowId] = perRow
           self.reportedNaturalSizes[asset.nodeId] = asset.nodeGeneration
         }
         // Defer repaint if the row is currently more than half a viewport away (avoiding
@@ -300,18 +268,18 @@ extension RowRasterHost {
     }
   }
 
-  func retryDeferredMatchingKey(
-    _ key: RowRasterKey, view: SessionView, scene: Snapshot
-  ) {
+  func retryDeferredRepaints(view: SessionView, scene: Snapshot) {
     guard !deferredAssetRepaints.isEmpty else { return }
     let scale = currentScale(view)
-    for (rowId, entry) in Array(deferredAssetRepaints) {
+    var completed: [UInt32] = []
+    for (rowId, entry) in deferredAssetRepaints {
       if repaintTileAfterWarm(
         rowId: rowId, nodeGeneration: entry.nodeGeneration, view: view, scene: scene, scale: scale)
       {
-        deferredAssetRepaints.removeValue(forKey: rowId)
+        completed.append(rowId)
       }
     }
+    for rowId in completed { deferredAssetRepaints.removeValue(forKey: rowId) }
   }
 }
 

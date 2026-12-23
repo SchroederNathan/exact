@@ -1022,7 +1022,6 @@ internal class ExactNativeViewHost private constructor(
             isVideoUnderlay = canvasView.videoLiveSpecCheck ?: { true },
             transformFor = canvasView::gestureTransform,
         )
-        val uniformBorderRadiusPx = if (rTL > 0f && rTL == rTR && rTR == rBR && rBR == rBL) rTL else -1f
         binding.container.setBorder(
             btPx = node.borderTop * density,
             brPx = node.borderRight * density,
@@ -1032,7 +1031,6 @@ internal class ExactNativeViewHost private constructor(
             cRight = node.borderColorRight,
             cBottom = node.borderColorBottom,
             cLeft = node.borderColorLeft,
-            uniformRadiusPx = uniformBorderRadiusPx,
         )
         val prevExcl = binding.canvasPunchExclusions
         val nextExcl = backdropPlan.canvasPunchExclusions

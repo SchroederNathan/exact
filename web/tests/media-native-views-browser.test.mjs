@@ -245,7 +245,6 @@ component App
   await send('Emulation.setDeviceMetricsOverride', { width: 800, height: 600, deviceScaleFactor: 1, mobile: false });
 
   // Synthesize a valid 400ms VP8 WebM clip inside headless Chrome so <video>.play() genuinely plays frames.
-  await openUrl(`http://127.0.0.1:${server.port}/`, 'true');
   const b64 = await evaluate(`(async () => {
     const c = document.createElement('canvas');
     c.width = 64; c.height = 64;
@@ -278,7 +277,7 @@ afterAll(async () => {
   if (temp) rmSync(temp, { recursive: true, force: true });
 });
 
-test('web <video> plays, dispatches media events, and pauses cleanly across gallery transitions', async () => {
+test('web <video> dispatches playback events and releases media only when its slide unmounts', async () => {
   await openUrl(`http://127.0.0.1:${server.port}/`, `!!document.querySelector('[data-testid="v0"]')`);
 
   // Initially paused=true, muted=true, poster rewritten to hashed asset URL.
@@ -295,8 +294,11 @@ test('web <video> plays, dispatches media events, and pauses cleanly across gall
   await evaluate(`document.querySelector('[data-testid="toggle"]').click();`);
   await fixtureReady(
     { evaluate },
-    'video playing',
-    `(() => { const v = document.querySelector('[data-testid="v0"]'); return v && !v.paused && v.readyState >= 2; })()`,
+    'video playing with buffered data',
+    `(() => {
+      const v = document.querySelector('[data-testid="v0"]');
+      return v && !v.paused && v.readyState >= 2 && v.buffered.length > 0;
+    })()`,
   );
   await fixtureReady(
     { evaluate },
@@ -304,26 +306,29 @@ test('web <video> plays, dispatches media events, and pauses cleanly across gall
     `document.querySelector('[data-testid="status"]').textContent.includes('play;')`,
   );
 
-  // Keep a JS reference to the departing video element to assert mediaUnmount pauses it on slide transition.
+  // Keep the old player reachable after its slide leaves the gallery.
   await evaluate(`window.__departedVideo = document.querySelector('[data-testid="v0"]');`);
 
-  // Transition to slide 1 (an inert gallery slide with paused=false):
-  // - departed v0 must be paused & detached
-  // - inert slide's v1-inert must NOT play while inside an inert ancestor
+  // The inert slide keeps its media but must stay paused despite paused=false.
   await evaluate(`document.querySelector('[data-testid="next"]').click();`);
   await fixtureReady(
     { evaluate },
-    'slide 1 mounted',
-    `!!document.querySelector('[data-testid="v1-inert"]')`,
+    'inert slide loaded its metadata',
+    `document.querySelector('[data-testid="v1-inert"]')?.readyState >= HTMLMediaElement.HAVE_METADATA`,
   );
-  await new Promise((r) => setTimeout(r, 120));
   const slide1 = await evaluate(`({
     departedPaused: window.__departedVideo.paused,
     departedConnected: window.__departedVideo.isConnected,
+    departedSource: window.__departedVideo.getAttribute('src'),
+    departedBuffers: window.__departedVideo.buffered.length,
+    departedEmpty: window.__departedVideo.readyState === HTMLMediaElement.HAVE_NOTHING,
     inertPaused: document.querySelector('[data-testid="v1-inert"]').paused,
   })`);
   expect(slide1.departedPaused).toBe(true);
   expect(slide1.departedConnected).toBe(false);
+  expect(slide1.departedSource).toBeNull();
+  expect(slide1.departedBuffers).toBe(0);
+  expect(slide1.departedEmpty).toBe(true);
   expect(slide1.inertPaused).toBe(true);
 
   // Transition to slide 2 (still photo) -> back to slide 0 (video resumes cleanly because paused=false).

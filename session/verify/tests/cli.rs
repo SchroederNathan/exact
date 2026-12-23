@@ -105,6 +105,140 @@ fn hello_passes_with_its_receipt() {
     assert_eq!(listed(&hello.0), before);
 }
 
+fn host_app(name: &str, host: &str) -> Copy {
+    let app = Copy::of("tests/apps/unnamed", name);
+    let manifest = serde_json::json!({
+        "app": {"id": "org.example.press", "name": "Press"}, "host": {(host): {}}
+    });
+    std::fs::write(app.0.join("app.json"), manifest.to_string()).unwrap();
+    app
+}
+
+#[test]
+fn verify_reports_an_unsupported_outline_as_incomplete() {
+    let app = host_app("web-outline", "web");
+    let source = "component App:\n  view:\n    text \"Notes\" outline-style=\"solid\"\n";
+    std::fs::write(app.0.join("app.contract"), source).unwrap();
+    assert_eq!(run_any(&app.0, &["check"])["exit_code"], 0);
+    let receipt = run(&app.0, &["verify"]);
+    assert_eq!(receipt["exit_code"], 1, "{receipt}");
+    assert_eq!(receipt["findings"][0]["id"], "verify.incomplete", "{receipt}");
+    assert!(receipt["findings"][0]["actual"]
+        .as_str()
+        .unwrap()
+        .contains("value.style.outline_style"));
+    assert_eq!(receipt["next"][0]["argv"], serde_json::json!(["exact", "check", "--strict"]));
+    assert!(receipt["result"].get("claims").is_none());
+}
+
+#[test]
+fn verification_walks_selection_styles_without_changing_the_portable_preview() {
+    let app = Copy::of("tests/apps/selection", "selection");
+    let verified = run(&app.0, &["verify"]);
+    assert_eq!(verified["exit_code"], 0, "{verified}");
+    let runtime = fact(&verified, "no-runtime-error");
+    assert_eq!(runtime["evidence"]["walk"]["states"], 2);
+    let preview = run_any(&app.0, &["open", "/"]);
+    assert!(preview.to_string().contains("value.style.user_select"), "{preview}");
+}
+
+#[test]
+fn verification_reaches_the_diary_without_changing_preview_admission() {
+    let app = host_app("native-press", "ios");
+    std::fs::write(
+        app.0.join("app.contract"),
+        r#"component Diary:
+  state opened = false
+  action visit:
+    opened = true
+  view:
+    column:
+      if opened:
+        text "Diary" testId="page"
+      else:
+        button "Open diary" press=visit testId="open" -exact-press-haptic="selection"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.0.join("app.test.contract"),
+        r#"test "open the diary":
+  tap "open"
+  expect text "page" == "Diary"
+"#,
+    )
+    .unwrap();
+    let envelope = run(&app.0, &["verify"]);
+    assert_eq!(envelope["verdict"], "pass", "{envelope:#}");
+    assert_eq!(envelope["result"]["properties"][0]["verdict"], "held");
+    let runtime = fact(&envelope, "no-runtime-error");
+    assert_eq!(runtime["verdict"], "held");
+    assert_eq!(runtime["evidence"]["walk"]["states"], 2);
+    let preview = run_any(&app.0, &["open", "/"]);
+    assert!(
+        preview["findings"][0]["message"].as_str().unwrap().contains("value.style.press_haptic"),
+        "{preview}"
+    );
+}
+
+#[test]
+fn a_uikit_counterexample_replays_without_offering_portable_preview_commands() {
+    let app = host_app("native-replay", "ios");
+    let source = include_str!("apps/unnamed/app.contract")
+        .replace("button press", r#"button -exact-press-haptic="selection" press"#);
+    std::fs::write(app.0.join("app.contract"), source).unwrap();
+    let envelope = run(&app.0, &["verify"]);
+    let controls = fact(&envelope, "controls");
+    assert_eq!(controls["verdict"], "false", "{controls}");
+    assert_eq!(controls["counterexample"]["inputs"], serde_json::json!(["open /", "press clear"]));
+    let next = envelope["next"].as_array().unwrap();
+    assert_eq!(next.len(), 1, "{next:?}");
+    assert_eq!(next[0]["argv"], serde_json::json!(["exact", "explain", "verify.false"]));
+}
+
+#[test]
+fn verify_walks_past_clipboard_url_and_video_controls() {
+    let app = Copy::of("tests/apps/unnamed", "video-controls");
+    std::fs::write(
+        app.0.join("app.json"),
+        r#"{"app":{"id":"org.example.clip","name":"Clip"},"grants":["clipboard.write"]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.0.join("app.contract"),
+        r#"component Clip:
+  state ready = true
+  action visit:
+    copyText("Clip")
+    openURL("https://example.org/clip")
+    ready = false
+  view:
+    column:
+      video src="https://example.org/clip.mp4" controls=ready width=240 height=120
+      if ready:
+        button "Visit" press=visit testId="visit"
+      else:
+        text "Done" testId="status"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.0.join("app.test.contract"),
+        r#"test "visit the clip":
+  tap "visit"
+  expect text "status" == "Done"
+"#,
+    )
+    .unwrap();
+    let receipt = run(&app.0, &["verify"]);
+    let walked = fact(&receipt, "no-runtime-error");
+    assert_eq!(walked["verdict"], "held", "{walked}");
+    assert_eq!(walked["evidence"]["walk"]["states"], 2, "{walked}");
+    assert_eq!(receipt["result"]["properties"][0]["verdict"], "held", "{receipt}");
+    let preview = run(&app.0, &["check", "--strict"]);
+    assert_eq!(preview["exit_code"], 0, "{preview}");
+}
+
 /// The routed fixture's press that pushes a URL the location table refuses is a refused turn:
 /// its receipt says no input panicked, and the session the walk ran in stands where it was.
 #[test]
@@ -141,25 +275,25 @@ fn run_any(dir: &Path, words: &[&str]) -> Value {
 
 #[test]
 fn a_false_claim_is_a_finding_with_the_commands_that_replay_it() {
-    let app = Copy::of("tests/apps/unnamed", "unnamed");
+    let app = host_app("mac-selection", "macos");
+    let (before, after) = include_str!("apps/unnamed/app.contract").split_once("button ").unwrap();
+    let source = format!(r#"{before}button user-select="none" {after}"#);
+    std::fs::write(app.0.join("app.contract"), source).unwrap();
+    assert_eq!(run_any(&app.0, &["check"])["exit_code"], 0);
     let envelope = run(&app.0, &["verify", "--depth", "1"]);
     assert_eq!(
         (envelope["verdict"].as_str(), envelope["exit_code"].as_i64()),
         (Some("findings"), Some(1))
     );
     assert_eq!(envelope["findings"][0]["id"], "verify.false");
-    let next: Vec<String> = (envelope["next"].as_array().unwrap().iter())
-        .map(|n| {
-            n["argv"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|a| a.as_str().unwrap())
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .collect();
-    assert_eq!(next, ["exact open /", "exact press clear", "exact explain verify.false"]);
+    let controls = fact(&envelope, "controls");
+    assert_eq!(controls["verdict"], "false", "{controls}");
+    assert_eq!(controls["counterexample"]["inputs"], serde_json::json!(["open /", "press clear"]));
+    let next = envelope["next"].as_array().unwrap();
+    assert_eq!(next.len(), 3, "{next:?}");
+    assert_eq!(next[0]["argv"], serde_json::json!(["exact", "open", "/"]));
+    assert_eq!(next[1]["argv"], serde_json::json!(["exact", "press", "clear"]));
+    assert_eq!(next[2]["argv"], serde_json::json!(["exact", "explain", "verify.false"]));
 }
 
 #[test]
@@ -175,6 +309,138 @@ fn set_save_guard(app: &Path, guard: &str) {
     let source = std::fs::read_to_string(&path).unwrap();
     assert_eq!(source.matches(SAVE_GUARD).count(), 1, "expected one Notes save guard");
     std::fs::write(path, source.replace(SAVE_GUARD, guard)).unwrap();
+}
+
+#[test]
+fn seeded_fetch_counts_survive_batch_checks_edits_and_reload() {
+    let app = Copy::of("../../apps/notes", "fetch-counts");
+    std::fs::write(
+        app.0.join("app.test.contract"),
+        r#"test "the batch and the count are independent":
+  at "/notes/1"
+  before data
+  expect fetch "https://notes.example/notes" times == 2
+  expect fetch "https://notes.example/notes/1" method PATCH times == 0
+  type "title" "Revised"
+  tap "save"
+  expect fetch "https://notes.example/notes/1" method PATCH times == 1
+  expect request PATCH "https://notes.example/notes/1" {"id":"1","title":"Revised"}
+  expect fetch "https://notes.example/notes/1" times == 2
+  expect no requests
+test "count releases across fixture changes":
+  at "/notes/1"
+  answer fetch "https://notes.example/notes" with 200 []
+  fail fetch "https://notes.example/notes/1" times 1
+  expect fetch "https://notes.example/notes" method GET times == 2
+  pass fetch "https://notes.example/notes"
+  reload
+  back
+  expect fetch "https://notes.example/notes" method GET times == 4
+  expect fetch "https://notes.example/notes/1" times == 2
+test "a later edit cannot hide a save":
+  at "/notes/1"
+  before data
+  type "title" "Revised"
+  tap "save"
+  type "title" "Another edit"
+  expect no requests
+  expect fetch "https://notes.example/notes/1" method PATCH times == 0
+"#,
+    )
+    .unwrap();
+    let tested = run_any(&app.0, &["test"]);
+    let rows = tested["result"]["tests"].as_array().unwrap_or_else(|| panic!("{tested}"));
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["failures"], serde_json::json!([]));
+    assert_eq!(rows[1]["failures"], serde_json::json!([]));
+    assert_eq!(rows[1]["injected"].as_array().unwrap().len(), 2);
+    let mismatch = r#"fetch "https://notes.example/notes/1" method PATCH expected 0, got 1"#;
+    assert_eq!(rows[2]["failures"], serde_json::json!([mismatch]));
+    let verified = run(&app.0, &["verify"]);
+    let props = &verified["result"]["properties"];
+    assert_eq!(props[0]["verdict"], "held", "{props}");
+    assert_eq!(props[1]["verdict"], "held", "{props}");
+    assert_eq!(props[2]["verdict"], "false", "{props}");
+    assert_eq!(props[2]["detail"], mismatch);
+    assert_eq!(props[2]["counterexample"]["inputs"], rows[2]["inputs"]);
+}
+
+#[test]
+fn seeded_fetch_headers_follow_the_last_matching_release() {
+    let app = Copy::of("tests/apps/unnamed", "fetch-headers");
+    std::fs::write(
+        app.0.join("app.contract"),
+        r#"type Receipt = { saved: bool }
+source save(value: string) -> Receipt:
+  url "https://example.org/items"
+  method "POST"
+  header "Authorization" "Bearer synthetic-test-value"
+  body json
+source load() -> Receipt:
+  url "https://example.org/other"
+
+component App:
+  resource other = load() as shape Receipt else empty()
+  mutation saved as shape Receipt
+  action store:
+    send saved = save("Tea")
+  view:
+    button "Save" press=store testId="save"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.0.join("app.test.contract"),
+        r#"test "Save":
+  expect request GET "https://example.org/other"
+  answer fetch "https://example.org/items" with 200 {"saved": true}
+  tap "save"
+  expect fetch "https://example.org/items" has header "Content-Type"
+  expect request POST "https://example.org/items" {"value":"Tea"}
+  expect fetch "https://example.org/items" has header "aUtHoRiZaTiOn"
+  expect fetch "https://example.org/items" times == 1
+test "a response header cannot satisfy a request check":
+  expect request GET "https://example.org/other"
+  answer fetch "https://example.org/items" with 200 header "X-Missing" "yes" {"saved": true}
+  tap "save"
+  expect fetch "https://example.org/items" has header "X-Missing"
+test "only the POST carries the header":
+  before data
+  tap "save"
+  expect fetch "https://example.org/other" has header "Authorization"
+test "reload releases a new GET":
+  before data
+  tap "save"
+  expect fetch "https://example.org/" has header "content-TYPE"
+  reload
+  expect fetch "https://example.org/" method POST has header "Authorization"
+  expect fetch "https://example.org/" has header "Content-Type"
+test "no POST in this test":
+  before data
+  expect fetch "https://example.org/" method POST has header "Authorization"
+"#,
+    )
+    .unwrap();
+    let tested = run_any(&app.0, &["test"]);
+    let verified = run(&app.0, &["verify", "--depth", "0"]);
+    for output in [&tested, &verified] {
+        assert!(!output.to_string().contains("synthetic-test-value"));
+    }
+    let rows = tested["result"]["tests"].as_array().unwrap_or_else(|| panic!("{tested}"));
+    let props = verified["result"]["properties"].as_array().unwrap_or_else(|| panic!("{verified}"));
+    assert_eq!((rows.len(), props.len()), (5, 5));
+    assert_eq!(rows[0]["failures"], serde_json::json!([]));
+    assert_eq!(props[0]["verdict"], "held", "{props:?}");
+    for (i, reason) in [
+        (1, r#"last fetch "https://example.org/items" missing header "X-Missing""#),
+        (2, r#"last fetch "https://example.org/other" missing header "Authorization""#),
+        (3, r#"last fetch "https://example.org/" missing header "Content-Type""#),
+        (4, r#"no matching fetch "https://example.org/" method POST"#),
+    ] {
+        assert_eq!(rows[i]["failures"], serde_json::json!([reason]));
+        assert_eq!(props[i]["verdict"], "false");
+        assert_eq!(props[i]["detail"], reason);
+    }
 }
 
 /// An unconditional save releases a PATCH even though the field still looks empty.
@@ -535,7 +801,8 @@ fn termination_names_each_input_even_when_the_runtime_meter_trips() {
     let within_receipt = run(&within.0, &["verify", "--depth", "1"]);
     let over_receipt = run(&over.0, &["verify", "--depth", "1"]);
     let witness = fact(&over_receipt, "no-runtime-error")["detail"].as_str().unwrap();
-    assert!(witness.contains("IterationLimit"), "{witness}");
+    assert!(witness.contains("IterationLimit { pc: "), "{witness}");
+    assert!(witness.contains("65,536 list steps"), "{witness}");
     assert!(!fact(&within_receipt, "no-runtime-error")["detail"]
         .as_str()
         .unwrap()
@@ -1026,7 +1293,7 @@ test "decline"
 }
 
 #[test]
-fn verify_runs_a_typescript_source_without_a_data_crate() {
+fn before_data_keeps_a_typescript_call_pending_until_the_first_data_turn() {
     let app = Copy::of("tests/apps/call-shown", "typescript");
     std::fs::write(
         app.0.join("app.ts"),
@@ -1035,22 +1302,36 @@ fn verify_runs_a_typescript_source_without_a_data_crate() {
     .unwrap();
     std::fs::write(
         app.0.join("app.test.contract"),
-        r#"test "plain"
+        r#"test "pending"
+  before data
+  clock until state item.title == "Loading" within 1000
+  expect text "status" == "Loading"
+test "settle"
+  before data
+  expect text "status" == "Loading"
+  expect state item.title == "Loading"
   clock data
   expect text "status" == "ok"
   expect no requests
   expect no failures
+test "default"
+  expect text "status" == "ok"
 "#,
     )
     .unwrap();
-    let receipt = run(&app.0, &["verify"]);
-    assert_eq!(receipt["exit_code"], 0, "{receipt}");
-    let plain = &receipt["result"]["properties"][0];
-    assert_eq!(plain["verdict"], "held", "{receipt}");
-    assert_eq!(
-        plain["evidence"]["walk"]["fixed"],
-        serde_json::json!(["open /", "deliver 1 called"])
-    );
+    let tested = run(&app.0, &["test"]);
+    let verified = run(&app.0, &["verify"]);
+    for report in [&tested, &verified] {
+        assert_eq!(report["exit_code"], 0, "{}", report["findings"]);
+    }
+    let pending = serde_json::json!(["open /"]);
+    let settled = serde_json::json!(["open /", "deliver 1 called"]);
+    for (i, inputs) in [&pending, &settled, &settled].into_iter().enumerate() {
+        assert_eq!(&tested["result"]["tests"][i]["inputs"], inputs);
+        let claim = &verified["result"]["properties"][i];
+        assert_eq!(claim["verdict"], "held", "{claim}");
+        assert_eq!(&claim["evidence"]["walk"]["fixed"], inputs);
+    }
 }
 
 #[test]
@@ -1131,7 +1412,7 @@ component App:
 }
 
 #[test]
-fn verify_checks_the_transformed_reply_after_the_request_assertion() {
+fn seeded_typescript_reads_the_reply_selected_when_the_request_arrives() {
     let app = Copy::of("tests/apps/unnamed", "transform");
     std::fs::write(
         app.0.join("app.contract"),
@@ -1141,6 +1422,7 @@ fn verify_checks_the_transformed_reply_after_the_request_assertion() {
 
 source loadItem() -> Item:
   url "https://fixture.invalid/item"
+  header "X-Client" "fixture"
 
 component App:
   resource item = loadItem() as shape Item else empty(title="")
@@ -1155,21 +1437,60 @@ component App:
         "export function formatTitle(title: string): string { return title.toUpperCase(); }",
     )
     .unwrap();
-    let test = app.0.join("app.test.contract");
-    let source = r#"test "fixture"
+    std::fs::write(
+        app.0.join("app.test.contract"),
+        r#"test "immediate"
   answer fetch "https://fixture.invalid/item" with 200 {"title":"ok"}
   clock data
   expect request GET "https://fixture.invalid/item"
   expect no requests
   expect text "title" == "OK"
   expect no failures
-"#;
-    std::fs::write(&test, source).unwrap();
+test "held"
+  answer fetch "https://fixture.invalid/item" with 200 {"title":"ok"}
+  before data
+  expect state item.title == ""
+  expect text "title" == ""
+  expect fetch "https://fixture.invalid/item" has header "x-client"
+  expect request GET "https://fixture.invalid/item"
+  answer fetch "https://fixture.invalid/item" with 200 {"title":"later"}
+  clock data
+  expect fetch "https://fixture.invalid/item" times == 1
+  expect no requests
+  expect text "title" == "OK"
+  expect no failures
+  pass fetch "https://fixture.invalid/item"
+  reload
+  expect request GET "https://fixture.invalid/item"
+  expect text "title" == ""
+test "wrong text"
+  answer fetch "https://fixture.invalid/item" with 200 {"title":"ok"}
+  before data
+  clock data
+  expect request GET "https://fixture.invalid/item"
+  expect text "title" == "wrong"
+test "unmatched"
+  answer fetch "https://fixture.invalid/other" with 200 {"title":"ok"}
+  expect request GET "https://fixture.invalid/item"
+  clock data
+"#,
+    )
+    .unwrap();
+    let tested = run(&app.0, &["test"]);
+    let rows = &tested["result"]["tests"];
     let receipt = run(&app.0, &["verify"]);
-    assert_eq!(receipt["result"]["properties"][0]["verdict"], "held", "{receipt}");
-    std::fs::write(test, source.replace("OK", "wrong")).unwrap();
-    let receipt = run(&app.0, &["verify"]);
-    let failed = &receipt["result"]["properties"][0];
-    assert_eq!(failed["verdict"], "false", "{receipt}");
-    assert!(failed["detail"].as_str().unwrap().contains(r#"got Some("OK")"#));
+    let claims = &receipt["result"]["properties"];
+    for i in 0..2 {
+        assert_eq!(rows[i]["failures"], serde_json::json!([]), "{tested}");
+        assert_eq!(rows[i]["injected"].as_array().unwrap().len(), 1);
+        assert_eq!(claims[i]["verdict"], "held", "{receipt}");
+    }
+    assert_eq!(claims[2]["verdict"], "false", "{receipt}");
+    assert!(claims[2]["detail"].as_str().unwrap().contains(r#"got Some("OK")"#));
+    assert_eq!(rows[3]["injected"], serde_json::json!([]));
+    let missing = rows[3]["failures"].as_array().unwrap();
+    assert_eq!(missing.len(), 1, "{}", rows[3]);
+    assert!(missing[0].as_str().unwrap().contains("GET https://fixture.invalid/item"));
+    assert_eq!(claims[3]["verdict"], "unknown");
+    assert_eq!(claims[3]["obligation"], missing[0]);
 }

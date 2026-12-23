@@ -165,7 +165,12 @@ impl<'a> Entry<'a> {
                     .filter_map(|row| row.placeholder.map(|id| id.0 as usize)),
             )
             .collect();
-        let writes: BTreeSet<_> = exact_plan::bytecode::instructions(&self.plan.code)
+        let missing = |source: &str, ty, name, reason| {
+            let detail = crate::list_maximum::without_carrier(plan, ty, plan.str(name), reason);
+            Refusal::new("web.rust-bake-carrier", detail).at(source)
+        };
+        let bytes = self.plan.code_bytes();
+        let writes: BTreeSet<_> = exact_plan::bytecode::instructions(&bytes)
             .filter_map(Result::ok)
             .filter(|step| step.op == Opcode::StoreSlot)
             .map(|step| step.args[0] as u32)
@@ -180,19 +185,15 @@ impl<'a> Entry<'a> {
                         !active::access(plan, body, Opcode::LoadSlot).is_disjoint(&writes)
                     }))
             {
-                return Err(Refusal::new(
-                    "web.rust-bake-carrier",
-                    crate::list_maximum::without_carrier(
-                        plan,
-                        row.ty,
-                        plan.str(row.name),
-                        "The source still needs a carrier for runtime arguments or refresh",
-                    ),
-                )
-                .at(source));
+                return Err(missing(
+                    source,
+                    row.ty,
+                    row.name,
+                    "The source still needs a carrier for runtime arguments or refresh",
+                ));
             }
         }
-        if let Some((source, row)) = exact_plan::bytecode::instructions(&self.plan.code)
+        if let Some((source, row)) = exact_plan::bytecode::instructions(&bytes)
             .filter_map(Result::ok)
             .filter(|step| step.op == Opcode::Send)
             .find_map(|step| {
@@ -200,16 +201,12 @@ impl<'a> Entry<'a> {
                 app_source(plan, source).then(|| (source, &plan.mutations[step.args[0] as usize]))
             })
         {
-            return Err(Refusal::new(
-                "web.rust-bake-carrier",
-                crate::list_maximum::without_carrier(
-                    plan,
-                    row.ty,
-                    plan.str(row.name),
-                    "An app mutation needs a runtime carrier",
-                ),
-            )
-            .at(source));
+            return Err(missing(
+                source,
+                row.ty,
+                row.name,
+                "An app mutation needs a runtime carrier",
+            ));
         }
         Ok(())
     }
@@ -260,23 +257,12 @@ fn known_at_entry(plan: &web_plan::Plan, row: &exact_plan::ResourcesRow) -> bool
                 | Opcode::PendingMutation
                 | Opcode::FailedMutation
                 | Opcode::FailureMutation => return false,
-                Opcode::Call
-                    if matches!(
-                        Stdlib::from_wire(index as u8),
-                        Some(
-                            Stdlib::PerformanceNow
-                                | Stdlib::SharedFiles
-                                | Stdlib::T
-                                | Stdlib::Frame
-                                | Stdlib::Measure
-                                | Stdlib::RangeFrame
-                                | Stdlib::ElementFromPoint
-                                | Stdlib::ElementsFromPoint
-                                | Stdlib::QuerySelectorAll
-                        )
-                    ) =>
-                {
-                    return false
+                Opcode::Call => {
+                    if Stdlib::from_wire(index as u8)
+                        .is_some_and(|f| f == Stdlib::T || active::reads_host(f))
+                    {
+                        return false;
+                    }
                 }
                 _ => {}
             }

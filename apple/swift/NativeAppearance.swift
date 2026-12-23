@@ -1,7 +1,6 @@
 import UIKit
 
-@inline(__always)
-private func outerShadowLayers<T: UIView>(_: T, _: UInt32) -> [CALayer] { [] }
+private func outerShadowLayers(_: some UIView, _: UInt32) -> [CALayer] { [] }
 
 private func cssPolicy(_ view: UIView) -> (SessionView, UInt32)? {
   var at: UIView? = view
@@ -72,20 +71,14 @@ extension SessionView {
         if view.isUserInteractionEnabled != enabled { view.isUserInteractionEnabled = enabled }
         applyTextAreaGate(self, view, enabled: enabled, node: n)
       }
-      #if BUTTON
-        if let button = view as? SceneButton, button.configuration == nil {
-          let styled = r?.disabled_styled == 1
-          (button.adjustsImageWhenDisabled, button.tintAdjustmentMode) = (
-            !styled, styled ? .normal : .automatic
-          )
-          button.setTitleColor(
-            styled ? button.titleColor(for: .normal) ?? button.tintColor : nil, for: .disabled)
-        }
-      #endif
     }
-    if let layer = layers[id], layer.opacity != Float(alpha) { layer.opacity = Float(alpha) }
+    if let layer = layers[id], layer.opacity != Float(alpha), !groupedPaint(self, id) {
+      layer.opacity = Float(alpha)
+    }
     for shadow in outerShadowLayers(self, id) where shadow.opacity != Float(alpha) {
       shadow.opacity = Float(alpha)
     }
   }
 }
+
+@_transparent private func groupedPaint<T>(_: T, _: UInt32) -> Bool { false }

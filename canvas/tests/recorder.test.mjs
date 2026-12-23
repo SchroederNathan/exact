@@ -70,10 +70,17 @@ test('a display-p3 canvas records Display P3 bytes, as the Rust recorder does', 
   ctx._.env.p3 = true;
   ctx.fillStyle = 'red'; ctx.fillRect(0, 0, 1, 1);
   ctx.fillStyle = 'color(display-p3 1 0 0)'; ctx.fillRect(0, 0, 1, 1);
+  for (const red of [0.49999999, 0.50000001]) {
+    ctx.fillStyle = `color(display-p3 ${red} 0 0)`;
+    expect(ctx.fillStyle).toBe('color(display-p3 0.5 0 0)');
+    ctx.fillRect(0, 0, 1, 1);
+  }
   ctx.putImageData(new ImageData(new Uint8ClampedArray([255, 0, 0, 255]), 1), 0, 0);
   expect(ctx.createImageData(1, 1).colorSpace).toBe('display-p3');
   const r = records(ctx._.take()[0]);
-  expect(r.filter(([c]) => c === 10).map(([, k]) => k)).toEqual([[234, 51, 35, 1], [255, 0, 0, 1]]);
+  expect(r.filter(([c]) => c === 10).map(([, k]) => k)).toEqual([
+    [234, 51, 35, 1], [255, 0, 0, 1], [127, 0, 0, 1], [128, 0, 0, 1],
+  ]);
   const pixel = r.find(([c]) => c === 72)[1][4];
   expect([pixel >>> 24, (pixel >>> 16) & 255, (pixel >>> 8) & 255, pixel & 255]).toEqual([234, 51, 35, 255]);
 });
@@ -89,10 +96,28 @@ test('a font-relative spacing follows a later font, as the Rust recorder does', 
   other.font = '20px serif';
   expect(width(ctx) - width(other)).toBe(2 * atTen);
   expect(ctx.letterSpacing).toBe('1em');
-  ctx.wordSpacing = '1ex';
+  ctx.letterSpacing = '1rem';
+  expect(width(ctx) - width(other)).toBe(2 * atTen);
+  ctx.wordSpacing = '10e-1ex';
   ctx.fillText('Hello World', 0, 0);
   const font = records(ctx._.take()[0]).find(([c]) => c === 60)[1];
   expect(font.slice(7, 9)).toEqual([20, 10]);
+  ctx.letterSpacing = '1e308em';
+  expect(Number.isFinite(width(ctx))).toBe(true);
+});
+
+test('measurement and drawing use the capped size and decoded family names', () => {
+  const ctx = new Recorder();
+  let measured;
+  ctx._.env.host = { measure(input) { measured = JSON.parse(input); } };
+  ctx.font = "2000em 'serif', a\\.b";
+  ctx.fillText('A', 0, 0);
+  expect(measured.css).toBe('10000px "serif", "a.b"');
+  expect(measured.font[0]).toBe(10000);
+  expect(measured.families).toBe('serif,a.b');
+  const font = records(ctx._.take()[0]).find(([code]) => code === 60)[1];
+  expect(font[0]).toBe(measured.font[0]);
+  expect(String.fromCodePoint(...font.slice(9))).toBe(measured.families);
 });
 
 test('a number after Z ends the path there, as Chrome does', () => {

@@ -663,3 +663,105 @@ fn vertical_feed_cannot_pan_sideways_but_its_carousel_can() {
     assert_eq!(extent(scene.tables().roots[0]), (200., 550.));
     assert_eq!(extent(root.children[1]), (360., 100.));
 }
+
+#[test]
+fn mounted_rows_follow_an_authored_length_ramp() {
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column:
+      for i in range(2) key=i:
+        row column-gap="-exact-accessibility-stack-gap" flex-wrap="wrap" width=100:
+          view width=20 height=10
+          view width=20 height=10 testId=`item${i}`
+"#,
+    )
+    .unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    for (font, x) in [(16., 28.), (28., 0.), (16., 28.)] {
+        if !scene.tables().roots.is_empty() {
+            let viewport = exact_engine_api::Viewport { font, ..VIEWPORT };
+            assert_eq!(engine.resize(viewport), Verdict::Accepted);
+        }
+        let ack = received(&mut engine, &mut scene);
+        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+        for name in ["item0", "item1"] {
+            let id = super::find(&mut engine, name).unwrap();
+            assert_eq!(scene.item(id).unwrap().node.x, x, "{name} at {font}");
+        }
+    }
+    let links = exact_core_link::emit(&plan).unwrap();
+    assert!(links.contains("named::LENGTHS_ONLY"));
+}
+
+#[test]
+fn replacing_a_keyed_row_refuses_its_press_and_edit() {
+    use exact_engine_api::ShownInputs;
+
+    let source = r#"component App:
+  state page = 0
+  state draft = ""
+  action advance:
+    page = page + 1
+  action choose:
+    draft = "chosen"
+  action edit(v: string):
+    draft = v
+  view:
+    column:
+      button "Next" press=advance testId="next"
+      for i in range(2) key=(page * 2 + i):
+        row:
+          button "Choose" press=choose testId=`pick${i}`
+          input aria-label="Title" value=draft input=edit testId=`edit${i}`
+"#;
+    let plan = contract::compile(source).unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    super::present(&mut engine, &mut scene);
+    let identity = engine.shown_identity();
+    let revision = scene.header.revision;
+    let pick = super::find(&mut engine, "pick0").unwrap();
+    let edit = super::find(&mut engine, "edit0").unwrap();
+    let next = super::find(&mut engine, "next").unwrap();
+    let old = [
+        (
+            scene.item(pick).unwrap().node.generation,
+            Event::Press { node: pick },
+        ),
+        (
+            scene.item(edit).unwrap().node.generation,
+            Event::Text {
+                node: edit,
+                text: "old".into(),
+            },
+        ),
+    ];
+    assert_eq!(engine.post(Event::Press { node: next }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    // The host can still be showing the previous page while the answer lands.
+    for (generation, event) in old {
+        assert_eq!(
+            engine.post_shown(identity, revision, generation, event),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Dropped);
+    }
+    super::present(&mut engine, &mut scene);
+    for event in [
+        Event::Press {
+            node: super::find(&mut engine, "pick0").unwrap(),
+        },
+        Event::Text {
+            node: super::find(&mut engine, "edit0").unwrap(),
+            text: "new".into(),
+        },
+    ] {
+        assert_eq!(engine.post(event), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        super::present(&mut engine, &mut scene);
+    }
+}

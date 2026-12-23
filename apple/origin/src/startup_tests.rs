@@ -2,6 +2,7 @@ use super::*;
 use exact_engine_api::{Measurement, Metrics, DEFAULT_VIEWPORT};
 use exact_origin_start::Progress;
 use exact_store_api::StoreDirectory;
+use exact_store_file_host::NativeDirectory;
 use std::{path::Path, sync::mpsc};
 
 pub(crate) fn notebook_app() -> contract::CompiledCollection {
@@ -606,11 +607,11 @@ fn clocked_origin_open_uses_the_first_supplied_exact_time_answer() {
         ..Launch::NONE
     };
     launching_with(facts, || {
-        clock::open_clocked(
+        clock::open_live(
             &mut engine,
             "/",
             clock::monotonic(),
-            std::time::SystemTime::now,
+            clock::with_wall(std::time::SystemTime::now),
             None,
         )
     })
@@ -634,14 +635,14 @@ fn fallback_wall_sample_excludes_the_pause_since_elapsed_start() {
     let mut engine = clock_engine(&clock_fixture(CLOCK_FIXTURE));
     let elapsed = Rc::new(Cell::new(0.));
     let sample = elapsed.clone();
-    clock::open_clocked(
+    clock::open_live(
         &mut engine,
         "/",
         move || sample.get(),
-        || {
+        clock::with_wall(|| {
             elapsed.set(80.);
             std::time::UNIX_EPOCH + std::time::Duration::from_secs(10)
-        },
+        }),
         None,
     )
     .unwrap();
@@ -674,7 +675,7 @@ fn bracketed_wall_sample_retries_a_stall_between_wall_and_elapsed() {
     let live_elapsed = Rc::new(Cell::new(0.));
     let live_for_sample = live_elapsed.clone();
     let wall_calls = Cell::new(0usize);
-    clock::open_clocked(
+    clock::open_live(
         &mut engine,
         "/",
         move || {
@@ -686,12 +687,12 @@ fn bracketed_wall_sample_retries_a_stall_between_wall_and_elapsed() {
                 _ => live_for_sample.get(),
             }
         },
-        || {
+        clock::with_wall(|| {
             let call = wall_calls.get();
             wall_calls.set(call + 1);
             let ms = if call == 0 { 10_000 } else { 10_080 };
             std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms)
-        },
+        }),
         None,
     )
     .unwrap();
@@ -765,7 +766,7 @@ fn elapsed_only_origin_open_samples_the_live_clock_on_each_action() {
     let mut engine = clock_engine(&app);
     let sample = Rc::new(Cell::new(0.));
     let clock = sample.clone();
-    clock::open_monotonic(&mut engine, "/", move || clock.get(), None).unwrap();
+    clock::open_live(&mut engine, "/", move || clock.get(), clock::no_wall, None).unwrap();
     assert_eq!(engine.wall_time(), WallTime::default());
     let Ok(Answered::Node(Some(node))) = engine.sync(Question::Find {
         test_id: "sample".into(),
@@ -780,7 +781,7 @@ fn elapsed_only_origin_open_samples_the_live_clock_on_each_action() {
     }
     // The production sampler also reaches the same action.
     let mut real = clock_engine(&app);
-    clock::open_monotonic(&mut real, "/", clock::monotonic(), None).unwrap();
+    clock::open_live(&mut real, "/", clock::monotonic(), clock::no_wall, None).unwrap();
     let Ok(Answered::Node(Some(node))) = real.sync(Question::Find {
         test_id: "sample".into(),
     }) else {
@@ -823,4 +824,69 @@ fn a_numeric_updated_at_order_with_remove_opens_without_stamps() {
         (std::time::SystemTime::now(), 0.)
     })
     .unwrap();
+}
+
+#[test]
+fn wall_correction_reaches_the_next_tick_without_moving_its_deadline() {
+    use exact_plan::Value;
+    use std::{cell::Cell, rc::Rc, time::UNIX_EPOCH};
+
+    let source = CLOCK_FIXTURE
+        .replace("locale: string", "timeZone: string")
+        .replace(
+            "sampled = performanceNow()",
+            "sampled = wall.epochAtZero + performanceNow()",
+        )
+        .replace(
+            "  view:",
+            "  task tick mount:\n    every(1000, sample)\n  view:",
+        );
+    let mut engine = clock_engine(&clock_fixture(&source));
+    let now = Rc::new(Cell::new(0.));
+    let elapsed = now.clone();
+    clock::open_live(
+        &mut engine,
+        "/",
+        move || elapsed.get(),
+        clock::with_wall(|| UNIX_EPOCH + std::time::Duration::from_secs(10)),
+        None,
+    )
+    .unwrap();
+    let deadline = engine.timer_deadline().unwrap();
+    now.set(500.);
+    let corrected = 10_000. + 86_400_000.;
+    let date = UNIX_EPOCH + std::time::Duration::from_millis(86_410_500);
+    clock::refresh_wall(&mut engine, || date, "America/Vancouver".into()).unwrap();
+    assert_eq!(engine.now_ms(), 0.);
+    assert_eq!(
+        engine.resource("wall"),
+        Some(&Value::record(vec![
+            Value::Number(corrected),
+            Value::Number(engine.wall_time().utc_offset),
+            Value::str("America/Vancouver"),
+        ]))
+    );
+    let zone_change = exact_origin_state::time::WallSample {
+        time: exact_origin_state::time::WallTime {
+            epoch_at_zero: corrected,
+            utc_offset: 345.,
+        },
+        zone: "Asia/Kathmandu".into(),
+    };
+    assert_eq!(engine.refresh_wall_clock(&zone_change), Verdict::Accepted);
+    assert_eq!(
+        engine.resource("wall"),
+        Some(&Value::record(vec![
+            Value::Number(corrected),
+            Value::Number(345.),
+            Value::str("Asia/Kathmandu"),
+        ]))
+    );
+    assert_eq!(engine.timer_deadline(), Some(deadline));
+    now.set(1000.);
+    assert_eq!(engine.clock_to(now.get()), Verdict::Accepted);
+    assert_eq!(
+        engine.slot("sampled"),
+        Some(&Value::Number(corrected + 1000.))
+    );
 }

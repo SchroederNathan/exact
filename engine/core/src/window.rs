@@ -68,9 +68,6 @@ impl Window {
     pub fn version(&self) -> u64 {
         self.version
     }
-    pub fn pending(&self, kind: WindowRequest) -> Option<Range<u32>> {
-        self.queued(kind, 0)
-    }
 }
 impl CoreSession {
     pub fn window(&self, root: SlotId) -> Option<&Window> {
@@ -111,7 +108,7 @@ impl Turn<'_> {
             }
             s.layout.require_container(root)?;
             s.scratch.journal.before_keyed(&s.keyed)?;
-            let children = s.keyed.children(root);
+            let children = s.keyed.children(root)?;
             children.insert_in_turn(children.len(), WINDOW_END, 0)?;
             s.keyed.windows.put(
                 root.bits(),

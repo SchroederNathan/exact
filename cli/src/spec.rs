@@ -4,13 +4,13 @@
 use exact_diag::Id;
 use exact_op::Handler;
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct Budget {
     pub verbs: usize,
     pub help_bytes: usize,
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct FlagSpec {
     pub name: &'static str,
     pub help: &'static str,
@@ -22,90 +22,65 @@ pub struct ArgSpec {
     pub name: &'static str,
     pub kind: ArgKind,
     pub positional: bool,
+    pub omit_if_absent: bool,
     pub required: bool,
     pub help: &'static str,
     /// An integer's inclusive bounds.
     pub range: Option<(i64, i64)>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ArgKind {
-    String,
-    /// A file that exists, read from the current directory.
-    Path,
-    Integer,
-}
-
-impl ArgKind {
-    pub fn word(self) -> &'static str {
-        match self {
-            ArgKind::String => "string",
-            ArgKind::Path => "path",
-            ArgKind::Integer => "integer",
+/// The names in the operation table are also the spellings in help and JSON.
+macro_rules! vocabulary {
+    ($name:ident { $($(#[$doc:meta])* $variant:ident => $word:literal),+ $(,)? }) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum $name {
+            $($(#[$doc])* $variant),+
         }
-    }
+        impl $name {
+            pub fn word(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $word),+
+                }
+            }
+        }
+    };
 }
 
-#[derive(Debug)]
+vocabulary!(ArgKind {
+    String => "string",
+    /// A file that exists, read from the current directory.
+    Path => "path",
+    Integer => "integer",
+});
+
+#[derive(Debug, serde::Serialize)]
 pub struct TargetSpec {
     pub name: &'static str,
     pub required: bool,
     pub help: &'static str,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SideEffect {
-    WritesFiles,
-    Network,
-    Spawns,
-    Device,
-}
+vocabulary!(SideEffect {
+    WritesFiles => "writes-files",
+    Network => "network",
+    Spawns => "spawns",
+    Device => "device",
+});
 
-impl SideEffect {
-    pub fn word(self) -> &'static str {
-        match self {
-            SideEffect::WritesFiles => "writes-files",
-            SideEffect::Network => "network",
-            SideEffect::Spawns => "spawns",
-            SideEffect::Device => "device",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Progress {
+vocabulary!(Progress {
     /// One envelope, at the end.
-    None,
+    None => "none",
     /// Progress events before the envelope.
-    Events,
-}
+    Events => "events",
+});
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Cancellation {
+vocabulary!(Cancellation {
     /// Nothing to undo.
-    Instant,
-    /// Interrupted, each file it writes is wholly old or wholly new; there
-    /// is no promise across files.
-    PerFile,
-}
-
-impl Progress {
-    pub fn word(self) -> &'static str {
-        match self {
-            Progress::None => "none",
-            Progress::Events => "events",
-        }
-    }
-}
-
-impl Cancellation {
-    pub fn word(self) -> &'static str {
-        match self {
-            Cancellation::Instant => "instant",
-            Cancellation::PerFile => "per-file",
-        }
-    }
-}
+    Instant => "instant",
+    /// Interrupted, each file it writes is wholly old or wholly new.
+    /// There is no promise across files.
+    PerFile => "per-file",
+});
 
 /// A row of the operation table.
 #[derive(Debug)]
@@ -119,8 +94,8 @@ pub struct OpSpec {
     pub hosts: &'static [&'static str],
     /// The host is optional: with none, the verb acts on the session's own engine.
     pub engine: bool,
-    /// The host is optional for a non-engine verb (such as `dev`).
-    pub host_optional: bool,
+    /// For a non-engine verb with an optional host, what the verb does when the host is omitted.
+    pub without_host: Option<&'static str>,
     pub target: Option<TargetSpec>,
     pub flags: &'static [FlagSpec],
     pub args: &'static [ArgSpec],
@@ -136,35 +111,63 @@ pub struct OpSpec {
 }
 
 impl OpSpec {
+    pub fn receipt_input(&self, request: &exact_op::Request) -> serde_json::Value {
+        let mut input = request.input();
+        for arg in self.args {
+            if arg.omit_if_absent && request.arg(arg.name).is_none() {
+                input["args"].as_object_mut().unwrap().remove(arg.name);
+            }
+        }
+        input
+    }
+
+    pub(crate) fn requires_host(&self) -> bool {
+        !self.hosts.is_empty() && !self.engine && self.without_host.is_none()
+    }
+
     pub fn writes(&self) -> bool {
         !self.side_effects.is_empty()
     }
 
-    /// `exact <verb> [<host>] [<target>] [--arg <type>]... [--flag]...`
-    pub fn usage(&self) -> String {
-        let mut out = format!("exact {}", self.verb);
+    pub(crate) fn usage_into(&self, out: &mut String) {
+        out.push_str("exact ");
+        out.push_str(self.verb);
         if !self.hosts.is_empty() {
-            out.push_str([" <host>", " [host]"][(self.engine || self.host_optional) as usize]);
-        }
-        match &self.target {
-            Some(t) if t.required => out.push_str(&format!(" <{}>", t.name)),
-            Some(t) => out.push_str(&format!(" [{}]", t.name)),
-            None => {}
-        }
-        for arg in self.args {
-            let text = if arg.positional {
-                format!("<{}>", arg.name)
+            out.push_str(if self.requires_host() {
+                " <host>"
             } else {
-                format!("--{} <{}>", arg.name, arg.kind.word())
-            };
-            match arg.required {
-                true => out.push_str(&format!(" {text}")),
-                false => out.push_str(&format!(" [{text}]")),
+                " [host]"
+            });
+        }
+        if let Some(t) = &self.target {
+            out.push_str(if t.required { " <" } else { " [" });
+            out.push_str(t.name);
+            out.push(if t.required { '>' } else { ']' });
+        }
+        for a in self.args {
+            out.push_str(if a.required { " " } else { " [" });
+            out.push_str(if a.positional { "<" } else { "--" });
+            out.push_str(a.name);
+            if !a.positional {
+                out.push_str(" <");
+                out.push_str(a.kind.word());
+            }
+            out.push('>');
+            if !a.required {
+                out.push(']');
             }
         }
         for flag in self.flags {
-            out.push_str(&format!(" [--{}]", flag.name));
+            out.push_str(" [--");
+            out.push_str(flag.name);
+            out.push(']');
         }
+    }
+
+    /// `exact <verb> [<host>] [<target>] [--arg <type>]... [--flag]...`
+    pub fn usage(&self) -> String {
+        let mut out = String::with_capacity(64);
+        self.usage_into(&mut out);
         out
     }
 }

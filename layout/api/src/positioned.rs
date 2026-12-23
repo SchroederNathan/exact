@@ -44,6 +44,69 @@ pub fn abspos_self_alignment(style: &BoxStyle, axis: usize) -> GridAlignment {
     }
 }
 
+/// Low edge and extent between insets. Crossed insets preserve the
+/// containing block's start edge. In logical order the start is always low.
+pub fn inset_modified_axis(bound: U, lo: U, hi: U, reverse: bool) -> (U, U) {
+    let lo = if reverse { lo.min(bound - hi) } else { lo };
+    (lo, (bound - lo - hi).max(Z))
+}
+
+impl GridAlignment {
+    /// Whether an absolute box that overflows the space between its insets moves back
+    /// towards its containing block: any alignment but `normal`, unless it is `safe` or `unsafe`.
+    fn limits_overflow(self) -> bool {
+        !matches!(
+            self,
+            Self::Standard(AlignSelf::Auto | AlignSelf::Normal)
+                | Self::Safe(_)
+                | Self::Unsafe(_)
+                | Self::SelfStart { safe: true }
+                | Self::SelfEnd { safe: true }
+                | Self::Left { safe: true }
+                | Self::Right { safe: true }
+        )
+    }
+}
+
+/// The aligned `shift` of a margin box from the low edge of its space between two
+/// insets, which leave `lo` and `hi` of the containing block outside it. A box larger
+/// than that space (negative `spare`) stays inside the space and the containing block
+/// taken together, and at their start edge if it is larger than both. It may pass the edge
+/// that a scroll container scrolls to: its low one if `scrolls` is true (CSS Align 3 §4.4).
+pub fn abspos_overflow_shift(
+    align: GridAlignment,
+    shift: U,
+    spare: U,
+    [lo, hi]: [U; 2],
+    reverse: bool,
+    scrolls: Option<bool>,
+) -> U {
+    if spare >= Z || !align.limits_overflow() {
+        return shift;
+    }
+    let first = (scrolls != Some(true)).then(|| lo.min(Z) - lo);
+    let last = (scrolls != Some(false)).then(|| spare - (hi.min(Z) - hi));
+    let after = |shift: U| first.map_or(shift, |first| shift.max(first));
+    let before = |shift: U| last.map_or(shift, |last| shift.min(last));
+    if reverse {
+        before(after(shift))
+    } else {
+        after(before(shift))
+    }
+}
+
+/// Return one of a pair of automatic margins. Pass `true` when measuring
+/// from the child's logical end. That end takes any remaining layout unit,
+/// including a negative one.
+pub fn abspos_margin_share(space: U, child_end: bool) -> U {
+    let start = U::from_raw(space.raw() / 2);
+    if child_end {
+        space - start
+    } else {
+        start
+    }
+}
+
 pub struct PositionedMargins {
     pub placement: [Option<U>; 4],
     pub sizing: [U; 4],
@@ -56,18 +119,42 @@ impl BoxStyle {
         self.position == Position::Absolute
             && self.writing == Writing::default()
             && self.aspect_ratio.is_none()
-            && self.columns.is_none()
+            && self.block.is_none()
             && !self.margin.contains(&LengthValue::Auto)
             && [0, 1].into_iter().all(|axis| {
                 !self.uses_stretch(axis)
                     && !self.uses_intrinsic_keyword(axis)
-                    && matches!(
-                        abspos_self_alignment(self, axis),
-                        GridAlignment::Standard(
-                            AlignSelf::Auto | AlignSelf::Normal | AlignSelf::Stretch
-                        )
-                    )
+                    && match abspos_self_alignment(self, axis) {
+                        GridAlignment::Standard(AlignSelf::Auto | AlignSelf::Normal) => true,
+                        // Between two insets, a stretched box can overflow and move.
+                        GridAlignment::Standard(AlignSelf::Stretch) => {
+                            let [low, high] = [[3, 1], [0, 2]][axis];
+                            self.inset[low] == LengthValue::Auto
+                                || self.inset[high] == LengthValue::Auto
+                        }
+                        _ => false,
+                    }
             })
+    }
+
+    /// Resolve insets against the cleared padding box. Subtract clearance
+    /// (top, right, bottom, left) only where the inset already includes it.
+    pub fn positioned_insets(
+        &self,
+        rect: LayoutRect,
+        clearance: [U; 4],
+        calc: &CalcTable,
+    ) -> Result<[Option<U>; 4], UnitDiagnostic> {
+        let basis = [rect.height, rect.width, rect.height, rect.width].map(Some);
+        let mut insets = resolve_lengths(self.inset, basis, calc)?;
+        if self.inset_credit != 0 {
+            for (side, amount) in clearance.into_iter().enumerate() {
+                if self.inset_credit & (1 << side) != 0 && amount > Z {
+                    insets[side] = insets[side].map(|v| (v - amount).max(Z));
+                }
+            }
+        }
+        Ok(insets)
     }
 
     /// Placement uses the containing block's inline size. An orthogonal
@@ -262,9 +349,17 @@ impl ConstraintSpace {
     pub fn size_positioned(
         mut self,
         style: &BoxStyle,
-        axes: [PositionedAxis; 2],
+        mut axes: [PositionedAxis; 2],
         calc: &CalcTable,
     ) -> Result<PositionedFit, UnitDiagnostic> {
+        // Between opposing insets only explicit stretch fills a table's axis.
+        if style.display == Display::Table {
+            for axis in &mut axes {
+                if axis.auto == AutoSize::Normal {
+                    axis.auto = AutoSize::FitContent;
+                }
+            }
+        }
         let replaced = style.leaf_sizing.is_replaced();
         let ratio = AspectRatio::preferred(style.aspect_ratio)?.filter(|_| !replaced);
         let mut bounds = None;

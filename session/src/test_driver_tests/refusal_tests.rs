@@ -4,6 +4,149 @@ const SAMPLE_MANIFEST: &str =
     r#"{"app":{"id":"com.example.sample","name":"Sample"},"host":{"ios":{}}}"#;
 
 #[test]
+fn seeded_hostless_tests_stop_at_the_first_command_that_needs_a_presenter() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(
+        dir.0.join("app.contract"),
+        r#"routes nav:
+  home "/"
+  note "/note"
+component App:
+  state selecting = false
+  action arm:
+    selecting = true
+  action edit:
+    if selecting:
+      selectText("draft")
+    else:
+      focus("draft")
+  action open:
+    openWindow(path("note"))
+  action raise:
+    focus()
+  view:
+    column:
+      input aria-label="Draft" id="draft" testId="draft"
+      button "Arm" press=arm testId="arm"
+      button "Edit" press=edit testId="edit"
+      button "Open" press=open testId="open"
+      button "Raise" press=raise testId="raise"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.0.join("app.test.contract"),
+        r#"test "select":
+  tap "arm"
+  tap "edit"
+  expect tree has "draft"
+  tap "open"
+test "focus":
+  tap "edit"
+  expect focused "draft"
+test "open":
+  reload
+  tap "open"
+  expect tree has "draft"
+test "unavailable is not a refused input":
+  tap "open" expect refusal
+test "raise window":
+  tap "raise"
+test "wrong":
+  tap "edit"
+  expect tree missing "draft"
+test "wrong before selection":
+  expect tree missing "draft"
+  tap "arm"
+  tap "edit"
+"#,
+    )
+    .unwrap();
+    let out = exact_test(&dir.0, "app.test.contract");
+    assert_eq!(
+        out.text, "7 tests, 1 failed, 5 unknown",
+        "{:?}",
+        out.findings
+    );
+    let rows = &out.result["tests"];
+    for (row, finding, line, command) in [
+        (&rows[0], &out.findings[0], 3, "selectText"),
+        (&rows[2], &out.findings[1], 11, "openWindow"),
+        (&rows[3], &out.findings[2], 14, "openWindow"),
+        (&rows[4], &out.findings[3], 16, "focus()"),
+    ] {
+        let why = row["unknown"].as_str().unwrap();
+        assert!(why.contains(command) && why.contains("presenter"), "{why}");
+        assert_eq!(finding.id, "verify.incomplete");
+        assert_eq!(finding.range.as_ref().unwrap().line, line);
+        assert_eq!(row["failures"], serde_json::json!([]));
+        let checkpoint = row["checkpoint"].as_str().unwrap();
+        assert!(finding.actual.as_ref().unwrap().ends_with(checkpoint));
+    }
+    assert_eq!(
+        rows[0]["inputs"],
+        serde_json::json!(["open /", "press arm", "press edit"])
+    );
+    assert_eq!(
+        rows[2]["inputs"],
+        serde_json::json!(["open /", "open /", "press open"])
+    );
+    assert_eq!(out.findings[4].id, "verify.false");
+    assert_eq!(out.findings[5].id, "verify.false");
+    assert!(out.findings[5].actual.is_some());
+    assert_eq!(out.findings[6].id, "verify.incomplete");
+    assert!(out.findings[6].actual.is_none());
+}
+
+#[test]
+fn a_presenter_stop_keeps_delivered_replies_and_leaves_later_faults_unchecked() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(
+        dir.0.join("app.contract"),
+        r#"source load() -> string:
+  url "https://fixture.example/item"
+component App:
+  resource item = load() as shape string else empty()
+  action refreshItem:
+    refresh item
+  action selectDraft:
+    setSelectionRange("draft", 0, 2)
+    focus()
+  view:
+    column:
+      input aria-label="Draft" value=item id="draft" testId="draft"
+      button "Select" press=selectDraft testId="select"
+      button "Refresh" press=refreshItem testId="refresh"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.0.join("app.test.contract"),
+        r#"test "select before refresh":
+  answer fetch "https://fixture.example/item" with 200 "\"Saved\""
+  expect text "draft" == "Saved"
+  fail fetch "https://fixture.example/item" times 1
+  tap "select"
+  tap "refresh"
+"#,
+    )
+    .unwrap();
+    let out = exact_test(&dir.0, "app.test.contract");
+    let row = &out.result["tests"][0];
+    assert_eq!(row["failures"], serde_json::json!([]));
+    assert_eq!(row["injected"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        row["inputs"],
+        serde_json::json!(["open /", "deliver 1 response 200", "press select"])
+    );
+    assert_eq!(out.findings.len(), 1);
+    let finding = &out.findings[0];
+    assert_eq!(finding.id, "verify.incomplete");
+    assert_eq!(finding.range.as_ref().unwrap().line, 5);
+    assert!(finding.message.contains("setSelectionRange"));
+}
+
+#[test]
 fn type_expect_refusal_handles_bounds_disabled_readonly_accepted_and_missing() {
     let dir = Dir::fresh().unwrap();
     std::fs::write(dir.0.join("app.json"), SAMPLE_MANIFEST).unwrap();
@@ -196,6 +339,12 @@ test "plain tap on refusing action stays strict":
         "{:?}",
         failed.findings[2]
     );
+    let action = &failed.findings[5].message;
+    assert!(action.contains("Action `refuse`"), "{action}");
+    assert!(
+        action.contains("range requires a finite, nonnegative whole count"),
+        "{action}"
+    );
     for finding in &failed.findings[3..] {
         assert!(
             finding
@@ -332,9 +481,9 @@ test "each refused turn is reported once, even across reload":
 "#,
     )
     .unwrap();
-    let result = exact_test(&dir.0, "app.test.contract");
-    let rows = failures(&result);
-    assert_eq!(rows.len(), 2, "{:?}", result.findings);
+    let out = exact_test(&dir.0, "app.test.contract");
+    let rows = failures(&out);
+    assert_eq!(rows.len(), 2, "{:?}", out.findings);
     assert!(rows[0].1.is_empty(), "{rows:?}");
     assert_eq!(rows[1].1.len(), 3, "{rows:?}");
     for (message, turn) in rows[1].1.iter().zip([1, 2, 1]) {
@@ -343,4 +492,66 @@ test "each refused turn is reported once, even across reload":
             "{rows:?}"
         );
     }
+    let checkpoint = out.result["tests"][1]["checkpoint"].as_str().unwrap();
+    let trace = format!(
+        "open /; press refuse; press refuse; open /; press refuse -> checkpoint {checkpoint}"
+    );
+    assert_eq!(out.findings.len(), 3);
+    assert_eq!(out.findings[0].actual.as_ref(), Some(&trace));
+    for finding in &out.findings[1..] {
+        assert_eq!(finding.lost.as_deref(), Some("The test failed."));
+        assert!(finding.actual.is_none());
+    }
+}
+
+#[test]
+fn a_refused_test_step_reports_only_its_own_cause() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(
+        dir.0.join("app.contract"),
+        r#"component App:
+  state query = ""
+  derive rows = range(query == "" ? 0 : 65537)
+  action expand:
+    query = "x"
+  view:
+    column:
+      input bind=query testId="query" aria-label="Query"
+      button "Expand" press=expand testId="expand"
+      button "Off" disabled=true press=expand testId="off"
+      text `Count ${rows.length}`
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.0.join("app.test.contract"),
+        r#"test "type":
+  type "query" "x"
+
+test "tap":
+  tap "expand"
+
+test "dropped after refusal":
+  tap "expand" expect refusal
+  tap "off"
+"#,
+    )
+    .unwrap();
+    let out = exact_test(&dir.0, "app.test.contract");
+    let rows = failures(&out);
+    assert_eq!(rows.len(), 3, "{:?}", out.findings);
+    for ((_, messages), step) in rows[..2].iter().zip(["Type", "Tap"]) {
+        assert_eq!(messages.len(), 1);
+        assert!(
+            messages[0].starts_with(&format!("the Contract test's {step} was refused")),
+            "{messages:?}"
+        );
+        assert!(messages[0].contains("derive `rows`"), "{messages:?}");
+        assert!(
+            messages[0].contains("IterationLimit { pc: "),
+            "{messages:?}"
+        );
+        assert!(messages[0].contains("65,536 list steps"), "{messages:?}");
+    }
+    assert_eq!(rows[2].1, ["the Contract test's Tap was refused"]);
 }

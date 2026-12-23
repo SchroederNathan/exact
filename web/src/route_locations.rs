@@ -1,56 +1,60 @@
 //! Location-table builders and cached checked-route lookups for static web publication.
 use crate::plan::Plan;
 
-pub(super) fn declared_rows<'a>(
-    plan: &'a Plan,
-) -> (
-    Vec<exact_location::Declared<'a>>,
-    Vec<&'a str>,
-    Vec<&'a str>,
-) {
-    let rows: Vec<_> = plan
-        .routes
-        .iter()
-        .map(|r| exact_location::Declared {
-            name: plan.str(r.name),
-            pattern: plan.str(r.pattern),
-            parent: r.parent.map(|p| p.0 as usize),
-            tab: r.tab,
-            notfound: r.notfound,
-            pages: plan
-                .route_static_pages(r)
-                .map(exact_location::StaticPages::new),
-        })
-        .collect();
-    let mut params = Vec::new();
-    for row in &rows {
-        for name in row.pattern.split('/').filter_map(|s| s.strip_prefix(':')) {
-            if !params.contains(&name) {
-                params.push(name);
-            }
-        }
-    }
-    let queries: Vec<_> = plan.query_params.iter().map(|q| plan.str(q.name)).collect();
-    (rows, params, queries)
+pub(crate) struct LocationParams<'a> {
+    rows: Vec<Vec<exact_location::Param<'a>>>,
+    tabs: Vec<&'a str>,
 }
 
-pub(crate) fn location_params(plan: &exact_plan::Plan) -> Vec<Vec<exact_location::Param<'_>>> {
+pub(crate) fn location_params(plan: &exact_plan::Plan) -> LocationParams<'_> {
     use exact_location::{Kind, Param};
-    plan.routes
+    let text = |name, required| Param {
+        name,
+        kind: Kind::Text,
+        required,
+    };
+    let mut tabs = Vec::new();
+    let rows = plan
+        .routes
         .iter()
         .map(|r| {
-            plan.str(r.pattern)
+            let pattern = plan.str(r.pattern);
+            if r.tab && !r.notfound && !pattern.contains(':') {
+                tabs.push(plan.str(r.name));
+            }
+            let mut params: Vec<_> = pattern
                 .split('/')
-                .filter_map(|s| s.strip_prefix(':').map(|n| (n, true)))
-                .chain(plan.query_params.iter().map(|q| (plan.str(q.name), false)))
-                .map(|(name, required)| Param {
-                    name,
-                    kind: Kind::Text,
-                    required,
-                })
-                .collect()
+                .filter_map(|s| s.strip_prefix(':'))
+                .map(|name| text(name, true))
+                .collect();
+            let captures = params.len();
+            params.reserve(plan.query_params.len());
+            for query in &plan.query_params {
+                let name = plan.str(query.name);
+                if !params[..captures].iter().any(|p| p.name == name) {
+                    params.push(text(name, false));
+                }
+            }
+            params
         })
-        .collect()
+        .collect();
+    LocationParams { rows, tabs }
+}
+
+pub(super) fn ancestor_tab<'a>(
+    tabs: &[&'a str],
+    mut parent: Option<u32>,
+    count: usize,
+    row: impl Fn(u32) -> Option<(&'a str, Option<u32>)>,
+) -> Option<&'a str> {
+    for _ in 0..count {
+        let (name, next) = row(parent?)?;
+        if tabs.contains(&name) {
+            return Some(name);
+        }
+        parent = next;
+    }
+    None
 }
 
 const MAIN_ONLY: &[exact_location::Place<'static>] = &[exact_location::Place::Main];
@@ -59,23 +63,40 @@ const MAIN_AND_CONTEXT: &[exact_location::Place<'static>] =
 
 pub(crate) fn location_rows<'a>(
     plan: &'a exact_plan::Plan,
-    params: &'a [Vec<exact_location::Param<'a>>],
+    params: &'a LocationParams<'a>,
 ) -> Vec<exact_location::Route<'a>> {
     use exact_location::{Presentation, Route};
+    let tabs = &params.tabs;
+
     plan.routes
         .iter()
-        .zip(params)
+        .zip(&params.rows)
         .filter(|(r, _)| !r.notfound)
-        .map(|(r, params)| Route {
-            name: plan.str(r.name),
-            pattern: plan.str(r.pattern),
-            params,
-            places: if r.tab { MAIN_AND_CONTEXT } else { MAIN_ONLY },
-            contexts: &[],
-            default_context: None,
-            outlets: &[],
-            parent: r.parent.map(|p| plan.str(plan.routes[p.0 as usize].name)),
-            presentation: Presentation::Column,
+        .map(|(r, params)| {
+            let name = plan.str(r.name);
+            let contexts = if !r.tab && tabs.len() >= 2 {
+                tabs.as_slice()
+            } else {
+                &[]
+            };
+            Route {
+                name,
+                pattern: plan.str(r.pattern),
+                params,
+                places: if r.tab { MAIN_AND_CONTEXT } else { MAIN_ONLY },
+                contexts,
+                default_context: if contexts.is_empty() {
+                    None
+                } else {
+                    ancestor_tab(tabs, r.parent.map(|p| p.0), plan.routes.len(), |idx| {
+                        let row = plan.routes.get(idx as usize)?;
+                        Some((plan.str(row.name), row.parent.map(|p| p.0)))
+                    })
+                },
+                outlets: &[],
+                parent: r.parent.map(|p| plan.str(plan.routes[p.0 as usize].name)),
+                presentation: Presentation::Column,
+            }
         })
         .collect()
 }
@@ -89,9 +110,6 @@ fn check_locations<'a>(
         let count = &_plan.facts.publication_work.location_checks;
         count.set(count.get() + 1);
     }
-    if _plan.facts.route_options.reserve_literals {
-        return exact_location::Routes::with_reserved_literals(rows).map_err(|e| e.to_string());
-    }
     let domains = _plan
         .routes
         .iter()
@@ -103,6 +121,10 @@ fn check_locations<'a>(
                 exact_location::StaticPages::new(_plan.route_static_pages(r)?),
             ))
         });
+    if _plan.facts.route_options.reserve_literals {
+        return exact_location::Routes::with_reserved_literals(rows, domains)
+            .map_err(|e| e.to_string());
+    }
     #[cfg(all(test, debug_assertions))]
     let table = if _plan.facts.publication_work.routing.is_some() {
         exact_location::Routes::observed_with_static_pages(rows, domains)
@@ -130,6 +152,14 @@ impl<'a> CheckedLocations<'a> {
         Self {
             rows,
             checked: Default::default(),
+        }
+    }
+
+    /// Locations another plan of the publication checked.
+    pub(crate) fn checked(checked: Result<exact_location::Routes<'a>, String>) -> Self {
+        Self {
+            rows: &[],
+            checked: checked.into(),
         }
     }
 }

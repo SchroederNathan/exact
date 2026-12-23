@@ -1,6 +1,114 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
+pub const EXPRESSION_RECORD: &str = "linked-expressions.json";
+
+/// The exact wire keys selected for this executable. Only builds with a
+/// bootstrap can serve as delivery evidence.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkedExpressions<B = Vec<Vec<u8>>> {
+    pub version: u32,
+    pub target: String,
+    pub executable_sha256: String,
+    pub bootstrap_sha256: Option<String>,
+    pub bodies: B,
+}
+
+impl<B> LinkedExpressions<B> {
+    pub fn new(executable: &[u8], bootstrap: Option<&[u8]>, bodies: B) -> Self {
+        let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+        Self {
+            version: 1,
+            target: "ios-arm64".into(),
+            executable_sha256: digest(executable),
+            bootstrap_sha256: bootstrap.map(digest),
+            bodies,
+        }
+    }
+}
+
+/// Collect the wire keys for a release after UIKit link generation has succeeded.
+pub fn linked_bodies(
+    plan: &exact_plan::Plan,
+    images: bool,
+) -> std::result::Result<Vec<Vec<u8>>, String> {
+    let usage = exact_core_link::admit_ios(plan, images)?.used;
+    let mut bodies = std::collections::BTreeSet::new();
+    each_expression(plan, &usage, exact_core_link::DYNAMIC.opcodes, |_, key| {
+        bodies.insert(key);
+    });
+    Ok(bodies.into_iter().map(|key| key.to_vec()).collect())
+}
+
+impl LinkedExpressions {
+    /// Count repeated references separately and retain their offsets for diagnostics.
+    pub fn each_missing(
+        &self,
+        plan: &exact_plan::Plan,
+        mut missing: impl FnMut(u32),
+    ) -> std::result::Result<(), String> {
+        use exact_core_plan::AdmissionHost::UIKit;
+        let usage = exact_core_link::DYNAMIC
+            .admit_on(UIKit, plan, |_, _| {})?
+            .used;
+        // A candidate must account for every opcode, including ones the build lacks.
+        each_expression(
+            plan,
+            &usage,
+            |_| true,
+            |offset, key| {
+                if self
+                    .bodies
+                    .binary_search_by(|b| b.as_slice().cmp(&key))
+                    .is_err()
+                {
+                    missing(offset);
+                }
+            },
+        );
+        Ok(())
+    }
+}
+
+fn each_expression<'a>(
+    plan: &'a exact_plan::Plan,
+    usage: &exact_core_plan::Counts,
+    opcodes: fn(&str) -> bool,
+    mut visit: impl FnMut(u32, exact_plan::CodeSlice<'a>),
+) {
+    if exact_core_plan::needs_session(plan, usage, opcodes) {
+        plan.each_code(&mut |row| {
+            if row.len > 0 {
+                visit(row.offset, plan.code_at(row));
+            }
+        });
+    }
+}
+
+pub(super) fn record_expressions(
+    product: &Product,
+    bootstrap: Option<&[u8]>,
+    bodies: Option<&[Vec<u8>]>,
+) -> Result<()> {
+    let path = product.bundle.with_file_name(EXPRESSION_RECORD);
+    let Some(bodies) = bodies else {
+        if path.try_exists()? {
+            fs::remove_file(path)?;
+        }
+        return Ok(());
+    };
+    let executable = fs::read(&product.executable)?;
+    let record = LinkedExpressions::new(&executable, bootstrap, bodies);
+    let dir = path.parent().unwrap();
+    let temp = tempfile::NamedTempFile::new_in(dir)?;
+    let mut writer = std::io::BufWriter::new(temp);
+    serde_json::to_writer(&mut writer, &record)?;
+    let temp = writer.into_inner().map_err(|e| e.to_string())?;
+    temp.persist(path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// The C declarations of the delivery link unit, kept beside its source.
 pub(super) const C_HEADER: &str = include_str!("../../../delivery/include/exact_delivery.h");
 
@@ -13,33 +121,9 @@ pub fn prepare(
     sources: &mut Vec<PathBuf>,
     packages: &native_views::local::Packages,
 ) -> Result<Option<Vec<u8>>> {
-    let path = app_dir.join("delivery.json");
-    if !path.is_file() {
-        return Ok(None);
-    }
-    let raw = fs::read(&path).map_err(|e| {
-        format!(
-            "read {}: {e}; supply a readable delivery.json",
-            path.display()
-        )
-    })?;
-    let (mut cfg, _) =
-        exact_delivery::DeliveryBootstrap::parse_and_validate(&raw).map_err(|e| {
-            format!(
-                "invalid {}: {e}; fix the signed root or delivery.json fields",
-                path.display()
-            )
-        })?;
-    use exact_module_schema::local::Release;
-    if cfg
-        .linked_capabilities
-        .iter()
-        .any(|item| item.starts_with(Release::CAPABILITY_PREFIX))
-    {
-        return Err("delivery.json cannot grant native module capabilities; these come from the linked providers".into());
-    }
+    let_or_return!(Some(mut cfg) = read(app_dir)? => Ok(None));
     if let Some(bytes) = &packages.receipt {
-        let release: Release = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        let release: exact_module_schema::local::Release = serde_json::from_slice(bytes)?;
         cfg.linked_capabilities
             .extend(release.delivery_capabilities());
     }
@@ -49,6 +133,87 @@ pub fn prepare(
     header.push_str(C_HEADER);
     sources.push(root().join("apple/delivery/swift/DeliveryHost.swift"));
     Ok(Some(bytes))
+}
+
+fn read(app_dir: &Path) -> Result<Option<exact_delivery::DeliveryBootstrap>> {
+    let path = app_dir.join("delivery.json");
+    return_if!(!path.is_file() => Ok(None));
+    let file = path.display();
+    let raw = fs::read(&path)
+        .map_err(|e| format!("read {file}: {e}; supply a readable delivery.json"))?;
+    let (cfg, _) = exact_delivery::DeliveryBootstrap::parse_and_validate(&raw)
+        .map_err(|e| format!("invalid {file}: {e}; fix the signed root or delivery.json fields"))?;
+    use exact_module_schema::local::Release;
+    reject_if!(cfg
+        .linked_capabilities
+        .iter()
+        .any(|item| item.starts_with(Release::CAPABILITY_PREFIX)) =>
+        "delivery.json cannot grant native module capabilities; these come from the linked providers".into());
+    Ok(Some(cfg))
+}
+
+/// Records the Mac host features a build linked in its bundled `delivery.json`, bound to the
+/// `plan.bin` it ships. The installed app and the signer refuse an update whose list names a
+/// feature the installed executable lacks (LLP 1172.014 E2).
+pub fn record_mac_host<'a>(
+    bootstrap: &[u8],
+    linked: impl IntoIterator<Item = &'a str>,
+    plan: &[u8],
+) -> Result<Vec<u8>> {
+    use exact_delivery::{DeliveryBootstrap, MAC_HOST, MAC_PLAN};
+    let mut cfg: DeliveryBootstrap = serde_json::from_slice(bootstrap)?;
+    let caps = &mut cfg.linked_capabilities;
+    if caps.iter().any(|cap| cap.starts_with("host.macos.")) {
+        return Err("delivery.json cannot declare host.macos capabilities; the Mac build records the features it links".into());
+    }
+    caps.insert(MAC_HOST.into());
+    caps.extend(linked.into_iter().map(|name| format!("{MAC_HOST}.{name}")));
+    caps.insert(format!("{MAC_PLAN}{:x}", Sha256::digest(plan)));
+    let bytes = serde_json::to_vec(&cfg).map_err(|e| format!("serialize delivery.json: {e}"))?;
+    DeliveryBootstrap::parse_and_validate(&bytes)
+        .map_err(|e| format!("generated delivery.json: {e}"))?;
+    Ok(bytes)
+}
+
+pub(crate) fn check_ios(
+    plan: &exact_plan::Plan,
+    linked: impl FnOnce() -> Result<bool>,
+) -> Option<(&'static str, String)> {
+    let (key, missing) = exact_apple_stamp::classify::unlinked_delivery(plan)?;
+    if exact_core_plan::any_command(plan, |name, n| {
+        name == exact_core_plan::DELIVERY_CHECK && n != 0
+    }) {
+        return Some((key, "Call deliveryCheck() without arguments. The installed delivery.json supplies the origin.".into()));
+    }
+    match linked() {
+        Ok(true) => None,
+        Ok(false) => Some((key, missing.into())),
+        Err(error) => Some((key, error.to_string())),
+    }
+}
+
+pub(crate) fn configured(app_dir: &Path) -> Result<bool> {
+    read(app_dir).map(|cfg| cfg.is_some())
+}
+
+pub(super) fn link_checks(prefix: &str, header: &mut String, swift: &mut String) {
+    use std::fmt::Write;
+    let _ = write!(
+        header,
+        "bool {prefix}take_delivery_check(void *);\nbool {prefix}delivery_checked(void *, uint8_t, uint64_t, bool);\n"
+    );
+    let _ = write!(
+        swift,
+        "let takeDeliveryCheck = {prefix}take_delivery_check\nlet deliveryChecked = {prefix}delivery_checked\nextension DeliveryHost.CheckStatus {{ var code: UInt8 {{ switch self {{\n"
+    );
+    for (code, name) in exact_core_plan::host_facts::DELIVERY_CHECK_STATES
+        .iter()
+        .enumerate()
+    {
+        let _ = writeln!(swift, "case .{name}: return {code}");
+    }
+    swift.push_str("} } }\n");
+    swift.push_str(include_str!("../../../delivery/swift/Checks.swift"));
 }
 
 /// The delivery hooks a build's `Links.swift` carries: none without `delivery.json`, the
@@ -80,18 +245,15 @@ pub(super) fn stage_bundle_assets(
 ) -> Result<()> {
     let exls = exact_loader::exls::encode_for_plan(plan);
     write_bundle(bundle, canonical, origin, plan, ibc, exls.as_deref())?;
-    fs::write(bundle.join("hello.plan"), plan).map_err(|e| e.to_string())?;
-    let exls_path = bundle.join("launch.exls");
-    if let Some(exls_bytes) = &exls {
-        fs::write(&exls_path, exls_bytes).map_err(|e| e.to_string())?;
-    } else if exls_path.exists() {
-        let _ = fs::remove_file(&exls_path);
-    }
-    let asset = bundle.join("app.ibc");
-    if let Some(bytes) = ibc {
-        fs::write(asset, bytes).map_err(|e| e.to_string())?;
-    } else if asset.exists() {
-        fs::remove_file(asset).map_err(|e| e.to_string())?;
+    fs::write(bundle.join("hello.plan"), plan)?;
+    for (name, bytes) in [("launch.exls", exls.as_deref()), ("app.ibc", ibc)] {
+        let path = bundle.join(name);
+        if let Some(bytes) = bytes {
+            fs::write(&path, bytes)?;
+        } else if let Err(error) = fs::remove_file(&path) {
+            reject_if!(error.kind() != std::io::ErrorKind::NotFound =>
+                "could not remove stale {name} ({error})");
+        }
     }
     Ok(())
 }
@@ -107,17 +269,11 @@ pub(super) fn write_bundle(
     ibc: Option<&[u8]>,
     exls: Option<&[u8]>,
 ) -> Result<()> {
-    match origin {
-        Some(origin) => record(
-            bundle,
-            canonical,
-            origin_product::RESOURCE,
-            &origin.envelope,
-            ibc,
-            None,
-        ),
-        None => record(bundle, canonical, "hello.plan", plan, ibc, exls),
-    }
+    let (name, plan, exls) = match origin {
+        Some(origin) => (origin_product::RESOURCE, origin.envelope.as_slice(), None),
+        None => ("hello.plan", plan, exls),
+    };
+    record(bundle, canonical, name, plan, ibc, exls)
 }
 
 pub fn record(
@@ -128,48 +284,62 @@ pub fn record(
     ibc: Option<&[u8]>,
     exls: Option<&[u8]>,
 ) -> Result<()> {
-    let Some(canonical) = canonical else {
-        return Ok(());
-    };
-    fs::write(bundle.join("delivery.json"), canonical).map_err(|e| e.to_string())?;
+    let_or_return!(Some(canonical) = canonical => Ok(()));
+    fs::write(bundle.join("delivery.json"), canonical)?;
     let blob = |bytes: &[u8]| exact_delivery::Blob {
         sha256: Sha256::digest(bytes).into(),
         bytes: bytes.len() as u64,
     };
     let mut map = BTreeMap::from([(name, blob(plan))]);
-    if let Some(ibc) = ibc {
-        map.insert("app.ibc", blob(ibc));
-    }
-    if let Some(exls) = exls {
-        map.insert("launch.exls", blob(exls));
+    for (name, bytes) in [("app.ibc", ibc), ("launch.exls", exls)] {
+        if let Some(bytes) = bytes {
+            map.insert(name, blob(bytes));
+        }
     }
     let assets =
         serde_json::to_vec(&map).map_err(|e| format!("serialize delivery-assets.json: {e}"))?;
-    fs::write(bundle.join("delivery-assets.json"), assets).map_err(|e| e.to_string().into())
+    fs::write(bundle.join("delivery-assets.json"), assets).map_err(Into::into)
 }
 
 /// Appends the delivery link unit beside the archive the app already selected, so delivery
 /// adds only its own code and replaces nothing the app links (P9).
 pub(super) fn link(args: &mut Vec<String>, delivery: bool, simulator: bool) -> Result<()> {
     if delivery {
-        let archive = build_archive(&root(), catalogue::target(simulator), "delivery")?;
+        let archive = build_archive(catalogue::target(simulator), "delivery", None, false)?;
         args.push(archive.display().to_string());
     }
     Ok(())
 }
 
 /// Build the same delivery runtime on a non-UIKit Apple target.
-pub fn target_archive(target: &str) -> Result<PathBuf> {
-    build_archive(&root(), target, "delivery")
+pub fn target_archive(plan: &CoreArchivePlan) -> Result<PathBuf> {
+    build_archive(&plan.target, "delivery", None, plan.development)
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct AccountArchive<'a> {
+    pub catalogue: &'a str,
+    pub paged: bool,
+    pub origin: &'a origin::Origin,
+    pub button_hints: bool,
 }
 
 /// Builds the opt-in link unit `exact-apple-<unit>` (`delivery`, `auth` or `account-origin`)
 /// as a static archive for `target` with the device recipe, through its wrapper snapshot like
 /// every device archive. An hourly row builds it in the compiler directory it owns.
-pub(super) fn build_archive(root: &Path, target: &str, unit: &str) -> Result<PathBuf> {
+pub(super) fn build_archive(
+    target: &str,
+    unit: &str,
+    account: Option<AccountArchive<'_>>,
+    development: bool,
+) -> Result<PathBuf> {
+    let root = root();
     let library = format!("exact_apple_{}", unit.replace('-', "_"));
     let package = format!("exact-apple-{unit}");
-    let name = format!("rust-{unit}");
+    let suffix = if development { "-development" } else { "" };
+    // The account archive publishes the scene. Its array IDs must match Scene.swift.
+    let catalogue = account.map_or("rust", |a| a.catalogue);
+    let name = format!("{catalogue}-{unit}{suffix}");
     let target_dir = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET")
         .map(|target| PathBuf::from(target).join(&name))
         .or_else(|| {
@@ -179,26 +349,34 @@ pub(super) fn build_archive(root: &Path, target: &str, unit: &str) -> Result<Pat
         .unwrap_or_else(|| root.join("target/skelios").join(&name));
     let directory = target_dir.to_str().ok_or("the archive path is not UTF-8")?;
     let mut args = rust_archive_in(target, directory, &package);
+    let mut flags = Vec::new();
+    if let Some(account) = account {
+        let app = account.origin;
+        catalogue_flags(&mut flags, catalogue, app.account_images);
+        flags.extend(cfgs([(account.button_hints, "exact_advisory")]));
+        let clipboard = app.account_clipboard;
+        for feature in selected([
+            (clipboard, "exact-apple-session/clipboard-writer"),
+            (app.account_gestures, "exact-apple-session/gestures"),
+            (app.account_files, "account-files"),
+            (app.account_sources && !app.account_files, "app-sources"),
+        ]) {
+            args.extend(strings(&["--features", feature]));
+        }
+    }
+    if development && !target.ends_with("-darwin") {
+        flags.extend(["--cfg", IOS_DEVELOPMENT]);
+    } else {
+        flags.extend_from_slice(release_size_flags(target, development));
+    }
+    push_rustflags(&mut args, &flags);
     args.push("--message-format=json".into());
-    let cargo = catalogue::device_cargo(root, &target_dir, &mut args)?;
-    let output = catalogue::run_recipe_command(root, cargo, "cargo", &args)
-        .map_err(|e| format!("{package} build failed for {target}: {e}"))?;
-    output
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|row| {
-            row["reason"] == "compiler-artifact" && row["target"]["name"] == library.as_str()
-        })
-        .filter_map(|row| {
-            row["filenames"]
-                .as_array()?
-                .iter()
-                .filter_map(|path| path.as_str())
-                .map(PathBuf::from)
-                .find(|path| path.extension().is_some_and(|ext| ext == "a"))
-        })
-        .next()
-        .ok_or_else(|| format!("Cargo did not report the {package} archive").into())
+    let mut cargo = catalogue::device_cargo(&root, &target_dir, &mut args)?;
+    if let Some(account) = account {
+        origin_product::select_code(&mut cargo, account.paged);
+    }
+    core_product::run_archive(cargo, &args, &library)
+        .map_err(|e| format!("{package} build failed for {target}: {e}").into())
 }
 
 #[cfg(test)]
@@ -207,252 +385,5 @@ pub(super) fn build_archive(root: &Path, target: &str, unit: &str) -> Result<Pat
 mod signed;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use ring::signature::{Ed25519KeyPair, KeyPair};
-
-    #[test]
-    fn signed_local_updates_check_the_linked_provider_and_restore_the_last_good_plan() {
-        use super::signed::{blob, boot, Fixture, NOW, SCHEMA};
-        use exact_delivery::{ActiveRelease, Error};
-        use exact_module_schema::{local, Target};
-        use std::io::Read;
-
-        let mut fixture = Fixture::new();
-        let source = root().join("apps/frame");
-        let tmp = tempfile::tempdir().unwrap();
-        let app = tmp.path();
-        let module = Path::new("modules/camera");
-        fs::create_dir_all(app.join(module).join("ios")).unwrap();
-        for item in [
-            "app.json",
-            "modules/camera/module.contract",
-            "modules/camera/ios/Camera.swift",
-            "modules/camera/ios/Capture.swift",
-            "modules/camera/ios/Sample.swift",
-            "modules/camera/ios/Viewfinder.swift",
-        ] {
-            fs::copy(source.join(item), app.join(item)).unwrap();
-        }
-        let original = fs::read_to_string(source.join("app.contract")).unwrap();
-        let compile = |color: &str| {
-            fs::write(app.join("app.contract"), original.replace("#FF582D", color)).unwrap();
-            let plan = contract::compile_path(&app.join("app.contract")).unwrap();
-            let receipt = local::inspect(app, &plan, Target::Ios).unwrap();
-            (plan, receipt)
-        };
-        let (plan, linked) = compile("#FF582D");
-        let packages = native_views::local::ios(&plan, app).unwrap();
-        let config = bootstrap(&signed_root());
-        let mut forged = config.clone();
-        forged["linked_capabilities"] = serde_json::json!(["exact.module.v1.injected"]);
-        fs::write(app.join("delivery.json"), forged.to_string()).unwrap();
-        let err = prepare(app, &mut String::new(), &mut vec![], &packages).unwrap_err();
-        assert!(err
-            .to_string()
-            .contains("cannot grant native module capabilities"));
-        fs::write(app.join("delivery.json"), config.to_string()).unwrap();
-        let bytes = prepare(app, &mut String::new(), &mut vec![], &packages)
-            .unwrap()
-            .unwrap();
-        let cfg: exact_delivery::DeliveryBootstrap = serde_json::from_slice(&bytes).unwrap();
-        fixture.envelope.target = cfg.target;
-        fixture.envelope.plan_format = exact_plan::FORMAT_VERSION;
-        fixture.envelope.linked_capabilities = cfg.linked_capabilities;
-        assert_eq!(
-            fixture.envelope.linked_capabilities,
-            linked.delivery_capabilities()
-        );
-        assert!(!fixture.envelope.linked_capabilities.is_empty());
-        let mut store = fixture.open();
-        let update = |sequence, color| {
-            let (plan, receipt) = compile(color);
-            let bytes = plan.encode();
-            let mut manifest = fixture.manifest(&[("hello.plan", &bytes)]);
-            manifest.linked_capabilities = receipt.delivery_capabilities();
-            (fixture.signed(sequence, &manifest), bytes)
-        };
-        let install = |store: &mut exact_delivery::Delivery, seq, color| {
-            let (signed, bytes) = update(seq, color);
-            let id = store.stage_update(signed.input(), SCHEMA).unwrap();
-            store
-                .stage_blob(id, blob(&bytes).sha256, &bytes[..])
-                .unwrap();
-            store.activate_at(id, SCHEMA, || Some(NOW)).unwrap();
-            (id, bytes)
-        };
-        let (healthy, bytes) = install(&mut store, 1, "#010203");
-        let attempt = boot(&mut store, healthy);
-        store.mark_first_pixel(attempt, 1).unwrap();
-        store.mark_healthy(attempt, 30_001).unwrap();
-        let (bad, _) = install(&mut store, 2, "#A0B0C0");
-        let attempt = boot(&mut store, bad);
-        store.mark_first_pixel(attempt, 1).unwrap();
-        let restored = store
-            .report_unhealthy(attempt, "regression", SCHEMA, 2)
-            .unwrap();
-        assert_eq!(restored, ActiveRelease::Staged(healthy));
-        fs::write(app.join(module).join("ios/Sample.swift"), "// new provider").unwrap();
-        let (changed, _) = update(3, "#112233");
-        assert!(matches!(
-            store.stage_update(changed.input(), SCHEMA),
-            Err(Error::Envelope(_))
-        ));
-        let mut store = fixture.restart(store);
-        assert_eq!(store.select_launch().unwrap(), restored);
-        let mut saved = vec![];
-        store
-            .open_generation(restored)
-            .unwrap()
-            .open_asset("hello.plan")
-            .unwrap()
-            .read_to_end(&mut saved)
-            .unwrap();
-        assert_eq!(saved, bytes);
-        assert_ne!(saved, plan.encode());
-    }
-
-    fn hex(bytes: &[u8]) -> String {
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
-    }
-
-    /// A self-signed root for `app.exact.apple`/`prod`, valid for the next 90 days.
-    fn signed_root() -> String {
-        let key = Ed25519KeyPair::from_seed_unchecked(&[9; 32]).unwrap();
-        let public = key.public_key().as_ref();
-        let entry = format!("{} {}", hex(&Sha256::digest(public)), hex(public));
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        let payload = format!(
-            "exact-trust-v1:root\ndomain app.exact.apple\nchannel prod\nversion 1\n\
-             issued_at {}\nexpires_at {}\nfreshness automated:86400\n\
-             max_targets_validity 86400\nroot_threshold 1\nroot_keys 1\n{entry}\n\
-             targets_threshold 1\ntargets_keys 1\n{entry}\ntimestamp_threshold 1\n\
-             timestamp_keys 1\n{entry}",
-            now - 60,
-            now + 86_400 * 90
-        );
-        let sig = key.sign(payload.as_bytes());
-        let key_id = hex(&Sha256::digest(public));
-        format!("{payload}\n---\nsig {key_id} {}\n", hex(sig.as_ref()))
-    }
-
-    fn bootstrap(root_text: &str) -> serde_json::Value {
-        serde_json::json!({
-            "domain": "app.exact.apple",
-            "channel": "prod",
-            "origin": "https://updates.exact.example/app/metadata.json",
-            "root_version": 1,
-            "root_text": root_text,
-            "target": "ios-arm64",
-            "runtime_abi": 1,
-            "plan_format": 1,
-            "schema_version": 1
-        })
-    }
-
-    #[test]
-    fn prepare_selects_delivery_only_for_a_valid_signed_bootstrap() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (mut header, mut sources) = (String::new(), Vec::new());
-        let packages = native_views::local::Packages::default();
-        assert!(prepare(tmp.path(), &mut header, &mut sources, &packages)
-            .unwrap()
-            .is_none());
-        assert!(header.is_empty() && sources.is_empty());
-
-        // Only the signature differs from a valid bootstrap, so the refusal is the signature's.
-        let root = signed_root();
-        let sig = root.rfind(' ').unwrap() + 1;
-        let flipped = if &root[sig..sig + 1] == "0" { "1" } else { "0" };
-        let forged = format!("{}{flipped}{}", &root[..sig], &root[sig + 1..]);
-        let path = tmp.path().join("delivery.json");
-        fs::write(&path, bootstrap(&forged).to_string()).unwrap();
-        let err = prepare(tmp.path(), &mut header, &mut sources, &packages).unwrap_err();
-        assert!(
-            err.to_string().contains("InsufficientSignatures"),
-            "a forged root must be refused by its signature, got: {err}"
-        );
-        assert!(header.is_empty() && sources.is_empty());
-
-        fs::write(&path, bootstrap(&root).to_string()).unwrap();
-        let canonical = prepare(tmp.path(), &mut header, &mut sources, &packages)
-            .unwrap()
-            .unwrap();
-        let parsed: serde_json::Value = serde_json::from_slice(&canonical).unwrap();
-        assert_eq!(parsed["origin"], bootstrap(&root)["origin"]);
-        assert_eq!(header, C_HEADER);
-        assert!(header.contains("exact_delivery_crash_marker_retain"));
-        assert!(sources[0].ends_with("apple/delivery/swift/DeliveryHost.swift"));
-    }
-
-    #[test]
-    fn bundle_records_the_plan_digest_only_for_delivery_apps() {
-        let tmp = tempfile::tempdir().unwrap();
-        write_bundle(tmp.path(), None, None, b"plan", None, None).unwrap();
-        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
-
-        write_bundle(tmp.path(), Some(b"{}"), None, b"plan", None, None).unwrap();
-        let assets: BTreeMap<String, exact_delivery::Blob> =
-            serde_json::from_slice(&fs::read(tmp.path().join("delivery-assets.json")).unwrap())
-                .unwrap();
-        assert_eq!(assets.keys().collect::<Vec<_>>(), ["hello.plan"]);
-        let plan = assets["hello.plan"];
-        assert_eq!(plan.bytes, 4);
-        assert_eq!(plan.sha256, <[u8; 32]>::from(Sha256::digest(b"plan")));
-        assert_eq!(fs::read(tmp.path().join("delivery.json")).unwrap(), b"{}");
-
-        // When an app bundles `app.ibc` and `launch.exls`, delivery-assets.json records all digests atomically.
-        let with_ibc = tempfile::tempdir().unwrap();
-        write_bundle(
-            with_ibc.path(),
-            Some(b"{}"),
-            None,
-            b"plan",
-            Some(b"IBC2-payload"),
-            Some(b"EXLS-bytes"),
-        )
-        .unwrap();
-        let assets: BTreeMap<String, exact_delivery::Blob> = serde_json::from_slice(
-            &fs::read(with_ibc.path().join("delivery-assets.json")).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            assets.keys().collect::<Vec<_>>(),
-            ["app.ibc", "hello.plan", "launch.exls"]
-        );
-        assert_eq!(assets["app.ibc"].bytes, 12);
-        assert_eq!(assets["launch.exls"].bytes, 10);
-        assert_eq!(
-            assets["app.ibc"].sha256,
-            <[u8; 32]>::from(Sha256::digest(b"IBC2-payload"))
-        );
-
-        // An origin product launches from its envelope, so that is the asset recorded.
-        let origin = tempfile::tempdir().unwrap();
-        record(
-            origin.path(),
-            Some(b"{}"),
-            origin_product::RESOURCE,
-            b"envelope",
-            None,
-            None,
-        )
-        .unwrap();
-        let assets: BTreeMap<String, exact_delivery::Blob> =
-            serde_json::from_slice(&fs::read(origin.path().join("delivery-assets.json")).unwrap())
-                .unwrap();
-        assert_eq!(assets.keys().collect::<Vec<_>>(), ["origin.plan"]);
-        assert_eq!(assets["origin.plan"].bytes, 8);
-
-        let mut args = vec!["libexact_apple_session.a".to_string()];
-        link(&mut args, false, true).unwrap();
-        assert_eq!(
-            args,
-            ["libexact_apple_session.a"],
-            "no delivery, no link unit"
-        );
-    }
-}
+#[path = "delivery_tests.rs"]
+mod tests;

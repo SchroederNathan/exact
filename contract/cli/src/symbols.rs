@@ -493,6 +493,11 @@ impl<'a> Resolver<'a> {
                 .define("font", &font.name, names.name(font.span), None, None);
         }
         for shape in &self.file.shapes {
+            // The generated viewport and its shape borrow the root component's
+            // span. Neither declares a name there (LLP 1223.001 D2).
+            if shape.name == EXACT_RM_SHAPE {
+                continue;
+            }
             let at = self
                 .graph
                 .define("shape", &shape.name, names.name(shape.span), None, None);
@@ -570,6 +575,9 @@ impl<'a> Resolver<'a> {
                 }
             }
             for resource in &c.resources {
+                if resource.name == EXACT_RM_RESOURCE {
+                    continue;
+                }
                 self.graph.define(
                     "resource",
                     &resource.name,
@@ -829,8 +837,9 @@ impl<'a> Resolver<'a> {
                 self.expr(&b.expr);
             }
             for r in &c.resources {
-                self.graph
-                    .source(&r.source, self.file.names.sources[&r.span]);
+                if let Some(&at) = self.file.names.sources.get(&r.span) {
+                    self.graph.source(&r.source, at);
+                }
                 // Over a list, the arguments and the key read the element.
                 if let Some(each) = &r.each {
                     self.expr(&each.list);
@@ -1205,15 +1214,7 @@ impl<'a> Resolver<'a> {
         match (a.name.as_str(), &a.value) {
             ("id" | "testId", Expr::Str(..)) => {}
             ("font-family", Expr::Str(name, span)) => self.refer("font", name, *span, None, None),
-            ("class", Expr::Ident(name, span)) => self.refer("style", name, *span, None, None),
-            ("class", Expr::Ternary(cond, yes, no, _)) => {
-                self.expr(cond);
-                for side in [yes, no] {
-                    if let Expr::Ident(name, span) = &**side {
-                        self.refer("style", name, *span, None, None);
-                    }
-                }
-            }
+            ("class", value) => self.class_expr(value),
             ("navigationBack" | "contextTarget" | "popovertarget", Expr::Str(id, span)) => {
                 self.graph.id(id, *span)
             }
@@ -1228,10 +1229,27 @@ impl<'a> Resolver<'a> {
             _ => self.expr(&a.value),
         }
     }
+    fn class_expr(&mut self, expr: &Expr) {
+        match expr {
+            Expr::Ident(name, span) => self.refer("style", name, *span, None, None),
+            Expr::None(_) => {}
+            Expr::Ternary(cond, yes, no, _) => {
+                self.expr(cond);
+                self.class_expr(yes);
+                self.class_expr(no);
+            }
+            other => self.expr(other),
+        }
+    }
     fn expr(&mut self, expr: &Expr) {
         match expr {
             Expr::Ident(name, span) => self.name(name, *span),
             Expr::Member(base, field, span) => {
+                // Even when a query reuses an authored viewport, the field
+                // read spans the media feature (e.g. `max-width`).
+                if matches!(&**base, Expr::Ident(name, _) if name == EXACT_RM_RESOURCE) {
+                    return;
+                }
                 self.expr(base);
                 if let Ty::Record(shape) = self.infer(base) {
                     self.refer("field", field, *span, None, Some(&shape));

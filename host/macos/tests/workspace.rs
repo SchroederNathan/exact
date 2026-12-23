@@ -118,74 +118,206 @@ fn only_workspace_apps_declare_the_document_class() {
     assert!(desktop.contains("file&amp;title"));
 }
 
+#[test]
+fn macos_scroll_selection_preserves_workspace_panes_and_matches_full_check() {
+    use exact_schema::NodeType;
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("app.json"),
+        json!({
+            "app": {"name": "Sample", "id": "com.example.sample"},
+            "host": {"macos": {"workspace": workspace()}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let contract_path = dir.path().join("app.contract");
+    let source = r#"component App:
+  state s = 180
+  state i = 220
+  state title = "Note"
+  state body = "Hello"
+  view:
+    row:
+      column testId="source" width=s overflow-y="auto":
+        view height=80
+      input type="range" testId="source-width" aria-label="Source width" value=s
+      column testId="items" width=i:
+        scroll testId="rows" height=100:
+          text "Row"
+      input type="range" testId="items-width" aria-label="Items width" value=i
+      column testId="detail" flex=1:
+        input type="text" testId="title" aria-label="Title" value=title
+        textarea testId="body" aria-label="Body" value=body
+        column testId="notes" height=40 overflow-y="auto":
+          view height=80
+        column testId="reversed" height=40 overflow-y="auto" flex-direction="column-reverse":
+          view height=80
+"#;
+    std::fs::write(&contract_path, source).unwrap();
+    let (mut fast, map) = contract::compile_path_mapped(&contract_path).unwrap();
+    let mut full = fast.clone();
+    exact_macos::admit::select_scroll_views(&mut fast, &map);
+    map.select_native_scroll_views(&mut full, "macos", |p, linked| {
+        exact_macos::admit::check_macos_plan(p, map.compiled_app_root(), Some(&map), false, linked)
+    });
+    let kinds = |p: &exact_plan::Plan| p.nodes.iter().map(|n| n.node_type).collect::<Vec<_>>();
+    assert_eq!(kinds(&fast), kinds(&full));
+    let kind_of = |p: &exact_plan::Plan, target: &str| {
+        p.nodes
+            .iter()
+            .find(|node| {
+                node.bindings.iter().any(|id| {
+                    let b = p.binding(id);
+                    b.kind == exact_plan::BindingKind::Prop
+                        && b.id == exact_schema::PropId::TestId as u16
+                        && exact_apple_tool::selection::literal_string(p, b.expr) == Some(target)
+                })
+            })
+            .unwrap()
+            .node_type
+    };
+    assert_eq!(kind_of(&fast, "source"), NodeType::View as u8);
+    assert_eq!(kind_of(&fast, "notes"), NodeType::ScrollView as u8);
+    assert_eq!(kind_of(&fast, "reversed"), NodeType::View as u8);
+    assert!(
+        exact_macos::admit::check_macos_plan(&fast, dir.path(), Some(&map), false, true).is_ok()
+    );
+}
+
+#[cfg(target_os = "macos")]
+fn run_swift(dir: &std::path::Path, sources: &[&str]) {
+    use std::process::Command;
+    let bin = dir.join("check");
+    let status = Command::new("xcrun")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["swiftc", "-o"])
+        .arg(&bin)
+        .args(sources)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(Command::new(bin).status().unwrap().success());
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "executes the native Swift rules without a window server"]
 fn seeded_workspace_native_rules() {
-    use std::process::Command;
     let dir = tempfile::tempdir().unwrap();
-    let bin = dir.path().join("rules");
-    let status = Command::new("xcrun")
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .args([
-            "swiftc",
-            "swift/WorkspaceRules.swift",
-            "tests/WorkspaceRulesTests.swift",
-            "-o",
-        ])
-        .arg(&bin)
-        .status()
-        .unwrap();
-    assert!(status.success());
-    assert!(Command::new(&bin).status().unwrap().success());
+    let rules = "swift/WorkspaceRules.swift";
+    run_swift(dir.path(), &[rules, "tests/WorkspaceRulesTests.swift"]);
 }
 
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "executes native AppKit layer, placement, key-listener and scroll-extent parity"]
 fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
-    use std::{fs, process::Command};
+    use exact_macos::build::{emit_links, select_for_plan};
+    // Exercise the generated fallbacks for a plain scroll without placement rows or pins.
+    let plan =
+        contract::compile("component App:\n  view:\n    scroll height=180:\n      text \"Row\"\n")
+            .unwrap();
+    let selected = select_for_plan(&plan, &MacosAppConfig::defaults_for("plain"), true);
+    assert!(selected.scroll && !selected.native_hints && !selected.pinned_headers);
+    let (_, plain) = emit_links(&selected);
+    let start = plain.find("struct MacHeaderFace").unwrap();
+    let end = plain.find("func applyMacSectionHeaders(").unwrap();
+    let headers = &plain[start..end + plain[end..].find('\n').unwrap()];
+    let scroll_links = plain
+        .lines()
+        .filter(|line| {
+            line.contains("func appList")
+                || line.contains("func setAppScrollActive(")
+                || line.contains("typealias ListPlacementRow")
+                || line.contains("typealias MacGeometryClip")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let host = include_str!("../swift/SessionView.swift");
+    let focus = &host[host.find("  func acceptsMacEditor(").unwrap()
+        ..host.find("  func deliverMacNodeFocus(").unwrap()];
     let text = include_str!("../swift/Text.swift");
-    let ap_start = text.find("/// Resolves the drawing appearance").unwrap();
-    let appearance = &text[ap_start..];
+    let zoom = include_str!("../swift/PageZoom.swift");
+    let appearance = &text[text.find("func macViewAppearance(").unwrap()..];
     let links = include_str!("../src/links_optional.rs");
-    let key_start = links
-        .find("typealias MacKeyListeners = MacProjectionIndex<UInt32>")
-        .unwrap();
-    let key_end = links[key_start..].find("\n\"#,").unwrap();
-    let key_sync = &links[key_start..key_start + key_end];
+    let alias = "typealias MacKeyListeners = MacProjectionIndex<UInt32>";
+    let keys = &links[links.find(alias).unwrap()..];
+    let (key_sync, _) = keys.split_once("\n\"#").unwrap();
+    use exact_scene::shadow::{encode_base64_wire, ShadowLayer};
+    let outer = ShadowLayer {
+        inset: false,
+        offset_x: 1.,
+        offset_y: 2.,
+        blur: 8.,
+        spread: 1.5,
+        light_rgba: 0x28,
+        dark_rgba: 0x55,
+    };
+    let wire = encode_base64_wire(&[outer]).unwrap();
+    let inset = ShadowLayer {
+        inset: true,
+        ..outer
+    };
+    let layered = encode_base64_wire(&[
+        inset,
+        outer,
+        ShadowLayer {
+            offset_x: -3.,
+            ..inset
+        },
+    ])
+    .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("main.swift");
-    fs::write(
+    std::fs::write(
         &source,
         [
+            &zoom[zoom.find("@MainActor func macRasterScale(").unwrap()..],
             include_str!("../swift/IdentifiedView.swift"),
             include_str!("../swift/Borders.swift"),
             include_str!("../swift/Controls.swift"),
+            include_str!("../swift/TabStrip.swift"),
             include_str!("../swift/WorkspaceRules.swift"),
+            &scroll_links,
             include_str!("../swift/Scroll.swift"),
+            include_str!("../swift/ScrollReports.swift"),
+            include_str!("../../../apple/list-placement/AppliedPlacement.swift"),
+            include_str!("../swift/StripReader.swift"),
+            include_str!("../swift/DeferredDisplays.swift"),
             include_str!("../swift/NoInspectorReader.swift"),
-            include_str!("../swift/SectionHeaders.swift"),
+            headers,
             include_str!("../swift/GroupedLines.swift"),
             include_str!("../swift/DocumentMotion.swift"),
             include_str!("../swift/Applier.swift"),
             appearance,
             key_sync,
+            "extension SessionView {",
+            focus,
+            "}",
+            include_str!("../swift/Router.swift"),
+            include_str!("../swift/Transform.swift"),
+            include_str!("../swift/BitmapCache.swift"),
+            include_str!("../swift/BoxShadow.swift"),
+            exact_scene::SHADOW_SWIFT,
+            &format!("let shadowWire = {wire:?}, layeredWire = {layered:?}"),
+            &format!(
+                "let macDisplayNoneMask: UInt32 = {}\n\
+                 let macSelectedMask: UInt32 = {}\n\
+                 let macCheckedMask: UInt32 = {}",
+                exact_scene::state::DISPLAYNONE,
+                exact_scene::state::SELECTED,
+                exact_scene::state::CHECKED
+            ),
+            include_str!("HiddenViews.swift"),
+            include_str!("HotPathReuse.swift"),
             include_str!("HotPathParity.swift"),
         ]
         .join("\n"),
     )
     .unwrap();
-    let output = Command::new("xcrun")
-        .arg("swift")
-        .arg(source)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    run_swift(dir.path(), &[source.to_str().unwrap()]);
 }
 
 #[test]
@@ -230,4 +362,47 @@ component App:
     let mut missing = workspace();
     missing["rows"] = json!("absent");
     assert!(config(missing).unwrap().validate_workspace(&plan).is_err());
+}
+
+#[test]
+fn seeded_workspace_table_requires_a_rectangular_keyed_page() {
+    use exact_macos::build::{emit_links, preview_recipe_args};
+    let source = include_str!("words/app.contract");
+    let plan = contract::compile(source).unwrap();
+    let mut config = MacosAppConfig::parse_json(include_str!("words/app.json"), "Words").unwrap();
+    for (old, new) in [
+        (" id=\"caf\u{e9}\"", ""),
+        ("id=\"cafe\u{301}\"", "id=\"reads\""),
+        ("thead:", "thead:\n              tr:\n                th id=\"extra\":\n                  text \"Second\""),
+        ("                  td:\n                    text w.last\n", ""),
+        ("text \"Meaning\"", "button press=sort(\"reads\"):\n                    text \"A\"\n                  button press=sort(\"last\"):\n                    text \"B\""),
+        ("text w.meaning", "button press=select(w.id, w.meaning):\n                      text w.meaning"),
+        ("button press=select(w.id, w.meaning)", "column"),
+    ] {
+        let bad = source.replacen(old, new, 1);
+        assert_ne!(bad, source);
+        let mutated = contract::compile(&bad).unwrap();
+        let error = config.validate_workspace(&mutated).unwrap_err();
+        assert!(error.contains("workspace.rows"), "{error}");
+    }
+    for root in [Some("vocabulary"), Some("words"), None] {
+        if let Some(id) = root {
+            config.workspace.as_mut().unwrap().rows = id.into();
+        } else {
+            config.workspace = None;
+        }
+        config.validate_workspace(&plan).unwrap();
+        for release in [true, false] {
+            let (selected, args) = preview_recipe_args(&plan, &config, release).unwrap();
+            let (_, swift) = emit_links(&selected);
+            let explicit = root == Some("vocabulary");
+            assert_eq!(selected.workspace, root.is_some());
+            assert_eq!(args.iter().any(|s| s.contains("exact_mac_table")), explicit);
+            assert_eq!(swift.contains("macAscending"), explicit);
+            assert_eq!(
+                swift.contains("[\"caf\u{e9}\",\"cafe\u{301}\",\"reads\",\"last\"]"),
+                explicit
+            );
+        }
+    }
 }

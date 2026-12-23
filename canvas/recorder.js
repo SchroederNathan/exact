@@ -69,17 +69,24 @@ function hexColor(hex) {
   if (hex.length === 6 || hex.length === 8) return [p(0), p(2), p(4), (hex.length === 8 ? p(6) : 255) / 255];
   return null;
 }
-function component(t) {
+const CSS_NUMBER = /^[+-]?(\d+|\d*\.\d+)(e[+-]?\d+)?$/i;
+function angle(t, readNumber) {
+  for (const [unit, scale] of [["deg", 1], ["grad", 0.9], ["rad", 180 / Math.PI], ["turn", 360]]) {
+    if (t.endsWith(unit)) {
+      const value = readNumber(t.slice(0, -unit.length));
+      return value === null ? null : { value, degrees: value * scale };
+    }
+  }
+  return null;
+}
+function component(t, readHue) {
   if (t === "none") return { num: 0 };
   if (t.endsWith("%")) { const v = number(t.slice(0, -1)); return v === null ? null : { pct: v }; }
-  for (const [unit, per] of [["deg", 1], ["grad", 0.9], ["rad", 180 / Math.PI], ["turn", 360]]) {
-    if (t.endsWith(unit)) { const v = number(t.slice(0, -unit.length)); return v === null ? null : { num: v * per }; }
-  }
-  const v = number(t);
-  return v === null ? null : { num: v };
+  const v = readHue ? readHue(t) ?? angle(t, readHue)?.degrees : number(t);
+  return v == null ? null : { num: v };
 }
 function number(t) {
-  if (!t || !/^[0-9.eE+-]+$/.test(t)) return null;
+  if (!CSS_NUMBER.test(t)) return null;
   const v = Number(t);
   return Number.isFinite(v) ? v : null;
 }
@@ -94,26 +101,31 @@ function hsl(h, s, l) {
   const f = (n) => { const k = (n + h / 30) % 12, a = s * Math.min(l, 1 - l); return l - a * Math.min(Math.max(Math.min(k - 3, 9 - k), -1), 1); };
   return [f(0), f(8), f(4)];
 }
+function modernArgs(body) {
+  const [main, alpha, extra] = body.split("/", 3);
+  if (extra !== undefined) return null;
+  const parts = main.trim().split(/\s+/, 4);
+  return parts.length === 3 ? [parts, alpha?.trim()] : null;
+}
 function functional(name, body) {
-  body = body.trim();
   const legacy = body.includes(",");
   let parts, alpha;
   if (legacy) {
     parts = body.split(",").map((p) => p.trim());
-    if (parts.some((p) => !p || p.includes(" ") || p.includes("/"))) return null;
+    // The comma syntax has no `none` (CSS Color 4 §4.1.2).
+    if (parts.includes("none")) return null;
     if (parts.length === 4) alpha = parts.pop(); else if (parts.length !== 3) return null;
   } else {
-    const [main, a] = body.includes("/") ? body.split("/") : [body, undefined];
-    if (a !== undefined && !a.trim()) return null;
-    alpha = a === undefined ? undefined : a.trim();
-    parts = main.trim().split(/\s+/);
-    if (parts.length !== 3) return null;
+    const args = modernArgs(body);
+    if (!args) return null;
+    [parts, alpha] = args;
   }
-  const c = parts.map(component);
+  const rgb = name === "rgb" || name === "rgba";
+  const c = [component(parts[0], rgb ? null : number), component(parts[1]), component(parts[2])];
   if (c.some((x) => !x)) return null;
   const a = alphaOf(alpha);
   if (a === null) return null;
-  if (name === "rgb" || name === "rgba") {
+  if (rgb) {
     const pct = c.filter((x) => x.pct !== undefined).length;
     if (legacy && pct !== 0 && pct !== 3) return null;
     const v = (x) => (x.pct !== undefined ? (x.pct * 255) / 100 : x.num);
@@ -169,25 +181,24 @@ function wide(name, body) {
     space = t.slice(0, end); body = t.slice(end); kind = WIDE_SPACES[space];
   } else kind = WIDE[name];
   if (kind === undefined) return null;
-  if (body.includes(",")) return undefined;
-  const [main, a] = body.includes("/") ? body.split("/") : [body, undefined];
-  if (a !== undefined && !a.trim()) return undefined;
-  const parts = main.trim().split(/\s+/);
-  if (parts.length !== 3) return undefined;
-  const c = parts.map(component);
+  const args = modernArgs(body);
+  if (!args) return undefined;
+  const [parts, a] = args;
+  const polar = kind === 1 || kind === 3;
+  const c = [component(parts[0]), component(parts[1]), component(parts[2], polar ? fnum : null)];
   if (c.some((x) => !x)) return undefined;
   const pct = [[100, 125, 125], [100, 150, 0], [1, 0.4, 0.4], [1, 0.4, 0], [1, 1, 1], [1, 1, 1], [1, 1, 1], [1, 1, 1], [1, 1, 1]][kind] ?? [1, 1, 1];
   const v = [];
   for (let i = 0; i < 3; i++) {
     if (c[i].pct === undefined) v.push(c[i].num);
-    else if ((kind === 1 || kind === 3) && i === 2) return undefined;
+    else if (polar && i === 2) return undefined;
     else v.push(c[i].pct / 100 * pct[i]);
   }
   if (kind <= 1) v[0] = Math.min(100, Math.max(0, v[0]));
   if (kind === 2 || kind === 3) v[0] = Math.min(1, Math.max(0, v[0]));
-  if (kind === 1 || kind === 3) { v[1] = Math.max(0, v[1]); v[2] = ((v[2] % 360) + 360) % 360; }
+  if (polar) { v[1] = Math.max(0, v[1]); v[2] = ((v[2] % 360) + 360) % 360; }
   let alpha = 1;
-  if (a !== undefined) { const x = component(a.trim()); if (!x) return undefined; alpha = x.pct !== undefined ? x.pct / 100 : x.num; }
+  if (a !== undefined) { const x = component(a); if (!x) return undefined; alpha = x.pct !== undefined ? x.pct / 100 : x.num; }
   alpha = Math.min(1, Math.max(0, alpha));
   const rad = (d) => d * Math.PI / 180;
   const lin = kind === 0 ? labToLinear(v[0], v[1], v[2]) : kind === 1 ? labToLinear(v[0], v[1] * Math.cos(rad(v[2])), v[1] * Math.sin(rad(v[2])))
@@ -200,10 +211,17 @@ function wide(name, body) {
     : mul3(XYZ_TO_SRGB, mul3(D50_TO_D65, v));
   const out = [...lin.map((x) => channel(fromLinear(x) * 255)), Math.round(alpha * 255) / 255];
   out.lin = lin;
-  // A component written `none` is missing (CSS Color 4 §4.4): 0 in the pixels, `none` in the text.
-  const shown = (t, n) => (t.trim() === "none" ? "none" : jsNumber(n));
-  const alphaText = a !== undefined && a.trim() === "none" ? " / none" : alpha < 1 ? ` / ${jsNumber(alpha)}` : "";
-  out.text = `${space ? `color(${space} ` : `${name}(`}${v.map((n, i) => shown(parts[i], n)).join(" ")}${alphaText})`;
+  if (space === "xyz") space = "xyz-d65";
+  const prefix = space ? `color(${space} ` : `${name}(`;
+  function write(format, opacity) {
+    // A missing component is zero in the pixels and `none` in the text (CSS Color 4 §4.4).
+    const channels = v.map((n, i) => parts[i] === "none" ? "none" : format(n));
+    const suffix = a === "none" ? " / none" : opacity < 1 ? ` / ${format(opacity)}` : "";
+    return prefix + channels.join(" ") + suffix + ")";
+  }
+  // Two Display P3 colours with the same getter text can draw different bytes.
+  out.text = write(jsNumber, alpha);
+  out.shown = write(writtenNumber, single(alpha));
   return out;
 }
 // A `display-p3` canvas's colours (LLP 1100 D12a; color/src/lib.rs
@@ -218,16 +236,19 @@ function operands(c, p3) {
 }
 /** A CSS colour as `[r, g, b, a]` (a wide one with its `.text`), `"current"`, or null. */
 export function parseColor(input) {
-  const s = String(input).trim().toLowerCase();
+  const raw = String(input);
+  // Reject non-CSS whitespace before trim() or split() can consume it.
+  if (/[^\S \t\n\r\f]/.test(raw)) return null;
+  const s = raw.trim().toLowerCase();
   if (s === "currentcolor") return "current";
   if (s === "transparent") return [0, 0, 0, 0];
   if (s.startsWith("#")) return hexColor(s.slice(1));
   const open = s.indexOf("(");
   if (open >= 0) {
     if (!s.endsWith(")")) return null;
-    const w = wide(s.slice(0, open).trim(), s.slice(open + 1, -1));
-    if (w !== null) return w ?? null;
-    return functional(s.slice(0, open).trim(), s.slice(open + 1, -1));
+    const name = s.slice(0, open), body = s.slice(open + 1, -1);
+    const w = wide(name, body);
+    return w === null ? functional(name, body) : w ?? null;
   }
   const i = NAMED.indexOf(s);
   return i >= 0 && i % 2 === 0 ? hexColor(NAMED[i + 1]) : null;
@@ -256,10 +277,18 @@ const STRETCH = [["ultra-condensed", 50], ["extra-condensed", 62.5], ["condensed
   ["semi-expanded", 112.5], ["expanded", 125], ["extra-expanded", 150], ["ultra-expanded", 200]];
 const ALIGN = ["start", "end", "left", "right", "center"], BASELINE = ["top", "hanging", "middle", "alphabetic", "ideographic", "bottom"];
 const DIRECTION = ["ltr", "rtl", "inherit"];
-const GENERIC = ["serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui", "ui-serif", "ui-sans-serif", "ui-monospace", "ui-rounded", "math", "emoji", "fangsong"];
+const GENERIC_KEYWORDS = ["serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui", "math"];
 const BASE_SIZE = 10;
 const defaultFont = () => ({ style: 0, weight: 400, stretch: 100, caps: 0, size: 10, families: ["sans-serif"] });
-function fnum(t) { return /^[0-9.eE+-]+$/.test(t) && /[0-9]/.test(t) && Number.isFinite(Number(t)) ? Number(t) : null; }
+function fnum(t) {
+  if (!CSS_NUMBER.test(t)) return null;
+  return Math.max(-F32_MAX, Math.min(F32_MAX, Number(t)));
+}
+// Keep all six digits in exponential notation (canvas/src/font.rs `push_number`).
+function writtenNumber(value) {
+  const text = single(value).toPrecision(6);
+  return text.includes("e") ? text : jsNumber(Number(text));
+}
 function lengthPx(t, pct) {
   t = t.toLowerCase();
   if (pct && t.endsWith("%")) { const v = fnum(t.slice(0, -1)); return v === null ? null : v * BASE_SIZE / 100; }
@@ -268,82 +297,147 @@ function lengthPx(t, pct) {
   }
   return null;
 }
+const RESERVED = ["inherit", "initial", "unset", "revert", "revert-layer", "revert-rule", "default"];
+const cssEscape = () => /\\(?:([0-9a-f]{1,6})[ \t\n]?|([^]?))/gi;
 function fontTokens(s) {
-  const out = []; let cur = "";
+  s = s.replace(/\r\n?|\f/g, "\n").replace(/\0/g, "\ufffd");
+  const out = [], escape = cssEscape();
+  let cur = "", quote = "";
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
-    if (c === '"' || c === "'") { const end = s.indexOf(c, i + 1); if (end < 0) return null; cur += s.slice(i, end + 1); i = end; }
-    else if (/\s/.test(c)) { if (cur) { out.push(cur); cur = ""; } }
-    else if (c === "/" || c === ",") { if (cur) { out.push(cur); cur = ""; } out.push(c); }
-    else cur += c;
+    if (c === "\\") {
+      if (!quote && s[i + 1] === "\n") return null;
+      escape.lastIndex = i;
+      cur += escape.exec(s)[0];
+      i = escape.lastIndex - 1;
+    } else if (quote) {
+      if (c === "\n") return null;
+      cur += c;
+      if (c === quote) { out.push(cur); cur = quote = ""; }
+    } else if (c === '"' || c === "'") {
+      if (cur) out.push(cur);
+      cur = quote = c;
+    } else if (/[ \t\n,/]/.test(c)) {
+      if (cur) { out.push(cur); cur = ""; }
+      if (c === "/" && s[i + 1] === "*") {
+        const end = s.indexOf("*/", i + 2);
+        if (end < 0) break;
+        i = end + 1;
+      } else if (c === "/" || c === ",") out.push(c);
+    } else cur += c;
   }
-  if (cur) out.push(cur);
+  if (cur) out.push(cur + quote); // EOF closes a CSS string.
   return out;
 }
-function fontFamilies(toks) {
-  const out = []; let cur = [], quoted = null;
+const unescapeCss = (t, quoted = false) => t.replace(cssEscape(), (_, hex, char) => {
+  if (hex === undefined) {
+    if (char === "\n") return "";
+    return char === "" && !quoted ? "\ufffd" : char;
+  }
+  const code = parseInt(hex, 16);
+  return code === 0 || code > 0x10ffff || (code >= 0xd800 && code < 0xe000) ? "\ufffd" : String.fromCodePoint(code);
+});
+const plainIdent = (word) => /^(?!-?\d|-?$)[\w\u0080-\u{10ffff}-]+$/u.test(word);
+function fontFamilies(toks, font) {
+  let words = [], quoted = null;
   const finish = () => {
-    if (quoted !== null) { if (cur.length) return false; out.push(quoted); quoted = null; return true; }
-    if (!cur.length) return false;
-    for (const w of cur) if (/^[0-9]/.test(w) || ["inherit", "initial", "unset", "default", "revert"].includes(w.toLowerCase())) return false;
-    const name = cur.join(" "), lower = name.toLowerCase();
-    out.push(GENERIC.includes(lower) ? lower : name); cur = []; return true;
+    if (quoted !== null) {
+      if (GENERIC_KEYWORDS.includes(quoted.toLowerCase())) {
+        font.quotedGenerics ??= [];
+        font.quotedGenerics[font.families.length] = true;
+      }
+      font.families.push(quoted);
+      quoted = null;
+      return true;
+    }
+    if (!words.length) return false;
+    const lower = words[0].toLowerCase(), keyword = GENERIC_KEYWORDS.includes(lower) || lower === "-webkit-body";
+    if (words.length === 1 ? RESERVED.includes(lower) : keyword) return false;
+    font.families.push(keyword ? lower : words.join(" "));
+    words = [];
+    return true;
   };
   for (const t of toks) {
-    if (t === ",") { if (!finish()) return null; continue; }
-    if (t[0] === '"' || t[0] === "'") { if (cur.length || quoted !== null || t.length < 2) return null; quoted = t.slice(1, -1); continue; }
-    if (quoted !== null || t === "/") return null;
-    cur.push(t);
+    if (t === ",") { if (!finish()) return false; continue; }
+    if (quoted !== null) return false;
+    if (t[0] === '"' || t[0] === "'") {
+      if (words.length) return false;
+      quoted = unescapeCss(t.slice(1, -1), true);
+    } else {
+      // An escape may stand anywhere, even for a digit at the start.
+      const escaped = t.includes("\\");
+      if (!plainIdent(escaped ? t.replace(cssEscape(), "_") : t)) return false;
+      words.push(escaped ? unescapeCss(t) : t);
+    }
   }
-  return finish() ? out : null;
+  return finish();
 }
 /** The CSS `font` shorthand as a canvas assignment parses it, or null. */
 export function parseFont(input) {
-  const toks = fontTokens(String(input).trim());
+  const toks = fontTokens(String(input));
   if (!toks) return null;
   const f = defaultFont(); f.families = [];
-  let style = false, variant = false, weight = false, stretch = false, i = 0;
-  while (i < toks.length && i < 4) {
+  let variant = false, weight = false, stretch = false, i = 0;
+  for (let slot = 0; slot < 4 && i < toks.length; slot++) {
     const t = toks[i].toLowerCase();
     if (t === "normal") { i++; continue; }
-    if (!style && (t === "italic" || t === "oblique")) {
-      style = true; f.style = t === "italic" ? 1 : 2; i++;
-      if (t === "oblique" && toks[i] && ["deg", "grad", "rad", "turn"].some((u) => toks[i].toLowerCase().endsWith(u) && fnum(toks[i].slice(0, -u.length)) !== null)) i++;
+    if (!f.style && (t === "italic" || t === "oblique")) {
+      f.style = 1;
+      i++;
+      const slant = t === "oblique" && toks[i] ? angle(toks[i].toLowerCase(), fnum) : null;
+      if (slant) {
+        // Chrome checks the range before converting units, then keeps quarter degrees.
+        if (Math.abs(slant.value) > 90) return null;
+        if (slant.degrees < 14 || slant.degrees >= 14.25) f.style = 2;
+        i++;
+      }
       continue;
     }
     if (!variant && t === "small-caps") { variant = true; f.caps = 1; i++; continue; }
     if (!weight) {
-      let w = t === "bold" || t === "bolder" ? 700 : t === "lighter" ? 100 : null;
-      if (w === null) { const v = fnum(t); if (v !== null && v >= 1 && v <= 1000 && !/[eE]/.test(t)) w = Math.round(v); }
-      if (w !== null) { weight = true; f.weight = w; i++; continue; }
+      const w = t === "bold" || t === "bolder" ? 700 : t === "lighter" ? 100 : fnum(t);
+      if (w !== null && w >= 1 && w <= 1000) {
+        weight = true;
+        f.weight = Math.trunc(w);
+        f.fractionalWeight = w - f.weight >= 0.25;
+        i++;
+        continue;
+      }
     }
     if (!stretch) { const k = STRETCH.find(([n]) => n === t); if (k) { stretch = true; f.stretch = k[1]; i++; continue; } }
     break;
   }
   const st = toks[i]; if (st === undefined) return null;
   const KW = { "xx-small": 9, "x-small": 10, small: 13, medium: 16, large: 18, "x-large": 24, "xx-large": 32, "xxx-large": 48, larger: BASE_SIZE * 1.2, smaller: BASE_SIZE / 1.2 };
-  const size = KW[st.toLowerCase()] ?? lengthPx(st, true);
-  if (size === null || size < 0) return null;
-  f.size = size; i++;
+  const size = KW[st.toLowerCase()] ?? (fnum(st) === 0 ? 0 : lengthPx(st, true));
+  if (!Number.isFinite(size) || size < 0) return null;
+  f.size = Math.min(size, 10000); i++; // canvas/src/font.rs `MAX_SIZE`
   if (toks[i] === "/") {
     const lh = toks[i + 1]; if (lh === undefined) return null;
     const l = lh.toLowerCase();
-    if (l !== "normal" && fnum(l) === null && lengthPx(l, true) === null) return null;
+    if (l !== "normal") {
+      const height = fnum(l) ?? lengthPx(l, true);
+      if (height === null || height < 0) return null;
+    }
     i += 2;
   }
-  const fam = fontFamilies(toks.slice(i));
-  if (!fam) return null;
-  f.families = fam;
-  return f;
+  return fontFamilies(toks.slice(i), f) ? f : null;
 }
-const quoteFamily = (f) => (f && !/^[0-9]/.test(f) && [...f].every((c) => /[A-Za-z0-9_-]/.test(c) || c.charCodeAt(0) > 127) ? f : `"${f.replace(/"/g, '\\"')}"`);
+const quoteFamily = (name, quotedGeneric) => {
+  if (!quotedGeneric && !RESERVED.includes(name.toLowerCase()) && !name.startsWith("--") && plainIdent(name)) return name;
+  const escaped = name.replace(/["\\\x00-\x1f\x7f]/g, (c) =>
+    c === '"' || c === "\\" ? "\\" + c : "\\" + c.charCodeAt(0).toString(16) + " ");
+  return '"' + escaped + '"';
+};
 /** Chrome's serialisation of a canvas font. */
 export function serializeFont(f) {
   let s = "";
   if (f.style === 1) s += "italic ";
-  if (f.weight === 700) s += "bold "; else if (f.weight !== 400) s += `${f.weight} `;
+  if (f.weight === 700 && !f.fractionalWeight) s += "bold ";
+  else if (f.weight !== 400 || f.fractionalWeight) s += `${f.weight} `;
   if (f.caps === 1) s += "small-caps ";
-  return `${s}${jsNumber(f.size)}px ${f.families.map(quoteFamily).join(", ")}`;
+  const families = f.families.map((name, i) => quoteFamily(name, f.quotedGenerics?.[i]));
+  return `${s}${writtenNumber(f.size)}px ${families.join(", ")}`;
 }
 const prepareText = (t) => String(t).replace(/[\t\n\f\r]/g, " ");
 /** A run's metrics at left/alphabetic when no host engine is given (canvas/src/font.rs `Estimate`). */
@@ -369,14 +463,15 @@ export class TextMetrics {
   }
   get [Symbol.toStringTag]() { return "TextMetrics"; }
 }
-// [text, px, em]: `em`, `ex` and `ch` follow the font in force (canvas/src/context/text.rs `spacing`).
+// [text, px, em]. Relative units follow the font in force (canvas/src/context/text.rs `spacing`).
 function spacing(v) {
-  const t = String(v).trim().toLowerCase(), i = t.search(/[a-z]/);
-  if (i <= 0) return null;
+  const t = String(v).trim().toLowerCase();
+  let i = t.length;
+  while (i && /[a-z]/.test(t[i - 1])) i--;
   const n = t.slice(0, i), unit = t.slice(i), value = fnum(n);
   if (value === null) return null;
-  const [px, em] = unit === "em" ? [0, value] : unit === "ex" || unit === "ch" ? [0, value / 2] : [lengthPx(t, false), 0];
-  return px === null || !Number.isFinite(px) || !Number.isFinite(em) ? null : [`${jsNumber(value)}${unit}`, px, em];
+  const [px, em] = unit === "em" || unit === "rem" ? [0, value] : unit === "ex" || unit === "ch" ? [0, value / 2] : [lengthPx(t, false), 0];
+  return px === null ? null : [`${writtenNumber(value)}${unit}`, px, em];
 }
 const usedSpacing = (s, size) => s[1] + s[2] * size;
 
@@ -459,7 +554,15 @@ function ellipseSegs(cx, cy, rx, ry, rotation, start, end, anticlockwise) {
   const at = (t) => { const x = rx * Math.cos(t), y = ry * Math.sin(t); return [cx + x * cosR - y * sinR, cy + x * sinR + y * cosR]; };
   const tangent = (t) => { const x = -rx * Math.sin(t), y = ry * Math.cos(t); return [x * cosR - y * sinR, x * sinR + y * cosR]; };
   const first = at(s), out = [];
-  if (rx === 0 || ry === 0) { const last = at(e); out.push(["L", last[0], last[1]]); return [first, out]; }
+  if (rx === 0 || ry === 0) {
+    if (rx !== ry) {
+      // The multiples of π/2 strictly between the two angles.
+      const way = e < s ? -1 : 1;
+      for (let quarter = Math.floor(way * s / HALF_PI) + 1; quarter * HALF_PI < way * e; quarter++) out.push(["L", ...at(way * quarter * HALF_PI)]);
+    }
+    out.push(["L", ...at(e)]);
+    return [first, out];
+  }
   const sweep = e - s;
   if (sweep === 0) return [first, out];
   const n = Math.max(1, Math.ceil(Math.abs(sweep) / HALF_PI - 1e-9));
@@ -1061,7 +1164,7 @@ export class Recorder {
     const p = fill ? this._.state.fill : this._.state.stroke;
     if (p.gradient !== undefined) return new CanvasGradient(this._, p.gradient);
     if (p.pattern !== undefined) return new CanvasPattern(this._, p.pattern);
-    return p.text ?? serializeColor(p.color);
+    return p.color.shown ?? serializeColor(p.color);
   }
   get fillStyle() { return this._style(true); }
   set fillStyle(v) { this._setStyle(true, v); }
@@ -1093,7 +1196,7 @@ export class Recorder {
     if (k >= 0 && g.state.composite !== k) { g.state.composite = k; g.op(OP.Composite, [k]); }
   }
   // Shadows
-  get shadowColor() { const s = this._.state.shadow; return s.text ?? serializeColor(s.color); }
+  get shadowColor() { const s = this._.state.shadow; return s.color.shown ?? serializeColor(s.color); }
   set shadowColor(v) {
     const g = this._, c = g.color(v);
     if (!c) return;

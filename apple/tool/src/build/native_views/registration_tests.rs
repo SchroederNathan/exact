@@ -19,7 +19,7 @@ fn provider_plan(app: &Path, selected: &[&str], route: &str) -> Plan {
         plan.add_view(&tag, (&package, &package), false, &[], "");
         let module = app.join("modules").join(slug);
         fs::create_dir_all(module.join("macos")).unwrap();
-        let op = if *slug == "one" { "read" } else { "lookup" };
+        let op = if *slug == "one" { "read" } else { "init" };
         let name = codegen::pascal_slug(slug);
         let args = codegen::pascal_slug(op);
         fs::write(module.join("module.contract"),format!("module:\n  async {op}() -> string\n  stream samples: string lossless(2)\n  view order-card:\n    prop label: string\n    command focus() once\n")).unwrap();
@@ -29,7 +29,7 @@ fn provider_plan(app: &Path, selected: &[&str], route: &str) -> Plan {
                 r#"import ExactAppModules
 import struct ExactModules.CallContext
 final class {name}Module: ExactModule {{
-  func {op}(context: CallContext, args: Local{name}_{args}Args) async throws -> String {{
+  func `{op}`(context: CallContext, args: Local{name}_{args}Args) async throws -> String {{
     try await self.context.withSDKResult(context, facility: "orders") {{ reply in
       _ = reply.send("{slug}")
       return {{}}
@@ -63,7 +63,7 @@ extension ExactSDKHost: ModuleServiceLifetime {}
     let services = ExactSDKHost(anchor: owner)
     manager.services = services
     let context = CallContext(sessionId: 1, generation: 1, owner: 1, requestId: 1, origin: .app, userActivation: false, foreground: true)
-    for (name, method) in [("one","read"), ("two","lookup")] {
+    for (name, method) in [("one","read"), ("two","init")] {
       let id = "local/" + name
       let active = CommandLine.arguments.dropFirst(2).contains(name)
       let tag = "local-s3-" + name + "-order-card"
@@ -87,7 +87,15 @@ extension ExactSDKHost: ModuleServiceLifetime {}
     }
     let url = appProtocolRoute("orders://42", recipients:1)
     precondition(url == "/" + CommandLine.arguments[1] + "/orders%3A%2F%2F42")
-    AppModuleHost.detach(from: owner)
+    var activeModules = 0
+    manager.forEachModule { _ in activeModules += 1 }
+    precondition(activeModules == CommandLine.arguments.count - 2)
+    var visits = 0
+    manager.forEachModule { _ in
+      visits += 1
+      AppModuleHost.detach(from: owner)
+    }
+    precondition(visits == 1 && AppModuleHost.attached(to: owner) == nil)
     print("linked")
   }
 }
@@ -129,7 +137,7 @@ fn seeded_relink_adds_and_removes_providers_against_the_same_host_object() {
             sdk: &sdk,
             sdk_name: "macosx",
             triple,
-            clipboard: false,
+            has_exact_modules: false,
         };
         let mut sources = vec![];
         let links = providers.attach_development(&ctx, &mut sources).unwrap();
@@ -193,7 +201,7 @@ fn clipboard_writer_keeps_providers_private_to_registration() {
         sdk: &sdk,
         sdk_name: "macosx",
         triple: "arm64-apple-macos14",
-        clipboard: true,
+        has_exact_modules: true,
     };
     let mut args = vec![];
     let mut link = vec![];
@@ -270,7 +278,7 @@ fn seeded_installed_provider_cannot_import_a_removed_sibling() {
         sdk: &sdk,
         sdk_name: "macosx",
         triple: "arm64-apple-macos14",
-        clipboard: false,
+        has_exact_modules: false,
     };
     let mut template = packages(dir, &["one"], "template");
     template.routes.clear();
@@ -339,4 +347,18 @@ fn seeded_installed_provider_cannot_import_a_removed_sibling() {
             "linked"
         );
     }
+    // With only the built-in writer left, the host still calls the app's route mapper.
+    let empty = packages(dir, &[], "clipboard");
+    let out = dir.join("clipboard");
+    let ctx = Build {
+        out: &out,
+        resources: &out,
+        has_exact_modules: true,
+        ..ctx
+    };
+    let links = empty.attach_installed(&ctx, &public).unwrap();
+    assert_eq!(
+        links,
+        [out.join("ExactRegistration.o").display().to_string()]
+    );
 }

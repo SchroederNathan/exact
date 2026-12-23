@@ -4,14 +4,23 @@ import UIKit
 enum SceneTable: UInt32 {
   case chrome = 1
   case chromeitem = 2
+  case node = 6
   case covered = 3
   case paint = 4
   case textcolour = 5
+  case shortcut = 7
 }
 
 struct ExactSceneTextColour {
   var light: UInt32
   var dark: UInt32
+}
+
+struct ExactSceneTextStyle { var weight: UInt32 }
+
+func sceneButtonFace(_ scene: Snapshot, _ id: UInt32) -> ButtonFaceOverride? {
+  scene.faceReads += 1
+  return scene.faces[id]
 }
 
 struct ExactScenePaint {
@@ -46,6 +55,8 @@ struct ExactSceneChrome {
   var subtitle: UInt32 = 0
 }
 
+struct ExactSceneRemoval { let table: UInt32, key: UInt64 }
+
 struct ExactSceneChromeItem {
   var node: UInt32
   var route: UInt32
@@ -62,13 +73,18 @@ struct ExactSceneCovered {
 enum SceneRole { case none, group }
 enum SceneKind: UInt32 { case button, field, box, image, text }
 
-enum SceneFlag { static let authoredInert: UInt32 = 1 << 9 }
+enum SceneFlag {
+  static let authoredInert: UInt32 = 1 << 9
+  static let pressable: UInt32 = 1
+}
 
 struct ExactSceneNode {
   var kind = SceneKind.button.rawValue
   var node: UInt32
   var generation: UInt32
   var flags: UInt32 = 0
+  var width: Float = 0
+  var height: Float = 0
 }
 
 @MainActor func barMenu(_ host: SessionView, _ id: UInt32, _ item: UIBarButtonItem) -> UIMenu? {
@@ -108,6 +124,7 @@ func exact_snapshot_side_text(
 }
 
 final class Snapshot {
+  func name(_ id: UInt32) -> String { id == 23 ? "Restore" : id == 22 ? "Edit" : "" }
   var subtitles: [UInt32: String] = [:]
   func text(_ id: UInt32) -> String { subtitles[id] ?? "" }
   let store = FakeSideStore()
@@ -119,24 +136,28 @@ final class Snapshot {
   var chromeItems: [UInt32: ExactSceneChromeItem] = [:]
   var kinds: [UInt32: SceneKind] = [:]
   var colours: [UInt32: ExactSceneTextColour] = [:]
+  var faceReads = 0
+  var faces: [UInt32: ButtonFaceOverride] = [:]
   var paints: [UInt32: ExactScenePaint] = [:]
   var covered: [UInt32: ExactSceneCovered] = [:]
   var entries: [ExactSceneEntry] = []
   var mounting: [UInt32] = []
   var all: [UInt32] {
-    mounting + Array(chromes.keys) + Array(covered.keys) + Array(chromeItems.keys)
+    mounting + Array(chromes.keys) + Array(covered.keys)
+      + chromeItems.keys.filter { !mounting.contains($0) }
   }
   var blockedTargets: Set<UInt32> = []
   var inertNodes: Set<UInt32> = []
   var authoredInertNodes: Set<UInt32> = []
   var generations: [UInt32: UInt32] = [:]
 
+  func place(_ id: UInt32) -> Int? { all.firstIndex(of: id) }
   func children(_ id: UInt32) -> [UInt32] { kids[id] ?? [] }
   func inert(_ id: UInt32) -> Bool { inertNodes.contains(id) }
   func node(_ id: UInt32) -> ExactSceneNode? {
     ExactSceneNode(
       kind: (kinds[id] ?? .button).rawValue, node: id, generation: generations[id] ?? 7,
-      flags: authoredInertNodes.contains(id) ? SceneFlag.authoredInert : 0)
+      flags: authoredInertNodes.contains(id) ? SceneFlag.authoredInert : SceneFlag.pressable)
   }
   func parent(_ id: UInt32) -> Int64 {
     kids.first { $0.value.contains(id) }.map { Int64($0.key) } ?? -1
@@ -148,11 +169,25 @@ final class Snapshot {
     switch table {
     case .chrome: return chromes[id] as? T
     case .chromeitem: return chromeItems[id] as? T
+    case .node: return node(id) as? T
     case .covered: return covered[id] as? T
     case .textcolour: return colours[id] as? T
     case .paint: return paints[id] as? T
+    case .shortcut: return nil
     }
   }
+}
+
+func shortcutBarItem(_ scene: Snapshot, _ id: UInt32) -> Bool {
+  scene.row(id, .chromeitem) as ExactSceneChromeItem? != nil
+}
+
+@MainActor func shortcutEditor(_ host: SessionView) -> UITextInput? { host.editor }
+
+final class AppDelegate: UIResponder, UIApplicationDelegate {}
+
+class ScreenController: UIViewController {
+  var soleSession: SessionView?
 }
 
 final class FakeModals {
@@ -160,10 +195,11 @@ final class FakeModals {
 }
 
 final class SessionView: UIView {
+  let editor = UITextField()
   var snapshot: Snapshot?
   var mountedRoots: [UInt32] = []
   func mount(
-    _ id: UInt32, ordering: Bool, tail: Bool, framing: Bool, skipOrder: Bool,
+    _ id: UInt32, ordering: Bool, tail: Bool, framing: Bool,
     lastView: inout [ObjectIdentifier: UIView], lastLayer: inout [ObjectIdentifier: CALayer]
   ) -> Bool { false }
   var viewportOutlet: UInt32? = 1
@@ -172,8 +208,15 @@ final class SessionView: UIView {
   var views: [UInt32: UIView] = [:]
   let modals = FakeModals()
   var entriesByOutlet: [UInt32: [ExactSceneEntry]] = [:]
+  var entryByNode: [UInt32: ExactSceneEntry] = [:]
   var pressed: [(UInt32, UInt32)] = []
   var glassItems = Set<UInt32>()
+  var projectedSubtitles: [String?] = []
+  var projectedButton: String?
+  var projectedTint: UIColor?
+  var projectedBadge = false
+  var modal: ExactSceneEntry?
+  weak var projectedModal: UIViewController?
 
   func packedColour(_ light: UInt32, _ dark: UInt32) -> UIColor {
     light == 0x0000_ffff ? .blue : .red
@@ -184,7 +227,7 @@ final class SessionView: UIView {
   func entryGroups() -> [UInt32: [ExactSceneEntry]] { entriesByOutlet }
   func modalEntryGroups() -> [(
     group: UInt32, outlet: UInt32, presentation: Int, entries: [ExactSceneEntry]
-  )] { [] }
+  )] { modal.map { [(9, 1, 0, [$0])] } ?? [] }
   func splitColumnNav(_ outlet: UInt32, _ col: UInt32) -> UINavigationController? { nil }
   func allowZeroScrollSeed() -> Bool { false }
   func worked(_ name: String, _ id: UInt32) {}
@@ -242,6 +285,8 @@ struct ChromeBarItemsMain {
       ExactSceneEntry(visit: 2, node: 20, outlet: 1, column: 0),
     ]
 
+    snap.entries = session.entriesByOutlet[1]!
+
     // Detail route (node 20) has header (node 21) -> [leading 22, trailing 23 ("Restore"), trailing 24 (gear)]
     let headerView = UIView()
     session.views[21] = headerView
@@ -273,11 +318,10 @@ struct ChromeBarItemsMain {
       "0:9:gearshape8:Settings"
 
     snap.colours[24] = ExactSceneTextColour(light: 0xff00_00ff, dark: 0x0000_ffff)
+    snap.faces[24] = ButtonFaceOverride(style: borderedProminentStyle)
     session.applyNavigationChrome(changed: true, coverage: [21])
     check(headerView.isHidden, "authored header view must be hidden when covered by native bar")
     check(detailVC.title == "Detail", "native title must match header heading")
-
-    checkTitles(session, nav.navigationBar, detailVC.navigationItem)
 
     // Leading item supplements Back button.
     check(
@@ -287,6 +331,64 @@ struct ChromeBarItemsMain {
     check(
       leftItems.count == 1 && leftItems[0].title == "Edit",
       "expected 1 leading item 'Edit', got \(leftItems.count)")
+
+    checkTitles(session, nav.navigationBar, detailVC.navigationItem)
+
+    let screen = ScreenController()
+    screen.soleSession = session
+    let shortcut = (UInt64(SceneTable.shortcut.rawValue) << 32) | 23
+    snap.store.texts[shortcut] = "Meta+Shift+S Control+Enter Cmd+Shift+s Meta++ Bad+S"
+    let edit = (UInt64(SceneTable.shortcut.rawValue) << 32) | 22
+    snap.store.texts[edit] = "Meta+Shift+S"
+    snap.mounting = [23, 22]
+    let commands = screen.keyCommands ?? []
+    let matches = commands.filter { $0.input == "s" }
+    guard let restore = matches.first else {
+      check(false, "missing header key command")
+      return
+    }
+    check(matches.count == 1, "duplicate shortcut")
+    check(
+      restore.modifierFlags == [.command, .shift] && restore.title == "Restore", "header chord")
+    check(commands.contains { $0.input == "+" && $0.modifierFlags == .command }, "plus shortcut")
+    check(commands.contains { $0.input == "\r" && $0.modifierFlags == .control }, "second chord")
+    session.editor.setMarkedText("draft", selectedRange: NSRange(location: 5, length: 0))
+    check(session.editor.markedTextRange != nil, "missing composition")
+    _ = screen.perform(restore.action, with: restore)
+    check(
+      session.editor.markedTextRange == nil && session.editor.text == "draft", "marked shortcut")
+    check(session.pressed.count == 1 && session.pressed.first?.0 == 23, "shortcut press")
+    session.pressed.removeAll()
+    snap.mounting.reverse()
+    screen.validate(restore)
+    check(restore.title == "Edit", "shortcut kept its old title after a reorder")
+    _ = screen.perform(restore.action, with: restore)
+    check(session.pressed.map { $0.0 } == [22], "shortcut ignored the new button order")
+    session.pressed.removeAll()
+    snap.mounting = []
+    snap.store.texts[edit] = nil
+    snap.blockedTargets.insert(23)
+    check(screen.keyCommands?.contains { $0.input == "s" } != true, "disabled shortcut")
+    _ = screen.perform(restore.action, with: restore)
+    snap.blockedTargets.remove(23)
+    snap.generations[23] = 8
+    _ = screen.perform(restore.action, with: restore)
+    snap.generations[23] = nil
+    snap.store.texts[shortcut] = nil
+    _ = screen.perform(restore.action, with: restore)
+    check(session.pressed.isEmpty, "disabled, rebound or removed shortcut fired")
+
+    let sheet = UIViewController()
+    session.controllers[3] = sheet
+    session.modals.navigation[9] = UINavigationController(rootViewController: sheet)
+    session.modal = ExactSceneEntry(visit: 3, node: 30, outlet: 1, column: 0)
+    snap.entries.append(session.modal!)
+    session.applyModalChrome()
+    check(session.projectedModal === sheet, "module missed a modal route")
+    snap.entries.removeLast()
+    session.modal = nil
+    session.modals.navigation[9] = nil
+    session.controllers[3] = nil
 
     // Trailing items preserve left-to-right visual order via UIKit rightBarButtonItems reversal:
     // index 0 is rightmost (Settings gear), index 1 is to its left (Restore).
@@ -310,6 +412,9 @@ struct ChromeBarItemsMain {
         && gear.tintColor?.resolvedColor(with: dark) == UIColor.blue,
       "symbol item lost its authored foreground")
     check(rightItems[1].tintColor == nil, "unstyled item must inherit UIKit tint")
+    if #available(iOS 26, *) {
+      check(gear.style == .prominent && rightItems[1].style == .plain, "missing bar prominence")
+    }
 
     // Re-applying with unchanged spec keeps exact UIBarButtonItem instances (P1).
     session.applyNavigationChrome(changed: true, coverage: [])
@@ -319,13 +424,16 @@ struct ChromeBarItemsMain {
     )
 
     snap.colours[24] = ExactSceneTextColour(light: 0x0000_ffff, dark: 0xff00_00ff)
-    session.refreshChromeItemTints([24])
+    snap.chromes[20]?.subtitle = 31
+    snap.subtitles[31] = "Tint"
+    session.applyNavigationChrome(changed: true, coverage: [], touched: [24, 31])
     check(
       detailVC.navigationItem.rightBarButtonItems?[0] === gear
         && gear.tintColor?.resolvedColor(with: light) == UIColor.blue,
       "foreground change missed or replaced the symbol item")
+    check(session.projectedTint == .blue, "module saw the previous tint")
     snap.colours[24] = nil
-    session.refreshChromeItemTints([24])
+    session.applyNavigationChrome(changed: false, coverage: [], touched: [24])
     check(gear.tintColor == nil, "removed foreground must restore UIKit tint")
 
     // Test identifier updates propagate live onto projected UIBarButtonItems after apply.
@@ -350,6 +458,7 @@ struct ChromeBarItemsMain {
       "ineligible target must NOT dispatch press"
     )
 
+    let pendingSettings = gear.primaryAction
     // Scoped itemRoutes update updates only the affected route's buttons without changed=true.
     snap.store.texts[(UInt64(SceneTable.chromeitem.rawValue) << 32) | 23] = "9:Restoring0:0:"
     session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20])
@@ -357,6 +466,22 @@ struct ChromeBarItemsMain {
       detailVC.navigationItem.rightBarButtonItems?[1].title == "Restoring",
       "scoped itemRoutes update must update Restore title to Restoring"
     )
+
+    pendingSettings?.performWithSender(nil, target: nil)
+    check(
+      detailVC.navigationItem.rightBarButtonItem === gear && gear.image != nil
+        && session.pressed.count == 2 && session.pressed.last?.0 == 24,
+      "sibling edit interrupted the Settings action")
+    session.pressed.removeLast()
+    if #available(iOS 26, *) {
+      check(gear.style == .prominent, "sibling edit removed bar prominence")
+      snap.faces[24] = nil
+      session.applyNavigationChrome(changed: false, coverage: [], touched: [24])
+      check(
+        gear.style == .plain && gear.primaryAction === pendingSettings
+          && detailVC.navigationItem.rightBarButtonItem === gear,
+        "removing prominence must restore the same button to plain")
+    }
 
     // An outstanding action cannot acquire a new target when the same face is rebound.
     snap.blockedTargets.remove(23)
@@ -449,9 +574,16 @@ struct ChromeBarItemsMain {
     refreshChromeBadges(session, [26], [22, 25])
     check(first != nil && first != profile.image?.pngData(), "updated badge initial did not draw")
     snap.paints.removeValue(forKey: 25)
-    refreshChromeBadges(session, [25], [22])
+    snap.subtitles[31] = "No badge"
+    session.projectedSubtitles.removeAll()
+    session.applyNavigationChrome(changed: false, coverage: [], touched: [25, 31], ancestors: [22])
     check(
       profile.image == nil && profile.title == "Profile", "removed badge retained a stale image")
+    if #available(iOS 26, *) {
+      check(
+        session.projectedSubtitles == ["No badge"] && session.projectedButton == "Profile"
+          && !session.projectedBadge, "module saw a stale badge")
+    }
     if #available(iOS 26, *) {
       session.glassItems.remove(22)
       refreshChromeBadges(session, [22], [])
@@ -573,8 +705,10 @@ struct ChromeBarItemsMain {
         "refreshChromeBadges must preserve passive readout hidesSharedBackground")
     }
     // Live text changes inside a status readout must not rebuild its UIBarButtonItem.
+    let reads = snap.faceReads
     snap.store.texts[(UInt64(SceneTable.chromeitem.rawValue) << 32) | 28] = "4:Sync0:0:"
-    session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20])
+    session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20], touched: [28])
+    check(snap.faceReads == reads, "status update read a button face")
     let afterTextUpdate = (bar.leftBarButtonItems ?? []).first { $0.customView === leadingStatus }
     check(
       afterTextUpdate === leadingReadout,
@@ -645,6 +779,34 @@ struct ChromeBarItemsMain {
       "hidden bar must clear rightBarButtonItems")
     check(
       detailVC.navigationItem.leftBarButtonItems == nil, "hidden bar must clear leftBarButtonItems")
+
+    // A toolbar can be the only bar on a page. A removed item cannot dispatch.
+    snap.kids[20] = [21, 40]
+    snap.kids[40] = [41, 42]
+    snap.covered[40] = ExactSceneCovered(node: 40, whole: 1)
+    snap.chromeItems[41] = ExactSceneChromeItem(
+      node: 41, route: 20, header: 40, ordinal: 0, flags: (1 << 6) | (1 << 7))
+    snap.chromeItems[42] = ExactSceneChromeItem(
+      node: 42, route: 20, header: 40, ordinal: 1, flags: 1 << 6)
+    snap.store.texts[(UInt64(SceneTable.chromeitem.rawValue) << 32) | 42] = "5:Press0:0:"
+    session.applyNavigationChrome(changed: true, coverage: [40])
+    let bottomItems = detailVC.toolbarItems ?? []
+    check(
+      !nav.isToolbarHidden && bottomItems.count == 2 && bottomItems.last?.title == "Press"
+        && detailVC.navigationItem.leftBarButtonItems == nil,
+      "bottom tools must appear once below a page with a hidden title")
+    let presses = session.pressed.count
+    bottomItems.last?.primaryAction?.performWithSender(nil, target: nil)
+    check(session.pressed.last?.0 == 42, "bottom action must keep its authored target")
+    snap.kids[20] = [21]
+    snap.covered[40] = nil
+    snap.chromeItems[41] = nil
+    snap.chromeItems[42] = nil
+    session.applyNavigationChrome(changed: true, coverage: [40])
+    bottomItems.last?.primaryAction?.performWithSender(nil, target: nil)
+    check(
+      nav.isToolbarHidden && detailVC.toolbarItems == nil && session.pressed.count == presses + 1,
+      "removed toolbar must leave no item or action")
 
     // Only the overlay and the outlet share a parent. A scroll view owns
     // the order of its document relative to the native edge and indicators.

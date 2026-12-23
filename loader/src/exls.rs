@@ -52,35 +52,37 @@ pub fn encode_for_plan(plan_bytes: &[u8]) -> Option<Vec<u8>> {
     if set.rows.is_empty() {
         return None;
     }
-    let mut flags: u16 = 0;
+    let pre_url_rows: Vec<_> = set
+        .rows
+        .iter()
+        .filter(|row| guard_safe_pre_url(&plan, row))
+        .filter_map(|row| resolve(&plan, row, "/"))
+        .map(|req| ExlsRow {
+            method: req.method,
+            url: req.url,
+            headers: req.headers,
+            body: req.body,
+        })
+        .filter(|row| validate_row(row, true).is_ok())
+        .collect();
+    let mut flags = 0;
     if !plan.route_guards.is_empty() {
         flags |= EXLS_FLAG_HAS_ROUTE_GUARDS;
     }
-    let mut pre_url_rows = Vec::new();
-    for row in &set.rows {
-        if guard_safe_pre_url(&plan, row) {
-            if let Some(req) = resolve(&plan, row, "/") {
-                if (req.method == "GET" || req.method == "POST")
-                    && req.headers.len() <= EXLS_MAX_HEADERS
-                    && req.body.len() <= EXLS_MAX_BODY_BYTES
-                {
-                    pre_url_rows.push(ExlsRow {
-                        method: req.method,
-                        url: req.url,
-                        headers: req.headers,
-                        body: req.body,
-                    });
-                }
-            }
-        } else {
-            flags |= EXLS_FLAG_HAS_ROUTE_DEPENDENT;
-        }
+    if pre_url_rows.len() != set.rows.len() {
+        flags |= EXLS_FLAG_HAS_ROUTE_DEPENDENT;
     }
-    let manifest = ExlsManifest {
+    let mut manifest = ExlsManifest {
         flags,
         plan_sha256_prefix: sha256_prefix_8(plan_bytes),
         pre_url_rows,
     };
+    if let Ok(bytes) = encode(&manifest) {
+        return Some(bytes);
+    }
+    // A manifest that cannot fit still tells the host to resolve the plan at the launch URL.
+    manifest.pre_url_rows.clear();
+    manifest.flags |= EXLS_FLAG_HAS_ROUTE_DEPENDENT;
     encode(&manifest).ok()
 }
 
@@ -92,14 +94,30 @@ pub fn encode(manifest: &ExlsManifest) -> Result<Vec<u8>, String> {
             manifest.pre_url_rows.len()
         ));
     }
-    let mut out = Vec::new();
+    let mut cap = 17usize;
+    for row in &manifest.pre_url_rows {
+        validate_row(row, true)?;
+        cap = cap
+            .saturating_add(9 + row.method.len() + row.url.len() + row.body.len())
+            .saturating_add(
+                row.headers
+                    .iter()
+                    .map(|(k, v)| 4 + k.len() + v.len())
+                    .sum::<usize>(),
+            );
+    }
+    if cap > EXLS_MAX_BYTES {
+        return Err(format!(
+            "exls.size: {cap} bytes exceeds cap {EXLS_MAX_BYTES}"
+        ));
+    }
+    let mut out = Vec::with_capacity(cap);
     out.extend_from_slice(EXLS_MAGIC);
     out.extend_from_slice(&EXLS_VERSION.to_le_bytes());
     out.extend_from_slice(&manifest.flags.to_le_bytes());
     out.extend_from_slice(&manifest.plan_sha256_prefix);
     out.push(manifest.pre_url_rows.len() as u8);
     for row in &manifest.pre_url_rows {
-        validate_row(row, true)?;
         push_str(&mut out, &row.method)?;
         push_str(&mut out, &row.url)?;
         out.push(row.headers.len() as u8);
@@ -110,12 +128,6 @@ pub fn encode(manifest: &ExlsManifest) -> Result<Vec<u8>, String> {
         let blen = u32::try_from(row.body.len()).map_err(|_| "exls.body: length overflow")?;
         out.extend_from_slice(&blen.to_le_bytes());
         out.extend_from_slice(&row.body);
-    }
-    if out.len() > EXLS_MAX_BYTES {
-        return Err(format!(
-            "exls.size: {} bytes exceeds cap {EXLS_MAX_BYTES}",
-            out.len()
-        ));
     }
     Ok(out)
 }
@@ -262,11 +274,7 @@ fn validate_row(row: &ExlsRow, allow_cleartext_http: bool) -> Result<(), String>
 /// Parses the authority cleanly instead of prefix-matching so non-loopback hosts like
 /// `http://127.0.0.1.evil.example/` or `http://localhost@evil.example/` are refused.
 pub(crate) fn is_allowed_url(url: &str, allow_cleartext_http: bool) -> bool {
-    if url.is_empty()
-        || url
-            .bytes()
-            .any(|b| b < 0x21 || b == 0x7F || b == b'\\' || b == b'\r' || b == b'\n')
-    {
+    if url.bytes().any(|b| b <= b' ' || b == 0x7F || b == b'\\') {
         return false;
     }
     let Some((scheme_raw, after_scheme)) = url.split_once("://") else {
@@ -317,14 +325,11 @@ pub(crate) fn is_allowed_url(url: &str, allow_cleartext_http: bool) -> bool {
         }
         h
     };
-    if is_https {
+    if is_https || allow_cleartext_http {
         return true;
     }
-    if allow_cleartext_http {
-        return true;
-    }
-    let normalized = host.trim_end_matches('.').to_ascii_lowercase();
-    matches!(normalized.as_str(), "localhost" | "127.0.0.1" | "::1")
+    let trimmed = host.trim_end_matches('.');
+    trimmed.eq_ignore_ascii_case("localhost") || trimmed == "127.0.0.1" || trimmed == "::1"
 }
 
 fn is_valid_port(port: &str) -> bool {
@@ -332,25 +337,27 @@ fn is_valid_port(port: &str) -> bool {
 }
 
 fn is_forbidden_header(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.starts_with("proxy-")
-        || lower.starts_with("sec-")
-        || matches!(
-            lower.as_str(),
-            "connection"
-                | "content-length"
-                | "cookie"
-                | "host"
-                | "keep-alive"
-                | "origin"
-                | "referer"
-                | "set-cookie"
-                | "te"
-                | "trailer"
-                | "transfer-encoding"
-                | "upgrade"
-                | "via"
-        )
+    let b = name.as_bytes();
+    b.get(..6)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"proxy-"))
+        || b.get(..4).is_some_and(|p| p.eq_ignore_ascii_case(b"sec-"))
+        || [
+            "connection",
+            "content-length",
+            "cookie",
+            "host",
+            "keep-alive",
+            "origin",
+            "referer",
+            "set-cookie",
+            "te",
+            "trailer",
+            "transfer-encoding",
+            "upgrade",
+            "via",
+        ]
+        .iter()
+        .any(|f| name.eq_ignore_ascii_case(f))
 }
 
 fn push_str(out: &mut Vec<u8>, s: &str) -> Result<(), String> {
@@ -377,9 +384,8 @@ fn read_str(bytes: &[u8], pos: &mut usize) -> Result<String, String> {
 
 /// First 8 bytes of FIPS 180-4 SHA-256 (`#![no_std]` pure Rust, zero extra crate deps).
 pub fn sha256_prefix_8(data: &[u8]) -> [u8; 8] {
-    let digest = sha256_bytes(data);
     let mut out = [0u8; 8];
-    out.copy_from_slice(&digest[..8]);
+    out.copy_from_slice(&sha256_bytes(data)[..8]);
     out
 }
 
@@ -403,13 +409,8 @@ pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
     ];
     let compress = |h: &mut [u32; 8], block: &[u8; 64]| {
         let mut w = [0u32; 64];
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes([
-                block[i * 4],
-                block[i * 4 + 1],
-                block[i * 4 + 2],
-                block[i * 4 + 3],
-            ]);
+        for (i, word) in block.chunks_exact(4).enumerate() {
+            w[i] = u32::from_be_bytes(word.try_into().unwrap());
         }
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -440,14 +441,9 @@ pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
             b = a;
             a = t1.wrapping_add(t2);
         }
-        h[0] = h[0].wrapping_add(a);
-        h[1] = h[1].wrapping_add(b);
-        h[2] = h[2].wrapping_add(c);
-        h[3] = h[3].wrapping_add(d);
-        h[4] = h[4].wrapping_add(e);
-        h[5] = h[5].wrapping_add(f);
-        h[6] = h[6].wrapping_add(g);
-        h[7] = h[7].wrapping_add(hh);
+        for (dst, add) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *dst = dst.wrapping_add(add);
+        }
     };
 
     let mut chunks = data.chunks_exact(64);
@@ -522,6 +518,28 @@ mod tests {
             decoded_notes.has_route_dependent(),
             "notes detail row is route-dependent"
         );
+    }
+
+    #[test]
+    fn seeded_exls_defers_rows_that_exceed_the_header_or_file_limit() {
+        use exact_plan::{builder::PlanBuilder, TypeKind};
+
+        for (headers, path) in [(EXLS_MAX_HEADERS + 1, 0), (0, EXLS_MAX_BYTES)] {
+            let mut builder = PlanBuilder::new(0, 1);
+            let string = builder.primitive(TypeKind::String);
+            let source = builder.source("load", &[], string);
+            let origin = "https://example.test";
+            let url = format!("{origin}/{}", "x".repeat(path));
+            let names: Vec<_> = (0..headers).map(|i| format!("X-{i}")).collect();
+            let headers: Vec<_> = names.iter().map(|name| (name.as_str(), "v")).collect();
+            builder.fetch(source, "GET", &url, origin, &[], &headers, "", "", "");
+            builder.resource("items", "load", &[], string, None);
+            let plan = builder.finish().unwrap().encode();
+            assert_eq!(crate::launch::requests(&plan, "/").len(), 1);
+            let bytes = encode_for_plan(&plan).expect("a launch row needs a manifest");
+            let manifest = decode(&bytes, Some(&plan), false).unwrap();
+            assert!(manifest.has_route_dependent() && manifest.pre_url_rows.is_empty());
+        }
     }
 
     #[test]

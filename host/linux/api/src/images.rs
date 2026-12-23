@@ -139,12 +139,7 @@ impl Images {
     fn checked(&mut self, path: &str, fit: Option<(u32, u32)>) -> Option<Checked> {
         if let Some((w, h)) = fit {
             let image = self.first.as_ref()?.get(path)?.get()?;
-            if w == 0
-                || h == 0
-                || w > image.width / 4
-                || h > image.height / 4
-                || w * image.height != h * image.width
-            {
+            if !thumbnail_fits(w, h, image.width, image.height) {
                 return None;
             }
         }
@@ -466,6 +461,72 @@ pub struct Raster {
 }
 
 impl Raster {
+    /// Try a reduced local JPEG only above the ordinary raster limit.
+    /// Return the oriented pixels and the original oriented dimensions.
+    #[cfg(feature = "local-photos")]
+    pub fn reduced_jpeg(bytes: &[u8], edge: u16) -> Option<(Self, u32, u32)> {
+        use image::{metadata::Orientation, DynamicImage, GrayImage, RgbImage};
+        use jpeg_decoder::{CodingProcess, Decoder, PixelFormat};
+
+        if !(1..=1024).contains(&edge)
+            || bytes.len() > 8 * MIB
+            || !bytes.starts_with(&[0xff, 0xd8])
+            || !bytes.ends_with(&[0xff, 0xd9])
+        {
+            return None;
+        }
+        let mut decoder = Decoder::new(bytes);
+        decoder.read_info().ok()?;
+        let info = decoder.info()?;
+        let (mut width, mut height) = (u32::from(info.width), u32::from(info.height));
+        // Progressive decoding can retain coefficients for the entire source.
+        if info.coding_process != CodingProcess::DctSequential
+            || !matches!(info.pixel_format, PixelFormat::L8 | PixelFormat::RGB24)
+            || width.max(height) > 8192
+            || valid_dimensions(width, height)
+            || width * height > 16 * MIB as u32
+        {
+            return None;
+        }
+        // The first supported scale that covers either axis covers the long edge.
+        let (w, h) = decoder.scale(edge, edge).ok()?;
+        let (w, h) = (u32::from(w), u32::from(h));
+        if !valid_dimensions(w, h) {
+            return None;
+        }
+        decoder.set_max_decoding_buffer_size(12 * MIB);
+        let data = decoder.decode().ok()?;
+        let orientation = decoder.exif_data().and_then(Orientation::from_exif_chunk);
+        drop(decoder);
+        let mut pixels = match info.pixel_format {
+            PixelFormat::L8 => DynamicImage::ImageLuma8(GrayImage::from_raw(w, h, data)?),
+            PixelFormat::RGB24 => DynamicImage::ImageRgb8(RgbImage::from_raw(w, h, data)?),
+            _ => return None,
+        };
+        if let Some(orientation) = orientation {
+            pixels.apply_orientation(orientation);
+            if orientation.to_exif() >= 5 {
+                std::mem::swap(&mut width, &mut height);
+            }
+        }
+        let raster = Self {
+            width: pixels.width(),
+            height: pixels.height(),
+            rgba: pixels.into_rgba8().into_raw(),
+        };
+        Some((raster, width, height))
+    }
+
+    /// Accept only contiguous, opaque rows at an eligible reduction.
+    pub fn rgb_rows(bytes: &[u8], w: u32, h: u32) -> Option<PngReader<'_>> {
+        let reader = png_reader(bytes).ok()?;
+        let info = reader.info();
+        (!info.interlaced
+            && reader.output_color_type().0 == png::ColorType::Rgb
+            && thumbnail_fits(w, h, info.width, info.height))
+        .then_some(reader)
+    }
+
     pub fn opaque_pixel([r, g, b]: [u8; 3]) -> [u8; 4] {
         u32::from_be_bytes([255, r, g, b]).to_ne_bytes()
     }
@@ -573,6 +634,10 @@ fn png_reader(bytes: &[u8]) -> Result<PngReader<'_>, String> {
         return Err("expected a static PNG within 8192 pixels per side and 4 megapixels".into());
     }
     Ok(reader)
+}
+
+fn thumbnail_fits(w: u32, h: u32, width: u32, height: u32) -> bool {
+    w > 0 && h > 0 && w <= width / 4 && h <= height / 4 && w * height == h * width
 }
 
 fn finish(mut reader: PngReader<'_>) -> Result<(), String> {

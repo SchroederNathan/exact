@@ -12,7 +12,11 @@ pub fn extract_applier_animation_helpers(applier_swift: &str) -> String {
     let end = rest
         .find("\n#endif\nfinal class SessionView:")
         .expect("closing #endif before SessionView in Applier.swift");
-    format!("import UIKit\n\n{}\n", &rest[..end])
+    // Standalone probes omit the hierarchy reader emitted by the window hooks.
+    format!(
+        "import UIKit\n\ntypealias RouteStack = UINavigationController\n{}\n",
+        &rest[..end]
+    )
 }
 
 /// Extracts `SessionView`'s departing-layer helper methods (`clearDepartingLayers`,
@@ -36,14 +40,14 @@ pub fn extract_applier_departing_methods(applier_swift: &str) -> String {
 #[allow(dead_code)]
 pub fn extract_scene_content(app_swift: &str) -> String {
     let start = app_swift
-        .find("  final class SceneContent: UIView {")
+        .find("  final class SceneContent: SceneContentBase {")
         .expect("SceneContent in App.swift");
     let rest = &app_swift[start..];
     let end = rest
         .find("\n#endif")
         .expect("closing #endif for SceneContent");
     format!(
-        "import UIKit\nfunc bindLinkDestination(_: SessionView, _: UIView) {{}}\n{}\n",
+        "import UIKit\ntypealias SceneContentBase = UIView\nfunc bindLinkDestination(_: SessionView, _: UIView) {{}}\n{}\n",
         &rest[..end]
     )
 }

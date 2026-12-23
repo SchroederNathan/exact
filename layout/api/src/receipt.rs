@@ -41,6 +41,84 @@ fn child_slice(list: &ChildList, idx: usize) -> (&[PlacedChild], usize) {
 }
 
 #[inline]
+fn emit_fresh_tree(
+    store: &crate::fragment::Storage,
+    id: FragmentId,
+    placement: Placement,
+    ops: &mut Vec<ReceiptOp>,
+    depth: u32,
+) {
+    let f = frag(store, id);
+    let parent_key = key(f);
+    ops.push(ReceiptOp::Insert {
+        key: parent_key,
+        record: SceneRecord {
+            geometry: Geometry::from(f),
+            placement,
+        },
+    });
+    if f.children.is_empty() {
+        return;
+    }
+    if depth < 64 {
+        if let Some(slice) = f.children.single_slice() {
+            for (ordinal, ch) in slice.iter().enumerate() {
+                emit_fresh_tree(
+                    store,
+                    ch.fragment,
+                    Placement {
+                        parent: Some(parent_key),
+                        offset: ch.offset,
+                        ordinal,
+                    },
+                    ops,
+                    depth + 1,
+                );
+            }
+            return;
+        }
+    }
+    emit_fresh_deep(store, id, parent_key, ops);
+}
+
+#[cold]
+#[inline(never)]
+fn emit_fresh_deep(
+    store: &crate::fragment::Storage,
+    root: FragmentId,
+    root_key: SceneKey,
+    ops: &mut Vec<ReceiptOp>,
+) {
+    let mut stack = vec![(root, root_key, 0usize)];
+    while let Some((pid, pkey, idx)) = stack.last_mut() {
+        let f = frag(store, *pid);
+        if *idx >= f.children.len() {
+            stack.pop();
+            continue;
+        }
+        let ordinal = *idx;
+        *idx += 1;
+        let ch = f.children.get(ordinal).unwrap();
+        let cf = frag(store, ch.fragment);
+        let ckey = key(cf);
+        ops.push(ReceiptOp::Insert {
+            key: ckey,
+            record: SceneRecord {
+                geometry: Geometry::from(cf),
+                placement: Placement {
+                    parent: Some(*pkey),
+                    offset: ch.offset,
+                    ordinal,
+                },
+            },
+        });
+        if !cf.children.is_empty() {
+            stack.push((ch.fragment, ckey, 0));
+        }
+    }
+}
+
+#[inline]
 fn geometry_eq(a: &Fragment, b: &Fragment) -> bool {
     a.size == b.size
         && a.overflow == b.overflow
@@ -416,6 +494,17 @@ impl ReceiptDiffJob {
         above: &Pages<u32>,
         slices: &LayoutCheckpoints,
     ) -> (LayoutReceipt, Vec<NodeKey>) {
+        if base.is_none() && live.is_empty() {
+            if let Some(receipt) = slices
+                .advance(|budget| {
+                    let store = arena.store.borrow();
+                    Some(Self::emit_fresh_tree(&store, root, budget))
+                })
+                .await
+            {
+                return (receipt, Vec::new());
+            }
+        }
         let mut diff = Self::new(arena, base, root);
         let mut consumed = Vec::new();
         let mut patches = (!live.is_empty()).then_some(DiffOverrides {
@@ -427,6 +516,95 @@ impl ReceiptDiffJob {
             .advance(|budget| diff.step_patched(budget, &mut patches))
             .await;
         (receipt, consumed)
+    }
+
+    #[inline(never)]
+    fn emit_fresh_tree(
+        store: &crate::fragment::Storage,
+        root: FragmentId,
+        budget: &mut Budget,
+    ) -> Option<LayoutReceipt> {
+        let cap = store.fragments.len();
+        if budget.remaining < 64 || (budget.remaining as usize) < cap {
+            return None;
+        }
+        let mut ops = Vec::with_capacity(cap);
+        let rf = frag(store, root);
+        ops.push(ReceiptOp::Insert {
+            key: key(rf),
+            record: SceneRecord {
+                geometry: Geometry::from(rf),
+                placement: Placement::default(),
+            },
+        });
+        if !rf.children.is_empty() {
+            const INLINE_DEPTH: usize = 16;
+            let mut cur_list = &rf.children;
+            let mut cur_pkey = key(rf);
+            let mut idx = 0usize;
+            let mut inline_stack = [(cur_list, cur_pkey, 0usize); INLINE_DEPTH];
+            let mut inline_len = 0usize;
+            let mut overflow: Vec<(&ChildList, SceneKey, usize)> = Vec::new();
+            loop {
+                let len = cur_list.len();
+                let mut descended = None;
+                while idx < len {
+                    let (slice, start) = child_slice(cur_list, idx);
+                    let run = (slice.len() - start).min(len - idx);
+                    for ch in &slice[start..start + run] {
+                        let ordinal = idx;
+                        idx += 1;
+                        let f = frag(store, ch.fragment);
+                        let fk = key(f);
+                        ops.push(ReceiptOp::Insert {
+                            key: fk,
+                            record: SceneRecord {
+                                geometry: Geometry::from(f),
+                                placement: Placement {
+                                    parent: Some(cur_pkey),
+                                    ordinal,
+                                    offset: ch.offset,
+                                },
+                            },
+                        });
+                        if !f.children.is_empty() {
+                            descended = Some((&f.children, fk));
+                            break;
+                        }
+                    }
+                    if descended.is_some() {
+                        break;
+                    }
+                }
+                if let Some((child_list, child_key)) = descended {
+                    if idx < len {
+                        if inline_len < INLINE_DEPTH {
+                            inline_stack[inline_len] = (cur_list, cur_pkey, idx);
+                            inline_len += 1;
+                        } else {
+                            overflow.push((cur_list, cur_pkey, idx));
+                        }
+                    }
+                    cur_list = child_list;
+                    cur_pkey = child_key;
+                    idx = 0;
+                } else if let Some(next) = overflow.pop() {
+                    (cur_list, cur_pkey, idx) = next;
+                } else if inline_len > 0 {
+                    inline_len -= 1;
+                    (cur_list, cur_pkey, idx) = inline_stack[inline_len];
+                } else {
+                    break;
+                }
+            }
+        }
+        let charges = ops.len().div_ceil(256).max(1) as u32;
+        budget.charge(charges);
+        Some(LayoutReceipt {
+            base_root: None,
+            new_root: root,
+            ops,
+        })
     }
 
     #[inline(always)]
@@ -834,8 +1012,24 @@ impl ReceiptDiffJob {
         let direct = self.ops.chunks.is_empty()
             && budget.remaining >= 64
             && budget.remaining as usize >= store.fragments.len();
-        if self.base.is_none() && patches.is_none() && direct && self.ops.tail.is_empty() {
-            self.ops.tail.reserve(store.fragments.len());
+        if self.base.is_none()
+            && patches.is_none()
+            && direct
+            && self.ops.tail.is_empty()
+            && self.initial.is_some()
+        {
+            self.initial = None;
+            let mut ops = Vec::with_capacity(store.fragments.len());
+            emit_fresh_tree(&store, self.root, Placement::default(), &mut ops, 0);
+            let charges = (ops.len().saturating_sub(1) / 256 + 1) as u32;
+            let _ = budget.charge(charges);
+            drop(store);
+            self.finished = true;
+            return Some(LayoutReceipt {
+                base_root: None,
+                new_root: self.root,
+                ops,
+            });
         }
         while budget.charge(1) {
             self.step_diff_batch(&store, patches, direct, 256);
@@ -947,235 +1141,5 @@ pub fn fresh_walk(arena: &FragmentArena, root: FragmentId) -> SceneModel {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A leaf on a page of its own, which a table keyed by scene key indexes sparsely.
-    fn fragment(arena: &FragmentArena, index: u32, children: &[FragmentId]) -> FragmentId {
-        arena.insert(Fragment {
-            node: NodeKey {
-                index: index * 256,
-                generation: 1,
-            },
-            children: children
-                .iter()
-                .map(|&fragment| PlacedChild {
-                    fragment,
-                    offset: LayoutPoint::default(),
-                })
-                .collect(),
-            ..Default::default()
-        })
-    }
-
-    #[test]
-    fn a_one_row_shift_leaves_only_two_pending_edges() {
-        let arena = FragmentArena::default();
-        let mut ids: Vec<_> = (1..=1024).map(|i| fragment(&arena, i, &[])).collect();
-        let old = fragment(&arena, 0, &ids);
-        ids.rotate_left(1);
-        let new = fragment(&arena, 0, &ids);
-        let mut job = ReceiptDiffJob::new(&arena, Some(old), new);
-        assert!(job.step(&mut Budget::new(1)).is_none());
-        assert_eq!(job.unmatched.len(), 2);
-        assert_eq!(job.unmatched.by_id.capacity(), 0);
-        let receipt = job.step(&mut Budget::new(32)).unwrap();
-        let mut scene = fresh_walk(&arena, old);
-        apply_receipt(&mut scene, &receipt).unwrap();
-        assert_eq!(scene, fresh_walk(&arena, new));
-    }
-
-    #[test]
-    fn a_rotated_window_matches_sparse_keys_across_the_page_threshold() {
-        for count in [32, 34] {
-            let arena = FragmentArena::default();
-            let mut ids: Vec<_> = (1..=count).map(|i| fragment(&arena, i, &[])).collect();
-            let half = ids.len() / 2;
-            let old = fragment(&arena, 0, &ids);
-            ids.rotate_left(half);
-            let new = fragment(&arena, 0, &ids);
-            let mut job = ReceiptDiffJob::new(&arena, Some(old), new);
-            let pair = job.initial.take().unwrap();
-            {
-                let store = arena.store.borrow();
-                job.compare(pair, &store, &mut None, false);
-                for _ in 0..half {
-                    job.step_diff_batch(&store, &mut None, false, 1);
-                }
-            }
-            // All the old and new keys differ until the two halves meet.
-            assert_eq!(job.unmatched.len(), ids.len());
-            assert_eq!(job.unmatched.directory_chunks() == 0, count == 32);
-            let receipt = loop {
-                if let Some(receipt) = job.step(&mut Budget::new(1)) {
-                    break receipt;
-                }
-            };
-            assert_eq!(receipt.ops.len(), ids.len());
-            let mut scene = fresh_walk(&arena, old);
-            apply_receipt(&mut scene, &receipt).unwrap();
-            assert_eq!(scene, fresh_walk(&arena, new));
-        }
-    }
-
-    #[test]
-    fn neighboring_edges_share_one_page_at_the_first_growth() {
-        let arena = FragmentArena::default();
-        let mut table = Unmatched::default();
-        for index in 0..5 {
-            let id = arena.insert(Fragment {
-                node: NodeKey {
-                    index,
-                    generation: 1,
-                },
-                ..Default::default()
-            });
-            let visit = Visit {
-                id,
-                place: Placement::default(),
-            };
-            table.insert(arena.with(id, key), Edge { visit, old: true });
-        }
-        assert_eq!(table.take_page_changes(), 1);
-        table.retire(&arena);
-    }
-
-    #[test]
-    fn matching_requires_the_full_key_and_ignores_stale_heap_entries() {
-        let arena = FragmentArena::default();
-        let id = fragment(&arena, 1, &[]);
-        let stale = fragment(&arena, 2, &[]);
-        let visit = Visit {
-            id,
-            place: Placement::default(),
-        };
-        let node = NodeKey {
-            index: 7,
-            generation: 1,
-        };
-        let other = NodeKey {
-            generation: 2,
-            ..node
-        };
-        let mut table = Unmatched::default();
-        for i in 0..=Unmatched::LIMIT as u32 {
-            table.insert((node, i), Edge { visit, old: true });
-            assert!(table.take((other, i), None).is_none());
-            assert!(table.take((node, i + 1), None).is_none());
-            assert!(table.take((node, i), Some(stale)).is_none());
-        }
-        for i in 0..=Unmatched::LIMIT as u32 {
-            let pair = table.take((node, i), Some(id)).unwrap();
-            assert_eq!(pair.old.unwrap().id, id);
-            assert!(pair.new.is_none());
-        }
-        table.retire(&arena);
-    }
-
-    #[test]
-    fn a_diff_yields_while_indexing_many_sparse_edges() {
-        let arena = FragmentArena::default();
-        let ids: Vec<_> = (1..=256).map(|i| fragment(&arena, i, &[])).collect();
-        let old = fragment(&arena, 0, &ids[..128]);
-        let new = fragment(&arena, 0, &ids[128..]);
-        let mut job = ReceiptDiffJob::new(&arena, Some(old), new);
-        assert!(job.step(&mut Budget::new(1)).is_none());
-        // Each visit costs one unit and creates two pages at three units each.
-        assert_eq!(job.unmatched.len(), 2 * 256usize.div_ceil(7));
-        let mut scene = fresh_walk(&arena, old);
-        loop {
-            if let Some(receipt) = job.step(&mut Budget::new(1)) {
-                apply_receipt(&mut scene, &receipt).unwrap();
-                break;
-            }
-        }
-        assert_eq!(scene, fresh_walk(&arena, new));
-    }
-
-    #[test]
-    fn a_stationary_parent_still_compares_live_descendants() {
-        let arena = FragmentArena::default();
-        let leaf = fragment(&arena, 3, &[]);
-        let group = fragment(&arena, 2, &[leaf]);
-        let root = fragment(&arena, 1, &[group]);
-        let node = arena.with(leaf, |f| f.node);
-        let replacement = arena.insert(Fragment {
-            node,
-            size: LayoutSize {
-                width: LayoutUnit::from_raw(17),
-                ..Default::default()
-            },
-            ..Default::default()
-        });
-        let mut live = PatchedLive::default();
-        live.insert(node, (replacement, Vec::new()));
-        let mut above = Pages::default();
-        for id in [root, group] {
-            above.insert(arena.with(id, |f| f.node), 1);
-        }
-        let mut consumed = Vec::new();
-        let mut diff = ReceiptDiffJob::new(&arena, Some(root), root);
-        let mut patches = Some(DiffOverrides {
-            live: &live,
-            above: &above,
-            consumed: &mut consumed,
-        });
-        let receipt = diff
-            .step_patched(&mut Budget::new(1), &mut patches)
-            .unwrap();
-        assert_eq!(consumed, [node]);
-        let mut scene = fresh_walk(&arena, root);
-        scene.records.get_mut(&(node, 0)).unwrap().geometry =
-            arena.with(replacement, |f| Geometry::from(f));
-        apply_receipt(&mut scene, &receipt).unwrap();
-        assert_eq!(scene, fresh_walk(&arena, root));
-    }
-
-    #[test]
-    fn a_finished_diff_hands_its_unmatched_directory_to_the_arena() {
-        for leaves in [2_048, 16_384] {
-            let arena = FragmentArena::default();
-            let ids: Vec<_> = (2..2 + leaves).map(|i| fragment(&arena, i, &[])).collect();
-            let old = fragment(&arena, 0, &[fragment(&arena, leaves + 2, &ids)]);
-            let new = fragment(&arena, 0, &[fragment(&arena, leaves + 3, &ids)]);
-
-            // A completed diff releases its sparse chunks incrementally as entries match,
-            // leaving zero retained directory chunks when finished or dropped.
-            let mut job = ReceiptDiffJob::new(&arena, Some(old), new);
-            let mut most = 0;
-            let receipt = loop {
-                let receipt = job.step(&mut Budget::new(1));
-                most = most.max(job.unmatched.len());
-                if let Some(receipt) = receipt {
-                    break receipt;
-                }
-            };
-            assert_eq!(receipt.ops.len(), 2 + leaves as usize);
-            assert!(most > 1_024, "{most} unmatched entries at once");
-            assert_eq!(job.unmatched.directory_chunks(), 0);
-            let mut queue = arena.release_queue();
-            while !queue.is_empty() {
-                assert_eq!(queue.drain(1), 1);
-            }
-            drop(job);
-            assert!(queue.is_empty());
-
-            // A diff dropped while its unmatched directory is populated hands every
-            // live directory chunk to the arena's release queue, one chunk a step.
-            let mut aborted = ReceiptDiffJob::new(&arena, Some(old), new);
-            while aborted.unmatched.len() < most {
-                assert!(aborted.step(&mut Budget::new(1)).is_none());
-            }
-            let live = aborted.unmatched.len();
-            let chunks = (2 * live - 1).div_ceil(256);
-            drop(aborted);
-            let mut steps = 0;
-            while !queue.is_empty() {
-                assert_eq!(queue.drain(1), 1);
-                steps += 1;
-            }
-            assert!(steps >= chunks, "{steps} release steps for {chunks} chunks");
-            println!("{leaves} leaves: {live} live at drop, {steps} release steps");
-        }
-    }
-}
+#[path = "receipt_tests.rs"]
+mod tests;

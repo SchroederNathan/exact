@@ -858,7 +858,7 @@ internal class ExactNativeContainer(context: Context) : FrameLayout(context) {
         xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
     }
     private val bgRect = RectF()
-    private val bgPath = Path()
+    private val bgPath = BoxPath()
     private val layerMatrix = Matrix()
     private val childInvMatrix = Matrix()
     private val clearClipScratch = BackdropClipOutScratch()
@@ -872,7 +872,6 @@ internal class ExactNativeContainer(context: Context) : FrameLayout(context) {
     private var borderColorRight: Int = 0
     private var borderColorBottom: Int = 0
     private var borderColorLeft: Int = 0
-    private var borderUniformRadiusPx: Float = -1f
     var bgColor: Int = 0
         set(value) {
             if (field != value) {
@@ -895,11 +894,10 @@ internal class ExactNativeContainer(context: Context) : FrameLayout(context) {
         cRight: Int,
         cBottom: Int,
         cLeft: Int,
-        uniformRadiusPx: Float,
     ) {
         if (borderTopPx != btPx || borderRightPx != brPx || borderBottomPx != bbPx || borderLeftPx != blPx ||
             borderColorTop != cTop || borderColorRight != cRight || borderColorBottom != cBottom ||
-            borderColorLeft != cLeft || borderUniformRadiusPx != uniformRadiusPx
+            borderColorLeft != cLeft
         ) {
             borderTopPx = btPx
             borderRightPx = brPx
@@ -909,7 +907,6 @@ internal class ExactNativeContainer(context: Context) : FrameLayout(context) {
             borderColorRight = cRight
             borderColorBottom = cBottom
             borderColorLeft = cLeft
-            borderUniformRadiusPx = uniformRadiusPx
             invalidate()
         }
     }
@@ -1133,7 +1130,6 @@ internal class ExactNativeContainer(context: Context) : FrameLayout(context) {
         canvas: Canvas,
         layer: NativeViewProjection.BackdropLayer,
         paint: Paint,
-        applyColor: Boolean = true,
     ) {
         val clipOutSave = if (layer.clipOut.isNotEmpty()) {
             clearClipScratch.clipOutAll(canvas, layer.clipOut, backdropDensity, width.toFloat(), height.toFloat())
@@ -1142,7 +1138,6 @@ internal class ExactNativeContainer(context: Context) : FrameLayout(context) {
         }
         try {
             if (layer.fullCoverage) {
-                if (applyColor) paint.color = layer.color
                 bgRect.set(0f, 0f, width.toFloat(), height.toFloat())
                 val radii = cornerRadiiPx
                 if (radii != null) {
@@ -1180,7 +1175,6 @@ internal class ExactNativeContainer(context: Context) : FrameLayout(context) {
                 layerMatrix.setValues(layerMatrixVals)
                 canvas.concat(layerMatrix)
             }
-            if (applyColor) paint.color = layer.color
             bgRect.set(layer.leftDp * d, layer.topDp * d, layer.rightDp * d, layer.bottomDp * d)
             val lRadii = layer.radiiDp
             if (lRadii != null && lRadii.size == 8) {
@@ -1210,10 +1204,15 @@ internal class ExactNativeContainer(context: Context) : FrameLayout(context) {
             cRight = borderColorRight,
             cBottom = borderColorBottom,
             cLeft = borderColorLeft,
-            uniformRadiusPx = borderUniformRadiusPx,
+            radii = cornerRadiiPx?.copyInto(layerRadiiPx),
+            path = bgPath,
             strokePaint = borderStrokePaint,
             fillPaint = bgPaint,
         )
+    }
+
+    private fun drawBackdropFill(canvas: Canvas, layer: NativeViewProjection.BackdropLayer) {
+        layer.drawFills(bgPaint, backdropDensity) { drawLayerShape(canvas, layer, bgPaint) }
     }
 
     private fun drawBackdropGroupChildren(
@@ -1230,9 +1229,9 @@ internal class ExactNativeContainer(context: Context) : FrameLayout(context) {
                 drawBackdropGroupChildren(canvas, child.groupChildren)
                 canvas.restoreToCount(gs)
             } else if (child.isClear) {
-                drawLayerShape(canvas, child, cutoutPaint, applyColor = false)
-            } else if ((child.color ushr 24) != 0) {
-                drawLayerShape(canvas, child, bgPaint)
+                drawLayerShape(canvas, child, cutoutPaint)
+            } else {
+                drawBackdropFill(canvas, child)
             }
         }
     }
@@ -1268,7 +1267,7 @@ internal class ExactNativeContainer(context: Context) : FrameLayout(context) {
                     drawBackdropGroupChildren(canvas, layer.groupChildren)
                     canvas.restoreToCount(gs)
                 } else if (layer.isClear) {
-                    drawLayerShape(canvas, layer, cutoutPaint, applyColor = false)
+                    drawLayerShape(canvas, layer, cutoutPaint)
                 } else {
                     if (layer.alpha < 0.999f) {
                         @Suppress("DEPRECATION")
@@ -1278,7 +1277,7 @@ internal class ExactNativeContainer(context: Context) : FrameLayout(context) {
                         )
                         openedLayers++
                     }
-                    if ((layer.color ushr 24) != 0) drawLayerShape(canvas, layer, bgPaint)
+                    drawBackdropFill(canvas, layer)
                 }
             }
         }
@@ -1300,7 +1299,7 @@ internal class ExactNativeContainer(context: Context) : FrameLayout(context) {
         }
         if (hasSize && backdropFinalCutouts.isNotEmpty()) {
             for (c in backdropFinalCutouts) {
-                drawLayerShape(canvas, c, cutoutPaint, applyColor = false)
+                drawLayerShape(canvas, c, cutoutPaint)
             }
         }
         if (rootSave >= 0) canvas.restoreToCount(rootSave)

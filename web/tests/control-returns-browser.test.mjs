@@ -118,7 +118,7 @@ function publish(name, mode, source) {
   }
   return {url:new URL('/' + name + '-' + mode, server.url).href};
 }
-// A fragment publication inside a host document the test writes (web/README.md, embedding).
+// A fragment publication inside a host document the test writes (web/REFERENCE.md, embedding).
 function publishFragment(name, mode, source, host) {
   const app = join(root, name + '-' + mode);
   const out = join(app, 'site');
@@ -714,8 +714,8 @@ ${rows}`;
       await drive(chromium, page, page => leave(page, 'blurred'));
       // Seed: the commit reads the focused node's row instead of what its listener's attachment
       // wrote (the `_events` entry where rows carry several handlers, else `_retireBlur`).
-      const read = shape === 'handlers' ? "||document.activeElement._events?.['blur:Listener']" : '||document.activeElement._retireBlur';
-      const rowRead = html => seed(html, read, "||document.activeElement?._row?.event?.[0]==='blur'");
+      const read = shape === 'handlers' ? "document.activeElement._events?.['blur:Listener']" : 'document.activeElement._retireBlur';
+      const rowRead = html => seed(html, read, "document.activeElement?._row?.event?.[0]==='blur'");
       await drive(chromium, page, page => leave(page, shape === 'handlers' ? 'Bwaiting' : 'waiting'), rowRead);
     });
   }
@@ -738,8 +738,8 @@ ${rows}`;
       await drive(chromium, page, page => leave(page, 'blurred'));
       // Seed: the commit reads the focused node's row, which a row of several handlers and a
       // node with no binding do not have.
-      const read = shape === 'handlers' ? "||document.activeElement._events?.['blur:Listener']" : '||document.activeElement._retireBlur';
-      const rowRead = html => seed(html, read, "||document.activeElement?._row?.event?.[0]==='blur'");
+      const read = shape === 'handlers' ? "document.activeElement._events?.['blur:Listener']" : 'document.activeElement._retireBlur';
+      const rowRead = html => seed(html, read, "document.activeElement?._row?.event?.[0]==='blur'");
       await drive(chromium, page, page => leave(page, 'waiting'), rowRead);
     }, 20000);
   }

@@ -23,6 +23,28 @@ pub enum FlightState {
 }
 
 impl FlightState {
+    fn publication(self) -> Option<(u64, Acknowledgement, bool)> {
+        match self {
+            Self::Idle => None,
+            Self::InFlight {
+                flight_seq,
+                session,
+                revision,
+                generation,
+                theme_only,
+                ..
+            } => {
+                let ack = Acknowledgement::new(session, revision, generation);
+                Some((flight_seq, ack, theme_only))
+            }
+        }
+    }
+
+    fn matching(self, key: (u64, u64, u32)) -> Option<(Acknowledgement, bool)> {
+        let (seq, ack, theme_only) = self.publication()?;
+        ((seq, ack.revision, ack.generation) == key).then_some((ack, theme_only))
+    }
+
     #[inline]
     pub fn is_in_flight(self) -> bool {
         !matches!(self, Self::Idle)
@@ -30,14 +52,38 @@ impl FlightState {
 
     #[inline]
     pub fn seq(self) -> u64 {
-        match self {
-            Self::Idle => 0,
-            Self::InFlight { flight_seq, .. } => flight_seq,
-        }
+        self.publication().map_or(0, |(seq, _, _)| seq)
     }
 }
 
 impl Session {
+    #[cfg(any(exact_android_open_url, exact_list_reveals, exact_field_commands))]
+    fn queue_commands(&mut self, shown: Option<Acknowledgement>) {
+        use exact_core_engine::HostCommand::*;
+        let commands = match shown {
+            Some(ack) => self.engine.take_acknowledged_host_commands(ack),
+            None => self.engine.take_host_commands(),
+        };
+        #[cfg(exact_android_open_url)]
+        {
+            let epoch = self.engine.seen_auth_epoch();
+            if self.open_urls.0 != epoch {
+                self.open_urls = (epoch, Vec::new());
+            }
+        }
+        for command in commands {
+            match command {
+                #[cfg(exact_android_open_url)]
+                OpenUrl(url) => self.open_urls.1.push(url),
+                #[cfg(exact_list_reveals)]
+                Reveal(..) | RevealInsets(..) => self.host_commands.push(command),
+                #[cfg(exact_field_commands)]
+                Focus(_) | Blur | BlurField(_) => self.host_commands.push(command),
+                _ => {}
+            }
+        }
+    }
+
     /// Current publication flight state (`LLP 1247.000` D1).
     #[inline]
     pub fn flight_state(&self) -> FlightState {
@@ -50,23 +96,24 @@ impl Session {
         self.flight.seq()
     }
 
-    /// True when a delta is currently in flight or a whole/theme/dialog refresh is queued behind it.
-    #[inline]
+    /// A flight, queued refresh or unsuccessful take still needs delivery.
     pub fn has_pending_revision(&self) -> bool {
         #[cfg(all(exact_native, exact_dialogs))]
-        let dialog_pending =
-            self.dialogs.pending_tail_sync || !self.dialogs.deferred_invokers.is_empty();
-        #[cfg(not(all(exact_native, exact_dialogs)))]
-        let dialog_pending = false;
-        self.flight.is_in_flight()
-            || self.pending_theme_refresh
-            || self.need_whole_delta
-            || dialog_pending
+        if self.dialogs.pending_tail_sync || !self.dialogs.deferred_invokers.is_empty() {
+            return true;
+        }
+        #[cfg(any(exact_list_reveals, exact_field_commands))]
+        if !self.host_commands.is_empty() {
+            return true;
+        }
+        let refresh = self.pending_theme_refresh || self.need_whole_delta;
+        self.take_failed || self.flight.is_in_flight() || refresh
     }
 
     /// Invalidate incremental wire-encoder caches so the next delta must start clean (`LLP 1247.000` D2).
     pub(crate) fn invalidate_encoder_caches(&mut self) {
         self.sent_nodes.clear();
+        self.clear_sent_geom();
         self.sent_children.clear();
         self.sent_inert.clear();
         self.sent_entry_nodes.clear();
@@ -84,6 +131,8 @@ impl Session {
         self.live_vectors.clear();
         #[cfg(all(exact_native, exact_transforms))]
         self.live_transforms.clear();
+        #[cfg(all(exact_native, exact_gradients))]
+        self.gradient_schemes.clear();
         #[cfg(all(exact_native, exact_dialogs))]
         self.dialogs.clear_cache();
         #[cfg(all(exact_native, exact_scene_admission))]
@@ -98,25 +147,13 @@ impl Session {
     }
 
     /// Acknowledge the currently in-flight delta once Kotlin has applied it on the UI thread (`LLP 1247.000` D1).
-    pub fn acknowledge_delta(&mut self, flight_seq: u64, revision: u64, generation: u32) -> bool {
-        let FlightState::InFlight {
-            flight_seq: live_seq,
-            session,
-            revision: live_rev,
-            generation: live_gen,
-            theme_only,
-            ..
-        } = self.flight
-        else {
+    pub fn acknowledge_delta(&mut self, seq: u64, revision: u64, generation: u32) -> bool {
+        let Some((ack, theme_only)) = self.flight.matching((seq, revision, generation)) else {
             return false;
         };
-        if (live_seq, live_rev, live_gen) != (flight_seq, revision, generation) {
-            return false;
-        }
         #[cfg(all(exact_native, exact_dialogs))]
         let mut dialog_commands = Vec::new();
         if !theme_only {
-            let ack = Acknowledgement::new(session, revision, generation);
             #[cfg(all(exact_native, exact_dialogs))]
             if self.dialogs.dialog_commands_enabled {
                 match exact_engine_api::DialogCommands::acknowledge_dialogs(&mut self.engine, ack) {
@@ -130,6 +167,8 @@ impl Session {
             if self.engine.acknowledge(ack) != Verdict::Accepted {
                 return false;
             }
+            #[cfg(any(exact_android_open_url, exact_list_reveals, exact_field_commands))]
+            self.queue_commands(Some(ack));
         }
         self.flight = FlightState::Idle;
         self.need_whole_delta = false;
@@ -138,40 +177,27 @@ impl Session {
             if !dialog_commands.is_empty() {
                 let _ = self.apply_dialog_commands(&dialog_commands);
             }
-            if !self.dialogs.deferred_invokers.is_empty() {
-                let now_ms = self.dialogs.last_now_ms;
-                self.flush_deferred_invokers(now_ms);
-            }
+            self.flush_deferred_invokers(self.dialogs.last_now_ms);
         }
         true
     }
 
     /// Refuse the currently in-flight delta after a UI decode/apply failure, invalidating
     /// incremental encoder caches and requesting a whole snapshot from `CoreEngine` (`LLP 1247.000` D2).
-    pub fn refuse_delta(&mut self, flight_seq: u64, revision: u64, generation: u32) -> bool {
-        let FlightState::InFlight {
-            flight_seq: live_seq,
-            session,
-            revision: live_rev,
-            generation: live_gen,
-            theme_only,
-            ..
-        } = self.flight
-        else {
+    pub fn refuse_delta(&mut self, seq: u64, revision: u64, generation: u32) -> bool {
+        let Some((ack, theme_only)) = self.flight.matching((seq, revision, generation)) else {
             return false;
         };
-        if (live_seq, live_rev, live_gen) != (flight_seq, revision, generation) {
-            return false;
-        }
         let skip_reset = self.seed_skip_encoder_reset_on_refuse;
         if !skip_reset {
             self.invalidate_encoder_caches();
         }
         if !theme_only {
-            let ack = Acknowledgement::new(session, revision, generation);
             if self.engine.refuse(ack) != Verdict::Accepted {
                 return false;
             }
+            #[cfg(all(exact_native, exact_dialogs, exact_field_commands))]
+            self.host_commands.clear();
             self.need_whole_delta = !skip_reset;
         } else {
             self.pending_theme_refresh = true;
@@ -182,15 +208,9 @@ impl Session {
 
     /// Acknowledge whatever publication is currently in flight (test convenience helper).
     pub fn acknowledge_in_flight(&mut self) -> bool {
-        match self.flight {
-            FlightState::Idle => false,
-            FlightState::InFlight {
-                flight_seq,
-                revision,
-                generation,
-                ..
-            } => self.acknowledge_delta(flight_seq, revision, generation),
-        }
+        self.flight
+            .publication()
+            .is_some_and(|(seq, ack, _)| self.acknowledge_delta(seq, ack.revision, ack.generation))
     }
 
     /// Take the next pending scene revision, apply it to Rust's snapshot, and encode the
@@ -203,165 +223,173 @@ impl Session {
         if self.flight.is_in_flight() {
             return None;
         }
-        let rev = {
-            let mut chosen = None;
-            for _attempt in 0..2 {
-                match self.engine.take_revision() {
-                    Ok(Some(rev)) => {
-                        #[cfg(not(exact_dynamic_colours))]
-                        {
-                            #[cfg(not(exact_no_scene_colours))]
-                            let has_colour_roles = !rev.colour_roles.is_empty();
-                            #[cfg(exact_no_scene_colours)]
-                            let has_colour_roles = false;
-                            #[cfg(exact_canvas_images)]
-                            let has_symbol_ink = rev.imagery.iter().any(|s| s.symbol_ink != 0);
-                            #[cfg(not(exact_canvas_images))]
-                            let has_symbol_ink = false;
-                            if has_colour_roles || has_symbol_ink {
-                                self.error =
-                                    "scene emitted colour roles without --cfg exact_dynamic_colours"
-                                        .into();
-                                let ack = Acknowledgement::new(
-                                    rev.header.session,
-                                    rev.header.revision,
-                                    rev.header.generation,
-                                );
-                                let _ = self.engine.refuse(ack);
-                                return None;
-                            }
-                        }
-                        if let Err(err) = self.snapshot.apply(&rev) {
-                            self.error = err;
-                            let ack = Acknowledgement::new(
-                                rev.header.session,
-                                rev.header.revision,
-                                rev.header.generation,
-                            );
+        // Deliver the accepted scene's commands with its dialog stack before
+        // another revision can replace their targets.
+        #[cfg(all(exact_native, exact_dialogs, exact_field_commands))]
+        if !self.host_commands.is_empty() {
+            let h = self.snapshot.header;
+            self.encode_tail_only(h.revision, h.generation);
+            self.loan(false, true);
+            return Some(&self.delta_buf);
+        }
+        self.take_failed = false;
+        let mut chosen = None;
+        for _attempt in 0..2 {
+            let previous = self
+                .dynamic_test_ids
+                .then_some(|node| self.test_ids.get(&node).map(String::as_str));
+            match self.engine.take_revision_with_test_ids(previous) {
+                Ok(Some((rev, renamed))) => {
+                    let h = rev.header;
+                    let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+                    #[cfg(not(exact_dynamic_colours))]
+                    {
+                        #[cfg(not(exact_no_scene_colours))]
+                        let has_colour_roles = !rev.colour_roles.is_empty();
+                        #[cfg(exact_no_scene_colours)]
+                        let has_colour_roles = false;
+                        #[cfg(exact_canvas_images)]
+                        let has_symbol_ink = rev.imagery.iter().any(|s| s.symbol_ink != 0);
+                        #[cfg(not(exact_canvas_images))]
+                        let has_symbol_ink = false;
+                        if has_colour_roles || has_symbol_ink {
+                            self.error =
+                                "scene emitted colour roles without --cfg exact_dynamic_colours"
+                                    .into();
                             let _ = self.engine.refuse(ack);
-                            self.invalidate_encoder_caches();
-                            self.need_whole_delta = true;
-                            continue;
+                            return None;
                         }
-                        #[cfg(any(exact_back_fence, not(target_os = "android")))]
-                        if !self.snapshot.entries().is_empty() {
-                            self.snapshot_back_top = self.engine.back_top_visit();
-                            self.snapshot_back_popped = self.engine.back_popped_visits();
-                            self.snapshot_col_rects = self.column_rects();
-                            #[cfg(not(exact_native))]
-                            {
-                                self.snapshot_selected_orders = self.engine.selected_tab_orders();
-                            }
-                            #[cfg(exact_native)]
-                            {
-                                self.snapshot_back_guarded = self.engine.back_top_is_guarded();
-                            }
-                        } else {
-                            self.snapshot_back_top = None;
-                            self.snapshot_back_popped.clear();
-                            self.snapshot_col_rects.clear();
-                            #[cfg(not(exact_native))]
-                            {
-                                self.snapshot_selected_orders = None;
-                            }
-                            #[cfg(exact_native)]
-                            {
-                                self.snapshot_back_guarded = false;
-                            }
-                        }
-                        #[cfg(all(exact_native, exact_hrefs))]
-                        {
-                            self.snapshot_auth_epoch = self.engine.seen_auth_epoch();
-                        }
-                        chosen = Some(rev);
-                        break;
                     }
-                    Ok(None) => break,
-                    Err(err) => {
+                    let rev_has_pos_only_move = rev.header.whole == 0
+                        && !self.pending_theme_refresh
+                        && !self.need_whole_delta
+                        && !self.sent_nodes.is_empty()
+                        && self.rev_has_pure_position_move(&rev);
+                    if let Err(err) = self.snapshot.apply(&rev) {
                         self.error = err;
-                        return None;
+                        let _ = self.engine.refuse(ack);
+                        self.invalidate_encoder_caches();
+                        self.need_whole_delta = true;
+                        continue;
                     }
+                    #[cfg(any(exact_back_fence, not(target_os = "android")))]
+                    if !self.snapshot.entries().is_empty() {
+                        self.snapshot_back_top = self.engine.back_top_visit();
+                        self.snapshot_back_popped = self.engine.back_popped_visits();
+                        self.snapshot_col_rects = self.column_rects();
+                        #[cfg(not(exact_native))]
+                        {
+                            self.snapshot_selected_orders = self.engine.selected_tab_orders();
+                        }
+                        #[cfg(exact_native)]
+                        {
+                            self.snapshot_back_guarded = self.engine.back_top_is_guarded();
+                        }
+                    } else {
+                        self.snapshot_back_top = None;
+                        self.snapshot_back_popped.clear();
+                        self.snapshot_col_rects.clear();
+                        #[cfg(not(exact_native))]
+                        {
+                            self.snapshot_selected_orders = None;
+                        }
+                        #[cfg(exact_native)]
+                        {
+                            self.snapshot_back_guarded = false;
+                        }
+                    }
+                    #[cfg(all(exact_native, exact_hrefs))]
+                    {
+                        self.snapshot_auth_epoch = self.engine.seen_auth_epoch();
+                    }
+                    chosen = Some((rev, ack, renamed, rev_has_pos_only_move));
+                    break;
+                }
+                Ok(None) => {
+                    #[cfg(any(exact_android_open_url, exact_list_reveals, exact_field_commands))]
+                    self.queue_commands(None);
+                    break;
+                }
+                Err(err) => {
+                    self.error = err;
+                    self.take_failed = true;
+                    return None;
                 }
             }
-            chosen
-        };
-        let Some(rev) = rev else {
-            if (self.pending_theme_refresh || self.need_whole_delta) && !self.roots.is_empty() {
-                self.pending_theme_refresh = false;
-                let hdr = self.snapshot.header;
-                self.encode_whole_from_snapshot(hdr.revision, hdr.generation);
-                self.next_flight_seq += 1;
-                self.flight = FlightState::InFlight {
-                    flight_seq: self.next_flight_seq,
-                    session: hdr.session,
-                    revision: hdr.revision,
-                    generation: hdr.generation,
-                    whole: true,
-                    theme_only: true,
-                };
-                return Some(&self.delta_buf);
+        }
+        let Some((rev, ack, renamed, rev_has_pos_only_move)) = chosen else {
+            let hdr = self.snapshot.header;
+            if self.roots.is_empty() {
+                return None;
             }
             #[cfg(all(exact_native, exact_dialogs))]
-            if (!self.dialogs.deferred_invokers.is_empty() || self.dialogs.pending_tail_sync)
-                && !self.roots.is_empty()
-            {
-                if !self.dialogs.deferred_invokers.is_empty() {
-                    let now_ms = self.dialogs.last_now_ms;
-                    self.flush_deferred_invokers(now_ms);
-                }
-                if self.dialogs.pending_tail_sync {
-                    let hdr = self.snapshot.header;
-                    self.encode_dialog_tail_only(hdr.revision, hdr.generation);
-                    self.next_flight_seq += 1;
-                    self.flight = FlightState::InFlight {
-                        flight_seq: self.next_flight_seq,
-                        session: hdr.session,
-                        revision: hdr.revision,
-                        generation: hdr.generation,
-                        whole: false,
-                        theme_only: true,
-                    };
-                    return Some(&self.delta_buf);
-                }
+            self.flush_deferred_invokers(self.dialogs.last_now_ms);
+            let whole = self.pending_theme_refresh || self.need_whole_delta;
+            if whole {
+                self.pending_theme_refresh = false;
+                self.encode_whole_from_snapshot(hdr.revision, hdr.generation);
+            } else if self.has_pending_revision() {
+                self.encode_tail_only(hdr.revision, hdr.generation);
+            } else {
+                return None;
             }
-            return None;
+            self.loan(whole, true);
+            return Some(&self.delta_buf);
         };
+        #[cfg(any(exact_list_reveals, exact_field_commands))]
+        self.engine
+            .take_scene_commands(ack, &mut self.host_commands);
         let renewed = self.engine_mut().take_renewed_views();
         #[cfg(all(exact_native, exact_dialogs))]
         {
-            let (_retired, changed) = self.dialogs.reconcile(&self.snapshot);
+            let (retired, changed) = self.dialogs.reconcile(&self.snapshot);
             if changed {
-                self.sync_presented_dialogs_to_engine();
+                self.sync_presented_dialogs_to_engine(&retired);
             }
             if !self.dialogs.dialog_commands_enabled && !self.dialogs.deferred_invokers.is_empty() {
-                let now_ms = self.dialogs.last_now_ms;
-                self.flush_deferred_invokers(now_ms);
+                self.flush_deferred_invokers(self.dialogs.last_now_ms);
             }
         }
         let force_whole = self.pending_theme_refresh || self.need_whole_delta;
         self.pending_theme_refresh = false;
         let whole = rev.header.whole != 0 || force_whole;
-        self.encode_delta(&rev, &renewed, force_whole);
+        #[cfg(all(exact_native, exact_dialogs, exact_field_commands))]
+        let held = (self.engine.has_in_flight_dialog_commands()
+            || !self.dialogs.deferred_invokers.is_empty())
+        .then(|| std::mem::take(&mut self.host_commands));
+        self.encode_delta_with_ids(&rev, &renewed, &renamed, force_whole, rev_has_pos_only_move);
+        #[cfg(all(exact_native, exact_dialogs, exact_field_commands))]
+        if let Some(commands) = held {
+            self.host_commands = commands;
+        }
         if self.seed_eager_ack {
-            let ack = Acknowledgement::new(
-                rev.header.session,
-                rev.header.revision,
-                rev.header.generation,
-            );
             let _ = self.engine.acknowledge(ack);
             self.need_whole_delta = false;
         } else {
-            self.next_flight_seq += 1;
-            self.flight = FlightState::InFlight {
-                flight_seq: self.next_flight_seq,
-                session: rev.header.session,
-                revision: rev.header.revision,
-                generation: rev.header.generation,
-                whole,
-                theme_only: false,
-            };
+            self.loan(whole, false);
         }
         Some(&self.delta_buf)
+    }
+
+    fn loan(&mut self, whole: bool, theme_only: bool) {
+        let hdr = self.snapshot.header;
+        self.next_flight_seq += 1;
+        self.flight = FlightState::InFlight {
+            flight_seq: self.next_flight_seq,
+            session: hdr.session,
+            revision: hdr.revision,
+            generation: hdr.generation,
+            whole,
+            theme_only,
+        };
+    }
+
+    /// Roll back an in-flight loan when copying the delta across the JNI boundary fails before
+    /// Kotlin ever receives the payload, so subsequent frames are not withheld indefinitely.
+    pub fn rollback_failed_take(&mut self) -> bool {
+        self.flight
+            .publication()
+            .is_some_and(|(seq, ack, _)| self.refuse_delta(seq, ack.revision, ack.generation))
     }
 
     /// Take the next pending delta AND immediately acknowledge it (hostless test helper).

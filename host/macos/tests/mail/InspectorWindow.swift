@@ -40,6 +40,18 @@ extension ExactMacAppDelegate {
     let native = NSSplitViewItem(inspectorWithViewController: NSViewController())
     precondition(abs(pane.bounds.width - native.minimumThickness) < 1)
     pane.additionalSafeAreaInsets = NSEdgeInsets(top: 13, left: 7, bottom: 17, right: 11)
+    func checkArea(_ owner: NSView) {
+      guard checksChain else { return }
+      until("screen area did not follow the inspector") {
+        guard let w = owner.window, let screen = w.screen,
+          let readout = find("reported").flatMap({ host.snapshot?.text($0) })
+        else { return false }
+        guard let area = screen.auxiliaryTopLeftArea else { return readout.hasSuffix("/0,0") }
+        let rect = owner.convert(w.convertFromScreen(area), from: nil)
+        let top = owner.isFlipped ? rect.minY : owner.bounds.maxY - rect.maxY
+        return readout.hasSuffix("/\(Int((rect.minX * 2).rounded())),\(Int((top * 2).rounded()))")
+      }
+    }
     func checkPane() {
       window.layoutIfNeeded()
       until("inspector used document edges") {
@@ -53,12 +65,13 @@ extension ExactMacAppDelegate {
       if checksChain {
         until("native chain disagreed with inspector safe area") {
           let values = [pane.safeAreaInsets.top, window.contentView!.safeAreaInsets.top]
-          return host.snapshot?.text(find("reported")!)
-            == values.map { String(Int($0.rounded())) }.joined(separator: ",")
+          let expected = values.map { String(Int($0.rounded())) }.joined(separator: ",")
+          return host.snapshot?.text(find("reported")!).hasPrefix(expected + "/") == true
         }
       }
     }
     checkPane()
+    checkArea(pane)
     let toolbar = window.toolbar
     window.toolbar = NSToolbar(identifier: "Inspector")
     checkPane()
@@ -81,6 +94,67 @@ extension ExactMacAppDelegate {
         return abs(sheet.bounds.width - host.bounds.width) < 1
       }
     }
+    guard
+      let picker = view("mode")?.subviews.first(where: { $0 is NSSegmentedControl })
+        as? NSSegmentedControl, picker.selectedSegment == 1,
+      window.makeFirstResponder(picker), window.firstResponder === picker
+    else { fatalError("cannot focus inspector picker") }
+    func chooseWithArrow(_ owner: NSWindow, left: Bool) {
+      until("lost inspector picker focus in \(owner === window ? "column" : "sheet")") {
+        owner.firstResponder === picker
+      }
+      let key = left ? "\u{f702}" : "\u{f703}"
+      let arrow = NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [.numericPad, .function],
+        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: owner.windowNumber,
+        context: nil, characters: key, charactersIgnoringModifiers: key,
+        isARepeat: false, keyCode: left ? 123 : 124)!
+      owner.sendEvent(arrow)
+      until("inspector picker did not switch") {
+        host.snapshot?.text(find("selection")!) == (left ? "Map" : "Activities")
+      }
+      for backward in [false, true] {
+        let key = backward ? "\u{19}" : "\t"
+        let event = NSEvent.keyEvent(
+          with: .keyDown, location: .zero, modifierFlags: backward ? [.shift] : [],
+          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: owner.windowNumber,
+          context: nil, characters: key, charactersIgnoringModifiers: key,
+          isARepeat: false, keyCode: 48)!
+        owner.sendEvent(event)
+        let actual = host.activeFocusedMacNodeId()
+        precondition(owner.makeFirstResponder(picker))
+        if backward {
+          owner.selectKeyView(preceding: picker)
+        } else {
+          owner.selectKeyView(following: picker)
+        }
+        let expected = host.activeFocusedMacNodeId()
+        guard owner.firstResponder !== picker, let expected, actual == expected else {
+          fatalError(
+            "Picker Tab backward=\(backward), key \(String(describing: actual)), command \(String(describing: expected))"
+          )
+        }
+        precondition(owner.makeFirstResponder(picker))
+      }
+    }
+    resize(390, 430)
+    checkSheet(panel)
+    let compactSheet = host.routeSheets.front!
+    checkArea(compactSheet.contentView!)
+    for height: CGFloat in [635, 430] {
+      resize(390, height)
+      until("large inspector did not follow its presenter") {
+        guard let content = compactSheet.contentView else { return false }
+        return panel.window === compactSheet && picker.window === compactSheet
+          && content.bounds.height == window.contentLayoutRect.height
+          && panel.frame.maxY == content.bounds.maxY && !host.routeSheets.probePending
+      }
+    }
+    chooseWithArrow(compactSheet, left: true)
+    resize(1024)
+    until("picker did not return", attached)
+    checkArea(panel.superview!)
+    chooseWithArrow(window, left: false)
     guard let draft = (view("draft") as? SceneTextAreaScroll)?.textArea,
       window.makeFirstResponder(draft)
     else { fatalError("cannot focus inspector editor") }
@@ -110,11 +184,12 @@ extension ExactMacAppDelegate {
     guard let title = view("title") as? NSTextField, window.makeFirstResponder(title),
       let editor = title.currentEditor() as? NSTextView
     else { fatalError("cannot focus inspector title") }
-    func checkTitle(_ owner: NSWindow, _ range: NSRange) {
-      until("lost inspector title or its selection") {
+    func checkTitle(_ owner: NSWindow, _ range: NSRange, _ text: String = "North") {
+      until("expected inspector title \(text) with selection \(range)") {
         guard let current = title.currentEditor() as? NSTextView else { return false }
         return owner.firstResponder === current && current.selectedRange() == range
-          && current.string == "North"
+          && current.string == text && !current.hasMarkedText()
+          && host.snapshot?.text(find("title")!) == text
       }
     }
     let span = NSRange(location: 1, length: 3)
@@ -127,6 +202,23 @@ extension ExactMacAppDelegate {
     resize(1024)
     until("title did not return", attached)
     checkTitle(window, caret)
+    // A single-line editor belongs to its window. Finish its composition
+    // before the next editor takes the field and its selected range.
+    let first = title.currentEditor() as! NSTextView
+    first.setMarkedText(
+      "かな", selectedRange: NSRange(location: 1, length: 1), replacementRange: span)
+    precondition(first.hasMarkedText())
+    resize(390, 430)
+    checkSheet(panel)
+    let middle = NSRange(location: 2, length: 1)
+    checkTitle(host.routeSheets.front!, middle, "Nかなh")
+    let second = title.currentEditor() as! NSTextView
+    second.setMarkedText(
+      "語", selectedRange: NSRange(location: 1, length: 0), replacementRange: second.selectedRange())
+    precondition(second.hasMarkedText())
+    resize(1024)
+    until("title did not return after composition", attached)
+    checkTitle(window, NSRange(location: 3, length: 0), "Nか語h")
     precondition(window.makeFirstResponder(host))
     func reader() -> SceneScrollView { view("reader") as! SceneScrollView }
     func move(_ offset: CGFloat) {
@@ -140,18 +232,18 @@ extension ExactMacAppDelegate {
       let clip = reader().contentView
       return clip.bounds.minY - clip.scrollRange.minY
     }
-    func changeBottom(_ owner: NSView, depth: CGFloat, initial: CGFloat) {
+    func changeInsets(_ owner: NSView, depth: CGFloat, initial: CGFloat, top: CGFloat = 0) {
       let list = reader()
       let clip = list.contentView
       let credit = padded ? min(depth, 20) : 0
-      owner.additionalSafeAreaInsets = NSEdgeInsets(top: 0, left: 0, bottom: depth, right: 0)
+      owner.additionalSafeAreaInsets = NSEdgeInsets(top: top, left: 0, bottom: depth, right: 0)
       owner.window!.layoutIfNeeded()
-      until("incorrect inspector clearance at \(depth)") {
+      until("incorrect inspector clearance at \(top)/\(depth)") {
         let port = list.convert(list.bounds, to: owner)
         return abs(port.maxY - owner.bounds.maxY) < 1 && list.safeAreaInsets.bottom == depth
           && list.automaticallyAdjustsContentInsets == !padded
           && clip.contentInsets.bottom == depth - credit && list.scrollerInsets.bottom == credit
-          && abs(clip.scrollRange.height - max(0, initial + depth)) < 1
+          && abs(clip.scrollRange.height - max(0, initial + depth + top)) < 1
       }
     }
     func checkClearance(_ owner: NSView, at offset: CGFloat) {
@@ -160,7 +252,7 @@ extension ExactMacAppDelegate {
       let initial = clip.scrollRange.height
       move(offset)
       for depth: CGFloat in [34, 15, 0] {
-        changeBottom(owner, depth: depth, initial: initial)
+        changeInsets(owner, depth: depth, initial: initial)
         guard abs(distance() - offset) < 1 else {
           fatalError("bottom inset \(depth) moved reader from \(offset) to \(distance())")
         }
@@ -227,7 +319,7 @@ extension ExactMacAppDelegate {
       until("height change lost reader on return") { abs(distance() - 69) < 1 }
     }
     // A short list can touch both edges. Only the clamped reader has
-    // a position to recover as the local bottom inset changes.
+    // a position to recover as clearance moves between the two edges.
     for (offset, moveToEnd) in [(CGFloat(0), false), (7, false), (7, true), (69, false)] {
       move(offset)
       resize(1024, 636)
@@ -237,8 +329,11 @@ extension ExactMacAppDelegate {
       let owner = panel.superview!
       let spare = list.contentView.bounds.height - list.flippedDoc.frame.height
       precondition(spare > 0 && spare < 34)
-      for depth: CGFloat in [34, 15, 34, 100, 0, 34] {
-        let expected = min(offset, max(0, depth - spare))
+      for (top, depth): (CGFloat, CGFloat) in [
+        (0, 34), (0, 15), (0, 34), (0, 100), (0, 0), (34, 0), (15, 0), (0, 0), (34, 0),
+        (19, 15), (0, 34), (19, 15), (0, 34), (1, 33), (34, 0), (0, 34),
+      ] {
+        let expected = min(offset, max(0, top + depth - spare))
         // The final position can hide a trip to the end and back.
         let clip = list.contentView
         let furthest = max(distance(), expected)
@@ -251,8 +346,8 @@ extension ExactMacAppDelegate {
           }
         }
         defer { NotificationCenter.default.removeObserver(observer) }
-        changeBottom(owner, depth: depth, initial: -spare)
-        until("expected \(expected) points of inspector travel at inset \(depth)") {
+        changeInsets(owner, depth: depth, initial: -spare, top: top)
+        until("expected \(expected) points from \(offset), got \(distance()) at \(top)/\(depth)") {
           abs(distance() - expected) < 1
         }
       }
@@ -261,9 +356,59 @@ extension ExactMacAppDelegate {
         precondition(scriptAppScroll(host, find("reader")!, restored))
         precondition(scriptAppScrollSettle(host, find("reader")!))
         precondition(abs(distance() - restored) < 1)
+        changeInsets(owner, depth: 0, initial: -spare, top: 34)
+        until("lost the chosen row when clearance moved to the top") {
+          abs(distance() - restored) < 1
+        }
       }
       compact()
       until("expected \(restored) after the inspector fit") { abs(distance() - restored) < 1 }
+    }
+    // A local top inset can change while the pane and every row keep their size.
+    resize(1024, 580)
+    until("expected room to scroll in the column") {
+      attached() && list.bounds.width < 300 && list.contentView.scrollRange.height > 10
+    }
+    let initialRange = list.contentView.scrollRange.height
+    func changeEdges(_ top: CGFloat, _ bottom: CGFloat = 0) {
+      list.additionalSafeAreaInsets = NSEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
+      list.window!.layoutIfNeeded()
+      until("incorrect list range at \(top)/\(bottom)") {
+        abs(list.contentView.scrollRange.height - initialRange - top - bottom) < 1
+      }
+    }
+    changeEdges(84)
+    move(initialRange + 49)
+    for (top, bottom): (CGFloat, CGFloat) in [(0, 0), (15, 0), (84, 0), (0, 84), (84, 0)] {
+      changeEdges(top, bottom)
+      let expected = initialRange + min(top + bottom, 49)
+      until("insets \(top)/\(bottom) left the inspector at \(distance()), expected \(expected)") {
+        abs(distance() - expected) < 1
+      }
+    }
+    move(0)
+    changeEdges(0)
+    compact()
+
+    // A request for the top still replaces the saved row when no scrolling is possible.
+    move(0)
+    press("jump")
+    until("the sheet did not scroll to 69") { abs(distance() - 69) < 1 }
+    for horizontal in [true, false] {
+      resize(1024, 636)
+      until("expected a fitting column") {
+        attached() && list.contentView.scrollRange.height == 0 && list.bounds.width < 300
+      }
+      press(horizontal ? "shift" : "jump")
+      let expected: CGFloat = horizontal ? 69 : 0
+      until("missing position request") {
+        let row: ExactSceneScrollPosition? = host.snapshot?.row(list.nodeId, .scrollposition)
+        return row?.left == 14 && row?.top == Float(expected)
+      }
+      compact()
+      until("expected \(expected) after the request, got \(distance())") {
+        abs(distance() - expected) < 1
+      }
     }
     // A reveal can move the clip without starting a live scroll.
     move(69)
@@ -273,12 +418,12 @@ extension ExactMacAppDelegate {
     }
     let owner = panel.superview!
     let spare = list.contentView.bounds.height - list.flippedDoc.frame.height
-    changeBottom(owner, depth: 34, initial: -spare)
+    changeInsets(owner, depth: 34, initial: -spare)
     until("expected partial recovery") { abs(distance() - (34 - spare)) < 1 }
     list.revealPosition(.zero)
     precondition(abs(distance()) < 1 && !list.isLiveScrolling)
-    changeBottom(owner, depth: 0, initial: -spare)
-    changeBottom(owner, depth: 34, initial: -spare)
+    changeInsets(owner, depth: 0, initial: -spare)
+    changeInsets(owner, depth: 34, initial: -spare)
     precondition(abs(distance()) < 1, "restored over a reveal in the column")
     compact()
     until("replayed a stale position after revealing the top") { abs(distance()) < 1 }
@@ -299,7 +444,7 @@ extension ExactMacAppDelegate {
         let owner = panel.superview!
         let initial = list.contentView.scrollRange.height
         for depth: CGFloat in [34, 15, 0, 34] {
-          changeBottom(owner, depth: depth, initial: initial)
+          changeInsets(owner, depth: depth, initial: initial)
           until("last row left the safe area at \(depth)") {
             abs(distance() - (initial + depth)) < 1
           }

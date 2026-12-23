@@ -28,6 +28,8 @@ pub(super) fn text(text: &mut String) {
         "lit_cutout_sun",
         "lit_blended_sun",
         "lit_cutout_depth",
+        "fx_opaque_depth",
+        "fx_cutout_depth",
         "lit_depth",
     ] {
         let Some(start) = exact_game_core::data::find(text, &["fn ", entry, "("].concat()) else {
@@ -96,7 +98,10 @@ pub(super) fn report(
     at: (Option<ViewId>, (Tick, f32)),
     view: &ViewMath,
 ) -> Option<Option<Placed>> {
-    report_at(p, handle, part, posed, at, view, Matrix::of(posed.pose))
+    // Where its handedness changes, drawn with the later tick's scale (`lit_pose`).
+    let (before, now) = posed.pair();
+    let pose = crate::producer::drawn_pose(posed.pose, before, now);
+    report_at(p, handle, part, posed, at, view, Matrix::of(pose))
 }
 
 pub(super) fn report_at(

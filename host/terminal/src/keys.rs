@@ -47,6 +47,10 @@ impl Key {
             "End" => Key::Named("End"),
             "PageUp" => Key::Named("PageUp"),
             "PageDown" => Key::Named("PageDown"),
+            "F1" => Key::Named("F1"),
+            "F2" => Key::Named("F2"),
+            "F3" => Key::Named("F3"),
+            "F4" => Key::Named("F4"),
             "Space" => Key::Char(' '),
             s => {
                 if let Some(rest) = s
@@ -102,7 +106,14 @@ const MAX_PASTE_BYTES: usize = 1024 * 1024;
 pub struct Decoder {
     parser: vte::Parser,
     state: State,
-    pending_escape: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Prefix {
+    Escape,
+    Alt,
+    Ss3,
+    OscTerminator,
 }
 
 #[derive(Default)]
@@ -110,7 +121,7 @@ struct State {
     out: Vec<TermInput>,
     pasting: bool,
     paste_buf: String,
-    ss3: bool,
+    prefix: Option<Prefix>,
     expect_cursor_pos: bool,
 }
 
@@ -133,7 +144,6 @@ impl Decoder {
         Self {
             parser: vte::Parser::new(),
             state: State::default(),
-            pending_escape: false,
         }
     }
 
@@ -146,20 +156,20 @@ impl Decoder {
     /// Whether a trailing `0x1b` byte is waiting for a short disambiguation timeout
     /// before being emitted as a standalone `Escape` key.
     pub fn has_pending_escape(&self) -> bool {
-        self.pending_escape
+        self.state.prefix == Some(Prefix::Escape)
     }
 
     /// Whether the input decoder is mid-escape, mid-SS3, or mid-bracketed-paste
     /// (used to defer live-reload swaps until the interaction completes, LLP 1211.003).
     pub fn is_in_interaction(&self) -> bool {
-        self.pending_escape || self.state.pasting || self.state.ss3
+        self.state.pasting || self.state.prefix.is_some()
     }
 
     /// Flush a pending trailing `0x1b` as a standalone `Escape` key after the
     /// disambiguation timeout elapses with no following bytes.
     pub fn flush_escape(&mut self) -> Option<TermInput> {
-        if self.pending_escape {
-            self.pending_escape = false;
+        if self.has_pending_escape() {
+            self.state.prefix = None;
             if !self.state.pasting {
                 return Some(TermInput::Key(Key::Named("Escape")));
             }
@@ -168,80 +178,51 @@ impl Decoder {
     }
 
     /// Feed raw bytes read from stdin and return all decoded events.
-    /// A trailing `0x1b` is held in `pending_escape` until either more bytes arrive
+    /// A trailing `0x1b` is held until more bytes arrive
     /// (completing a CSI/OSC/SS3/Alt sequence) or [`Self::flush_escape`] fires.
     /// `0x7f` (DEL, sent by macOS/xterm for Backspace) is handled explicitly because
     /// `vte::Parser` ignores `0x7f`.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<TermInput> {
-        if bytes.is_empty() {
-            return Vec::new();
-        }
-        self.state.out.clear();
-        let mut owned = Vec::new();
-        let buf: &[u8] = if self.pending_escape {
-            self.pending_escape = false;
-            owned.reserve(bytes.len() + 1);
-            owned.push(0x1b);
-            owned.extend_from_slice(bytes);
-            &owned
-        } else {
-            bytes
-        };
-
-        let mut work = buf;
-        let mut trailing_escapes = 0usize;
-        if work.last() == Some(&0x1b) {
-            self.pending_escape = true;
-            work = &work[..work.len() - 1];
-            while work.last() == Some(&0x1b) {
-                work = &work[..work.len() - 1];
-                trailing_escapes += 1;
-            }
-        }
-
         let mut start = 0;
-        let mut i = 0;
-        while i < work.len() {
-            let b = work[i];
-            if b == 0x7f {
-                if start < i {
-                    self.parser.advance(&mut self.state, &work[start..i]);
+        for (i, &byte) in bytes.iter().enumerate() {
+            if self.has_pending_escape() {
+                self.state.prefix = None;
+                match (byte, self.state.pasting) {
+                    (0x1b, false) => self.state.out.push(TermInput::Key(Key::Named("Escape"))),
+                    (0x1b, true) => {}
+                    (b'\r' | b'\n', true) => {
+                        self.state.push_paste('\n');
+                        start = i + 1;
+                        continue;
+                    }
+                    // Leave CSI, OSC, SS3 and the OSC terminator to vte. The host
+                    // requests no DCS, SOS, PM or APC replies.
+                    (_, true) | (b'[' | b']' | b'O' | b'\\', _) => {
+                        self.parser.advance(&mut self.state, b"\x1b");
+                    }
+                    _ => {
+                        // ESC cancels an unfinished sequence. In text mode vte can
+                        // finish a UTF-8 key even when the next read splits it.
+                        self.parser = vte::Parser::new();
+                        self.state.prefix = Some(Prefix::Alt);
+                    }
                 }
-                if !self.state.pasting {
-                    self.state.out.push(TermInput::Key(Key::Named("Backspace")));
-                }
-                start = i + 1;
-            } else if b == 0x1b && work.get(i + 1) == Some(&0x1b) {
-                if start < i {
-                    self.parser.advance(&mut self.state, &work[start..i]);
-                }
-                if !self.state.pasting {
-                    self.state.out.push(TermInput::Key(Key::Named("Escape")));
-                }
-                start = i + 1;
-            } else if b == 0x1b && matches!(work.get(i + 1), Some(b'\r' | b'\n')) {
-                if start < i {
-                    self.parser.advance(&mut self.state, &work[start..i]);
-                }
-                if self.state.pasting {
-                    self.state.push_paste('\n');
-                } else {
-                    self.state
-                        .out
-                        .push(TermInput::Key(Key::Chord("Alt+Enter".into())));
-                }
-                i += 1;
-                start = i + 1;
             }
-            i += 1;
-        }
-        if start < work.len() {
-            self.parser.advance(&mut self.state, &work[start..]);
-        }
-        if !self.state.pasting {
-            for _ in 0..trailing_escapes {
-                self.state.out.push(TermInput::Key(Key::Named("Escape")));
+            if !matches!(byte, 0x1b | 0x7f) {
+                continue;
             }
+            if start < i {
+                self.parser.advance(&mut self.state, &bytes[start..i]);
+            }
+            if byte == 0x1b {
+                self.state.prefix = Some(Prefix::Escape);
+            } else {
+                vte::Perform::execute(&mut self.state, byte);
+            }
+            start = i + 1;
+        }
+        if start < bytes.len() {
+            self.parser.advance(&mut self.state, &bytes[start..]);
         }
         std::mem::take(&mut self.state.out)
     }
@@ -281,25 +262,80 @@ fn format_modified(base: &str, mods: u16) -> Key {
     Key::Chord(parts.join("+"))
 }
 
+// SS3 and CSI share these final bytes. R also ends a CSI cursor position report.
+fn letter_key(action: char) -> Option<&'static str> {
+    match action {
+        'A' => Some("ArrowUp"),
+        'B' => Some("ArrowDown"),
+        'C' => Some("ArrowRight"),
+        'D' => Some("ArrowLeft"),
+        'H' => Some("Home"),
+        'F' => Some("End"),
+        'P' => Some("F1"),
+        'Q' => Some("F2"),
+        'S' => Some("F4"),
+        _ => None,
+    }
+}
+
+fn csi_key(intermediates: &[u8], action: char, params: &[u16]) -> Option<Key> {
+    let mods = params.get(1).copied().unwrap_or(1);
+    let mut utf8 = [0; 4];
+    let base: &str = match (intermediates, action, params) {
+        // The kitty private-use key numbers apply only to CSI u.
+        // Some terminals report a typing keypad key this way too.
+        (b"", 'u', [code @ 57399..=57413, ..]) => {
+            &"0123456789./*-+"[usize::from(code - 57399)..][..1]
+        }
+        (b"", 'u', [57415, ..]) => "=",
+        (b"", 'u', [57416, ..]) => ",",
+        (b"", 'u', [57414, ..]) => "Enter",
+        (b"", 'u', [57417, ..]) => "ArrowLeft",
+        (b"", 'u', [57418, ..]) => "ArrowRight",
+        (b"", 'u', [57419, ..]) => "ArrowUp",
+        (b"", 'u', [57420, ..]) => "ArrowDown",
+        (b"", 'u', [57421, ..]) => "PageUp",
+        (b"", 'u', [57422, ..]) => "PageDown",
+        (b"", 'u', [57423, ..]) => "Home",
+        (b"", 'u', [57424, ..]) => "End",
+        (b"", 'u', [57426, ..]) => "Delete",
+        (b"", 'u', [57344..=63743, ..]) => return None,
+        // xterm modifyOtherKeys carries the character code in the third parameter.
+        (b"", 'u', [code, ..]) | (b"", '~', [27, _, code, ..]) => match *code {
+            13 => "Enter",
+            9 => "Tab",
+            27 => "Escape",
+            127 => "Backspace",
+            32 => "Space",
+            c => char::from_u32(u32::from(c))?.encode_utf8(&mut utf8),
+        },
+        (_, '~', [1 | 7, ..]) => "Home",
+        (_, '~', [3, ..]) => "Delete",
+        (_, '~', [4 | 8, ..]) => "End",
+        (_, '~', [5, ..]) => "PageUp",
+        (_, '~', [6, ..]) => "PageDown",
+        (b"", '~', [11, ..]) => "F1",
+        (b"", '~', [12, ..]) => "F2",
+        (b"", '~', [13, ..]) => "F3",
+        (b"", '~', [14, ..]) => "F4",
+        (_, 'Z', _) => return Some(Key::BackTab),
+        // Cursor keys also accept xterm's private prefix and legacy modifier form.
+        (_, 'A'..='D' | 'H' | 'F', _) | (b"", _, [] | [0 | 1, ..]) => letter_key(action)?,
+        _ => return None,
+    };
+    Some(format_modified(base, mods))
+}
+
 impl vte::Perform for State {
     fn print(&mut self, c: char) {
-        if self.ss3 {
-            self.ss3 = false;
+        let prefix = self.prefix.take();
+        if prefix == Some(Prefix::Ss3) {
             if self.pasting {
                 return;
             }
             let named = match c {
-                'A' => Some("ArrowUp"),
-                'B' => Some("ArrowDown"),
-                'C' => Some("ArrowRight"),
-                'D' => Some("ArrowLeft"),
-                'H' => Some("Home"),
-                'F' => Some("End"),
-                'P' => Some("F1"),
-                'Q' => Some("F2"),
                 'R' => Some("F3"),
-                'S' => Some("F4"),
-                _ => None,
+                _ => letter_key(c),
             };
             if let Some(name) = named {
                 self.out.push(TermInput::Key(Key::Named(name)));
@@ -308,13 +344,19 @@ impl vte::Perform for State {
         }
         if self.pasting {
             self.push_paste(c);
+        } else if prefix == Some(Prefix::Alt) {
+            let chord = match c {
+                ' ' => "Alt+Space".into(),
+                _ => format!("Alt+{c}"),
+            };
+            self.out.push(TermInput::Key(Key::Chord(chord)));
         } else {
             self.out.push(TermInput::Key(Key::Char(c)));
         }
     }
 
     fn execute(&mut self, byte: u8) {
-        self.ss3 = false;
+        let alt = self.prefix.take() == Some(Prefix::Alt);
         if self.pasting {
             match byte {
                 b'\r' | b'\n' => self.push_paste(byte as char),
@@ -324,14 +366,19 @@ impl vte::Perform for State {
             return;
         }
         let key = match byte {
-            b'\r' => Key::Named("Enter"),
-            b'\n' => Key::Ctrl('j'),
+            b'\n' if !alt => Key::Ctrl('j'),
+            b'\r' | b'\n' => Key::Named("Enter"),
             b'\t' => Key::Named("Tab"),
             0x7f | 0x08 => Key::Named("Backspace"),
             0x1b => Key::Named("Escape"),
             0x1c => Key::Ctrl('\\'),
             1..=26 => Key::Ctrl((b'a' + byte - 1) as char),
             _ => return,
+        };
+        let key = match (alt, key) {
+            (true, Key::Ctrl(c)) => Key::Chord(format!("Control+Alt+{c}")),
+            (true, Key::Named(name)) => Key::Chord(format!("Alt+{name}")),
+            (_, key) => key,
         };
         self.out.push(TermInput::Key(key));
     }
@@ -346,7 +393,7 @@ impl vte::Perform for State {
         if ignore {
             return;
         }
-        self.ss3 = false;
+        self.prefix = None;
         // Kitty reports a release as event type 3 after the modifier (CSI … ; mods:3 …).
         if matches!(params.iter().nth(1), Some([_, 3, ..])) {
             return;
@@ -375,16 +422,18 @@ impl vte::Perform for State {
             let btn = p[0];
             let col = i32::from(p[1].saturating_sub(1));
             let row = i32::from(p[2].saturating_sub(1));
-            let kind = if btn == 64 {
-                MouseKind::WheelUp
-            } else if btn == 65 {
-                MouseKind::WheelDown
-            } else if btn & 32 != 0 {
-                MouseKind::Move
-            } else if action == 'm' {
-                MouseKind::Up
-            } else {
-                MouseKind::Down
+            // Held Shift, Meta and Control add 4, 8 and 16 to the button.
+            let kind = match btn & !(4 | 8 | 16) {
+                64 => MouseKind::WheelUp,
+                65 => MouseKind::WheelDown,
+                // Buttons 6 and 7: the wheel tilted or swiped sideways.
+                66 | 67 => return,
+                _ if btn & 32 != 0 => MouseKind::Move,
+                // Only button 1 presses: not the middle or right button,
+                // nor buttons 8 to 11, which add 128.
+                b if b & (3 | 128) != 0 => return,
+                _ if action == 'm' => MouseKind::Up,
+                _ => MouseKind::Down,
             };
             self.out
                 .push(TermInput::Mouse(MouseEvent { col, row, kind }));
@@ -402,56 +451,24 @@ impl vte::Perform for State {
             }
             return;
         }
-        // Kitty sends CSI code ; mods u, xterm modifyOtherKeys sends CSI 27 ; mods ; code ~.
-        let mods = p.get(1).copied().unwrap_or(1);
-        if let (b"", 'u', [code, ..]) | (b"", '~', [27, _, code, ..]) =
-            (intermediates, action, p.as_slice())
-        {
-            let base = match *code {
-                13 => Some("Enter".to_string()),
-                9 => Some("Tab".to_string()),
-                27 => Some("Escape".to_string()),
-                127 => Some("Backspace".to_string()),
-                32 => Some("Space".to_string()),
-                c => char::from_u32(u32::from(c)).map(|ch| ch.to_string()),
-            };
-            if let Some(base) = base {
-                self.out.push(TermInput::Key(format_modified(&base, mods)));
-            }
-            return;
-        }
-        let named = match action {
-            'A' => Some("ArrowUp"),
-            'B' => Some("ArrowDown"),
-            'C' => Some("ArrowRight"),
-            'D' => Some("ArrowLeft"),
-            'H' => Some("Home"),
-            'F' => Some("End"),
-            'Z' => {
-                self.out.push(TermInput::Key(Key::BackTab));
-                return;
-            }
-            '~' => match p.first().copied().unwrap_or(0) {
-                1 | 7 => Some("Home"),
-                3 => Some("Delete"),
-                4 | 8 => Some("End"),
-                5 => Some("PageUp"),
-                6 => Some("PageDown"),
-                _ => None,
-            },
-            _ => None,
-        };
-        if let Some(name) = named {
-            self.out.push(TermInput::Key(format_modified(name, mods)));
+        if let Some(key) = csi_key(intermediates, action, &p) {
+            self.out.push(TermInput::Key(key));
         }
     }
 
+    fn osc_dispatch(&mut self, _params: &[&[u8]], bell_terminated: bool) {
+        // vte ends the OSC on ESC and dispatches the trailing backslash separately.
+        self.prefix = (!bell_terminated).then_some(Prefix::OscTerminator);
+    }
+
     fn esc_dispatch(&mut self, intermediates: &[u8], _ignore: bool, byte: u8) {
-        if intermediates.is_empty() && byte == b'O' {
-            self.ss3 = true;
+        if self.prefix.take() == Some(Prefix::OscTerminator) && byte == b'\\' {
             return;
         }
-        self.ss3 = false;
+        if intermediates.is_empty() && byte == b'O' {
+            self.prefix = Some(Prefix::Ss3);
+            return;
+        }
         if self.pasting {
             return;
         }
@@ -464,97 +481,5 @@ impl vte::Perform for State {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn kitty_replies_and_releases_do_not_move_focus() {
-        let mut decoder = Decoder::new();
-        assert!(decoder.feed(b"\x1b[?9u\x1b[9;2:3u\x1b[1;1:3B").is_empty());
-        let back = [TermInput::Key(Key::BackTab)];
-        assert_eq!(decoder.feed(b"\x1b[9;2:1u"), back);
-        assert_eq!(decoder.feed(b"\x1b[27;2;9~"), back);
-        assert_eq!(
-            decoder.feed(b"\x1b[1;1:2B"),
-            [TermInput::Key(Key::Named("ArrowDown"))]
-        );
-    }
-
-    #[test]
-    fn decoder_handles_trailing_escape_split_csi_and_ss3() {
-        let mut dec = Decoder::new();
-        let mut evs = dec.feed(b"iAB\x7f!\r\x1b");
-        assert!(dec.has_pending_escape(), "trailing 0x1b waits for timeout");
-        evs.extend(dec.flush_escape());
-        assert!(!dec.has_pending_escape());
-        assert_eq!(
-            evs,
-            vec![
-                TermInput::Key(Key::Char('i')),
-                TermInput::Key(Key::Char('A')),
-                TermInput::Key(Key::Char('B')),
-                TermInput::Key(Key::Named("Backspace")),
-                TermInput::Key(Key::Char('!')),
-                TermInput::Key(Key::Named("Enter")),
-                TermInput::Key(Key::Named("Escape")),
-            ]
-        );
-
-        // Split CSI across reads: `0x1b` then `[A` -> ArrowUp (no spurious Escape).
-        assert!(dec.feed(b"\x1b").is_empty());
-        assert!(dec.has_pending_escape());
-        assert_eq!(dec.feed(b"[A"), vec![TermInput::Key(Key::Named("ArrowUp"))]);
-        assert!(!dec.has_pending_escape());
-
-        // Double Escape + timeout -> 2 Escapes.
-        let mut dbl = dec.feed(b"\x1b\x1b");
-        dbl.extend(dec.flush_escape());
-        assert_eq!(
-            dbl,
-            vec![
-                TermInput::Key(Key::Named("Escape")),
-                TermInput::Key(Key::Named("Escape")),
-            ]
-        );
-
-        // SS3 application-mode arrow keys and F1..F4 (no literal P/Q/R/S leaked).
-        assert_eq!(
-            dec.feed(b"\x1bOA\x1bOB\x1bOP\x1bOQ\x1bOR\x1bOS\x1bOZ"),
-            vec![
-                TermInput::Key(Key::Named("ArrowUp")),
-                TermInput::Key(Key::Named("ArrowDown")),
-                TermInput::Key(Key::Named("F1")),
-                TermInput::Key(Key::Named("F2")),
-                TermInput::Key(Key::Named("F3")),
-                TermInput::Key(Key::Named("F4")),
-            ]
-        );
-
-        // CSI 1;2R is Shift+F3 when no cursor-position query is pending, and CursorPos when expected.
-        assert_eq!(
-            dec.feed(b"\x1b[1;2R"),
-            vec![TermInput::Key(Key::Chord("Shift+F3".into()))]
-        );
-        dec.set_expect_cursor_pos(true);
-        assert_eq!(
-            dec.feed(b"\x1b[1;2R"),
-            vec![TermInput::CursorPos { row: 1, col: 2 }]
-        );
-        dec.set_expect_cursor_pos(false);
-
-        // Single-chunk bracketed paste containing ESC ESC and ESC CR must not emit Escape or Alt+Enter.
-        let pasted = dec.feed(b"\x1b[200~hi\x1b\x1b\x1b\rbye\x1b[201~");
-        assert_eq!(pasted, vec![TermInput::Paste("hi\nbye".into())]);
-
-        // Unterminated huge paste is capped at MAX_PASTE_BYTES.
-        let mut dec2 = Decoder::new();
-        let mut huge = Vec::from(&b"\x1b[200~"[..]);
-        huge.resize(huge.len() + MAX_PASTE_BYTES + 1024, b'x');
-        huge.extend_from_slice(b"\x1b[201~");
-        let capped = dec2.feed(&huge);
-        match capped.as_slice() {
-            [TermInput::Paste(s)] => assert_eq!(s.len(), MAX_PASTE_BYTES),
-            other => panic!("expected single capped paste, got {other:?}"),
-        }
-    }
-}
+#[path = "keys_tests.rs"]
+mod tests;

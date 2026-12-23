@@ -24,6 +24,7 @@ pub mod providers;
 pub mod regions;
 #[cfg(feature = "script")]
 pub mod script;
+#[cfg(feature = "transfers")]
 mod transfers;
 pub mod workspace;
 mod world;
@@ -91,6 +92,8 @@ pub enum Payload {
     Script(Vec<u8>),
     #[cfg(feature = "script")]
     Documents(Box<documents::Binding>, Vec<u8>),
+    #[cfg(feature = "script")]
+    DeviceScript(Vec<u8>, Vec<u8>),
     Device(Vec<u8>),
     #[cfg(feature = "account")]
     Account(Box<account::Account>),
@@ -118,6 +121,8 @@ pub enum Provider {
     TimedQueries,
     #[cfg(feature = "account")]
     Account,
+    #[cfg(all(feature = "account", feature = "script"))]
+    AccountScript,
     #[cfg(feature = "account")]
     AccountCommands,
     #[cfg(feature = "script")]
@@ -131,6 +136,8 @@ pub enum Provider {
     Commands,
     World(World),
     Origin,
+    #[cfg(feature = "script")]
+    OriginScript,
     OriginCommands,
     Motion,
     MotionWindow(MotionWindow),
@@ -284,12 +291,9 @@ fn describe_inner(
         local = Some(Binding { version, url, rows });
     }
     let mut vectors = std::collections::BTreeMap::new();
-    if plan
-        .nodes
-        .iter()
-        .any(|n| n.node_type == NodeType::Svg as u8)
-    {
-        let (records, errors) = exact_vector::lower::lower_plan(plan, None);
+    if exact_core_link::plan_uses_vectors(plan) {
+        let (records, errors) =
+            exact_vector::lower::lower_catalogue(plan, None, exact_vector::Catalogue::Desktop);
         if let Some(error) = errors.first() {
             return Err(format!(
                 "SVG site {}: {}. {}",
@@ -609,7 +613,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
     #[cfg(feature = "transfers")]
     app.images.photos.check(p)?;
     let presenter = app.provider(p);
-    if transfers::requested(p) {
+    if exact_core_plan::native_tables::plan_uses_transfers(p) {
         #[cfg(not(feature = "transfers"))]
         return Err("Linux transfers need a transfer presenter".into());
         #[cfg(feature = "transfers")]
@@ -990,6 +994,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                         | GridTemplateColumns
                         | AspectRatio
                         | Display
+                        | SafeArea
                         | BoxSizing
                         | BackgroundColor
                         | FontSize
@@ -1074,7 +1079,8 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                     continue;
                 }
                 #[cfg(feature = "transfers")]
-                if presenter.transfers() && transfers::property(prop) {
+                if presenter.transfers() && exact_core_plan::native_tables::transfer_property(prop)
+                {
                     continue;
                 }
                 if prop == BackgroundMaterial {
@@ -1414,6 +1420,8 @@ pub fn encode(app: &App, plan: &Plan) -> Result<Vec<u8>, String> {
         }
         #[cfg(feature = "queries")]
         Some(Payload::Queries(r)) => live::encode(&mut body, r, plan)?,
+        #[cfg(feature = "script")]
+        Some(Payload::DeviceScript(bytes, code)) => script::pack(&mut body, bytes, code),
         Some(Payload::Device(bytes)) => body.extend_from_slice(bytes),
         #[cfg(feature = "account")]
         Some(Payload::Account(account)) => account.encode(&mut body)?,

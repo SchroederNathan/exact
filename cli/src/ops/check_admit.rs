@@ -1,7 +1,8 @@
 //! Target-host plan-admission diagnostics with source ranges for native checks and builds.
 
-use exact_core_plan::AdmissionSite;
-use exact_diag::{ids, Diagnostic, Range};
+use exact_core_plan::{native_action_entries, AdmissionHost::AppKit, AdmissionSite};
+use exact_diag::{ids, Applicability, Diagnostic, Fix, Range};
+use exact_op::Outcome;
 use exact_plan::{bytecode::Instruction, ActionsId, BindingKind, Opcode, Plan};
 use exact_schema::{NodeType, PropId, StyleId};
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,6 +16,16 @@ pub(super) struct AdmissionContext<'a> {
 }
 
 pub(super) type Sites = BTreeMap<String, BTreeSet<AdmissionSite>>;
+
+pub(super) fn read_entry(root: &Path) -> std::io::Result<String> {
+    let path = root.join("app.ts").canonicalize()?;
+    if !path.starts_with(root) || !path.is_file() {
+        return Err(std::io::Error::other(
+            "keep app.ts inside the app directory",
+        ));
+    }
+    std::fs::read_to_string(path)
+}
 
 /// Desktop checks already compile the module. Mobile and preview checks need
 /// only the entry declaration, even on a machine without TypeScript tools.
@@ -30,14 +41,7 @@ pub(super) fn app_grants(ctx: &AdmissionContext<'_>) -> Option<Diagnostic> {
         return None;
     }
     let file = rel_display(ctx.cwd, &entry.to_string_lossy());
-    let source = match entry.canonicalize().and_then(|path| {
-        if !path.starts_with(root) {
-            return Err(std::io::Error::other(
-                "keep app.ts inside the app directory",
-            ));
-        }
-        std::fs::read_to_string(path)
-    }) {
+    let source = match read_entry(root) {
         Ok(source) => source,
         Err(e) => return Some(Diagnostic::new(ids::CHECK_FINDING, format!("{file}: {e}"))),
     };
@@ -50,9 +54,24 @@ pub(super) fn app_grants(ctx: &AdmissionContext<'_>) -> Option<Diagnostic> {
     )
 }
 
+pub(super) fn check_source_fix(host: &str) -> Fix {
+    Fix::command(
+        "Check the source for this host",
+        Applicability::None,
+        ["exact", "check", host, "--json"],
+    )
+}
+
+pub(super) fn source_finding(host: &str, message: String) -> Outcome {
+    Outcome::refused(vec![
+        Diagnostic::new(ids::CHECK_FINDING, message).fix(check_source_fix(host))
+    ])
+}
+
 /// A target may supply a more specific repair for the same binding.
 fn binding_repair(key: &str) -> Option<&'static str> {
     Some(match key {
+        "command.showModal.target" => "Give this id to a `dialog` for `showModal`. To open this popover, use a button with `popovertarget`.",
         "style.field_sizing" => "Omit `field-sizing`. For a fixed-height textarea set `rows` to the desired line count.",
         "value.style.control_size" => exact_apple_tool::admit::CONTROL_SIZE_HINT,
         "style.control_size" => "Omit `-exact-control-size` to use the default size for this control.",
@@ -62,6 +81,117 @@ fn binding_repair(key: &str) -> Option<&'static str> {
     })
 }
 
+/// Remove only the computed bindings for which UIKit gives a specific repair.
+pub(super) fn prefer_style_refusals(
+    missing: &mut BTreeMap<String, usize>,
+    sites: &mut Sites,
+    refusals: &[exact_apple_tool::IosAdmissionRefusal],
+) {
+    const KEY: &str = "style-binding.computed";
+    let (Some(count), Some(ids)) = (missing.get_mut(KEY), sites.get_mut(KEY)) else {
+        return;
+    };
+    let bindings = refusals
+        .iter()
+        .filter(|r| r.key.as_deref().and_then(host_style).is_some())
+        .filter_map(|r| r.binding);
+    for id in bindings {
+        if ids.remove(&AdmissionSite::Binding(id)) {
+            *count -= 1;
+        }
+    }
+    if *count == 0 {
+        missing.remove(KEY);
+    }
+}
+
+fn ios_module_refusal(
+    plan: &Plan,
+    ids: &BTreeSet<AdmissionSite>,
+    ranges: Vec<Range>,
+) -> Diagnostic {
+    let mut calls = BTreeSet::new();
+    for row in &plan.modules {
+        let source = plan.sources[row.source.0 as usize].name;
+        if ids.contains(&AdmissionSite::ModuleSource(source)) {
+            let (name, package) = (plan.str(row.declared), plan.str(row.package));
+            calls.insert(format!("`{name}` from `{package}`"));
+        }
+    }
+    let calls = calls.into_iter().collect::<Vec<_>>().join(", ");
+    let repair = "Create an app-owned module with `exact module new <slug>`. Implement the operation in `modules/<slug>/ios/` and import it from `local/<slug>`.";
+    let message = format!(
+        "The iOS host has no linked provider for {calls}. Grants cannot add a provider. {repair}"
+    );
+    host_finding(
+        message,
+        Some("modules.send".into()),
+        Some(repair.into()),
+        ranges,
+    )
+    .fix(super::help::step(
+        "module",
+        "Show how to create an app-owned module",
+    ))
+}
+
+fn module_consequence(
+    plan: &Plan,
+    key: &str,
+    sites: &Sites,
+    refused: &BTreeSet<AdmissionSite>,
+) -> bool {
+    let missing = |name| refused.contains(&AdmissionSite::ModuleSource(name));
+    // A completion can also belong to a resource. Keep mixed findings independent.
+    if matches!(key, "send.modules" | "completion.modules") {
+        return sites.get(key).is_some_and(|uses| {
+            uses.iter()
+                .all(|site| matches!(site, AdmissionSite::Send(name) if missing(*name)))
+        });
+    }
+    key.strip_prefix("command.")
+        .and_then(|name| plan.module_named(name))
+        .is_some_and(|row| missing(plan.sources[row.source.0 as usize].name))
+}
+
+fn occurrences(n: usize) -> String {
+    let plural = if n == 1 { "" } else { "s" };
+    format!("{n} occurrence{plural}")
+}
+
+fn push_percentage_repair(
+    ctx: &AdmissionContext<'_>,
+    key: &str,
+    repair: contract::percentages::Repair,
+    findings: &mut Vec<Diagnostic>,
+) {
+    let (hint, mut ranges) = repair.advice();
+    for r in &mut ranges {
+        let file = ctx.map.compiled_app_root().join(&r.file);
+        r.file = rel_display(ctx.cwd, &file.to_string_lossy());
+    }
+    let host = ctx.host;
+    let uses = occurrences(ranges.len().max(1));
+    let message = format!("The percentage is too precise for `{host}` ({uses}). {hint}");
+    let mut finding = host_finding(message, Some(key.to_owned()), Some(hint), ranges);
+    // Literal shorthands have a separate capability key for each side.
+    if let Some(root) = findings.iter_mut().find(|d| {
+        d.range.is_some()
+            && d.range == finding.range
+            && d.related
+                .iter()
+                .map(|r| &r.range)
+                .eq(finding.related.iter().map(|r| &r.range))
+            && d.expected == finding.expected
+    }) {
+        finding.message = format!("The same declaration also sets `{key}`.");
+        finding.expected = None;
+        root.consequences.push(finding);
+    } else {
+        findings.push(finding);
+    }
+}
+
 /// Emit ranged per-construct diagnostics for a `core-plan` admission refusal.
 pub(super) fn push_admission_missing(
     ctx: &AdmissionContext<'_>,
@@ -69,31 +199,70 @@ pub(super) fn push_admission_missing(
     admission_sites: &Sites,
     guidance_for: impl Fn(&str) -> Option<String>,
     findings: &mut Vec<Diagnostic>,
-    error_count: &mut usize,
 ) {
     let sources: BTreeMap<&Path, &str> = ctx.map.compiled_sources().collect();
-    for (key, &count) in missing {
-        *error_count += 1;
-        let ranges = match admission_sites.get(key) {
+    let mut module = admission_sites
+        .get("modules.send")
+        .filter(|_| ctx.host == "ios" && missing.contains_key("modules.send"))
+        .map(|ids| {
+            let ranges = mapped_ranges(ctx, &sources, ids);
+            (ids, ios_module_refusal(ctx.plan, ids, ranges))
+        });
+    for (key, &total) in missing {
+        let mut count = total;
+        if key == "modules.send" && module.is_some() {
+            continue;
+        }
+        let host = ctx.host;
+        let mut sites = admission_sites.get(key);
+        let remaining;
+        if let Some(ids) = sites.filter(|_| contract::percentages::applies(key)) {
+            if let Some(repair) = contract::percentages::repair(ctx.plan, ctx.map, ids) {
+                count -= repair.covered.len();
+                remaining = ids - &repair.covered;
+                push_percentage_repair(ctx, key, repair, findings);
+                if count == 0 {
+                    continue;
+                }
+                sites = Some(&remaining);
+            }
+        }
+        let ranges = match sites {
             Some(ids) => mapped_ranges(ctx, &sources, ids),
             None => ranges_for_key(ctx, &sources, key),
         };
-        let hint = if key == "regions.container"
-            && !ranges.is_empty()
-            && !admission_sites.contains_key(key)
-        {
-            Some("Wrap the root `svg` in a `column`. The conditional selects whole drawings and needs a stable parent.".into())
+        let uses = occurrences(count);
+        let (msg, hint) = if host == "ios" && key == "handlers.event.paste" {
+            let repair = r#"Use `input` or `change` to read the updated field value, including pasted text. For attachments from Files, use a separate image picker (`input type="file" accept="image/*" change=picked`)."#;
+            let message = format!("iOS does not support `paste=` handlers ({uses}). {repair}");
+            (message, Some(repair.into()))
         } else {
-            guidance_for(key).or_else(|| binding_repair(key).map(String::from))
+            let hint = if key == "regions.container"
+                && !ranges.is_empty()
+                && !admission_sites.contains_key(key)
+            {
+                Some("Wrap the root `svg` in a `column`. The conditional selects whole drawings and needs a stable parent.".into())
+            } else {
+                guidance_for(key).or_else(|| binding_repair(key).map(String::from))
+            };
+            let mut msg = format!("{host} host does not admit `{key}` ({uses})");
+            if let Some(h) = &hint {
+                msg.push_str("; fix: ");
+                msg.push_str(h);
+            }
+            (msg, hint)
         };
-        let host = ctx.host;
-        let plural = if count == 1 { "" } else { "s" };
-        let mut msg = format!("{host} host does not admit `{key}` ({count} occurrence{plural})");
-        if let Some(h) = &hint {
-            msg.push_str("; fix: ");
-            msg.push_str(h);
+        let finding = host_finding(msg, Some(key.clone()), hint, ranges);
+        if let Some((ids, root)) = &mut module {
+            if module_consequence(ctx.plan, key, admission_sites, ids) {
+                root.consequences.push(finding);
+                continue;
+            }
         }
-        findings.push(host_finding(msg, Some(key.clone()), hint, ranges));
+        findings.push(finding);
+    }
+    if let Some((_, root)) = module {
+        findings.push(root);
     }
 }
 
@@ -118,30 +287,6 @@ pub(super) fn host_finding(
         }
     }
     diag
-}
-
-pub(super) fn element_reveal(name: &str, argc: u64) -> bool {
-    name == "scrollIntoView" && argc == 4
-}
-
-// The Android catalogue can update paint, but only UIKit can replace the outline.
-pub(super) fn bound_path_sites(plan: &Plan) -> BTreeSet<AdmissionSite> {
-    let mut sites = BTreeSet::new();
-    for (i, node) in plan.nodes.iter().enumerate() {
-        let site = exact_plan::NodesId(i as u32);
-        if node.node_type != NodeType::SvgPath as u8
-            || !exact_vector::lower::has_bound_path(plan, site.0)
-        {
-            continue;
-        }
-        for id in node.bindings.iter() {
-            let b = plan.binding(id);
-            if b.kind == BindingKind::Prop && b.id == PropId::D as u16 {
-                sites.insert(AdmissionSite::NodeBinding(site, id));
-            }
-        }
-    }
-    sites
 }
 
 pub(super) fn refusal_ranges(
@@ -206,6 +351,10 @@ fn ranges_for_key(
     key: &str,
 ) -> Vec<Range> {
     let to_range = |(file, span)| span_to_range(ctx.cwd, sources, file, span);
+    if let Some(mut range) = exact_macos::admit::declaration_range(ctx.map, key) {
+        range.file = rel_display(ctx.cwd, &range.file);
+        return vec![range];
+    }
     if key == "table.tools" {
         return ctx.map.tool_names().filter_map(to_range).collect();
     }
@@ -232,27 +381,25 @@ fn ranges_for_key(
             .collect();
     }
     if let Some(name) = key.strip_prefix("command.") {
+        let clipboard = name == "copyText" && ctx.plan.module_named(name).is_none();
         let command = |ins: Instruction, id| {
+            let called = ctx.plan.str(id);
+            let arity = ins.args[1];
             ins.op == Opcode::Command
-                && ctx.plan.str(id) == name
-                && (ctx.host != "android"
-                    || name != "scrollIntoView"
-                    || element_reveal(name, ins.args[1]))
+                && match name {
+                    _ if clipboard => exact_core_plan::clipboard_command(ctx.plan, called),
+                    "openURL.reply" => called == "openURL" && arity == 2,
+                    _ if ctx.host == "macos" && AppKit.is_text_export(ctx.plan, called, arity) => {
+                        name == "saveFile.text"
+                    }
+                    _ => called == name,
+                }
         };
-        let sites =
-            if name == "copyText" && ctx.host != "preview" && ctx.plan.module_named(name).is_none()
-            {
-                call_sites(
-                    ctx,
-                    exact_core_plan::native_action_entries(ctx.plan),
-                    |ins, id| {
-                        ins.op == Opcode::Command
-                            && exact_core_plan::clipboard_command(ctx.plan, ctx.plan.str(id))
-                    },
-                )
-            } else {
-                call_sites(ctx, all_actions(ctx.plan), command)
-            };
+        let sites = if clipboard || name == "saveFile.text" {
+            call_sites(ctx, native_action_entries(ctx.plan), command)
+        } else {
+            call_sites(ctx, all_actions(ctx.plan), command)
+        };
         return sites.into_iter().filter_map(to_range).collect();
     }
     let style = key

@@ -6,7 +6,7 @@ fn seeded_letter_spacing_fits_at_the_reported_width() {
     let font = Font {
         row: 36.,
         round: true,
-        description: "Sans 10".into(),
+        theme: Some(pango::FontDescription::from_string("Sans 10")),
     }
     .measurer();
     for spacing in [0.0, 0.8, 1., 2.5] {
@@ -45,7 +45,7 @@ fn seeded_label_measurements_follow_the_run_and_font_context() {
     let font = Font {
         row: 36.,
         round: true,
-        description: "Sans 10".into(),
+        theme: Some(pango::FontDescription::from_string("Sans 10")),
     }
     .prepare(&list_plan("list virtualized=true estimated-item-height=24"))
     .unwrap();
@@ -166,7 +166,7 @@ fn seeded_label_measurements_require_a_virtual_list() {
     let font = Font {
         row: 36.,
         round: true,
-        description: "Sans 10".into(),
+        theme: Some(pango::FontDescription::from_string("Sans 10")),
     };
     let style = ResolvedStyle::initial();
     let runs = [TextRun::new("Count 1", style)];
@@ -196,5 +196,84 @@ fn seeded_label_measurements_require_a_virtual_list() {
             shaped
         );
         assert_eq!(hit.get(), reuse, "{container}");
+    }
+}
+
+#[test]
+fn seeded_text_projection_sizes_the_leaf_and_keeps_run_order() {
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column testId="group":
+      text "Résumé   中文  au départ" testId="one"
+      text "  terminus  " testId="two" white-space="pre"
+"#,
+    )
+    .unwrap();
+    let mut host: crate::Host = crate::Host::boot(plan, "/", (), (), (400, 180)).unwrap();
+    host.frame().unwrap();
+    let view = host.view();
+    let read = |id| {
+        let mut title = String::new();
+        let styles = runs(
+            view.snapshot,
+            view.companion,
+            Default::default(),
+            host.find(id).unwrap(),
+            &mut title,
+        );
+        (title, styles)
+    };
+    let (title, first) = read("one");
+    assert_eq!(title, "Résumé 中文 au départ");
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].end as usize, title.len());
+    assert_eq!(first.capacity(), 1);
+    assert!(title.capacity() <= "Résumé   中文  au départ".len());
+
+    let (suffix, second) = read("two");
+    assert_eq!(suffix, "  terminus  ");
+    let (both, together) = read("group");
+    assert_eq!(both, "Résumé 中文 au départ  terminus");
+    let mut last = second[0];
+    last.end += first[0].end;
+    assert!(together == [first[0], last]);
+}
+
+#[cfg(feature = "wayland-desktop")]
+#[test]
+fn seeded_first_font_on_wayland_waits_for_the_actual_run() {
+    let font = direct::font();
+    assert!(
+        font.theme.is_none(),
+        "direct windows have no theme face to preload"
+    );
+    let plan = list_plan("list virtualized=true estimated-item-height=24");
+    let direct = font.prepare(&plan).unwrap();
+    let face = pango::FontDescription::from_string("Sans 10");
+    assert_eq!(direct.context.font_description(), Some(face.clone()));
+    assert!(direct.context.is_round_glyph_positions());
+    assert!(direct.labels.is_some());
+    let themed = Font {
+        theme: Some(face),
+        ..font
+    }
+    .prepare(&plan)
+    .unwrap();
+    let style = ResolvedStyle {
+        font_size: 16.,
+        ..ResolvedStyle::initial()
+    };
+    for name in ["Guest 9", "Zürich", "日本語"] {
+        let runs = [TextRun::new(name, style)];
+        let request = Measurement {
+            runs: &runs,
+            paragraph: Paragraph::initial(style),
+            width: AxisOffer::MaxContent,
+            height: AxisOffer::MaxContent,
+            exclusions: &[],
+            atoms: Default::default(),
+        };
+        assert_eq!(direct.measure(&request), themed.measure(&request));
     }
 }

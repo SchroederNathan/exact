@@ -1,9 +1,6 @@
 //! Update the fields of stationary leaf rows without replacing their frames.
 //! Only the ordinary publisher touches the style cascade (LLP 1190 C9.2).
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 
 pub(super) struct Refresh {
     bindings: Vec<(usize, Field)>,
@@ -58,7 +55,7 @@ impl Rows {
                 if !ready {
                     return Ok(None);
                 }
-                if reads != kept.reads {
+                if reads != *kept.reads {
                     updates.changed_reads.push((index, reads));
                 } else if reads.len() <= 1 {
                     // Removing the single shared input keeps the root allocation.
@@ -108,6 +105,143 @@ impl Rows {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn labels(
+        &self,
+        program: &Program<'_>,
+        forest: &Forest,
+        p: &Plan,
+        turn: &mut Turn<'_>,
+        parent: SlotId,
+        scope: &mut dyn Scope,
+        previous: &Instances<Value>,
+    ) -> Result<Option<Patch>, Failure> {
+        let Some(mut label) = forest.retained_label(self.region, p) else {
+            return Ok(None);
+        };
+        if !self.kept.iter().all(|old| {
+            let [id] = old.slots.as_slice() else {
+                return false;
+            };
+            old.nested.is_empty()
+                && !old.first_else
+                && turn.declaration(*id) == Some(label.declaration)
+                && turn.collection(*id).is_none()
+                && previous
+                    .fields(*id)
+                    .iter()
+                    .map(|(f, _)| f)
+                    .eq(&label.fields)
+        }) {
+            return Ok(None);
+        }
+        let at_region = |e: Trap| e.at(exact_core_eval::ReadSite::Region(self.region));
+        let mut patch = Patch::default();
+        let mut edits = Vec::new();
+        edits
+            .try_reserve_exact(self.kept.len())
+            .map_err(CoreFault::from)?;
+        let mut empty = BTreeSet::new();
+        let mut total = self.bytes;
+        #[cfg(test)]
+        let mut eager = total;
+        let current = turn.collection(parent).ok_or(CoreFault::StaleBase)?;
+        for (index, row) in self.kept.iter().enumerate() {
+            let slot = row.slots[0];
+            let old = current.row(slot).ok_or(CoreFault::StaleSlot)?;
+            let (text, mut reads) = reading_with(scope, empty, |scope| {
+                label.refresh(p, &self.context, scope, &row.item, index)
+            })
+            .map_err(at_region)?;
+            // Paths and invariant fields keep their original charge. If the row
+            // overflows, render in declaration order to report the failing binding.
+            let bytes = row
+                .bytes
+                .checked_sub(old.label_bytes()?)
+                .and_then(|b| b.checked_add(text.as_ref().map_or(0, Value::text_len)))
+                .ok_or(CoreFault::IntegerOverflow)?;
+            let budget = bytes
+                .checked_sub(row.key_bytes)
+                .ok_or(CoreFault::IntegerOverflow)?;
+            if budget > exact_plan::strings::MAX_STRING {
+                return Ok(None);
+            }
+            let mut key = exact_core_regions::template::address(&self.path, &row.identity);
+            key.push_str("/0");
+            total = total
+                .checked_sub(row.bytes)
+                .and_then(|t| t.checked_add(bytes))
+                .ok_or(CoreFault::IntegerOverflow)?;
+            #[cfg(test)]
+            if self.eager {
+                eager = eager - row.bytes + bytes;
+                if eager > self.limit {
+                    return Err(at_region(Trap::ValueTooLarge { pc: 0 }).into());
+                }
+            }
+            edits.push((slot, key, text));
+            if reads != *row.reads {
+                patch
+                    .kept
+                    .push((row.identity.clone(), Some(with_reads(row, reads, bytes))));
+                empty = BTreeSet::new();
+            } else {
+                if bytes != row.bytes {
+                    patch.staged.row_bytes.push((index, bytes));
+                }
+                empty = BTreeSet::new();
+                if reads.len() <= 11 {
+                    while reads.pop_first().is_some() {}
+                    empty = reads;
+                }
+            }
+        }
+        if total > self.limit {
+            return Err(at_region(Trap::ValueTooLarge { pc: 0 }).into());
+        }
+        patch.bytes = total;
+        turn.table_work().count(|c| {
+            c.rows_visited += edits.len() as u64;
+            c.bindings_run += edits.len() as u64;
+        });
+        if exact_core::keyed::tree::update_labels(
+            turn,
+            parent,
+            label.declaration,
+            &mut edits,
+            Value::text,
+        )? {
+            turn.table_work()
+                .count(|c| c.rows_reconciled += edits.len() as u64);
+        } else {
+            // A refused binding can remove the text field. Keep the exact value
+            // and read set from this evaluation on the ordinary placement path.
+            let current = turn.collection(parent).ok_or(CoreFault::StaleBase)?;
+            let updates = edits
+                .into_iter()
+                .map(|(id, key, text)| Placed::Update {
+                    id,
+                    node: Node {
+                        row: exact_core::keyed::text::Row {
+                            key,
+                            text,
+                            test_id: current
+                                .row(id)
+                                .and_then(|r| r.text_role()?.1)
+                                .map(Value::str),
+                        },
+                        declaration: label.declaration,
+                        kind: exact_core::layout_seam::LayoutKind::Text,
+                        fields: Vec::new(),
+                        children: Vec::new(),
+                    },
+                })
+                .collect();
+            program.place(turn, parent, updates, previous, &mut patch.live, &[])?;
+        }
+        Ok(Some(patch))
+    }
+
     /// Stage host-only leaf updates across all dirty occurrences before writing to `turn`.
     /// Tracks each distinct expression's byte-length delta, field values, and observed reads
     /// together so a refused turn leaves the prior charge and state intact.
@@ -126,7 +260,7 @@ impl Rows {
         let dirty_indices = if all {
             Vec::new()
         } else {
-            let mut indices: Vec<usize> = dirty.iter().map(|&id| self.at[id]).collect();
+            let mut indices: Vec<usize> = dirty.iter().map(|&id| self.position(id)).collect();
             indices.sort_unstable();
             indices
         };
@@ -266,7 +400,7 @@ impl Rows {
                     .is_some_and(|old| crate::held(old, current.unwrap()))
             });
 
-            if reads != kept.reads {
+            if reads != *kept.reads {
                 changed_reads.push((row.index, reads));
                 empty = BTreeSet::new();
             } else if reads.len() <= 11 {
@@ -352,8 +486,8 @@ impl Rows {
 
 fn with_reads(kept: &Kept, reads: BTreeSet<usize>, bytes: usize) -> Kept {
     Kept {
-        reads,
-        identity: kept.identity.clone(),
+        reads: alloc::rc::Rc::new(reads),
+        identity: alloc::rc::Rc::clone(&kept.identity),
         key: kept.key.clone(),
         item: kept.item.clone(),
         first_else: kept.first_else,
@@ -396,11 +530,11 @@ pub(super) struct Projection {
 }
 
 fn constant_list(p: &Plan, subject: exact_plan::Code) -> bool {
-    let body = p.code(subject);
-    let bytes = crate::direct(body, Opcode::LoadDerive)
-        .map(|d| p.code(p.derive(DerivesId(d)).body))
+    let body = p.code_at(subject);
+    let bytes = crate::direct(&body, Opcode::LoadDerive)
+        .map(|d| p.code_at(p.derive(DerivesId(d)).body))
         .unwrap_or(body);
-    let mut r = exact_plan::bytes::Reader::new(bytes);
+    let mut r = exact_plan::bytes::Reader::new(&bytes);
     while let Ok((op, _)) = exact_core_eval::instruction(&mut r) {
         match op {
             Opcode::Number | Opcode::Str | Opcode::Neg | Opcode::Record | Opcode::List => (),
@@ -412,22 +546,13 @@ fn constant_list(p: &Plan, subject: exact_plan::Code) -> bool {
 }
 
 fn observes_geometry(p: &Plan) -> bool {
-    let mut found = false;
-    p.each_code(&mut |code| {
-        let mut r = exact_plan::bytes::Reader::new(p.code(code));
-        while !r.is_empty() && !found {
-            let Ok((op, arg)) = exact_core_eval::instruction(&mut r) else {
-                found = true;
-                break;
-            };
-            found = op == Opcode::Call
-                && matches!(
-                    Stdlib::from_wire(arg[0] as u8),
-                    Some(Stdlib::Frame | Stdlib::Measure | Stdlib::RangeFrame)
-                );
-        }
-    });
-    found
+    crate::code::any_instruction(p, |ins| {
+        ins.op == Opcode::Call
+            && matches!(
+                Stdlib::from_wire(ins.args[0] as u8),
+                Some(Stdlib::Frame | Stdlib::Measure | Stdlib::RangeFrame)
+            )
+    })
 }
 
 fn eligible(p: &Plan) -> Option<()> {
@@ -471,7 +596,7 @@ fn eligible(p: &Plan) -> Option<()> {
             let literal = || crate::literal_value(p, &b);
             let keyword = |k| literal().and_then(|v| v.as_str().map(|s| s == k)) == Some(true);
             let style = StyleId::from_bit(b.id.into())?;
-            if child && !matches!(style, Top | Left) && !Forest::invariant(p.code(b.expr)) {
+            if child && !matches!(style, Top | Left) && !Forest::invariant(&p.code_at(b.expr)) {
                 return None;
             }
             match style {

@@ -9,6 +9,7 @@ final class SceneSelect: UIButton {
     changesSelectionAsPrimaryAction = false
     showsMenuAsPrimaryAction = false
     menu = nil
+    configurationUpdateHandler = nil
     configuration = nil
     faceDirection = nil
     setTitle(nil, for: .normal)
@@ -25,18 +26,18 @@ extension SessionView {
       return
     }
     let current = snapshot.text(id)
-    var options: [(label: String, value: String, disabled: Bool)] = []
-    for child in snapshot.children(id) {
-      let (label, explicit) = (snapshot.text(child), snapshot.name(child))
-      let value = explicit.isEmpty ? label : explicit
-      if !value.isEmpty {
-        let disabled = (snapshot.node(child)?.flags ?? 0) & SceneFlag.disabled != 0
-        options.append((label.isEmpty ? value : label, value, disabled))
-      }
+    let options = snapshot.children(id).map { child in
+      let label = snapshot.text(child)
+      let explicit: ExactSceneLabel? = snapshot.row(child, .label)
+      let value = explicit == nil ? label : snapshot.name(child)
+      let disabled = (snapshot.node(child)?.flags ?? 0) & SceneFlag.disabled != 0
+      return (label: label.isEmpty ? value : label, value: value, disabled: disabled)
     }
     select.isEnabled = node.flags & SceneFlag.disabled == 0
-    let chosen =
-      options.firstIndex { $0.value == current } ?? (current.isEmpty ? options.indices.first : nil)
+    var chosen = options.firstIndex { $0.value.utf8.elementsEqual(current.utf8) }
+    if chosen == nil && current.isEmpty {
+      chosen = options.firstIndex { !$0.disabled } ?? options.indices.first
+    }
     let actions = options.enumerated().map { index, option in
       UIAction(
         title: option.label, attributes: option.disabled ? .disabled : [],
@@ -84,9 +85,12 @@ extension SessionView {
       }
     }
     // UIKit can retain the previous title and indicator positions across configuration updates.
+    var handler: UIButton.ConfigurationUpdateHandler?
     if select.faceDirection != direction
       || select.configuration?.contentInsets != face.contentInsets
     {
+      handler = select.configurationUpdateHandler
+      select.configurationUpdateHandler = nil
       select.configuration = nil
       select.faceDirection = direction
     }
@@ -100,5 +104,9 @@ extension SessionView {
     select.menu = actions.isEmpty ? nil : UIMenu(children: actions)
     select.changesSelectionAsPrimaryAction = chosen != nil
     select.titleLabel?.textAlignment = position
+    if let handler {
+      select.configurationUpdateHandler = handler
+      select.setNeedsUpdateConfiguration()
+    }
   }
 }

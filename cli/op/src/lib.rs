@@ -38,34 +38,35 @@ pub struct Request {
     pub flags: BTreeMap<&'static str, bool>,
     /// Every named argument the verb takes, and its value when given.
     pub args: BTreeMap<&'static str, Option<Arg>>,
-    /// The command line as given, from `exact` on.
+    /// The command line for receipts, with private argument values redacted.
     pub argv: Vec<String>,
     /// The directory relative paths in the request are read from.
     pub cwd: PathBuf,
 }
 
+pub fn private_argument(name: &str) -> bool {
+    matches!(name, "sign-identity" | "provisioning-profile" | "device")
+}
+
 impl Request {
-    /// Whether a flag the verb declares is set. Asking for a flag the verb
-    /// does not declare is a defect in the handler, and panics.
-    pub fn flag(&self, name: &str) -> bool {
-        match self.flags.get(name) {
-            Some(&set) => set,
-            None => panic!(
-                "`{}` asked for flag `--{name}`, which its row does not declare",
+    /// Asking for a flag or argument outside the verb's row is a handler defect.
+    fn declared<'a, T>(&self, items: &'a BTreeMap<&str, T>, kind: &str, name: &str) -> &'a T {
+        items.get(name).unwrap_or_else(|| {
+            panic!(
+                "`{}` asked for {kind} `--{name}`, which its row does not declare",
                 self.verb
-            ),
-        }
+            )
+        })
     }
 
-    /// A named argument's value. Asking for one the row does not declare panics.
+    /// Whether a flag is set. Panics if the verb does not declare it.
+    pub fn flag(&self, name: &str) -> bool {
+        *self.declared(&self.flags, "flag", name)
+    }
+
+    /// A named argument's value. Panics if the verb does not declare it.
     pub fn arg(&self, name: &str) -> Option<&Arg> {
-        match self.args.get(name) {
-            Some(value) => value.as_ref(),
-            None => panic!(
-                "`{}` asked for argument `--{name}`, which its row does not declare",
-                self.verb
-            ),
-        }
+        self.declared(&self.args, "argument", name).as_ref()
     }
 
     pub fn string(&self, name: &str) -> Option<&str> {
@@ -92,14 +93,15 @@ impl Request {
 
     /// The request as its operation's input schema describes it.
     pub fn input(&self) -> Value {
-        let value = |a: &Option<Arg>| match a {
+        let value = |name: &str, a: &Option<Arg>| match a {
+            _ if private_argument(name) => Value::Null,
             None => Value::Null,
             Some(Arg::String(s)) => Value::from(s.as_str()),
             Some(Arg::Path(p)) => Value::from(p.to_string_lossy().into_owned()),
             Some(Arg::Integer(i)) => Value::from(*i),
         };
         let args: serde_json::Map<String, Value> = (self.args.iter())
-            .map(|(k, v)| (k.to_string(), value(v)))
+            .map(|(k, v)| (k.to_string(), value(k, v)))
             .collect();
         serde_json::json!({ "host": self.host, "target": self.target, "flags": self.flags, "args": args })
     }
@@ -158,47 +160,34 @@ impl Outcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Verdict {
-    Pass,
-    Findings,
-    Usage,
-    Environment,
-    Internal,
+    Pass = 0,
+    Findings = 1,
+    Usage = 2,
+    Environment = 3,
+    Internal = 4,
 }
 
 impl Verdict {
-    /// The worst class among the findings and their consequences, at every
-    /// depth. A warning counts only under `strict`; an uncounted warning is
-    /// still reported.
+    /// The exit codes rank findings from least to most severe. Include every
+    /// consequence. Warnings are always reported and count only under `strict`.
     pub fn of(findings: &[Diagnostic], strict: bool) -> Verdict {
-        let mut verdict = Verdict::Pass;
-        for d in findings.iter().flat_map(every) {
-            let this = match d.class {
-                Class::Finding if d.severity == Severity::Warning && !strict => Verdict::Pass,
-                Class::Finding => Verdict::Findings,
-                Class::Usage => Verdict::Usage,
-                Class::Environment => Verdict::Environment,
-                Class::Internal => Verdict::Internal,
-            };
-            if this.rank() > verdict.rank() {
-                verdict = this;
-            }
-        }
-        verdict
-    }
-
-    fn rank(self) -> u8 {
-        self.exit_code() as u8
+        findings
+            .iter()
+            .flat_map(every)
+            .map(|d| match d.class {
+                Class::Finding if d.severity == Severity::Warning && !strict => Self::Pass,
+                Class::Finding => Self::Findings,
+                Class::Usage => Self::Usage,
+                Class::Environment => Self::Environment,
+                Class::Internal => Self::Internal,
+            })
+            .max_by_key(|v| v.exit_code())
+            .unwrap_or(Self::Pass)
     }
 
     /// 0 pass, 1 findings, 2 usage, 3 environment, 4 internal error.
     pub fn exit_code(self) -> i32 {
-        match self {
-            Verdict::Pass => 0,
-            Verdict::Findings => 1,
-            Verdict::Usage => 2,
-            Verdict::Environment => 3,
-            Verdict::Internal => 4,
-        }
+        self as i32
     }
 
     pub fn word(self) -> &'static str {

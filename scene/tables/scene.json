@@ -1,5 +1,5 @@
 {
-  "version": 221,
+  "version": 222,
   "paint_styles": [
     "BackgroundColor",
     "BorderWidthTop",
@@ -131,10 +131,18 @@
       "aliases": [
         "img"
       ],
-      "uikit": "image",
+      "uikit": {
+        "feature": "accessibility",
+        "element": true,
+        "traits": [
+          "image"
+        ],
+        "implicit": true,
+        "source": "https://developer.apple.com/documentation/uikit/uiaccessibilitytraits/image"
+      },
+      "appkit": "implicit",
       "name_from": "author",
-      "control": false,
-      "feature": "images"
+      "control": false
     },
     {
       "name": "alert",
@@ -786,7 +794,7 @@
     },
     {
       "name": "toolbar",
-      "uikit": null,
+      "uikit": "",
       "appkit": "",
       "name_from": "author",
       "control": false
@@ -916,6 +924,27 @@
       "word": "vertical",
       "uikit": "",
       "source": "A vertical separator moves left and right. A horizontal separator moves up and down."
+    },
+    {
+      "name": "customRadioGroup",
+      "uikit": "",
+      "source": "A radio group with appearance: none keeps its individual buttons even when each button has a platform face."
+    },
+    {
+      "name": "sortAscending",
+      "prop": "accessibilitySort",
+      "feature": "mac_table",
+      "word": "ascending",
+      "uikit": "",
+      "source": "The AppKit workspace header indicates ascending order (LLP 1115.002)."
+    },
+    {
+      "name": "sortDescending",
+      "prop": "accessibilitySort",
+      "feature": "mac_table",
+      "word": "descending",
+      "uikit": "",
+      "source": "The AppKit workspace header indicates descending order (LLP 1115.002)."
     }
   ],
   "relations": [
@@ -1284,7 +1313,7 @@
       "from": [
         "Control:File"
       ],
-      "role": "none",
+      "role": "button",
       "drawn_by_role": true,
       "flags": [
         "pressable",
@@ -1442,6 +1471,11 @@
       "presented": [
         "appkit"
       ],
+      "uikit_refusal": {
+        "key": "host.ios.unpresented-iframe",
+        "description": "an `iframe`",
+        "guidance": "Use Contract content or an app-owned widget. For hosted pages, see “Build a widget” in `modules/AUTHORING.md`."
+      },
       "uikit_catalogue": "native"
     },
     {
@@ -1667,12 +1701,19 @@
       },
       "rows": "entries",
       "order_flags": {
-        "backGuarded": 31
+        "backGuarded": 31,
+        "presenterLive": 30
       },
       "native_fields": [
         [
           "presented_stack",
           "u32"
+        ],
+        [
+          "back_withheld",
+          "u32",
+          [0, 1],
+          "The navigation root withholds the Mac Back command."
         ]
       ],
       "key": [
@@ -1737,12 +1778,23 @@
     {
       "name": "Site",
       "rows": "sites",
+      "geometry_fields": [
+        ["resize", "u32", [0, 1]],
+        ["intersect", "u32", [0, 1]],
+        ["observer_root", "u32", [0, 1]],
+        ["margin_percent", "u32", [0, 15]],
+        ["margin", "f32", {"repeat": 4}],
+        ["content_x", "f32"],
+        ["content_y", "f32"],
+        ["content_width", "f32"],
+        ["content_height", "f32"]
+      ],
       "native_fields": [
         [
           "grouped_edges",
           "u32",
-          [0, 15],
-          "LLP 1263.004. Bit 0 requests a grouped row separator. Bits 1 and 2 reserve the top and bottom edges for the author. Bit 3 requests the native list size on an image."
+          [0, 255],
+          "LLP 1263.004. Bit 0 requests a grouped row separator. Bits 1 and 2 reserve the top and bottom edges for the author. Bit 3 requests the native list size on an image. Bit 4 marks a generated swipe to delete. Bits 5 and 6 select the UIKit grouped ground and card fill. Bit 7 selects the system separator at the card edges."
         ]
       ],
       "key": [
@@ -1870,6 +1922,10 @@
       "name": "PaintOrder",
       "rows": "stacking",
       "presented": true,
+      "raises_unless": {
+        "rank": 1,
+        "isolated": 0
+      },
       "key": [
         "node"
       ],
@@ -2357,9 +2413,15 @@
           "u32",
           [
             0,
-            1
+            2
           ],
-          "LLP 1253.000 D5. Style the source of a Markdown text area."
+          "LLP 1253.000 D5. 0 for plain source, 1 for Markdown, 2 for Markdown with paragraph breaks on Return."
+        ],
+        [
+          "selection_change",
+          "u32",
+          [0, 1],
+          "Report the multiline editor's UTF-16 selection with its source text."
         ],
         [
           "content_sizing",
@@ -2375,6 +2437,15 @@
             7
           ],
           "LLP 1253.000 D3. Disable smart quotes (1), smart dashes (2) or text replacement (4)."
+        ],
+        [
+          "search",
+          "u32",
+          [
+            0,
+            1
+          ],
+          "An authored search input (`input type=\"search\"`), independent of keyboard or return-key overrides."
         ],
         [
           "secure",
@@ -2400,6 +2471,8 @@
           "dark",
           "u32"
         ],
+        ["scroll_margin_top", "f32"],
+        ["scroll_margin_bottom", "f32"],
         [
           "placeholder",
           "str"
@@ -2641,6 +2714,14 @@
         [
           "owner",
           "u32"
+        ],
+        [
+          "stop_always",
+          "u32",
+          [
+            0,
+            1
+          ]
         ],
         [
           "x_align",
@@ -2897,6 +2978,24 @@
           "LLP 1263.001 D1. The route (bit 0) and its named scroll (bit 1) use default backgrounds that can yield to an attached sidebar or inspector."
         ],
         [
+          "selected_detent",
+          "u32",
+          null,
+          "LLP 1212 D3. Requested stop in declaration order, one based. Zero leaves UIKit in control."
+        ],
+        [
+          "detent_request",
+          "u32",
+          null,
+          "LLP 1212 D3. Optional request number for repeating the same stop."
+        ],
+        [
+          "sheet_grabber",
+          "u32",
+          [0, 2],
+          "LLP 1212 D3. Sheet grabber visibility, 0 automatic, 1 visible, 2 hidden."
+        ],
+        [
           "title",
           "str"
         ]
@@ -2941,7 +3040,7 @@
         ]
       ],
       "rules": {
-        "flags": "bit 0 trailing (0 = leading, 1 = trailing), bit 1 disabled, bit 2 detail placement for a field, bit 3 authored inputmode, bit 4 authored autocorrect, bit 5 passive readout; results is the controlled direct child of the route or zero; spec is UTF-8 length-prefixed <tlen>:<title><slen>:<symbol><llen>:<accessibilityLabel>"
+        "flags": "bit 0 trailing (0 = leading, 1 = trailing), bit 1 disabled, bit 2 detail placement for a field, bit 3 authored inputmode, bit 4 authored autocorrect, bit 5 passive readout, bit 6 bottom toolbar (header names the toolbar), bit 7 flexible space; results is the controlled direct child of the route or zero; spec is UTF-8 length-prefixed <tlen>:<title><slen>:<symbol><llen>:<accessibilityLabel>"
       }
     },
     {
@@ -3112,24 +3211,6 @@
         [
           "tint_dark",
           "u32"
-        ],
-        [
-          "button_style",
-          "u32",
-          [
-            0,
-            12
-          ],
-          "0 default, otherwise 1 + index in kernel BUTTON_STYLES"
-        ],
-        [
-          "control_size",
-          "u32",
-          [
-            0,
-            3
-          ],
-          "0 default, 1 small, 2 regular, 3 large"
         ]
       ],
       "raises": {
@@ -3248,7 +3329,7 @@
         ]
       ],
       "rules": {
-        "flags": "bit 0 selected, bit 1 disabled, bit 2 search role (UISearchTab); spec is NUL-delimited title\\0sfSymbol\\0badge"
+        "flags": "bit 0 selected, bit 1 disabled, bit 2 search role (UISearchTab), bit 3 untitled (aria-label supplies the name). The spec carries title, icon and badge in order, each prefixed by its UTF-8 byte count and a colon."
       }
     },
     {
@@ -3278,6 +3359,7 @@
     {
       "name": "Transform",
       "rows": "transforms",
+      "exclusive_arena": "positions",
       "feature": "native",
       "presented": false,
       "key": [
@@ -3436,12 +3518,13 @@
         ]
       ],
       "rules": {
-        "flags": "bit 0 checked, bit 1 indeterminate, bit 2 has_range_bounds. Date and Time use bit 3 for min and bit 4 for max. Date counts whole days since 1970-01-01. Time counts whole minutes from midnight. File uses bit 5 for multiple selection and the node text for its accept list."
+        "flags": "bit 0 checked, bit 1 indeterminate, bit 2 has_range_bounds. Date and Time use bit 3 for min and bit 4 for max. Date counts whole days since 1970-01-01. Time counts whole minutes from midnight. File uses bit 5 for multiple selection, bit 6 for a cancel handler and the node text for its accept list. Switch uses bit 7 for a press handler."
       }
     },
     {
       "name": "Shortcut",
       "rows": "shortcuts",
+      "standalone": "shortcuts",
       "feature": "native",
       "presented": true,
       "key": [
@@ -3634,6 +3717,14 @@
     {
       "name": "ScrollExtent",
       "rows": "scroll_extents",
+      "native_fields": [
+        [
+          "drag_start",
+          "u32",
+          [0, 1],
+          "Report the start of a user drag on this scroller (LLP 1172.002 E7)."
+        ]
+      ],
       "presented": true,
       "key": [
         "node"
@@ -3744,6 +3835,8 @@
     {
       "name": "AdvisoryTitle",
       "rows": "advisory_titles",
+      "standalone": "advisory",
+      "source": "UIKit builds with button hints publish aria-description on buttons and pressables. Other builds publish title.",
       "feature": "native",
       "presented": true,
       "key": [
@@ -3796,6 +3889,26 @@
             0,
             1
           ]
+        ],
+        [
+          "wheel",
+          "u32",
+          [
+            0,
+            2
+          ]
+        ],
+        [
+          "history",
+          "u32",
+          [
+            0,
+            3
+          ]
+        ],
+        [
+          "history_visit",
+          "u64"
         ],
         [
           "text",
@@ -4213,6 +4326,9 @@
       "rows": "text_selections",
       "feature": "native",
       "presented": true,
+      "raises_unless": {
+        "enabled": 0
+      },
       "key": [
         "node"
       ],
@@ -4313,6 +4429,7 @@
     {
       "name": "BorderPattern",
       "rows": "border_patterns",
+      "accent_shift": 27,
       "presented": true,
       "key": [
         "node"
@@ -4329,7 +4446,7 @@
         ]
       ],
       "rules": {
-        "styles": "Low to high bytes carry the top, right, bottom and left kernel border style tags. Zero for a solid or absent side. Omit the row when all four are zero."
+        "styles": "Each byte starts with the pattern tag for one side in top, right, bottom, left order. Zero means solid or absent. Native layouts reserve bits 27 through 31 for the accent on the background and those four sides. Omit a zero word."
       }
     },
     {
@@ -4535,6 +4652,18 @@
     {
       "name": "ControllerMargins",
       "rows": "controller_margins",
+      "native_fields": [
+        [
+          "ignores_bottom",
+          "u32",
+          [0, 1],
+          "A fitted route takes the container’s bottom edge independently of keyboard clearance (LLP 1123 D4)."
+        ],
+        ["additional_top", "f32"],
+        ["additional_right", "f32"],
+        ["additional_bottom", "f32"],
+        ["additional_left", "f32"]
+      ],
       "feature": "native",
       "presented": true,
       "key": [
@@ -4601,6 +4730,7 @@
     {
       "name": "MarkdownRuns",
       "rows": "markdown_runs",
+      "standalone": "markdown_labels",
       "feature": "native",
       "presented": true,
       "key": [
@@ -4617,6 +4747,187 @@
           "Base64-encoded little-endian MarkdownRun records over the displayed text, in UTF-16 units (LLP 1186.005 D1)."
         ]
       ]
+    },
+    {
+      "name": "AudioPlayback",
+      "rows": "audio_playback",
+      "feature": "audio",
+      "presented": true,
+      "key": ["node"],
+      "fields": [
+        ["node", "u32"],
+        ["volume", "f32", [0.0, 1.0]],
+        ["rate", "f32", [0.25, 4.0]]
+      ],
+      "rules": {
+        "node": "Marks a VideoMedia row as foreground audio without a picture or controls."
+      }
+    },
+    {
+      "name": "Hatch",
+      "rows": "hatches",
+      "feature": "hatches",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "payload",
+          "str"
+        ]
+      ],
+      "rules": {
+        "payload": "hatch name NUL dataset_json (LLP 1075.003.000)"
+      },
+      "raises": {
+        "uikit": "View",
+        "appkit": "View",
+        "painted": "Nothing",
+        "android": "Nothing"
+      }
+    },
+    {
+      "name": "ParagraphLinks",
+      "rows": "paragraph_links",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "links",
+          "str"
+        ]
+      ],
+      "rules": {
+        "links": "One line per visible HTTP or HTTPS link, with its UTF-16 start, length and destination separated by colons. Only the first two colons delimit fields."
+      }
+    },
+    {
+      "name": "ButtonFace",
+      "rows": "button_faces",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "style",
+          "u32",
+          [
+            0,
+            12
+          ],
+          "0 platform default (plain), otherwise 1 + index in kernel BUTTON_STYLES"
+        ],
+        [
+          "control_size",
+          "u32",
+          [
+            0,
+            4
+          ],
+          "0 platform default, 1 mini, 2 small, 3 medium/regular, 4 large (1 + index in kernel ControlSize)"
+        ],
+        [
+          "image_placement",
+          "u32",
+          [
+            0,
+            4
+          ],
+          "0 platform default (leading), 1 leading, 2 trailing, 3 top, 4 bottom"
+        ],
+        [
+          "flags",
+          "u32",
+          [
+            0,
+            127
+          ],
+          "authored presence bits: 0..3 top/right/bottom/left inset, 4 image_padding, 5 corner_radius, 6 tinted"
+        ],
+        [
+          "image_padding",
+          "f32"
+        ],
+        [
+          "inset_top",
+          "f32"
+        ],
+        [
+          "inset_right",
+          "f32"
+        ],
+        [
+          "inset_bottom",
+          "f32"
+        ],
+        [
+          "inset_left",
+          "f32"
+        ],
+        [
+          "corner_style",
+          "u32",
+          [
+            0,
+            6
+          ],
+          "0 omitted, 1 dynamic, 2 small, 3 medium, 4 large, 5 capsule, 6 fixed"
+        ],
+        [
+          "corner_radius",
+          "f32"
+        ],
+        [
+          "text_align",
+          "u32",
+          [
+            0,
+            5
+          ],
+          "0 omitted, 1 start, 2 end, 3 left, 4 right, 5 center"
+        ],
+        [
+          "line_break",
+          "u32",
+          [
+            0,
+            2
+          ],
+          "0 omitted, 1 nowrap (truncate tail), 2 wrap"
+        ],
+        [
+          "tint_light",
+          "u32"
+        ],
+        [
+          "tint_dark",
+          "u32"
+        ]
+      ],
+      "raises": {
+        "uikit": "Nothing",
+        "appkit": "Nothing",
+        "painted": "Nothing",
+        "android": "Nothing"
+      }
     },
     {
       "name": "ColourRoles",
@@ -4896,9 +5207,35 @@
       "swift": "ExactSceneReplace",
       "sparse": true,
       "doc": "List row roots the engine paired (LLP 1078, LLP 1251.000): each created `node` may take the views of the removed `from`, and matching descendants in preorder take those of `from`'s (exact preorder match, or matching non-leaf skeleton with bounded optional leaf differences handled by the consumer's child subsequence walk; neither subtree holds a field). Complete for the revision: read it before the revision's removals and node records. Each `from` is a node the consumer holds and this revision removes, each `node` one it creates. A whole revision carries none; a reader that ignores it reads the revision as without it."
+    },
+    {
+      "name": "positions",
+      "feature": "native",
+      "rust": "Position",
+      "swift": "ExactScenePosition",
+      "sparse": true,
+      "doc": "Plain translations in ascending mounted node order. Zero clears the transform."
     }
   ],
   "records": [
+    {
+      "name": "Position",
+      "feature": "native",
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "tx",
+          "f32"
+        ],
+        [
+          "ty",
+          "f32"
+        ]
+      ]
+    },
     {
       "name": "GradientStop",
       "fields": [
@@ -5178,6 +5515,7 @@
     },
     {
       "name": "MarkdownRun",
+      "standalone": "markdown_labels",
       "feature": "native",
       "fields": [
         [
@@ -5358,8 +5696,8 @@
       ]
     }
   ],
-  "core_version": 220,
-  "typography_version": 222,
+  "core_version": 241,
+  "typography_version": 242,
   "uikit_decoration": {
     "none": [],
     "underline": [
@@ -5373,8 +5711,13 @@
       "strikethroughStyle"
     ]
   },
-  "native_version": 237,
-  "admission_version": 238,
+  "audio_version_bit": 65536,
+  "hatches_version_bit": 131072,
+  "shortcuts_version_bit": 262144,
+  "advisory_version_bit": 524288,
+  "markdown_labels_version_bit": 1048576,
+  "native_version": 299,
+  "admission_version": 300,
   "field_traits": {
     "content": [
       [
@@ -5829,7 +6172,39 @@
     [
       "intrinsic-size",
       39
+    ],
+    [
+      "scroll-drag-start",
+      40
+    ],
+    [
+      "toggle",
+      41
+    ],
+    [
+      "selection-change",
+      44
+    ],
+    [
+      "range-replacement",
+      45
+    ],
+    [
+      "wheel",
+      46
+    ],
+    [
+      "history-swipe",
+      47
+    ],
+    [
+      "file-cancel",
+      48
     ]
+  ],
+  "geometry_events": [
+    ["resize", 42],
+    ["intersect", 43]
   ],
   "native_field_events": [],
   "native_commands": {
@@ -5861,12 +6236,14 @@
     "color_scheme": "colour_scope",
     "placeholder_color": "fields",
     "field_sizing": "fields",
-    "control_size": "material",
+    "control_size": "buttons",
+    "control_corner_style": "buttons",
     "opacity": "effects",
     "pointer_events": "effects",
     "scrollbar_width": "indicators",
     "scroll_snap_type": "snap",
     "scroll_snap_align": "snap",
+    "scroll_snap_stop": "snap",
     "glass_tint": "material",
     "box_shadow": "shadows",
     "background_image": "gradients",
@@ -6002,8 +6379,8 @@
   },
   "vector_version": 225,
   "typography_vector_version": 226,
-  "native_vector_version": 239,
-  "admission_vector_version": 240,
+  "native_vector_version": 301,
+  "admission_vector_version": 302,
   "vector_kinds": [
     {
       "name": "Svg",

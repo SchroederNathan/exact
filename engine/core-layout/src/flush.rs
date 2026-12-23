@@ -9,19 +9,42 @@ pub(super) struct ButtonChrome {
     pub(super) standard: bool,
     horizontal: bool,
     vertical: bool,
+    pub(super) column: bool,
+    pub(super) gap: i32,
+    pub(super) symbol_extent: i32,
 }
 
 impl ButtonChrome {
-    fn for_title(style: &ComputedStyle) -> Self {
-        use exact_core::style_ir::StylePropId as P;
+    fn for_title(style: &ComputedStyle, symbol_extent: i32) -> Self {
+        use exact_core::style_ir::{FlexDirection, StylePropId as P, StyleValue};
         let owns = |a, b| {
             !cfg!(target_os = "ios")
                 || !(style.written(P::PADDING) || (style.written(a) && style.written(b)))
+        };
+        let column = matches!(
+            style.flex_direction,
+            FlexDirection::Column | FlexDirection::ColumnReverse
+        );
+        let gap_val = if column { style.gap[0] } else { style.gap[1] };
+        let gap = match gap_val {
+            StyleValue::Length(units) => units.max(0),
+            StyleValue::Points(bits) => {
+                let px = f32::from_bits(bits);
+                if px.is_finite() && px > 0.0 {
+                    (px * 64.0 + 0.5) as i32
+                } else {
+                    0
+                }
+            }
+            _ => 0,
         };
         Self {
             standard: style.appearance != 2,
             horizontal: owns(P::PAD_LEFT, P::PAD_RIGHT),
             vertical: owns(P::PAD_TOP, P::PAD_BOTTOM),
+            column,
+            gap,
+            symbol_extent,
         }
     }
 
@@ -51,6 +74,9 @@ impl CoreLayoutDriver {
             return;
         }
         for id in core::mem::take(&mut self.dirty_buttons) {
+            if self.txn_active {
+                self.undo.push(DriverUndo::DirtyButton(id, true));
+            }
             let Some(button) = self.nodes.find(&slot_key(id)) else {
                 continue;
             };
@@ -66,35 +92,55 @@ impl CoreLayoutDriver {
             let mut joined = String::new();
             let mut caption_font = None;
             let mut symbol = None;
-            self.collect_button_caption(button, &mut joined, &mut caption_font, &mut symbol);
+            let mut custom_caption = false;
+            self.collect_button_caption(
+                button,
+                &mut joined,
+                &mut caption_font,
+                &mut symbol,
+                &mut custom_caption,
+            );
             let face = symbol.and_then(|child| self.intrinsic.get(&child).copied());
             let effective_font =
                 caption_font.unwrap_or_else(|| font_size(LayoutKind::Button, style));
             #[cfg(exact_button_metrics)]
-            let measured = leaf::button::configured(style, &self.measurer.borrow());
+            let measured = (!custom_caption)
+                .then(|| leaf::button::configured(style, &self.measurer.borrow()))
+                .flatten();
+            #[cfg(not(exact_button_metrics))]
+            let _ = custom_caption;
             #[cfg(exact_button_metrics)]
             if let Some((configuration, metrics)) = measured {
                 let face = symbol
-                    .and_then(|id| {
-                        let child = self.nodes.find(&slot_key(id))?;
-                        metrics.symbol_size(&child.text)
-                    })
+                    .and_then(|id| metrics.symbol_size(&self.nodes.find(&slot_key(id))?.text))
                     .or(face);
-                let leaf = leaf::button::ButtonLeaf::new(configuration, metrics, joined, face);
-                self.install_button_leaf(id, key, Rc::new(leaf));
-                // A new face can change only the cross size of a column child.
-                if let Some(parent) = self.job.tree().parent(key) {
-                    self.job.mark_dirty(parent);
+                match leaf::button::ButtonLeaf::try_new(configuration, metrics, joined, face) {
+                    Ok(leaf) => {
+                        self.install_button_leaf(id, key, Rc::new(leaf));
+                        // A new face can change only the cross size of a column child.
+                        if let Some(parent) = self.job.tree().parent(key) {
+                            self.job.mark_dirty(parent);
+                        }
+                        continue;
+                    }
+                    Err(title) => joined = title,
                 }
-                continue;
             }
+            // Keep the last cell measurement across source edits. The worker can
+            // coalesce them and AppKit need not report an unchanged face again.
+            #[cfg(all(exact_host_appkit, any(not(exact_core_product), exact_canvas_images)))]
+            let symbol = symbol.filter(|_| face.is_none());
+            let symbol_extent = symbol
+                .and_then(|child| self.nodes.find(&slot_key(child)))
+                .filter(|meta| meta.text.starts_with("symbol:"))
+                .map_or(0, |meta| font_size(meta.kind, &meta.style).units.max(0));
             let leaf = leaf::CoreLeaf::with_natural(
                 LayoutKind::Button,
                 DriverText::from_owned(joined),
                 None,
                 effective_font,
                 face,
-                Some(ButtonChrome::for_title(style)),
+                Some(ButtonChrome::for_title(style, symbol_extent)),
                 self.measurer.clone(),
                 self.asked.clone(),
             );
@@ -130,7 +176,15 @@ impl CoreLayoutDriver {
         self.flush_dirty_buttons();
         self.summarize_measured_text(slices).await?;
         self.asked.set(0);
-        let mut root_specs = Vec::with_capacity(self.roots.len());
+        const STACK_ROOTS: usize = 4;
+        let count = self.roots.len();
+        let mut stack_roots = [(
+            NodeKey::default(),
+            ConstraintSpace::default(),
+            Solver::Block,
+        ); STACK_ROOTS];
+        let mut stack_len = 0usize;
+        let mut many_roots = Vec::with_capacity(if count > STACK_ROOTS { count } else { 0 });
         for &slot in &self.roots {
             slices.charge().await;
             let Some(meta) = self.nodes.find(&slot_key(slot)) else {
@@ -149,19 +203,31 @@ impl CoreLayoutDriver {
                 env: self.inline_env_revision(),
                 ..Default::default()
             };
-            root_specs.push((viewport, cs, Solver::Block));
+            if count > STACK_ROOTS {
+                many_roots.push((viewport, cs, Solver::Block));
+            } else {
+                stack_roots[stack_len] = (viewport, cs, Solver::Block);
+                stack_len += 1;
+            }
         }
+        let root_specs = if count > STACK_ROOTS {
+            many_roots.as_slice()
+        } else {
+            &stack_roots[..stack_len]
+        };
         let mut dirty_emit: Vec<SlotId> = core::mem::take(&mut self.releafed);
         let mut saved = dirty_emit.len()..dirty_emit.len();
-        let mut dirty_seen = FlushMarks(NodeMarks::default(), self.job.arena().clone());
+        let mut dirty_seen = FlushMarks(
+            core::mem::take(&mut self.dirty_seen),
+            self.job.arena().clone(),
+        );
         let mut stats = DriverStats::default();
         const MAX_PASSES: usize = 8;
-        let mut remaining = MAX_PASSES;
         let mut released = BTreeMap::new();
-        loop {
+        for pass in 1..=MAX_PASSES {
             let mut res = self
                 .job
-                .txn_revalidate_roots(&root_specs, slices)
+                .txn_revalidate_roots(root_specs, slices)
                 .await
                 .map_err(refused)?;
             let receipts = Receipts(core::mem::take(&mut res.receipts), self.job.arena().clone());
@@ -171,17 +237,18 @@ impl CoreLayoutDriver {
                     slices.charge().await;
                 }
                 let slot = dirty_emit[index];
-                dirty_seen.0.insert(slot_key(slot));
-                let first = self
-                    .nodes
-                    .get(&slot_key(slot))
-                    .and_then(|meta| meta.key)
-                    .and_then(|key| self.job.tree().measured_leaf(key));
-                if let Some(first) = first.map(|leaf| leaf.first_line()) {
-                    if self.nodes.find(&slot_key(slot)).unwrap().first_baseline != first {
-                        self.save_meta(slot);
-                        self.nodes.find_mut(&slot_key(slot)).unwrap().first_baseline = first;
-                    }
+                let key = slot_key(slot);
+                if dirty_emit.len() > FlushMarks::LIMIT {
+                    dirty_seen.0.insert(key);
+                }
+                let first = self.nodes.find(&key).and_then(|meta| {
+                    let leaf = self.job.tree().measured_leaf(meta.key?)?;
+                    let first = leaf.first_line();
+                    (meta.first_baseline != first).then_some(first)
+                });
+                if let Some(first) = first {
+                    self.save_meta(slot);
+                    self.nodes.find_mut(&key).unwrap().first_baseline = first;
                 }
             }
             let mut any_moved = false;
@@ -190,19 +257,12 @@ impl CoreLayoutDriver {
                 ReceiptOp::Remove { key } => Some(key),
                 _ => None,
             });
-            for (i, key) in res
-                .retired
-                .iter()
-                .copied()
-                .map(Some)
-                .chain(removals)
-                .enumerate()
-            {
+            let retired = res.retired.iter().copied().map(Some);
+            for (i, key) in retired.chain(removals).enumerate() {
                 if i % 32 == 0 {
                     slices.charge().await;
                 }
-                let Some(key) = key else { continue };
-                let Some(slot) = self.scene_slot(key) else {
+                let Some(slot) = key.and_then(|key| self.scene_slot(key)) else {
                     continue;
                 };
                 self.save_meta(slot);
@@ -216,9 +276,7 @@ impl CoreLayoutDriver {
                 }
                 self.clear_inline_lines(slot);
                 self.set_abs(slot, false);
-                if dirty_seen.0.insert(slot_key(slot)) {
-                    dirty_emit.push(slot);
-                }
+                dirty_seen.push(&mut dirty_emit, slot);
             }
             for (receipt_root, is_layout_root, receipt) in &receipts.0 {
                 let (receipt_root, is_layout_root) = (*receipt_root, *is_layout_root);
@@ -229,15 +287,13 @@ impl CoreLayoutDriver {
                     let (slot, moved) = self.apply_geometry_op(op, receipt_root, is_layout_root);
                     any_moved |= moved;
                     if let Some(slot) = slot {
-                        if dirty_seen.0.insert(slot_key(slot)) {
-                            dirty_emit.push(slot);
-                        }
+                        dirty_seen.push(&mut dirty_emit, slot);
                     }
                 }
             }
             // The first pass's removals and geometry edits already saved each box.
             // Absolute boxes and observations can queue other slots after this point.
-            if remaining == MAX_PASSES {
+            if pass == 1 {
                 saved.end = dirty_emit.len();
             }
             if any_moved {
@@ -245,9 +301,7 @@ impl CoreLayoutDriver {
                     if i % 32 == 0 {
                         slices.charge().await;
                     }
-                    if dirty_seen.0.insert(slot_key(slot)) {
-                        dirty_emit.push(slot);
-                    }
+                    dirty_seen.push(&mut dirty_emit, slot);
                 }
             }
 
@@ -261,28 +315,27 @@ impl CoreLayoutDriver {
                 stats.measured_leaf_questions += u64::from(res.measured_leaf_questions);
             }
             if !self
-                .refresh_observations(slices, &mut dirty_emit, &mut released)
+                .refresh_observations(slices, &mut dirty_emit, &mut released, pass == MAX_PASSES)
                 .await?
             {
                 break;
             }
             // A self-moving inset can oscillate. Refuse the entire turn before emitting any frames.
-            remaining -= 1;
-            if remaining == 0 {
-                return Err(CoreFault::InvalidPlan);
+            if pass == MAX_PASSES {
+                return Err(LayoutRefusalKey::UNSTABLE_INSETS);
             }
         }
-        for (i, slot) in dirty_emit.into_iter().enumerate() {
+        for (i, &slot) in dirty_emit.iter().enumerate() {
             if i % 32 == 0 {
                 slices.charge().await;
             }
-            let Some(meta) = self.nodes.find(&slot_key(slot)) else {
+            let key = slot_key(slot);
+            let Some(meta) = self.nodes.find(&key) else {
                 continue;
             };
             let delta = if meta.participates {
                 let offset = self.placed_box_offset(slot, meta);
-                LayoutDelta {
-                    id: slot,
+                PublishedDelta {
                     rect: Rect {
                         x: offset.x.raw(),
                         y: offset.y.raw(),
@@ -292,32 +345,27 @@ impl CoreLayoutDriver {
                     baseline: meta.baseline.raw().clamp(0, meta.size.height.raw()),
                     first_line: meta.first_baseline,
                     participates: true,
-                    interior: meta.interior.as_deref().copied(),
+                    interior: meta.interior.clone(),
                 }
             } else {
-                LayoutDelta {
-                    id: slot,
-                    rect: Rect::default(),
-                    baseline: 0,
-                    first_line: 0,
-                    participates: false,
-                    interior: None,
-                }
+                PublishedDelta::default()
             };
-            if !meta
-                .last_delta
-                .as_ref()
-                .is_some_and(|last| last.matches(&delta))
-            {
-                let interior = meta.interior.clone();
+            if meta.last_delta.as_ref() != Some(&delta) {
+                let output = delta.to_delta(slot);
                 if !saved.contains(&i) {
                     self.save_meta(slot);
                 }
-                self.nodes.find_mut(&slot_key(slot)).unwrap().last_delta =
-                    Some(PublishedDelta::from_delta(&delta, interior));
-                emit(delta)?;
+                self.nodes.find_mut(&key).unwrap().last_delta = Some(delta);
+                emit(output)?;
             }
         }
+        self.dirty_seen = core::mem::take(&mut dirty_seen.0);
+        self.dirty_seen.reclaim(self.job.arena());
+        dirty_emit.clear();
+        if dirty_emit.capacity() > 256 {
+            dirty_emit.shrink_to(64);
+        }
+        self.releafed = dirty_emit;
         stats.host_measurements = self.asked.get();
         Ok(stats)
     }

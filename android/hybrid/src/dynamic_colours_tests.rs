@@ -521,20 +521,16 @@ fn unpainted_inner_accent_scope_preserves_outer_platform_on_primary_and_transpar
 
     // Node 5 has transparent non-zero RGB #FFFFFF00 + Glass in dark mode: fallback applies dark glass fill -> white ink.
     let mut bg = 0xFFFF_FF00u32;
-    let (mut t, mut r, mut b, mut l) = (0.0, 0.0, 0.0, 0.0);
-    let (mut bt, mut br, mut bb, mut bl) = (0, 0, 0, 0);
-    crate::material::apply_material_fallback(
-        &rev.materials[0],
+    let (mut borders, mut colors, mut radii) = ([0.0; 4], [0; 4], [0.0; 4]);
+    crate::material::apply_paint_fallbacks(
+        &snap,
+        5,
+        &snap.item(5).unwrap().node,
         true,
         &mut bg,
-        &mut t,
-        &mut r,
-        &mut b,
-        &mut l,
-        &mut bt,
-        &mut br,
-        &mut bb,
-        &mut bl,
+        &mut borders,
+        &mut colors,
+        &mut radii,
     );
     assert_ne!(
         bg & 0xFF,

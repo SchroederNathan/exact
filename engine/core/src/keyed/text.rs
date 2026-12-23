@@ -85,6 +85,11 @@ pub fn role(core: &CoreSession, parent: SlotId, id: SlotId) -> Option<(bool, Opt
     core.collection(parent)?.row(id)?.text_role()
 }
 impl KeyedRow {
+    /// The source text charged to this receipt, even if the scene has a separate edit.
+    pub fn label_bytes(&self) -> Result<usize, CoreFault> {
+        self.with_text_field(1, str::len)
+    }
+
     pub fn text_role(&self) -> Option<(bool, Option<&str>)> {
         match &self.fields {
             RowFields::Declared(d) => {
@@ -151,7 +156,7 @@ pub fn find(core: &CoreSession, parent: SlotId, test_id: &str) -> Option<SlotId>
 }
 
 impl Turn<'_> {
-    pub(super) fn stage_row_name(
+    pub(super) fn stage_row_name<const FRESH: bool>(
         &mut self,
         id: SlotId,
         fields: &[Scalar],
@@ -168,6 +173,7 @@ impl Turn<'_> {
             [_, _, Scalar::Bool(true), Scalar::Utf8(name), _, ..] => {
                 self.set_string_property(id, TestId, name)
             }
+            [_, _, Scalar::Bool(false), _, _, ..] if FRESH => Ok(()),
             [_, _, Scalar::Bool(false), _, _, ..] => self.clear_string_property(id, TestId),
             _ => Err(CoreFault::TypeMismatch),
         }

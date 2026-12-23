@@ -2,9 +2,28 @@
 use exact_core_engine::HostInputs;
 use exact_core_plan::StyleColumn;
 use exact_engine_api::{StyledPlatform, Viewport};
+use exact_plan::input::{PlanInput, PlanRef};
+#[cfg(not(exact_core_product))]
+use exact_plan::Plan;
 
 #[cfg(exact_core_product)]
 const LINKS: exact_core_plan::Links = include!(env!("EXACT_CORE_LINKS"));
+
+#[cfg(all(exact_native, exact_core_product))]
+pub(crate) const SNAP: bool = matches!(LINKS.native, Some(tables) if tables.snap.is_some());
+#[cfg(all(exact_native, not(exact_core_product)))]
+pub(crate) const SNAP: bool = true;
+
+// A role requires a property word. A projected tab bar also needs tab routes.
+#[cfg(all(exact_native, exact_core_product))]
+pub(crate) const TABS: bool = LINKS.property_mask & exact_core_plan::TABS != 0;
+#[cfg(all(exact_native, not(exact_core_product)))]
+pub(crate) const TABS: bool = true;
+
+#[cfg(all(exact_native, exact_core_product))]
+pub(crate) const CHOICES: bool = LINKS.property_mask & exact_core_plan::PROPERTY_WORDS != 0;
+#[cfg(all(exact_native, not(exact_core_product)))]
+pub(crate) const CHOICES: bool = true;
 
 #[cfg(exact_core_product)]
 pub(crate) type CoreEngine = exact_core_engine::CoreEngine<
@@ -21,7 +40,7 @@ pub(crate) type CoreEngine = exact_core_engine::CoreEngine;
 /// feature flags required by `plan`.
 #[cfg(not(exact_core_product))]
 pub fn check_colour_boot_admission(
-    plan: &exact_plan::Plan,
+    plan: &Plan,
     has_dynamic_colours: bool,
     has_colour_scopes: bool,
 ) -> Result<(), String> {
@@ -43,81 +62,103 @@ pub fn check_colour_boot_admission(
     Ok(())
 }
 
+#[cfg(all(target_os = "android", not(exact_no_markdown)))]
+#[no_mangle]
+pub static EXACT_MARKDOWN: u8 = 1;
+
+pub(crate) fn decode(bytes: &[u8]) -> Result<PlanInput, String> {
+    decode_with_markdown(bytes, !cfg!(exact_no_markdown))
+}
+
+pub(crate) fn decode_with_markdown(bytes: &[u8], markdown: bool) -> Result<PlanInput, String> {
+    #[cfg(exact_core_product)]
+    let decode =
+        PlanInput::decode_product::<{ LINKS.admitted_tables_mask() }, { LINKS.paged_code() }>;
+    #[cfg(not(exact_core_product))]
+    let decode = PlanInput::decode_product::<{ exact_plan::table_id::ALL_MASK }, false>;
+    let input = decode(bytes).map_err(|e| e.to_string())?;
+    if !markdown {
+        use exact_core_plan::{
+            native_tables,
+            vocab::{NodeType, PropId},
+        };
+        if native_tables::node_has(input.plan(), NodeType::Text, PropId::Markup) {
+            return Err("Rebuild the Android host with Markdown for this plan.".into());
+        }
+    }
+    Ok(input)
+}
+
 pub(crate) fn boot_with_plan(
     bytes: &[u8],
     session_id: u64,
     platform: Box<dyn StyledPlatform>,
     viewport: Viewport,
-) -> Result<(CoreEngine, exact_plan::Plan), String> {
-    #[cfg(exact_core_product)]
-    let plan = exact_plan::Plan::decode_admitted::<{ LINKS.admitted_tables_mask() }>(bytes)
-        .map_err(|e| e.to_string())?;
-    #[cfg(not(exact_core_product))]
-    let plan = exact_plan::Plan::decode(bytes).map_err(|e| e.to_string())?;
-    let engine = from_plan(&plan, session_id, platform, viewport)?;
-    Ok((engine, plan))
+) -> Result<(CoreEngine, PlanRef), String> {
+    let input = decode(bytes)?;
+    let engine = from_plan(&input, session_id, platform, viewport)?;
+    Ok((engine, input.plan().clone()))
+}
+
+// Product links handle admission. Check the same presenters for dynamic plans.
+#[cfg(not(exact_core_product))]
+fn check_presenters(plan: &Plan) -> Result<(), String> {
+    use exact_core_link as link;
+    use exact_core_plan::{needs_date_picker, open_url_required, presentation};
+    let native = cfg!(exact_native);
+    let reason = if !cfg!(exact_android_open_url) && open_url_required(plan) {
+        "Android openURL requires --cfg exact_android_open_url"
+    } else if !cfg!(exact_canvas_images) && link::plan_uses_images(plan) {
+        "node.Image requires --cfg exact_canvas_images on Android"
+    } else if cfg!(exact_canvas_images) && !native && link::plan_uses_image_events(plan) {
+        "Android image handlers require --cfg exact_native"
+    } else if !cfg!(exact_video) && link::plan_uses_video(plan) {
+        "Android node.Video requires --cfg exact_video"
+    } else if !(native && cfg!(exact_date_input)) && needs_date_picker(plan) {
+        "date inputs require --cfg exact_native --cfg exact_date_input"
+    } else if let Err(error) =
+        link::check_android_commands(plan, cfg!(exact_field_commands), cfg!(exact_list_reveals))
+    {
+        error
+    } else if !cfg!(exact_dialogs) && link::plan_uses_dialogs(plan) {
+        "Android dialogs require --cfg exact_native --cfg exact_dialogs"
+    } else if !cfg!(exact_vectors) && link::plan_uses_vectors(plan) {
+        "inline SVG requires --cfg exact_vectors on Android"
+    } else if !(native && cfg!(exact_layout_motion)) && presentation::uses_layout_motion(plan) {
+        "Android layout transitions require the layout motion presenter"
+    } else if !(native && cfg!(exact_transforms)) && link::plan_uses_android_transforms(plan) {
+        "Android transforms require --cfg exact_native --cfg exact_transforms"
+    } else if !(native && cfg!(exact_gradients)) && link::plan_uses_gradient(plan) {
+        "Android linear backgrounds require --cfg exact_native --cfg exact_gradients"
+    } else if !(native && cfg!(exact_hrefs)) && link::plan_uses_hrefs(plan) {
+        "Android external links require --cfg exact_native --cfg exact_hrefs"
+    } else if !(native && cfg!(exact_field_sizing)) && link::plan_uses_growing_textarea(plan) {
+        "Android field-sizing=\"content\" requires --cfg exact_native --cfg exact_field_sizing"
+    } else {
+        check_colour_boot_admission(
+            plan,
+            cfg!(exact_dynamic_colours),
+            native && cfg!(exact_scene_admission),
+        )?;
+        if !(native && cfg!(exact_native_views)) && link::plan_uses_native_views(plan) {
+            return Err(
+                "node.NativeView requires --cfg exact_native --cfg exact_native_views".into(),
+            );
+        }
+        return Ok(());
+    };
+    Err(reason.into())
 }
 
 fn from_plan(
-    plan: &exact_plan::Plan,
+    input: &PlanInput,
     session_id: u64,
     platform: Box<dyn StyledPlatform>,
     viewport: Viewport,
 ) -> Result<CoreEngine, String> {
-    // Product links handle admission. The dynamic reader also needs the projections compiled into this host.
-    #[cfg(all(not(exact_core_product), not(exact_canvas_images)))]
-    if exact_core_link::plan_uses_images(plan) {
-        return Err(
-            "plan uses node.Image, which requires --cfg exact_canvas_images on android/hybrid"
-                .into(),
-        );
-    }
-    #[cfg(all(not(exact_core_product), not(exact_video)))]
-    if exact_core_link::plan_uses_video(plan) {
-        return Err(
-            "plan uses node.Video, which requires --cfg exact_video on android/hybrid".into(),
-        );
-    }
-    #[cfg(all(not(exact_core_product), not(all(exact_native, exact_date_input))))]
-    if exact_core_plan::needs_date_picker(plan) {
-        return Err("date inputs require --cfg exact_native --cfg exact_date_input".into());
-    }
-    #[cfg(all(not(exact_core_product), not(exact_dialogs)))]
-    if exact_core_link::plan_uses_dialogs(plan) {
-        return Err(
-            "plan uses native dialogs, which requires --cfg exact_native --cfg exact_dialogs on android/hybrid"
-                .into(),
-        );
-    }
-    #[cfg(all(not(exact_core_product), not(exact_vectors)))]
-    if exact_core_link::plan_uses_vectors(plan) {
-        return Err("inline SVG requires --cfg exact_vectors on Android".into());
-    }
-    #[cfg(all(not(exact_core_product), not(all(exact_native, exact_layout_motion))))]
-    if exact_core_plan::presentation::uses_layout_motion(plan) {
-        return Err("Android layout transitions require the layout motion presenter".into());
-    }
-    #[cfg(all(not(exact_core_product), not(all(exact_native, exact_transforms))))]
-    if exact_core_link::plan_uses_android_transforms(plan) {
-        return Err("Android transforms require --cfg exact_native --cfg exact_transforms".into());
-    }
-    #[cfg(all(not(exact_core_product), not(all(exact_native, exact_hrefs))))]
-    if exact_core_link::plan_uses_hrefs(plan) {
-        return Err("Android external links require --cfg exact_native --cfg exact_hrefs".into());
-    }
+    let plan = input.plan();
     #[cfg(not(exact_core_product))]
-    check_colour_boot_admission(
-        plan,
-        cfg!(exact_dynamic_colours),
-        cfg!(all(exact_native, exact_scene_admission)),
-    )?;
-    #[cfg(all(not(exact_core_product), not(all(exact_native, exact_native_views))))]
-    if exact_core_link::plan_uses_native_views(plan) {
-        return Err(
-            "plan uses node.NativeView, which requires --cfg exact_native --cfg exact_native_views on android/hybrid"
-                .into(),
-        );
-    }
+    check_presenters(plan)?;
     #[cfg(not(exact_local_calls))]
     if plan
         .modules
@@ -132,16 +173,25 @@ fn from_plan(
         column: StyleColumn::Web,
     };
     #[cfg(exact_core_product)]
-    let mut engine = CoreEngine::product(plan.clone(), session_id, host, LINKS)?;
+    let mut engine = CoreEngine::product(input.clone(), session_id, host, LINKS)?;
     #[cfg(not(exact_core_product))]
     let mut engine = {
         let mut links = exact_core_link::dynamic(host.column)
             .with_clipboard_writer(cfg!(feature = "clipboard-writer"))
             .with_wakelock(cfg!(exact_wakelock));
+        #[cfg(exact_local_calls)]
+        {
+            links = exact_core_link::android_accounts(links, plan);
+        }
         links.property_mask =
             links.property_mask & !exact_core_plan::TABS | exact_core_plan::tabs(plan);
-        CoreEngine::selected(plan.clone(), session_id, host, links)?
+        CoreEngine::selected(input.clone(), session_id, host, links)?
     };
+    #[cfg(all(exact_native, exact_android_placement))]
+    engine.set_list_placement(true, 0.);
+    // Launch tasks run before the activity receives window focus.
+    #[cfg(any(exact_page, not(exact_core_product)))]
+    engine.set_window_focus(false);
     engine.set_native_button_sizing(true);
     engine.set_portable_symbols(true);
     engine.set_drawn_bars(true);
@@ -172,7 +222,7 @@ pub(crate) fn boot_in_app(
     viewport: Viewport,
     wake: impl Fn() + Send + Sync + 'static,
 ) -> Result<CoreEngine, String> {
-    let mut engine = from_plan(app.plan(), session_id, platform, viewport)?;
+    let mut engine = from_plan(&app.plan_input(), session_id, platform, viewport)?;
     engine.set_rooted(rooted);
     engine.attach_app(app, is_primary, wake);
     Ok(engine)

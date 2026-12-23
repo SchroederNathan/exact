@@ -10,18 +10,25 @@ const ZERO: U = U::ZERO;
 struct Axis {
     bounds: U,
     origin: U,
+    /// The space between the positioned grid area and the grid's padding edges.
+    beyond: [U; 2],
     inset: [Option<U>; 2],
     margin: [Option<U>; 2],
     static_start: U,
     static_size: U,
     align: AlignSelf,
     safe: bool,
+    /// The alignment as the style gives it.
+    authored: GridAlignment,
+    start_is_child_end: bool,
+    /// Whether a scroll container's content is scrolled to past its start edge.
+    scrolls: Option<bool>,
 }
 
 impl Axis {
     fn available(self) -> U {
-        (self.bounds - self.inset[0].unwrap_or_default() - self.inset[1].unwrap_or_default())
-            .max(ZERO)
+        let [start, end] = self.inset.map(Option::unwrap_or_default);
+        inset_modified_axis(self.bounds, start, end, false).1
     }
 
     fn offset(self, axis: usize, extent: U) -> U {
@@ -31,15 +38,29 @@ impl Axis {
             [Some(lo), Some(_)] => {
                 let free = self.available() - before - after - extent;
                 let shift = match self.margin {
-                    [None, None] if axis == 1 || free >= ZERO => U::from_raw(free.raw() / 2),
+                    [None, None] if axis == 1 || free >= ZERO => {
+                        abspos_margin_share(free, self.start_is_child_end)
+                    }
                     [None, None] | [Some(_), None] => ZERO,
                     [None, Some(_)] => free,
-                    [Some(_), Some(_)] => match self.align {
-                        _ if self.safe && free < ZERO => ZERO,
-                        AlignSelf::End | AlignSelf::FlexEnd | AlignSelf::LastBaseline => free,
-                        AlignSelf::Center => U::from_raw(free.raw() / 2),
-                        _ => ZERO,
-                    },
+                    [Some(_), Some(_)] => {
+                        let shift = match self.align {
+                            _ if self.safe && free < ZERO => return self.origin + lo + before,
+                            AlignSelf::End | AlignSelf::FlexEnd | AlignSelf::LastBaseline => free,
+                            AlignSelf::Center => U::from_raw(free.raw() / 2),
+                            _ => ZERO,
+                        };
+                        let hi = self.bounds - lo - self.available();
+                        let outside = [lo + self.beyond[0], hi + self.beyond[1]];
+                        abspos_overflow_shift(
+                            self.authored,
+                            shift,
+                            free,
+                            outside,
+                            false,
+                            self.scrolls,
+                        )
+                    }
                 };
                 self.origin + lo + before + shift
             }
@@ -108,9 +129,12 @@ impl Positioned {
             container.absolute_clearance
         };
         let cl_logical = logical_sides(writing, cl_sides);
-        let origins = [0, 1].map(|a| track_edges[a][0].unwrap_or(borders[a][0] + cl_logical[a][0]));
-        let ends =
-            [0, 1].map(|a| track_edges[a][1].unwrap_or(size[a] - borders[a][1] - cl_logical[a][1]));
+        let outer = [0, 1].map(|a| {
+            let start = borders[a][0] + cl_logical[a][0];
+            [start, size[a] - borders[a][1] - cl_logical[a][1]]
+        });
+        let origins = [0, 1].map(|a| track_edges[a][0].unwrap_or(outer[a][0]));
+        let ends = [0, 1].map(|a| track_edges[a][1].unwrap_or(outer[a][1]));
         let bounds = [0, 1].map(|a| (ends[a] - origins[a]).max(ZERO));
         let physical = physical_size(writing, bounds);
         let area = physical_offset(writing, size, bounds, origins.map(|o| i64::from(o.raw())));
@@ -122,46 +146,20 @@ impl Positioned {
                 height: physical.height,
             },
             writing,
+            scrolls: cb.map_or_else(|| container.scrolls_to_low_edge(), |cb| cb.scrolls),
         };
-        let mut phys_insets = resolve_lengths(
-            style.inset,
-            [
-                physical.height,
-                physical.width,
-                physical.height,
-                physical.width,
-            ]
-            .map(Some),
-            calc,
-        )?;
-        let credit = style.inset_credit;
-        if credit != 0 && cb.is_none() {
-            // Credit clearance only on physical edges that used the cleared padding box
-            // (not explicit grid track lines, which are already inside the cover).
-            let cleared_phys = if writing.mode == WritingMode::HorizontalTb {
-                let (l_edge, r_edge) = if writing.direction == Direction::Rtl {
-                    (track_edges[0][1], track_edges[0][0])
-                } else {
-                    (track_edges[0][0], track_edges[0][1])
-                };
-                [
-                    track_edges[1][0].is_none(),
-                    r_edge.is_none(),
-                    track_edges[1][1].is_none(),
-                    l_edge.is_none(),
-                ]
-            } else {
-                [false; 4]
-            };
-            let cl_arr = [cl_sides.top, cl_sides.right, cl_sides.bottom, cl_sides.left];
-            for i in 0..4 {
-                if cleared_phys[i] && (credit & (1 << i)) != 0 && cl_arr[i] > ZERO {
-                    if let Some(v) = phys_insets[i].as_mut() {
-                        *v = (*v - cl_arr[i]).max(ZERO);
+        // An explicit grid line replaces the padding edge on that side.
+        let mut clearance = [ZERO; 4];
+        if style.inset_credit != 0 && writing.mode == WritingMode::HorizontalTb {
+            for axis in 0..2 {
+                for (edge, side) in writing.logical_sides(axis).into_iter().enumerate() {
+                    if track_edges[axis][edge].is_none() {
+                        clearance[side] = cl_logical[axis][edge];
                     }
                 }
             }
         }
+        let phys_insets = style.positioned_insets(containing.padding_box, clearance, calc)?;
         let inset = logical_edges(writing, phys_insets);
         let orthogonal = writing.mode.is_vertical() != style.writing.mode.is_vertical();
         let inline_basis = bounds[usize::from(orthogonal)];
@@ -185,9 +183,16 @@ impl Positioned {
             // block also supplies the positioned grid area's static rectangle.
             let static_grid_area =
                 establishes && inherited.is_none() && style.position == Position::Absolute;
+            let physical = axis ^ usize::from(writing.mode.is_vertical());
             Axis {
+                scrolls: containing
+                    .scrolls
+                    .map(|low| low[physical] != writing.reversed_physical_axes()[physical]),
+                start_is_child_end: writing.reversed_physical_axes()[physical]
+                    != style.writing.reversed_physical_axes()[physical],
                 bounds: bounds[axis],
                 origin: origins[axis],
+                beyond: [origins[axis] - outer[axis][0], outer[axis][1] - ends[axis]],
                 inset: inset[axis],
                 margin: margin[axis],
                 static_start: if static_grid_area {
@@ -202,6 +207,7 @@ impl Positioned {
                 },
                 align,
                 safe,
+                authored: abspos_self_alignment(style, axis),
             }
         });
         let space = ConstraintSpace {
@@ -221,15 +227,9 @@ impl Positioned {
                 // its static position, or its static rectangle, leaves in
                 // the containing block (CSS Position 3 §4, CSS Flexbox 1 §4.1).
                 let physical_axis = grid_axis ^ usize::from(writing.mode.is_vertical());
-                let origin = match cb {
-                    Some(cb) => [cb.padding_box.x, cb.padding_box.y][physical_axis],
-                    None => [parent.border.left, parent.border.top][physical_axis],
-                };
-                available = entry.static_offer(
-                    physical_axis,
-                    origin,
-                    [physical.width, physical.height][physical_axis],
-                );
+                let r = containing.padding_box;
+                let (origin, bound) = [(r.x, r.width), (r.y, r.height)][physical_axis];
+                available = entry.static_offer(physical_axis, origin, bound);
             }
             PositionedAxis::new(
                 available,

@@ -693,8 +693,8 @@ fn unmeasured_start(mutant: Mutant) -> Checked {
     trace.quiet()
 }
 
-/// A displacement deferred by a gesture lapses in core when the reader comes to
-/// rest more than a viewport from where the run began.
+/// The first report beyond a viewport must select rows at the finger's offset,
+/// even while the drag continues.
 fn departed_anchor(mutant: Mutant) -> Checked {
     let mut trace = Trace::reading(mutant)?;
     trace.host.begin_drag();
@@ -703,19 +703,25 @@ fn departed_anchor(mutant: Mutant) -> Checked {
     trace.edit(101, 4020., true, 20.);
     let writes = trace.frame()?;
     ensure!(writes == 0, "a live gesture saw {writes} writes");
-    let report = trace.host.drag(-800.);
+    let report = trace.host.drag(-BOUNDS);
     trace.user(report);
-    let report = trace.host.rest();
+    ensure!(
+        trace.core.observed(report.offset) == report.offset + 20.,
+        "a displacement at the viewport boundary was lost"
+    );
+    let report = trace.host.drag(BOUNDS - 800.);
     trace.user(report);
     ensure!(
         trace.core.pending().is_none(),
         "a departed anchor stayed published"
     );
     ensure!(
-        trace.core.unapplied() == 0.,
+        trace.core.observed(report.offset) == report.offset,
         "unapplied {}",
         trace.core.unapplied()
     );
+    let report = trace.host.rest();
+    trace.user(report);
     trace.frame()?;
     ensure!(
         trace.host.y == 190.,
@@ -931,6 +937,32 @@ fn a_start_list_corrects_prepends_before_its_end_is_measured() {
 }
 
 #[test]
+fn an_earlier_placement_does_not_count_as_reader_travel() {
+    for (change, offset) in [(550., 1650.), (-2000., 0.)] {
+        let mut trace = Trace::reading(Mutant::None).unwrap();
+        let first = trace.edit(101, 4000. + change, true, change);
+        trace.host.content = trace.geometry.extent;
+        let answer = trace.host.layout(trace.list, first).unwrap();
+        assert_eq!(answer.offset, offset);
+        let newer = trace.edit(102, 4015. + change, true, 15.);
+        trace.core.acknowledge(answer);
+
+        trace.host.begin_drag();
+        for distance in [60., -60.] {
+            let report = trace.host.drag(distance);
+            trace.user(report);
+            assert_eq!(trace.core.pending(), newer, "first change {change}");
+            assert_eq!(trace.frame().unwrap(), 0);
+        }
+        let rest = trace.host.rest();
+        trace.user(rest);
+        assert_eq!(trace.frame().unwrap(), 1);
+        assert_eq!(trace.host.report(Origin::Placement).offset, offset + 15.);
+        trace.quiet().unwrap();
+    }
+}
+
+#[test]
 fn a_deferred_anchor_lapses_when_the_reader_leaves_its_window() {
     departed_anchor(Mutant::None).unwrap();
 }
@@ -964,6 +996,63 @@ fn one_physical_pixel_on_a_2x_display_restores_the_pin() {
     two_x(Mutant::None).unwrap();
 }
 
+/// An empty chat that follows its end has no range to report. Its first page
+/// still opens at the measured end.
+#[test]
+fn an_empty_following_list_is_pinned_at_its_first_fill() {
+    let mut trace = Trace::new(policy(Start::Start, true), Mutant::None);
+    assert!(trace.edit(0, 0., true, 0.).is_none());
+    assert!(
+        trace.core.pinned(),
+        "an empty following list was not at its end"
+    );
+    let row = trace.edit(30, 1200., true, 0.);
+    assert!(
+        matches!(
+            row,
+            Some(Request {
+                payload: Payload::End,
+                ..
+            })
+        ),
+        "the first fill published {row:?}"
+    );
+    assert_eq!(trace.frame().unwrap(), 1);
+    trace.at_end().unwrap();
+    let mut ordinary = Trace::new(policy(Start::Start, false), Mutant::None);
+    assert!(ordinary.edit(0, 0., true, 0.).is_none());
+    assert!(ordinary.edit(30, 1200., true, 0.).is_none());
+    assert!(!ordinary.core.pinned());
+}
+
+#[test]
+fn leaving_a_prepend_before_publication_after_follow_is_paused() {
+    let mut trace = Trace::new(policy(Start::Start, true), Mutant::None);
+    assert!(trace.edit(50, 2000., true, 0.).is_none());
+    let report = Report {
+        epoch: 0,
+        offset: 1400.,
+        maximum: 1400.,
+        live: false,
+        origin: Origin::User,
+    };
+    trace.core.report(report);
+    let end = trace.edit(51, 2040., true, 0.).unwrap();
+    assert_eq!(end.payload, Payload::End);
+    trace.core.set_follow_end(false, None);
+    trace.core.stage(80.);
+    assert_eq!(trace.core.pending(), Some(end));
+    assert!(trace.core.staged());
+    trace.core.report(Report {
+        offset: report.offset - BOUNDS - 1.,
+        live: true,
+        ..report
+    });
+    assert_eq!(trace.core.pending(), None);
+    assert!(!trace.core.staged());
+    assert_eq!(trace.core.unapplied(), 0.);
+}
+
 #[test]
 fn first_fill_opens_at_the_measured_end() {
     first_fill(Mutant::None).unwrap();
@@ -992,6 +1081,12 @@ fn a_following_list_follows_same_count_streaming_growth() {
 #[test]
 fn two_coalesced_prepends_move_the_viewport_once_by_their_total() {
     prepends(Mutant::None).unwrap();
+}
+
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn each_mounted_list_keeps_at_most_160_bytes_of_placement_state() {
+    assert!(core::mem::size_of::<Planner>() <= 160);
 }
 
 #[test]
@@ -1042,6 +1137,41 @@ fn a_drag_cancels_an_end_published_before_it() {
 #[test]
 fn an_end_cancelled_by_a_drag_at_the_end_applies_at_rest() {
     cancelled_held_end(Mutant::None).unwrap();
+}
+
+#[test]
+fn a_cancelled_end_retries_only_after_a_newer_gesture() {
+    for newer in [false, true] {
+        let mut trace = Trace::opened(Mutant::None).unwrap();
+        let end = trace.edit(31, 1240., true, 0.).unwrap();
+        let ack = Ack {
+            sequence: end.sequence,
+            epoch: end.input_epoch + u32::from(newer),
+            run: 0,
+            applied: 0.,
+            offset: if newer { trace.host.end() } else { 60. },
+            cancelled: true,
+        };
+        let retry = trace.core.acknowledge(ack);
+        assert_eq!(trace.core.pinned(), newer);
+        assert_eq!(retry.map(|row| row.payload), newer.then_some(Payload::End));
+        assert_eq!(trace.core.acknowledge(ack), None);
+        assert_eq!(trace.core.pending(), retry);
+        if !newer {
+            // The new anchor starts at 60. From the old end this report
+            // would look like a move of more than a viewport.
+            let delta = trace.edit(32, 1280., true, 40.).unwrap();
+            assert!(matches!(delta.payload, Payload::Delta { .. }));
+            trace.user(Report {
+                epoch: ack.epoch,
+                offset: ack.offset,
+                maximum: 814.,
+                live: false,
+                origin: Origin::User,
+            });
+            assert_eq!(trace.core.pending(), Some(delta));
+        }
+    }
 }
 
 #[test]
@@ -1107,4 +1237,44 @@ fn seeded_reapplying_a_sequence_is_refused() {
 #[test]
 fn seeded_keying_applied_work_by_node_alone_is_refused() {
     assert!(reuse(Mutant::ForgetsIncarnation).is_err());
+}
+
+#[test]
+fn planner_footprint_stays_compact() {
+    assert!(std::mem::size_of::<Planner>() <= 112);
+}
+
+#[test]
+fn an_answer_between_an_edit_and_its_publication_leaves_only_the_remainder() {
+    let mut trace = Trace::reading(Mutant::None).unwrap();
+    let first = trace.edit(101, 4020., true, 20.);
+    trace.core.stage(15.);
+    assert_eq!(trace.core.pending(), first);
+    assert!(trace.core.staged());
+    assert_eq!(trace.core.unapplied(), 20.);
+    trace.layout(first).unwrap();
+    assert_eq!(trace.core.pending(), None);
+    assert!(trace.core.staged());
+    assert_eq!(trace.core.unapplied(), 0.);
+    let next = trace.edit(102, 4035., true, 15.).unwrap();
+    assert!(!trace.core.staged());
+    assert_eq!(next.payload, Payload::Delta { run: 1, total: 35. });
+    assert_eq!(next.sequence, first.unwrap().sequence + 1);
+    assert!(trace.edit(102, 4035., true, 0.).is_none());
+    trace.frame().unwrap();
+    assert_eq!(trace.host.y, 1035.);
+    trace.quiet().unwrap();
+}
+
+#[test]
+fn opposite_edits_before_publication_need_no_sequence() {
+    let mut trace = Trace::reading(Mutant::None).unwrap();
+    trace.core.stage(20.);
+    assert!(trace.core.staged());
+    trace.core.stage(0.);
+    assert!(!trace.core.staged());
+    assert!(trace.edit(100, 4000., true, 0.).is_none());
+    trace.quiet().unwrap();
+    let first = trace.edit(101, 4020., true, 20.).unwrap();
+    assert_eq!(first.sequence, 1);
 }

@@ -593,15 +593,23 @@ fn font_resets_write_both_inherited_variants() {
 
 fn tone_value(ty: &str, expr: &str) -> Vec<LowerError> {
     let source = format!("component App\n  state muted = true\n  state raw = \"soft\"\n  view\n    audio-panel tone={expr}\n");
-    let file = contract_syntax::parse(&source).unwrap();
+    package_view(
+        &source,
+        contract_lower::DeclaredView {
+            extension: "audio".into(),
+            props: [("tone".into(), ty.into())].into(),
+            ..Default::default()
+        },
+    )
+    .err()
+    .unwrap_or_default()
+}
+
+fn package_view(source: &str, view: contract_lower::DeclaredView) -> Result<Plan, Vec<LowerError>> {
+    let file = contract_syntax::parse(source).unwrap();
     let checked = contract_types::check(&file, contract_lower::tags::style).unwrap();
     let analysis = contract_analyze::check(&checked).unwrap();
     let mut options = contract_lower::LowerOptions::default();
-    let view = contract_lower::DeclaredView {
-        extension: "audio".into(),
-        props: [("tone".into(), ty.into())].into(),
-        ..Default::default()
-    };
     options.declared_views.insert("audio-panel".into(), view);
     contract_lower::lower_all_with_options(
         &checked,
@@ -614,8 +622,58 @@ fn tone_value(ty: &str, expr: &str) -> Vec<LowerError> {
         options,
         None,
     )
-    .err()
-    .unwrap_or_default()
+    .map(|(plan, _)| plan)
+}
+
+#[test]
+fn typed_view_events_check_the_payload_after_child_captures() {
+    let source = r#"type Sample = { x: number }
+component App:
+  view:
+    Child(offset=3)
+component Child(offset: number):
+  state x = 0
+  action down(e: Sample):
+    x = offset + e.x
+  view:
+    audio-panel(down=down)
+"#;
+    let check = |source: &str, extension: &str| {
+        package_view(
+            source,
+            contract_lower::DeclaredView {
+                extension: extension.into(),
+                events: std::sync::Arc::new([("down".into(), vec!["Sample".into()])].into()),
+                ..Default::default()
+            },
+        )
+    };
+    for (src, captures) in [(source.replace("offset + ", ""), 0), (source.into(), 1)] {
+        let plan = check(&src, "local/audio").unwrap();
+        let h = &plan.handlers[0];
+        let (event, bound) = plan.view_event(h).unwrap();
+        assert_eq!(event, "down");
+        assert_eq!(bound.len, captures);
+        assert_eq!(plan.action(h.action).params.len, captures + 1);
+    }
+    let ignores_payload = source
+        .replace("down(e: Sample)", "down")
+        .replace(" + e.x", "");
+    check(&ignores_payload, "audio").unwrap();
+    for (src, id) in [
+        (
+            source.replace("e: Sample", "e: number").replace("e.x", "e"),
+            "lower-handler-type",
+        ),
+        (ignores_payload, "lower-handler-arity"),
+        (
+            source.replace("e: Sample", "e: Sample, extra: number"),
+            "lower-handler-arity",
+        ),
+    ] {
+        let errors = check(&src, "local/audio").unwrap_err();
+        assert_eq!(errors[0].id, id, "{errors:?}");
+    }
 }
 
 #[test]
@@ -862,5 +920,75 @@ fn safe_area_ignore_switches_edges_without_inverting_none_or_allowing_route_alig
     }
     for invalid in ["container bottom align bottom", "container top top"] {
         assert!(lower_all_with_design(&source(invalid), None).is_err());
+    }
+}
+
+#[test]
+fn safe_area_padding_keeps_reservations_separate_from_owner_clearance() {
+    let lower = |attrs: &str| {
+        lower_all_with_design(
+            &format!(
+                "component App\n  view\n    main\n      column -exact-safe-area-padding={attrs}"
+            ),
+            None,
+        )
+    };
+    for valid in [
+        "0",
+        r#""20px""#,
+        r#""0 1px 2px 3.25px""#,
+        r#""auto 0""#,
+        r#""auto 1023.984375px 0 auto""#,
+    ] {
+        assert!(lower(valid).is_ok(), "{valid}");
+    }
+    for invalid in [
+        r#""-1px""#,
+        r#""10%""#,
+        r#""var(--exact-safe-area-inset-top)""#,
+        r#""1px 0 0 0 0""#,
+        r#""auto 1024px""#,
+        r#""auto 1""#,
+        r#""autopx""#,
+        r#""auto 0 auto 0 auto""#,
+        r#""20px" navigationKey="route""#,
+        r#""20px" -exact-safe-area-ignore="container""#,
+    ] {
+        assert!(lower(invalid).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn additional_safe_area_takes_signed_literal_edges_without_mixing_padding() {
+    let lower = |attrs: &str| {
+        lower_all_with_design(
+            &format!(
+                "component App\n  view\n    main\n      column -exact-additional-safe-area={attrs}"
+            ),
+            None,
+        )
+    };
+    for valid in [
+        "0",
+        r#""0 0 -20px 0" -exact-safe-area-ignore="container bottom""#,
+        r#""-512px 511.984375px 0 -0.5px""#,
+        r#""-20px" navigationKey="route""#,
+    ] {
+        assert!(lower(valid).is_ok(), "{valid}");
+    }
+    for invalid in [
+        r#""20""#,
+        r#""auto""#,
+        r#""10%""#,
+        r#""512px""#,
+        r#""-512.02px""#,
+        r#""NaNpx""#,
+        r#""infpx""#,
+        r#""var(--exact-safe-area-inset-top)""#,
+        r#""1px 0 0 0 0""#,
+        r#""20px" -exact-safe-area-padding="2px""#,
+        r#""20px" navigationKey="route" -exact-safe-area="none""#,
+    ] {
+        assert!(lower(invalid).is_err(), "{invalid}");
     }
 }

@@ -1,5 +1,7 @@
 //! The request started by the document is handed to the first accepted turn.
-use crate::{active, mutation, plan::Plan, regions, resource::quote, resource::sources};
+use crate::control_emission::{choose, optional, pick};
+use crate::events::Template;
+use crate::{mutation, plan::Plan, regions, resource::quote, resource::sources};
 use exact_core_engine::DevStyleSnapshot;
 use exact_plan::launch_set::{Launch as Term, LaunchSet};
 use exact_plan::{RenderPolicy, TypeKind, Value};
@@ -25,6 +27,9 @@ pub(crate) struct Launch {
     pub sources: BTreeSet<usize>,
     constant: bool,
     pub eager: bool,
+    /// Whether the session can move to its own file. A built page keeps it inline, so a saved
+    /// copy and a visit that sends no early request still start.
+    pub external: bool,
 }
 
 /// A constant launch and an adjacent inline turn can share one classic script.
@@ -34,7 +39,7 @@ pub(crate) fn join_constant_launch(
     census: &crate::census::Census,
 ) {
     if !page.request_head.constant
-        || page.startup_boundary
+        || page.boot.startup.is_some()
         || page.activation_module
         || census.split_regions
         || census.tx_split
@@ -148,9 +153,9 @@ pub(crate) fn document(
         {
             continue;
         }
-        let (source, fetch) = (plan.fetches.iter().enumerate())
-            .find(|(_, f)| plan.str(plan.sources[f.source.0 as usize].name) == row.source)
+        let source = sources::fetch_index(plan, &row.source)
             .ok_or("A launch row names a declared source")?;
+        let fetch = &plan.fetches[source];
         let params = &plan.sources[fetch.source.0 as usize].params;
         let kinds = || {
             params
@@ -184,12 +189,11 @@ pub(crate) fn document(
         // it would without it.
         let selected = plan.resources[index].placeholder.is_none();
         let mut kinds = kinds();
-        let args = row
-            .args
-            .iter()
-            .map(|(_, arg)| js_for_kind(arg, kinds.next().unwrap_or(TypeKind::String)))
-            .collect::<Vec<_>>()
-            .join(",");
+        let args = crate::resource::comma(
+            row.args
+                .iter()
+                .map(|(_, arg)| js_for_kind(arg, kinds.next().unwrap_or(TypeKind::String))),
+        );
         let call = if selected {
             format!("start({index},{source},[{args}])")
         } else if plan.facts.development {
@@ -221,18 +225,16 @@ pub(crate) fn document(
         compares,
         eager,
     )?;
-    let (dev_cold, caught) = if plan.facts.development {
-        ("||globalThis.exactSessionCold", "work.caught++")
-    } else {
-        ("", "")
-    };
+    let (dev_cold, caught) = pick(
+        plan.facts.development,
+        ("||globalThis.exactSessionCold", "work.caught++"),
+    );
     // The launch script encodes arguments and shares its encoder, where the route table's URL
     // reading has none.
-    let encoder = if super::prelude_encodes(plan) {
-        ""
-    } else {
-        super::ROUTE_ENCODER.trim_end()
-    };
+    let encoder = pick(
+        !super::prelude_encodes(plan),
+        super::ROUTE_ENCODER.trim_end(),
+    );
     let definitions = super::url_prelude(plan) + encoder;
     let options = request_options(",referrer");
     let send = if eager {
@@ -246,13 +248,11 @@ pub(crate) fn document(
         format!("function fetchRequest(request,controller,forced,referrer){{{options}{send}}}");
     let formatters = formatters.join(",");
     let name = quote(name);
-    let top = if reads_route {
+    let top = optional(reads_route, || {
         format!(
             "const top=[,{name},entry.url,,paramNames.map(n=>entry.params[n])],routeTop=()=>top;"
         )
-    } else {
-        String::new()
-    };
+    });
     let helpers = if needs_request_helpers {
         format!("{}{}", helpers, sources::REQUEST_HELPERS)
     } else {
@@ -275,6 +275,7 @@ pub(crate) fn document(
         preconnect,
         sources,
         eager,
+        external: plan.routes[route].render != RenderPolicy::Build,
         constant: set.rows.iter().all(|row| {
             matches!(row.gate, Term::Literal(_))
                 && row
@@ -288,7 +289,8 @@ pub(crate) fn document(
 fn entry_matches(plan: &Plan, row: &exact_plan::RoutesRow, name: &str) -> bool {
     !row.notfound
         && plan.str(row.name) == name
-        && matches!(row.render, RenderPolicy::Request | RenderPolicy::Client)
+        && (matches!(row.render, RenderPolicy::Request | RenderPolicy::Client)
+            || row.render == RenderPolicy::Build && mutation::large_view(plan))
 }
 
 /// The places in the route table's parameter record of route `route`'s own path parameters,
@@ -383,11 +385,7 @@ fn js(t: &Term) -> String {
         Term::If(c, a, b) => format!("({}?{}:{})", js(c), js(a), js(b)),
         Term::Record(fields) => format!(
             "[{}]",
-            fields
-                .iter()
-                .map(|(_, v)| js(v))
-                .collect::<Vec<_>>()
-                .join(",")
+            crate::resource::comma(fields.iter().map(|(_, v)| js(v)))
         ),
         Term::OptSome(inner) => js(inner),
     }
@@ -440,14 +438,57 @@ fn launch_template(
         .collect())
 }
 
+/// Timers and action props can refresh a read without a direct press handler.
+pub(crate) fn has_refresh(plan: &Plan) -> bool {
+    !plan.resources.is_empty()
+        && plan.actions.iter().any(|action| {
+            exact_plan::bytecode::instructions(plan.code(action.body))
+                .flatten()
+                .any(|step| step.op == exact_plan::Opcode::Refresh)
+        })
+}
+
+/// A scalar route can call its source directly when no host adapter or
+/// shared dispatcher intervenes. It can also omit the refresh set when
+/// no action refreshes a read.
+pub(crate) fn scalar_reads(plan: &Plan) -> bool {
+    sources::read_only(plan)
+        && plan.resource_pages.is_empty()
+        && !sources::keyed(plan)
+        && !crate::app_data::esm::enabled(plan)
+        && !sources::platforms(plan)
+        && !plan.facts.worlds.enabled()
+        && !plan.resources.is_empty()
+        && !plan.fetches.is_empty()
+        && plan.modules.is_empty()
+        && !crate::admission::auth::declared(plan)
+        && !plan.resources.iter().any(|row| row.keep)
+}
+
+pub(crate) fn refreshable(plan: &Plan) -> bool {
+    !scalar_reads(plan) || has_refresh(plan)
+}
+
+/// Only the scalar resource gates can omit the refresh set. The fallback
+/// for a declared source without a resource still clears it on each turn.
+pub(crate) fn omit_refresh(mut runtime: String) -> Result<String, String> {
+    for site in ["forced=new Set(),", "forced=new Set();", "forced.clear();"] {
+        runtime.patch(site, "")?;
+    }
+    Ok(runtime)
+}
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Transport {
     pub startup: bool,
     pub eager: bool,
     pub development: bool,
+    pub after_history: bool,
     pub keyed: bool,
     pub mutations: bool,
+    pub direct: bool,
     pub app_mutations: bool,
+    pub account: bool,
     pub modules: bool,
 }
 
@@ -516,7 +557,7 @@ pub(crate) fn startup_activation(
     cold_patch: bool,
     keep_hydration: bool,
     controls: &crate::control::Hooks,
-) {
+) -> usize {
     let (entry, show, wake, wait) = if restore_controls && !controls.ordinary {
         crate::control::admission::writer();
         (
@@ -543,16 +584,10 @@ pub(crate) fn startup_activation(
             .replace("/*control.wake*/", wake)
             .replace("/*control.wait*/", wait),
     );
-    if scroll {
-        js.push_str("let startupScroll;");
-    }
+    js.push_if(scroll, "let startupScroll;");
     js.push_str("function activate(){try{if(routeOpen())return;");
-    if guards {
-        js.push_str("routeGuardEnforce();");
-    }
-    if scroll {
-        js.push_str("startupScroll=startupScroll?.();");
-    }
+    js.push_if(guards, "routeGuardEnforce();");
+    js.push_if(scroll, "startupScroll=startupScroll?.();");
     if cold_patch {
         js.push_str("adoption=undefined;");
     } else {
@@ -577,43 +612,29 @@ pub(crate) fn startup_activation(
     }
     if controls.ordinary {
         js.push_str("if(turn(()=>{})==='CommitRefused')throw turn.error;");
-        if early {
-            js.push_str("controlActivate();");
-        }
-        if restore_controls {
-            js.push_str("if(controlRestored)controlSnapshot();");
-        }
+        js.push_if(early, "controlActivate();");
+        js.push_if(restore_controls, "if(controlRestored)controlSnapshot();");
     } else if early {
         crate::control::admission::writer();
         js.push_str("const refused=turn(()=>{})==='CommitRefused';");
-        if restore_controls {
-            js.push_str("if(!refused&&controlRestored)controlSnapshot();");
-        }
+        js.push_if(
+            restore_controls,
+            "if(!refused&&controlRestored)controlSnapshot();",
+        );
         controls.finish_adoption(js, cold_press, "refused");
         js.push_str("if(refused)throw turn.error;");
     } else {
         js.push_str("if(turn(()=>{})==='CommitRefused')throw turn.error;");
-        if restore_controls {
-            js.push_str("if(controlRestored)controlSnapshot();");
-        }
+        js.push_if(restore_controls, "if(controlRestored)controlSnapshot();");
     }
-    if cold_patch {
-        js.push_str("}finally{coldPatch=false;}");
-    }
+    js.push_if(cold_patch, "}finally{coldPatch=false;}");
     js.push_str("}finally{cold=null;");
-    if scroll {
-        js.push_str("startupScroll=undefined;");
-    }
-    if restore_controls {
-        js.push_str("controlRestored=undefined;");
-    }
-    if launch {
-        js.push_str(RETIRE_LAUNCH);
-    }
+    js.push_if(scroll, "startupScroll=undefined;");
+    js.push_if(restore_controls, "controlRestored=undefined;");
+    js.push_if(launch, RETIRE_LAUNCH);
     js.push_str("}}if(");
-    if development {
-        js.push_str("globalThis.exactSessionCold||");
-    }
+    js.push_if(development, "globalThis.exactSessionCold||");
+    let call = js.len();
     js.push_str("!startupBoundary(activate))activate();");
     if scroll {
         js.push_str(concat!(
@@ -621,27 +642,17 @@ pub(crate) fn startup_activation(
             "startupScroll=()=>x!==scrollX||y!==scrollY||nodes.some(([n,left,top])=>n.scrollLeft!==left||n.scrollTop!==top);}",
         ));
     }
+    let suffix = js.len() - call;
     js.push_str("})();</script>");
+    suffix
 }
 
 fn startup_carrier(sender: &str, launch: bool, transport: Transport) -> String {
     // A replacement keeps the entry's key: `take` adopts only at the URL the launch read.
-    let take = if transport.keyed {
-        LAUNCH_TAKE_KEYED
-    } else {
-        LAUNCH_TAKE
-    };
-    let claim = if launch {
-        format!("launch?.attach();{take}")
-    } else {
-        String::new()
-    };
+    let take = choose(transport.keyed, LAUNCH_TAKE_KEYED, LAUNCH_TAKE);
+    let claim = optional(launch, || format!("launch?.attach();{take}"));
     let held = if launch { ",held" } else { "" };
-    let mutation = if transport.mutations {
-        "||entry.mutation!==undefined"
-    } else {
-        ""
-    };
+    let mutation = pick(transport.mutations, "||entry.mutation!==undefined");
     let accepts = if transport.development {
         STARTUP_ACCEPTS
     } else {
@@ -662,7 +673,9 @@ pub(crate) fn wire_transport(
     normalized: bool,
     keep_headers: bool,
 ) -> Result<String, String> {
-    let factory = if transport.app_mutations {
+    let factory = if transport.app_mutations && transport.account {
+        "typeof source==='string'?accountSend({appSource:source,args,gen:accountGen}):sources[source](args)"
+    } else if transport.app_mutations {
         "typeof source==='string'?{appSource:source,args}:sources[source](args)"
     } else {
         "sources[source](args)"
@@ -676,23 +689,22 @@ pub(crate) fn wire_transport(
     };
     let prepare = if launch {
         format!("const requestFor=(source,args)=>{{const request={factory};if(launch)request[requestArgs]=args;return request;}};")
+    } else if transport.direct {
+        String::new()
     } else {
         format!("const requestFor=(source,args)=>{factory};")
     };
-    let encode = if launch {
-        ""
-    } else {
-        "const encode=value=>encodeURIComponent(String(value)).replace(/[!'()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase());"
-    };
+    let encode = pick(!launch, "const encode=value=>encodeURIComponent(String(value)).replace(/[!'()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase());");
     // Only a deferred boot needs to wake on settlement before adoption.
     let mut response = if transport.eager {
         String::new()
     } else {
         response_body(RESPONSE, launch || normalized, keep_headers)?
     };
-    if launch || normalized {
-        response.push_str(".then(reply=>complete(capability,reply))");
-    }
+    response.push_if(
+        launch || normalized,
+        ".then(reply=>complete(capability,reply))",
+    );
     let carrier = if transport.startup {
         let sender = if launch {
             format!("function sendRequest(entry,referrer,held){{const {{capability,request,forced=false}}=entry;(held?.reply??fetchRequest(request,entry.controller=new AbortController(),forced,referrer)){response};}}")
@@ -724,6 +736,12 @@ pub(crate) fn wire_transport(
         (true, false) => "carry(entry);".into(),
         (false, _) => format!("{TRACE_REQUEST}carry(capability,request,controller,forced);"),
     };
+    // A synchronous dispatch error must settle like a rejected fetch after history commits.
+    let send = if transport.after_history {
+        format!("try{{{send}}}catch(error){{queueMicrotask(()=>complete(capability,{{kind:'Network',message:error?.message}}));}}")
+    } else {
+        send
+    };
     let decode = if !transport.mutations {
         "const row=resources[entry.resource],{source,origin}=row;"
     } else {
@@ -742,7 +760,17 @@ pub(crate) fn wire_transport(
     };
     let mut carrier = carrier + "\n";
     if transport.app_mutations {
-        carrier.push_str(include_str!("app-mutation.js"));
+        let mut app = include_str!("app-mutation.js").to_owned();
+        // Rollback can restore an active entry after its login has ended.
+        app.patch(
+            "/*login.current*/",
+            pick(transport.account, "entry.request.gen === accountGen && "),
+        )?;
+        app.patch(
+            "/*login.complete*/",
+            pick(transport.account, "if (entry.request.gen === accountGen) "),
+        )?;
+        carrier.push_str(&app);
     }
     let (direct, deferred, retirement) = if transport.startup {
         ("", carrier.as_str(), "entry.controller?.abort();")
@@ -759,7 +787,7 @@ pub(crate) fn wire_transport(
         ("/*request.send*/", &send),
         ("/*request.decode*/", decode.as_str()),
     ] {
-        source = active::events::replace_once(&source, anchor, content)?;
+        source.patch(anchor, content)?;
     }
     const RETIRE: &str = "entry.controller/*request.retire*/.abort();";
     if source.matches(RETIRE).count() != 2 {

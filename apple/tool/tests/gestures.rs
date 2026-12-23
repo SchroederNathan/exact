@@ -7,6 +7,24 @@ use exact_apple_tool::{
 use std::{fs, time::Instant};
 
 #[test]
+#[ignore = "links the UIKit reorder bridge against image snapshots"]
+fn reorder_with_row_images_builds_in_both_flavors() -> Result<()> {
+    let source = root().join("apple/tool/tests/list/row_recycle/reorder.contract");
+    for development in [false, true] {
+        build::build_app_from(
+            Options {
+                simulator: true,
+                development,
+                reference: false,
+            },
+            "reorder-images",
+            &source,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "drives gesture commits, two-way sync and a spring-loaded drop and map panning on iOS Simulator through XCTest"]
 fn apple_gestures_commit_and_two_way_sync_in_uikit() -> Result<()> {
     let tests = root().join("apple/tool/tests");
@@ -39,7 +57,7 @@ fn apple_gestures_commit_and_two_way_sync_in_uikit() -> Result<()> {
         )?);
     }
 
-    for name in ["spring-links", "map-overlay", "hold-press"] {
+    for name in ["spring-links", "map-overlay", "hold-press", "delete-rows"] {
         let mut source = fixture.join(name).join("app.contract");
         let photo = include_bytes!("list/row_recycle/assets/card.png");
         if name == "spring-links" {

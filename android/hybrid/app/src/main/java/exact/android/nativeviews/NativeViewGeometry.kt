@@ -3,8 +3,8 @@ package exact.android
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Matrix
+import android.graphics.Paint
 import android.graphics.Path
-import android.view.accessibility.AccessibilityNodeProvider
 import android.widget.FrameLayout
 import kotlin.math.abs
 import kotlin.math.cos
@@ -42,21 +42,34 @@ internal class NativeViewProjection(
         val afterNativeId: Int = 0,
     )
 
+    // D8 keeps a getter for each property unless the layer exposes its fields directly.
     internal class BackdropLayer(
-        val alpha: Float = 1f,
-        val color: Int = 0,
-        val fullCoverage: Boolean = true,
-        val leftDp: Float = 0f,
-        val topDp: Float = 0f,
-        val rightDp: Float = 0f,
-        val bottomDp: Float = 0f,
-        val radiiDp: FloatArray? = null,
-        val relMatrix: FloatArray? = null,
-        val clipRectDp: FloatArray? = null,
-        val isClear: Boolean = false,
-        val groupChildren: List<BackdropLayer> = emptyList(),
-        val clipOut: List<BackdropLayer> = emptyList(),
+        @JvmField val alpha: Float = 1f,
+        @JvmField val color: Int = 0,
+        @JvmField val fullCoverage: Boolean = true,
+        @JvmField val leftDp: Float = 0f,
+        @JvmField val topDp: Float = 0f,
+        @JvmField val rightDp: Float = 0f,
+        @JvmField val bottomDp: Float = 0f,
+        @JvmField val radiiDp: FloatArray? = null,
+        @JvmField val relMatrix: FloatArray? = null,
+        @JvmField val clipRectDp: FloatArray? = null,
+        @JvmField val isClear: Boolean = false,
+        @JvmField val groupChildren: List<BackdropLayer> = emptyList(),
+        @JvmField val clipOut: List<BackdropLayer> = emptyList(),
+        @JvmField val gradient: BackdropGradient? = null,
     ) {
+        inline fun drawFills(paint: Paint, density: Float, draw: () -> Unit) {
+            if ((color ushr 24) != 0 && (!EXACT_GRADIENTS_ENABLED || gradient?.isOpaque != true)) {
+                paint.color = color
+                draw()
+            }
+            // The matrix maps the original gradient box from (0, 0) into the container.
+            if (EXACT_GRADIENTS_ENABLED && gradient != null) {
+                gradient.withPaint(paint, rightDp * density, bottomDp * density, draw)
+            }
+        }
+
         fun withClipOut(extra: List<BackdropLayer>): BackdropLayer = BackdropLayer(
             alpha = alpha,
             color = color,
@@ -71,11 +84,13 @@ internal class NativeViewProjection(
             isClear = isClear,
             groupChildren = groupChildren,
             clipOut = if (clipOut.isEmpty()) extra else clipOut + extra,
+            gradient = if (EXACT_GRADIENTS_ENABLED) gradient else null,
         )
 
         fun sameAs(other: BackdropLayer): Boolean =
             alpha == other.alpha &&
                 color == other.color &&
+                (!EXACT_GRADIENTS_ENABLED || gradient === other.gradient) &&
                 fullCoverage == other.fullCoverage &&
                 isClear == other.isClear &&
                 leftDp == other.leftDp &&
@@ -349,7 +364,7 @@ internal fun punchNativeViewDescendantsGeometry(
         canvas.clipRect(0f, 0f, wPx, hPx)
         canvas.translate(
             -(container.scrollX * density).roundToInt().toFloat(),
-            -(container.scrollY * density).roundToInt().toFloat(),
+            -(scene.shownScrollY(container) * density).roundToInt().toFloat(),
         )
     } else if (container.clipEnabled) {
         canvas.clipRect(
@@ -698,7 +713,7 @@ internal fun projectNativeViewGeometryCore(
         }
         if (p.isScrollable) {
             addClipRect(0f, 0f, p.shownWidth, pH)
-            m.preTranslate(-p.scrollX, -p.scrollY)
+            m.preTranslate(-p.scrollX, -scene.shownScrollY(p))
         } else if (p.clipEnabled) {
             addClipRect(p.clipX, p.clipY, p.clipX + p.clipW, p.clipY + p.clipH)
         }
@@ -974,7 +989,7 @@ internal fun computeNativeViewTraversalNeighbors(
             lastCanvasVirtual = id
             lastNative = 0
         }
-        val children = node.children
+        val children = if (PAINT_ORDER) node.readingChildren else node.children
         for (i in children.size - 1 downTo 0) push(children[i], d + 1)
     }
     val out = HashMap<Int, NativeViewProjection.TraversalAnchor>(visibleNativeIds.size * 2)
@@ -1099,354 +1114,4 @@ internal fun formatNativeViewErrorLogCore(tag: String, op: String, err: Throwabl
     } else {
         "native view $op failed tag=$tag error=${err::class.java.simpleName}"
     }
-}
-
-/**
- * Incremental O(delta) index of non-clipping ancestors that hold an overflowing child, compiled
- * only when native views are enabled (`P1`/`P9`). Never rebuilds on text/color deltas or scrolling.
- */
-internal class SceneOverflowIndex {
-    private var overflowingNodes: HashSet<Int>? = null
-    private var overflowAncestors: HashSet<Int>? = null
-    private var ancestorsDirty: Boolean = false
-    private var manualMode: Boolean = true
-    private var manualRev: Long = Long.MIN_VALUE
-    private var manualCount: Int = -1
-
-    fun clear() {
-        overflowingNodes?.clear()
-        overflowAncestors?.clear()
-        ancestorsDirty = false
-        manualRev = Long.MIN_VALUE
-        manualCount = -1
-    }
-
-    fun onRemove(id: Int) {
-        if (overflowingNodes?.remove(id) == true || overflowAncestors?.contains(id) == true) {
-            ancestorsDirty = true
-        }
-    }
-
-    fun markDirtyOnTopologyChange(id: Int, parentChanged: Boolean, clipOrScrollChanged: Boolean) {
-        if ((parentChanged && (overflowAncestors?.contains(id) == true || overflowingNodes?.contains(id) == true)) ||
-            (clipOrScrollChanged && !overflowingNodes.isNullOrEmpty())
-        ) {
-            ancestorsDirty = true
-        }
-    }
-
-    fun beginDelta() {
-        manualMode = false
-    }
-
-    fun finishDelta(
-        scene: SceneState,
-        childTouched: ArrayList<Int>?,
-        parentTouched: ArrayList<Int>?,
-        oldEntries: ArrayList<SceneEntry>?,
-    ) {
-        if (childTouched != null) {
-            for (id in childTouched) scene.nodes[id]?.let { refreshNode(scene, it) }
-        }
-        if (parentTouched != null) {
-            for (pid in parentTouched) {
-                val p = scene.nodes[pid] ?: continue
-                for (cid in p.children) scene.nodes[cid]?.let { refreshNode(scene, it) }
-            }
-        }
-        if (oldEntries != null) {
-            for (e in oldEntries) if (e.nodeId != 0) scene.nodes[e.nodeId]?.let { refreshNode(scene, it) }
-        }
-        if (scene.entries.isNotEmpty()) {
-            for (e in scene.entries) if (e.nodeId != 0) scene.nodes[e.nodeId]?.let { refreshNode(scene, it) }
-        }
-    }
-
-    private fun refreshNode(scene: SceneState, c: SceneNode) {
-        val pid = c.parentId
-        val p = if (pid != 0) scene.nodes[pid] else null
-        val overflows = p != null && !p.isScrollable && !p.clipEnabled && c.width > 0f && c.height > 0f && run {
-            val cx0 = c.x + (scene.columnOf(c.id)?.colX ?: 0f)
-            val cy0 = c.y
-            cx0 < -1e-3f || cy0 < -1e-3f || cx0 + c.width > p.width + 1e-3f || cy0 + c.height > p.height + 1e-3f
-        }
-        val changed = if (overflows) {
-            (overflowingNodes ?: HashSet<Int>(4).also { overflowingNodes = it }).add(c.id)
-        } else {
-            overflowingNodes?.remove(c.id) == true
-        }
-        if (changed) ancestorsDirty = true
-    }
-
-    fun isOverflowAncestor(scene: SceneState, id: Int): Boolean {
-        if (manualMode && (manualRev != scene.revision || manualCount != scene.nodes.size)) {
-            overflowingNodes?.clear()
-            for (c in scene.nodes.values) refreshNode(scene, c)
-            ancestorsDirty = true
-            manualRev = scene.revision
-            manualCount = scene.nodes.size
-        }
-        val ov = overflowingNodes
-        if (ov == null || ov.isEmpty()) return false
-        if (ancestorsDirty) {
-            val ancs = overflowAncestors ?: HashSet<Int>(8).also { overflowAncestors = it }
-            ancs.clear()
-            for (cid in ov) {
-                var ancId = scene.nodes[cid]?.parentId ?: 0
-                var depth = 0
-                while (ancId != 0 && depth < MAX_SCENE_DEPTH) {
-                    val anc = scene.nodes[ancId] ?: break
-                    if (anc.isScrollable || anc.clipEnabled) break
-                    if (!ancs.add(ancId)) break
-                    ancId = anc.parentId
-                    depth++
-                }
-            }
-            ancestorsDirty = false
-        }
-        return overflowAncestors?.contains(id) == true
-    }
-}
-
-private fun ensureOverflowIndex(scene: SceneState): SceneOverflowIndex =
-    (scene.overflowState as? SceneOverflowIndex) ?: SceneOverflowIndex().also { scene.overflowState = it }
-
-internal fun sceneOverflowClear(scene: SceneState) {
-    (scene.overflowState as? SceneOverflowIndex)?.clear()
-}
-
-internal fun sceneOverflowOnRemove(scene: SceneState, id: Int) {
-    (scene.overflowState as? SceneOverflowIndex)?.onRemove(id)
-}
-
-internal fun sceneOverflowMarkDirtyOnTopology(
-    scene: SceneState,
-    id: Int,
-    parentChanged: Boolean,
-    clipOrScrollChanged: Boolean,
-) {
-    (scene.overflowState as? SceneOverflowIndex)?.markDirtyOnTopologyChange(id, parentChanged, clipOrScrollChanged)
-}
-
-internal fun sceneOverflowBeginDelta(scene: SceneState) {
-    ensureOverflowIndex(scene).beginDelta()
-}
-
-internal fun sceneOverflowFinishDelta(
-    scene: SceneState,
-    childTouched: ArrayList<Int>?,
-    parentTouched: ArrayList<Int>?,
-    oldEntries: ArrayList<SceneEntry>?,
-) {
-    ensureOverflowIndex(scene).finishDelta(scene, childTouched, parentTouched, oldEntries)
-}
-
-internal fun sceneOverflowIsAncestor(scene: SceneState, id: Int): Boolean =
-    ensureOverflowIndex(scene).isOverflowAncestor(scene, id)
-
-private const val AX_PAINTED_OVERLAY_SENTINEL = Int.MIN_VALUE + 2
-
-internal fun hitVirtualAtNativeViews(
-    scene: SceneState,
-    xDp: Float,
-    yDp: Float,
-    viewW: Float,
-    viewH: Float,
-    transformFor: (Int) -> GestureController.TransformState?,
-    hiddenReorderRowId: Int,
-    renderRootOverride: Int,
-    nativeViewsEnabled: Boolean,
-    includeSentinels: Boolean,
-): Int {
-    val hostId = AccessibilityNodeProvider.HOST_VIEW_ID
-    if (xDp < 0f || yDp < 0f || xDp > viewW || yDp > viewH) return hostId
-    val hasActiveModal = scene.hasActiveModalEntry()
-    if (renderRootOverride != 0) {
-        if (scene.isEffectivelyAxHidden(renderRootOverride)) return hostId
-        val root = scene.nodes[renderRootOverride] ?: return hostId
-        val colX = scene.columnOf(renderRootOverride)?.colX ?: 0f
-        val hit = hitVirtualNodeNativeViews(
-            scene = scene,
-            node = root,
-            localX = xDp + root.shownX + colX + scene.transforms.dx(root),
-            localY = yDp + root.shownY + scene.transforms.dy(root),
-            parentAlpha = 1f,
-            clipBottomDp = viewH + root.shownY + scene.transforms.dy(root),
-            transformFor = transformFor,
-            hiddenReorderRowId = hiddenReorderRowId,
-            hasActiveModal = hasActiveModal,
-            allowDialogRoot = true,
-            nativeViewsEnabled = nativeViewsEnabled,
-        )
-        if (hit == AX_PAINTED_OVERLAY_SENTINEL) return hostId
-        val isSentinel = hit == CanvasAccessibility.OPAQUE_BARRIER_SENTINEL ||
-            hit == CanvasAccessibility.NATIVE_VIEW_PASSTHROUGH_SENTINEL
-        return if (!includeSentinels && isSentinel) hostId else hit
-    }
-    var paintedOverlaySeen = false
-    for (i in scene.roots.size - 1 downTo 0) {
-        val root = scene.nodes[scene.roots[i]] ?: continue
-        val hit = hitVirtualNodeNativeViews(
-            scene = scene,
-            node = root,
-            localX = xDp,
-            localY = yDp,
-            parentAlpha = 1f,
-            clipBottomDp = viewH,
-            transformFor = transformFor,
-            hiddenReorderRowId = hiddenReorderRowId,
-            hasActiveModal = hasActiveModal,
-            nativeViewsEnabled = nativeViewsEnabled,
-        )
-        if (hit == AX_PAINTED_OVERLAY_SENTINEL) {
-            paintedOverlaySeen = true
-            continue
-        }
-        if (hit == CanvasAccessibility.NATIVE_VIEW_PASSTHROUGH_SENTINEL) {
-            val resolved = if (paintedOverlaySeen) {
-                CanvasAccessibility.OPAQUE_BARRIER_SENTINEL
-            } else {
-                CanvasAccessibility.NATIVE_VIEW_PASSTHROUGH_SENTINEL
-            }
-            return if (includeSentinels) resolved else hostId
-        }
-        if (hit == CanvasAccessibility.OPAQUE_BARRIER_SENTINEL) {
-            return if (includeSentinels) hit else hostId
-        }
-        if (hit != hostId) return hit
-    }
-    return hostId
-}
-
-private fun hitVirtualNodeNativeViews(
-    scene: SceneState,
-    node: SceneNode,
-    localX: Float,
-    localY: Float,
-    parentAlpha: Float,
-    clipBottomDp: Float,
-    transformFor: (Int) -> GestureController.TransformState?,
-    hiddenReorderRowId: Int,
-    hasActiveModal: Boolean,
-    allowDialogRoot: Boolean = false,
-    nativeViewsEnabled: Boolean = false,
-): Int {
-    val hostId = AccessibilityNodeProvider.HOST_VIEW_ID
-    if (node.isCovered || (node.isDialogRoot && !allowDialogRoot) || node.isAxHidden || node.id == hiddenReorderRowId) {
-        return hostId
-    }
-    if (node.inert && !hasActiveModal) return hostId
-    val gt = transformFor(node.id)
-    val effAlpha = parentAlpha * node.opacity * (gt?.opacity ?: 1f)
-    if (effAlpha <= 0f) return hostId
-    val column = scene.columnOf(node.id)
-    val colX = column?.colX ?: 0f
-    val h = gt.heightOr(node.shownHeight)
-    if (h <= 0f && (node.isScrollable || node.clipEnabled || node.children.isEmpty())) return hostId
-    val dxNode = node.shownX + scene.transforms.dx(node)
-    val dyNode = node.shownY + scene.transforms.dy(node)
-    val nx: Float
-    val ny: Float
-    if (gt != null && gt.hasNonIdentity()) {
-        if (gt.scale <= 0f) return hostId
-        val cx = node.shownWidth * 0.5f
-        val cy = h * 0.5f
-        val dx = localX - (dxNode + colX + gt.tx + cx)
-        val dy = localY - (dyNode + gt.ty + cy)
-        val rad = -gt.rotateDeg * (Math.PI / 180.0)
-        val c = cos(rad).toFloat()
-        val s = sin(rad).toFloat()
-        val sc = gt.scale
-        nx = (dx * c - dy * s) / sc + cx
-        ny = (dx * s + dy * c) / sc + cy
-    } else {
-        nx = localX - dxNode - colX
-        ny = localY - dyNode
-    }
-    val inOwnBounds = node.shownWidth > 0f && h > 0f && nx >= 0f && ny >= 0f && nx <= node.shownWidth && ny <= h &&
-        (column == null || (column.colW > 0f && nx <= column.colW))
-    val allowOverflow = !node.isScrollable && !node.clipEnabled && node.children.isNotEmpty() &&
-        (node.id in scene.gestureAncestors || scene.isOverflowAncestor(node.id))
-    if (!inOwnBounds && !allowOverflow) return hostId
-    val localClipBottom = clipBottomDp - dyNode - (gt?.ty ?: 0f)
-    if (column != null && (nx < 0f || ny < 0f || nx > column.colW || ny > maxOf(h, localClipBottom))) {
-        return hostId
-    }
-    val clipped = !node.isScrollable && node.clipEnabled &&
-        (nx < node.clipX || ny < node.clipY || nx > node.clipX + node.clipW || ny > node.clipY + node.clipH)
-    val childX = if (node.isScrollable) nx + node.scrollX else nx
-    val childY = if (node.isScrollable) ny + node.scrollY else ny
-    val nextClipBottom = when {
-        node.isScrollable -> minOf(localClipBottom, h) + node.scrollY
-        node.clipEnabled -> minOf(localClipBottom, node.clipY + node.clipH)
-        column != null -> maxOf(h, localClipBottom)
-        else -> localClipBottom
-    }
-    var paintedOverlaySeen = false
-    if (!clipped) {
-        for (i in node.children.size - 1 downTo 0) {
-            val child = scene.nodes[node.children[i]] ?: continue
-            val childHit = hitVirtualNodeNativeViews(
-                scene = scene,
-                node = child,
-                localX = childX,
-                localY = childY,
-                parentAlpha = effAlpha,
-                clipBottomDp = nextClipBottom,
-                transformFor = transformFor,
-                hiddenReorderRowId = hiddenReorderRowId,
-                hasActiveModal = hasActiveModal,
-                nativeViewsEnabled = nativeViewsEnabled,
-            )
-            if (childHit == AX_PAINTED_OVERLAY_SENTINEL) {
-                paintedOverlaySeen = true
-                continue
-            }
-            if (childHit == CanvasAccessibility.NATIVE_VIEW_PASSTHROUGH_SENTINEL) {
-                return if (paintedOverlaySeen) {
-                    if (inOwnBounds && !node.inert && !node.isPointerNone && CanvasAccessibility.isExposableNode(node)) {
-                        node.id
-                    } else {
-                        CanvasAccessibility.OPAQUE_BARRIER_SENTINEL
-                    }
-                } else {
-                    CanvasAccessibility.NATIVE_VIEW_PASSTHROUGH_SENTINEL
-                }
-            }
-            if (childHit != hostId) {
-                return if (childHit == CanvasAccessibility.OPAQUE_BARRIER_SENTINEL &&
-                    inOwnBounds && !node.inert && !node.isPointerNone && CanvasAccessibility.isExposableNode(node)
-                ) {
-                    node.id
-                } else {
-                    childHit
-                }
-            }
-        }
-    }
-    if (paintedOverlaySeen && (node.inert || !inOwnBounds || node.isPointerNone)) {
-        return AX_PAINTED_OVERLAY_SENTINEL
-    }
-    if (node.inert || !inOwnBounds || node.isPointerNone) return hostId
-    if (nativeViewsEnabled && node.kind == KIND_NATIVE_VIEW) {
-        if (!pointInsideRoundedNativeNode(node, nx, ny, h)) {
-            return if (paintedOverlaySeen) AX_PAINTED_OVERLAY_SENTINEL else hostId
-        }
-        return if (paintedOverlaySeen) {
-            CanvasAccessibility.OPAQUE_BARRIER_SENTINEL
-        } else {
-            CanvasAccessibility.NATIVE_VIEW_PASSTHROUGH_SENTINEL
-        }
-    }
-    if (CanvasAccessibility.isExposableNode(node)) return node.id
-    val insideRounded = !nativeViewsEnabled || pointInsideRoundedNativeNode(node, nx, ny, h)
-    val opaqueBarrier = ((node.bgColor ushr 24) and 0xFF) >= OPAQUE_ALPHA_THRESHOLD &&
-        effAlpha >= OPAQUE_OPACITY_THRESHOLD && insideRounded
-    if (opaqueBarrier) return CanvasAccessibility.OPAQUE_BARRIER_SENTINEL
-    if (nativeViewsEnabled &&
-        (paintedOverlaySeen || (((node.bgColor ushr 24) and 0xFF) != 0 && effAlpha > 0f && insideRounded))
-    ) {
-        return AX_PAINTED_OVERLAY_SENTINEL
-    }
-    return hostId
 }

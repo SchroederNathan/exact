@@ -55,7 +55,7 @@ where
         };
         #[cfg(all(target_os = "linux", feature = "desktop"))]
         let media = media_for(&plan);
-        let mut engine = CoreEngine::product(plan, session, inputs, links)?;
+        let mut engine = CoreEngine::product(plan, session, inputs, links.in_outlet::<DATA>())?;
         configure(&mut engine);
         engine.open(url).map_err(|refusal| format!("{refusal:?}"))?;
         Ok(Self::mounted(
@@ -85,15 +85,28 @@ where
             activities: None,
             calls,
             http,
+            #[cfg(feature = "loopback")]
+            loopback: None,
+            #[cfg(feature = "copy-output")]
+            copy: None,
+            #[cfg(feature = "text-export")]
+            export: None,
+            #[cfg(feature = "desktop-audio")]
+            seek: None,
             mailbox: Arc::default(),
+            #[cfg(feature = "paired-arrows")]
+            defer_replies: false,
             asked: HashMap::new(),
             calls_asked: 0,
             size,
             snapshot: Snapshot::default(),
             navigation: Default::default(),
+            dark: false,
             companion: TerminalCompanion::default(),
             sheet: None,
             menus: Default::default(),
+            #[cfg(feature = "shortcut-menu")]
+            shortcut: None,
             #[cfg(all(target_os = "linux", feature = "desktop"))]
             media,
             unshown: None,
@@ -101,6 +114,8 @@ where
             presented: None,
             focus: None,
             scroll: HashMap::new(),
+            #[cfg(feature = "follow-end")]
+            follow: Default::default(),
             typed: HashMap::new(),
             prevented: false,
             posted: false,
@@ -108,6 +123,8 @@ where
             #[cfg(feature = "providers")]
             view_commands: Vec::new(),
             native_aim: None,
+            #[cfg(feature = "range-text")]
+            replacement: None,
             editor: None,
             blur: None,
             closed: false,
@@ -115,6 +132,9 @@ where
             deliveries: 0,
             search: |direction, from, stops| nearest(direction, from, stops.iter().copied()),
             pictures: None,
+            #[cfg(feature = "web-reads")]
+            stills: false,
+            sampling: Default::default(),
             given: HashMap::new(),
             keyboard: None,
             typing: None,
@@ -124,6 +144,9 @@ where
             ring: true,
             slop: TOUCH_SLOP,
             pressed: None,
+            click_canceled: false,
+            #[cfg(feature = "slider")]
+            slider: None,
             contact: None,
         }
     }

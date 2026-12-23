@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 const BUNDLE: &str = "app.bundle.mjs";
+const SOURCE_MAP: &str = "app.bundle.mjs.map";
 const MANIFEST: &str = "app.bundle.json";
 const BYTECODE: &str = "app.ibc";
 const IBC_MAGIC: [u8; 4] = *b"IBC0";
@@ -28,6 +29,40 @@ pub(super) struct BuiltTs {
     bundle: String,
     manifest: String,
     bytecode: Option<Vec<u8>>,
+    source_map: Option<String>,
+}
+
+fn verify_symbols(
+    bundle: &str,
+    bytecode: &[u8],
+    manifest: &str,
+    source_map: &str,
+) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+
+    let invalid = || "invalid private TypeScript source map from driver".to_owned();
+    let map: Value = serde_json::from_str(source_map).map_err(|_| invalid())?;
+    if map["version"] != 3
+        || !map["sources"].is_array()
+        || !map["mappings"].is_string()
+        || map.get("sourcesContent").is_some()
+    {
+        return Err(invalid());
+    }
+    let manifest: Value = serde_json::from_str(manifest)
+        .map_err(|_| "invalid TypeScript bundle manifest from driver")?;
+    for (field, bytes) in [
+        ("bundle_sha256", bundle.as_bytes()),
+        ("bytecode_sha256", bytecode),
+        ("source_map_sha256", source_map.as_bytes()),
+    ] {
+        if manifest[field] != format!("{:x}", Sha256::digest(bytes)) {
+            return Err(format!(
+                "TypeScript driver output does not match {field} in the bundle manifest"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn decode_hex(hex: &str) -> Result<Vec<u8>, String> {
@@ -72,6 +107,7 @@ fn driver() -> Option<PathBuf> {
 pub(super) fn build(
     options: &Options<'_>,
     plan: &exact_plan::Plan,
+    map: &contract::SourceMap,
     module: &Path,
     types: &str,
 ) -> Result<BuiltTs, CompileError> {
@@ -85,6 +121,8 @@ pub(super) fn build(
     let request = json!({
         "app_dir": parent(module),
         "contract_dts": types,
+        "settings": map.app_settings().map_err(|message| error("contract-ts-public-env", message, module.to_str()))?,
+        "contract_reads": map.api_bases().keys().collect::<Vec<_>>(),
         "sources": plan.sources.iter().map(|row| plan.str(row.name)).filter(|name|
             !exact_plan::host_owned_source(name)
             && plan.module_named(name).is_none() && plan.fetch_named(name).is_none()
@@ -92,6 +130,7 @@ pub(super) fn build(
         "dep_root": options.dep_root,
         "dev": options.dev,
         "skip_typecheck": options.skip_typecheck,
+        "source_map": options.map.is_some(),
     });
     let io_error = |message| error("contract-ts-driver", message, module.to_str());
     let request = serde_json::to_vec(&request).map_err(|e| io_error(e.to_string()))?;
@@ -139,23 +178,33 @@ pub(super) fn build(
             "invalid TypeScript driver result: expected bundle and manifest".into(),
         ));
     };
-    let bytecode = match (parts.next(), parts.next()) {
-        (None, _) => None,
-        (Some(hex), None) => {
+    let bytecode = match parts.next() {
+        None => None,
+        Some(hex) => {
             let bytes = decode_hex(&hex).map_err(io_error)?;
             verify_ibc_header(&bytes).map_err(io_error)?;
             Some(bytes)
         }
-        (Some(_), Some(_)) => {
-            return Err(io_error(
-                "invalid TypeScript driver result: unexpected extra payload".into(),
-            ));
-        }
     };
+    let source_map = if options.map.is_some() {
+        let (Some(bytes), Some(map)) = (bytecode.as_deref(), parts.next()) else {
+            return Err(io_error("missing TypeScript source map; rebuild ts-tools or set EXACT_TS_TOOLS_DIR to a directory with a matching bin/exact-ts-build".into()));
+        };
+        verify_symbols(&bundle, bytes, &manifest, &map).map_err(io_error)?;
+        Some(map)
+    } else {
+        None
+    };
+    if parts.next().is_some() {
+        return Err(io_error(
+            "invalid TypeScript driver result: unexpected extra payload".into(),
+        ));
+    }
     Ok(BuiltTs {
         bundle,
         manifest,
         bytecode,
+        source_map,
     })
 }
 
@@ -176,6 +225,10 @@ pub(super) fn publish_ts(
             (
                 dir.join(MANIFEST).as_path(),
                 Some(built.manifest.as_bytes()),
+            ),
+            (
+                dir.join(SOURCE_MAP).as_path(),
+                built.source_map.as_deref().map(str::as_bytes),
             ),
         ]
         .into_iter()

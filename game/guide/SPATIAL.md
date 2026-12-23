@@ -2,6 +2,26 @@
 
 # Spatial physics and pictures
 
+Use these with a game from [Write a game](../GUIDE.md).
+
+- [Build a compound and drive its load](#build-a-compound-and-drive-its-load): several colliders in one body, and a joint.
+- [Seal a mesh or hull](#seal-a-mesh-or-hull): check collision geometry and store it in the world.
+- [Light a native view](#light-a-native-view): calibrated light rigs and the effects that follow them.
+- [Cull static scenery per view](#cull-static-scenery-per-view): draw only what each camera can see.
+- [Lower the world resolution and keep the HUD sharp](#lower-the-world-resolution-and-keep-the-hud-sharp): scale the 3D picture alone.
+- [Draw a ripple at a world position](#draw-a-ripple-at-a-world-position): a post effect that reads depth.
+- [Share one mesh between near and distant views](#share-one-mesh-between-near-and-distant-views): two index ranges in one buffer.
+- [Pack static meshes for delivery](#pack-static-meshes-for-delivery): smaller model bakes.
+- [Catch a character walking in place](#catch-a-character-walking-in-place): test progress along a route.
+- [Layer a gesture over a run](#layer-a-gesture-over-a-run): two clips on one skeleton.
+- [Make a 3D scene look great](#make-a-3d-scene-look-great): lighting presets, shapes and effects.
+- [See which surfaces a post effect reaches](#see-which-surfaces-a-post-effect-reaches): paint the affected pixels.
+- [Compare several shots from one replay](#compare-several-shots-from-one-replay): grouped captures.
+- [Find the closest pass in an animation](#find-the-closest-pass-in-an-animation): clearance between moving parts.
+- [Check a boot between ticks](#check-a-boot-between-ticks): sample a joint during a tick.
+- [Draw a cable between two animated characters](#draw-a-cable-between-two-animated-characters): follow two joints each frame.
+- [Check the delivered pixels](#check-the-delivered-pixels): assert on a native screenshot.
+
 ## Build a compound and drive its load
 
 A body owns one entity per collider. For a deck and a rail, make two `BodyShape` values, offset the rail in the root's frame, and pass both to one `spawn_body`. With `exact_game_physics_3d` imported as `physics`, the placements look like this.
@@ -72,7 +92,7 @@ fn light_deck(renderer: &mut Renderer) -> Solid {
             .distance(40.0)
             .quality(ShadowQuality::High),
     );
-    solids.effects();
+    solids.effects_without_patterns();
     solids.dither_discard(false);
     let deck = solids.shape(Shape::cuboid(Vec3::new(0.82, 0.10, 0.65)));
     let teal = solids.material(
@@ -107,7 +127,7 @@ fn view_mood(view: &mut ViewTick<'_>) {
 
 Use the same ids in each entity's `Solid::new(deck, teal)` look. A fixed palette can name its slots and check the ids returned at producer setup.
 
-`Lighting` ships five physically calibrated rigs — `day()`, `golden_hour()`, `overcast()`, `twilight()`, and `night()` — each pairing a `Sun` (shadows on by default; call `.shadows(false)` if your producer has no cascades), opposing sky `Fill`, `Environment` sky/fog, matching `Atmosphere` (wind, horizon dusk glow, Fresnel rim), and recommended `exposure` EV. Use `lighting.present(out)` when you do not enable `solids.effects()` so `Atmosphere` is never linked.
+`Lighting` ships five physically calibrated rigs — `day()`, `golden_hour()`, `overcast()`, `twilight()`, and `night()` — each pairing a `Sun` (shadows on by default; call `.shadows(false)` if your producer has no cascades), opposing sky `Fill`, `Environment` sky/fog, matching `Atmosphere` (wind, horizon dusk glow, Fresnel rim), and recommended `exposure` EV. Use `lighting.present_with_atmosphere(out)` with either `solids.effects()` or `solids.effects_without_patterns()`. If the page uses no surface effects, call `lighting.present(out)` and omit `effects_list()`.
 
 `LookPreset` applies effects in linear-HDR order: `AmbientOcclusion` (horizon-based GTAO over scene depth before exposure) -> optional `ContactShadows` (screen-space sun grounding at sub-texel scale) -> `Grade` (linear EV exposure with a non-negative black floor) -> `Bloom` (selective glow only above the exposed threshold) -> `ToneMap::filmic()` -> `Vignette`. Use `apply_builtins(view)` with `post!(lit; builtins)` to omit `AmbientOcclusion`, `ContactShadows`, and `Bloom` completely from a web delivery.
 
@@ -117,9 +137,9 @@ For a moving camera or irregular terrain, try `Solids::cull()` before `renderer.
 
 For a fixed camera and a regular row, you can select the visible instances yourself. This viaduct has 129 piers over a kilometre. The portrait view below needs nine. Keep the total for the HUD in `present.global` and choose which piers to draw in `Game::view`. The session calls it when a view attaches or changes size, even while paused. Key each pier by its permanent position in the row so it keeps its identity as neighbours enter and leave.
 
-The camera looks down −Z with a 90° vertical field of view. At depth `d` the picture extends `d × width / height` metres to either side. Use the far face of the pier and add its half-width so a corner can enter before the centre. Dividing by the spacing gives the last index on either side without scanning the row.
+The camera looks down −Z with a 90° vertical field of view. At depth `d` the picture extends `d × width / height` metres to either side. Use the far face of the pier and add its half-width so a corner can enter before the centre. Dividing by the spacing gives the number of piers on either side of the centre pier without scanning the row.
 
-The native test in `main` builds frames without a GPU. It checks that a pier crosses each edge of the picture at all three sizes.
+The native test in `main` builds frames without a GPU. It checks that a pier crosses each edge of the picture at all three sizes. Then it checks a second camera aimed at pier 12. Both cameras need nine piers in portrait, but they need different piers.
 
 ```rust
 use exact_game_3d::{Fill, Material, MaterialId, Shape, ShapeId, Solid, Solids, Sun};
@@ -140,8 +160,8 @@ struct Args {
     paused: bool,
 }
 
-struct Viaduct;
-impl Game for Viaduct {
+struct Viaduct<const CENTRE: i32, const ALL: bool>;
+impl<const CENTRE: i32, const ALL: bool> Game for Viaduct<CENTRE, ALL> {
     type Args = Args;
     fn registration() -> Registration {
         Registration::new()
@@ -165,12 +185,22 @@ impl Game for Viaduct {
 
     fn view(_: &Read, view: &mut ViewTick) {
         let lens = Lens::perspective(std::f32::consts::FRAC_PI_2, 0.1);
-        view.camera(Camera::new(Pose::IDENTITY, lens));
+        let eye = Pose {
+            translation: Vec3::X * (CENTRE as f32 * SPACING),
+            ..Pose::IDENTITY
+        };
+        view.camera(Camera::new(eye, lens));
         let [width, height] = view.size_pixels();
         let aspect = width as f32 / height as f32;
         let span = (DEPTH + HALF_DEPTH) * aspect + HALF_WIDTH;
-        let last = ((span / SPACING) as i32).min(PIERS / 2);
-        for i in -last..=last {
+        let radius = (span / SPACING) as i32;
+        let end = PIERS / 2;
+        let piers = if ALL {
+            -end..=end
+        } else {
+            (CENTRE - radius).max(-end)..=(CENTRE + radius).min(end)
+        };
+        for i in piers {
             let pose = Pose {
                 translation: Vec3::new(i as f32 * SPACING, 0.0, -DEPTH),
                 ..Pose::IDENTITY
@@ -197,10 +227,10 @@ fn check(session: &mut Session, id: ViewId, count: usize) {
     session.frame(id, 1.0).unwrap();
 }
 
-fn main() {
-    let (main, side) = (ViewId(0), ViewId(1));
-    let start =
-        Start::<Viaduct>::new(Identity::default(), Args { paused: true }).producers(|renderer| {
+fn session<const CENTRE: i32, const ALL: bool>() -> Session {
+    let start = Start::<Viaduct<CENTRE, ALL>>::new(Identity::default(), Args { paused: true });
+    start
+        .producers(|renderer| {
             let mut solids = Solids::new();
             let pier = Shape::cuboid(Vec3::new(HALF_WIDTH, 5.0, HALF_DEPTH));
             assert_eq!(solids.shape(pier), ShapeId(0));
@@ -210,8 +240,39 @@ fn main() {
             renderer.add(Post::builtins().lit());
             renderer.light(ViewId(0));
             renderer.light(ViewId(1));
-        });
-    let mut session = start.session(None).unwrap();
+        })
+        .session(None)
+        .unwrap()
+}
+
+fn check_second_camera(size: [f32; 2]) {
+    let id = ViewId(0);
+    let mut all = session::<12, true>();
+    let mut selected = session::<12, false>();
+    all.attach(id, size, 1.0).unwrap();
+    selected.attach(id, size, 1.0).unwrap();
+    assert_eq!(all.hash().unwrap(), selected.hash().unwrap());
+    let reference = all.report(id, 1.0).unwrap();
+    let actual = selected.report(id, 1.0).unwrap();
+    assert!(reference.rejected.is_empty() && actual.rejected.is_empty());
+    assert_eq!(reference.seen.len(), PIERS as usize);
+    let owners: std::collections::BTreeSet<_> = actual.seen.iter().map(|p| &p.owner).collect();
+    assert_eq!(owners.len(), 9);
+    let [width, height] = reference.pixels.map(|n| n as f32);
+    let mut overlaps = 0;
+    for pier in reference.seen {
+        let [left, top, right, bottom] = pier.placed.rect;
+        if right > 0.0 && left < width && bottom > 0.0 && top < height {
+            overlaps += 1;
+            assert!(owners.contains(&pier.owner), "missing {:?} at {:?}", pier.owner, pier.placed.rect);
+        }
+    }
+    assert_eq!(overlaps, owners.len(), "piers in the reference picture");
+}
+
+fn main() {
+    let (main, side) = (ViewId(0), ViewId(1));
+    let mut session = session::<0, false>();
     assert!(session.sim().unwrap().is_paused());
     let save = session.save().unwrap();
     let hash = session.hash().unwrap();
@@ -244,6 +305,7 @@ fn main() {
     session
         .take_publications(&mut hud, &mut |_| panic!("HUD changed"))
         .unwrap();
+    check_second_camera(portrait);
 }
 ```
 
@@ -261,17 +323,46 @@ Run `cargo run -- --held --ticks 0 --input resize.script --screenshot resized.pn
 
 If you select chunks yourself, include geometry needed during interpolation and any offscreen shadow casters or reflections. Each view owns a separate set of these records. Keep shared scenery in `present` when all views need it.
 
+### Find scenery missing from a second camera
+
+If a game drops a pier before submitting it, the renderer has nothing to report for that pier. In a test, compare two reports at the same tick, phase, lens and camera pose. Turn off the game's early selection for the reference. For each pier whose projected bounds overlap the picture, check that its owner appears in the selected view. The bounds identify candidates even if another object covers them.
+
+Check that nine piers overlap this portrait shot. If the camera points past the bridge, the test could otherwise pass without checking a single owner.
+
+Try selecting `-radius..=radius` for both cameras. The count still passes, but the second camera loses piers 8 through 16. Choose the [review camera](../fixtures/storm/README.md) before selecting scenery. The gameplay camera can still control aiming.
+
 ## Lower the world resolution and keep the HUD sharp
 
 On a 1280 × 720 page at device pixel ratio 2, the default canvas has 2560 × 1440 pixels.
-Leave the page's `renderScale` at 1. With `scene_scale(view, 80)`, the world uses
+Leave the page's `renderScale` at 1. At 80% per dimension, the world uses
 2048 × 1152 pixels. The HUD still draws at 2560 × 1440. Keep camera framing, pointer
 and touch coordinates, and safe-area placement in their usual units. Never multiply
 input coordinates by the scene percentage.
 
-Use `ScaledScene` for a custom producer that writes display colours in `Role::Color`.
-It occupies the renderer's one post slot. Lit views and effect chains need `Post`
-and their own depth and colour transfers.
+### Lit worlds
+
+Choose the percentage when installing the effect chain. For instance, the lit
+chain in the Dusk example can keep bloom and draw at 80% on each axis.
+
+```rust
+use exact_game_post::{post, Bloom};
+use exact_game_render_core::Renderer;
+
+fn install_effects(renderer: &mut Renderer) {
+    renderer.add(post!(lit; builtins, Bloom).scaled(80));
+}
+```
+
+Keep the game's existing effect declarations and its `Sprites::screen_hud()`
+producer. Scene depth, lighting and bloom use the smaller world. A single
+bilinear pass expands the finished colour before the HUD draws. Shadow maps
+keep their declared sizes. Omit `.scaled(80)` for the full-size build.
+
+### Custom colour producers
+
+Use `ScaledScene` for a custom producer that writes display colours in
+`Role::Color`. It occupies the same post slot as a lit effect chain. Choose
+the percentage for each view with `scene_scale`.
 
 ```rust
 use exact_game_2d::{HudAnchor, HudText, Sprites};
@@ -339,10 +430,10 @@ to check its pixels, resizes and target lifetimes.
 ## Draw a ripple at a world position
 
 This post effect draws a ring that expands across visible surfaces for one
-second after an impact. Use it with a perspective lens. Dividing the near
-distance by `depth.x` gives the distance along the camera's forward axis.
-To measure along a unit ray, multiply by the length of the ray that advances
-one unit along that axis. The difference grows towards the edges of the view.
+second after an impact. With `GLOBALS` set, `post_world_ray(point, depth.x)`
+returns the pixel's ray in world space: its `origin`, unit `direction` and
+`distance` to the first surface. It works with perspective and orthographic
+lenses and with `Lens::with_shift`.
 
 ```rust
 use exact_game_core::{components, Data};
@@ -368,27 +459,11 @@ impl Effect for Ripple {
         out.vec4(self.impact);
     }
     const WGSL: &'static str = r#"
-struct Ray { eye: vec3f, direction: vec3f, distance: f32 }
-
-fn scene_ray(point: vec2f, depth: f32) -> Ray {
-    let m = transpose(exact_globals.view_proj);
-    let x = m[0].xyz;
-    let y = m[1].xyz;
-    let w = m[3].xyz;
-    let axes = mat3x3f(cross(y, w), cross(w, x), cross(x, y));
-    let basis = axes * (1.0 / dot(x, axes[0]));
-    let eye = basis * -vec3f(m[0].w, m[1].w, m[3].w);
-    let ndc = (point - 0.5) * vec2f(2.0, -2.0);
-    let ray = basis * vec3f(ndc, 1.0);
-    let scale = length(ray);
-    return Ray(eye, ray / scale, scale * m[2].w / depth);
-}
-
 fn effect(colour: vec4f, depth: vec4f, size: vec2f, point: vec2f, p: array<vec4f, 8>) -> vec4f {
     let age = p[0].x - p[1].w;
     if (depth.x == 0.0 || age < 0.0 || age >= 1.0) { return colour; }
-    let ray = scene_ray(point, depth.x);
-    let hit = ray.eye + ray.direction * ray.distance;
+    let ray = post_world_ray(point, depth.x);
+    let hit = ray.origin + ray.direction * ray.distance;
     let offset = abs(distance(hit, p[1].xyz) - age * 2.0);
     let ring = 1.0 - smoothstep(0.02, 0.08, offset);
     return vec4f(colour.rgb + vec3f(ring * (1.0 - age)), colour.a);
@@ -405,16 +480,87 @@ to its post producer. Import `exact_game_post::ViewPost` and call
 Pass the impact's world position and its start time in simulation seconds.
 Use `start = -1.0` for an empty slot.
 
-`scene_ray` inverts the clip X, Y and W rows together so it also works with
-`Lens::with_shift`. Skip sky pixels before dividing by depth. For an orthographic
-lens, follow the [aerial effect](../post/src/aerial.wgsl) and start each ray at
-its pixel on the near plane.
+The ray starts on the near plane, so `distance` is measured from there. An
+orthographic lens has its near plane 1000 metres behind the camera. In the sky
+`depth.x` is 0 and `distance` is `1e9`. An effect that needs only the
+direction can leave `DEPTH` unset, and a `.lit()` view then keeps no depth
+texture for it.
+
+Call `post_world_ray` directly from `effect` or a step's fragment function. A
+shader that nests calls more than four deep can crash some mobile drivers. The
+`post_` names belong to the engine.
+
+For fog or a light volume, integrate from 0 to `distance` along the ray and stop
+there, so that a wall hides what stands behind it.
 
 When a new impact replaces an old one, `Step` keeps the old position and start
 time together until phase one. Blending that slot would draw a ring between
 the two hits. Keep the clock on `Blend` so each ring expands between ticks.
 For overlapping rings, use up to seven stepped fields alongside the clock
 in the eight available slots. Reuse an expired slot first.
+
+This effect draws three rings. For each further one, up to seven, add a struct
+field, its `SnippetField`, an `out.vec4` call and a `ring` call that reads the
+next slot:
+
+```rust
+use exact_game_core::{components, Data};
+use exact_game_post::{Effect, ParameterKind, Parameters, Post, SnippetField};
+
+#[derive(Clone, Copy, Debug, PartialEq, Data)]
+struct Ripples {
+    seconds: f32,
+    first: [f32; 4],
+    second: [f32; 4],
+    third: [f32; 4],
+}
+components! { looks: [Ripples], }
+
+impl Effect for Ripples {
+    const NAME: &'static str = "ripples";
+    const DEPTH: bool = true;
+    const GLOBALS: bool = true;
+    const FIELDS: &'static [SnippetField] = &[
+        SnippetField { name: "seconds", blend: ParameterKind::Blend },
+        SnippetField { name: "first", blend: ParameterKind::Step },
+        SnippetField { name: "second", blend: ParameterKind::Step },
+        SnippetField { name: "third", blend: ParameterKind::Step },
+    ];
+    fn parameters(&self, out: &mut Parameters) {
+        out.f32(self.seconds);
+        out.vec4(self.first);
+        out.vec4(self.second);
+        out.vec4(self.third);
+    }
+    const WGSL: &'static str = r#"
+fn ring(hit: vec3f, seconds: f32, impact: vec4f) -> f32 {
+    let age = seconds - impact.w;
+    if (age < 0.0 || age >= 1.0) { return 0.0; }
+    let offset = abs(distance(hit, impact.xyz) - age * 2.0);
+    return (1.0 - smoothstep(0.02, 0.08, offset)) * (1.0 - age);
+}
+fn effect(colour: vec4f, depth: vec4f, size: vec2f, point: vec2f, p: array<vec4f, 8>) -> vec4f {
+    if (depth.x == 0.0) { return colour; }
+    let ray = post_world_ray(point, depth.x);
+    let hit = ray.origin + ray.direction * ray.distance;
+    let seconds = p[0].x;
+    let rings = ring(hit, seconds, p[1])
+        + ring(hit, seconds, p[2])
+        + ring(hit, seconds, p[3]);
+    return vec4f(colour.rgb + vec3f(rings), colour.a);
+}
+"#;
+}
+
+let _ = Post::new().effect::<Ripples>();
+```
+
+Read each slot once in `effect`, with a constant index, and pass the `vec4f` to
+your helpers. Copying `p`, or reading it at an index computed at run time, can
+make the GPU keep the whole array in slow memory. This applies in `effect` and
+in its helpers. A test effect drew 12 rings around each of seven impacts at
+1920×1080 on an Apple M5 Pro. Its pass took 8.5 ms with a helper that copied
+`p` for each number, and 1.7 ms with each slot read once.
 
 ## Share one mesh between near and distant views
 
@@ -472,6 +618,52 @@ EXACT_MODEL_CORPUS=/path/to/assets cargo test --locked --manifest-path game/Carg
 ```
 
 `CORPUS_PACKING` counts each distinct baked model once and reports raw and packed bytes before compression. The test checks every restored record against its bake after timing the import. Pictures and the archive index are outside both totals.
+
+## Catch a character walking in place
+
+A walker can take a step to avoid a neighbour and step back on the next tick. Both steps advance the walk cycle, but the walker ends up where they started. Test how far the character gets along the route while the legs are moving.
+
+On a straight stretch of the route, record the starting position and the direction of the lane. Each tick, pair the position after collision handling with the distance used to advance the walk cycle. In [the run example](#layer-a-gesture-over-a-run) this distance is `metres_per_tick`. Sum the increments because the clip position wraps at the end of a stride.
+
+```rust
+use exact_game_core::math::Vec3;
+
+fn stalled(start: Vec3, lane: Vec3, steps: impl IntoIterator<Item = (Vec3, f32)>) -> bool {
+    assert!(lane.length_squared() > 0.0, "choose a direction along the route");
+    let mut end = start;
+    let mut walked = 0.0;
+    for (at, metres) in steps {
+        end = at;
+        walked += metres;
+    }
+    let progress = (end - start).dot(lane.normalize_or_zero());
+    walked >= 0.5 && progress < walked * 0.25
+}
+
+let start = Vec3::ZERO;
+let lane = Vec3::X * 5.0;
+let blocked = (1..=60).map(|i| (Vec3::Z * ((i % 2) as f32 * 0.02), 0.02));
+assert!(stalled(start, lane, blocked));
+assert!(stalled(start, lane, [(Vec3::Z, 1.0)]));
+assert!(stalled(start, lane, [(-Vec3::X, 1.0)]));
+assert!(!stalled(start, lane, [(Vec3::Z * 0.1, 0.1)]));
+let clear = (1..=60).map(|i| (Vec3::X * (i as f32 * 0.02), 0.02));
+assert!(!stalled(start, lane, clear));
+assert!(!stalled(start, lane, [(start, 0.0); 60]));
+
+let turn = start + lane;
+let detour = |forward: f32| {
+    let side = 0.5 - forward;
+    let at = turn + Vec3::Z * side;
+    [(at, side), (at - Vec3::X * forward, forward)]
+};
+assert!(stalled(turn, -lane, detour(0.1)));
+assert!(!stalled(turn, -lane, detour(0.125)));
+```
+
+Check one second at a time (60 ticks here). This example flags a stall when the walker covers at least half a metre but advances less than a quarter of that distance along the lane. Choose the limits for your route. On failure, log the character, tick and both distances.
+
+Reset the check at each planned turn so a return trip cannot cancel the outward walk. Both detours on the way back cover half a metre. The first advances only 10 cm along the lane. The second advances 12.5 cm and passes.
 
 ## Layer a gesture over a run
 
@@ -569,6 +761,9 @@ Every lit-3D feature is opt-in so a game pays only for what it enables:
 - **Soft directional shadows & screen-space grounding:** `Shadows::new().quality(ShadowQuality::High)` upgrades sun cascades from 4-tap PCF to 12-tap IGN-rotated Vogel-disk PCF with UV-space receiver-plane depth bias (acne-free slopes) and 10% cascade cross-fading + outer fadeout; pair with opt-in `ContactShadows::sun(dir)` (`contact_shadows_list()`) and horizon-based GTAO `AmbientOcclusion` (`ao_list()`) to ground curbs, foliage, and architectural corners.
 
 - **Procedural PBR surface patterns & animated water (`solids.effects()`, `effects_list()`):** `Material::pattern(SurfacePattern::{Stone, Brick, Planks, Shingles, Stucco, Cobble, Grass, Water}, scale_m, strength)` applies world-space triplanar albedo, roughness variation, and analytic bump normals (or animated dual-scroll ripple normals and caustics for `Water`) with zero external texture files.
+- **Surface effects without patterns.** The `light_deck` example uses `solids.effects_without_patterns()` for clearcoat. This call selects the same shader and bake key as `solids.effects()` with no patterned materials. Registration panics if any of that producer's materials has a pattern other than `SurfacePattern::None`.
+
+  To let the linker omit the pattern library, use `effects_without_patterns()` in place of `effects()` on every `Solids` producer that needs surface effects. Call it before `solids.translucency()` or `solids.dither_discard(...)`. Either enables pattern support if called first.
 - **Beveled, architectural & organic `Shape` builders:** `Shape::beveled_cuboid` (edges catch sun specular highlights), `Shape::arch`, `Shape::gable_roof`, `Shape::wedge`, `Shape::extrude_polygon`, `Shape::lathe`, `Shape::heightfield`, `Shape::grass_tuft` (baked root-to-tip AO ready for `.sway(...)` + `.translucency(...)`), `Shape::boulder` (deterministic displaced icosphere rock), `Shape::canopy` (multi-lobe organic foliage crown with upward-biased normals and interior-to-crown AO), and `Shape::ribbon` (miter-bevel-capped swept path ribbon for streams, roads, and banners).
 - **Sky clouds, atmosphere & foliage translucency:** `Atmosphere::clouds = [coverage, softness, drift_speed, scale]` draws sunlit drifting clouds on the sky dome and reflects them in water and glossy surfaces (enabled automatically on `Lighting` presets). Combine with `Material::grid`, `Material::clearcoat`, `Material::sway`, `Material::rim`, `Material::surface_fx(SurfaceEffect::{Gold, Rainbow, Shocked})`, `solids.translucency()` + `Material::translucency(0.0..=1.0)` for backlit foliage/grass, and `solids.dither_discard(false)` to retain hardware early-Z / HSR on opaque surfaces.
 - **Image-based lighting (`solids.ibl(map)`):** load an HDRI sky & GGX specular reflection map with `EnvironmentMap::from_bytes(bytes)?`.
@@ -689,6 +884,35 @@ Wind uses the instance origin’s X and Z for phase. Bend grows with positive lo
 
 To iterate visually without opening a window, run `cargo run -- --held --ticks 60 --screenshot frame.png` and inspect the rendered PNG directly.
 
+## See which surfaces a post effect reaches
+
+A wet paving effect can paint a bright stripe across a wall that passes
+through the same height as the ground. To see which pixels the effect
+selects, temporarily use its blend weight to tint the scene magenta.
+Capture the same tick and camera angle with each mask.
+
+For example, take a custom `Effect` that reads depth and computes each
+pixel's world position from `post_world_ray`, as in the
+[ripple](#draw-a-ripple-at-a-world-position). Name that position `world`.
+This example uses Y up and paving within 5 cm of zero. The cross product
+of changes in position across neighbouring pixels estimates the surface
+normal. Compute it before branching on depth so all neighbours take part.
+The position is finite even for sky pixels, so exclude them from the mask.
+
+```wgsl
+let face = cross(dpdx(world), dpdy(world));
+let flatness = abs(face.y) / max(length(face), 1e-8);
+let band = select(0.0, 1.0, depth.x > 0.0 && abs(world.y) < 0.05);
+let wet = band * smoothstep(0.6, 0.9, flatness);
+let tint = vec3f(colour.a, 0.0, colour.a);
+return vec4f(mix(colour.rgb * 0.25, tint, wet), colour.a);
+```
+
+Try `band` in place of `wet` in the last line. The wall lights up along
+with the paving. Switch back to `wet` and the stripe disappears. Use that
+same weight when you restore the reflection. The estimate can be unreliable
+at silhouettes and cannot distinguish materials on equally flat surfaces.
+
 ## Compare several shots from one replay
 
 With `--grouped`, the inspector advances one simulation and reuses the GPU resources. This example draws ticks 30 and 90 once each. The report compares `early` with `late`, then `again` with `early`. Both names for tick 90 get their own files.
@@ -698,11 +922,65 @@ With `--grouped`, the inspector advances one simulation and reuses the GPU resou
   --shot late:90 --shot early:30 --shot again:90
 ```
 
-To replay the same input at every shot, append the script path to each name and tick, as in `--shot late:90:turn.script --shot early:30:turn.script`. The last event must be at or before the earliest shot. Events on that tick run before capture. With `--ticks 10,20,30 --input turn.script`, the first shot still runs without input.
+To replay the same input at every shot, append the script path to each name and tick, as in `--shot late:90:turn.script --shot early:30:turn.script`. Each shot shows the events through its tick, and events on that tick run before capture. A key can stay down across a shot. The last event must be at or before the latest shot. Without `--grouped` each shot is a separate run, and it refuses a script that continues past its tick. With `--ticks 10,20,30 --input turn.script`, the first shot still runs without input.
 
 Each script path gets its own host. Shots without a script share another. Each `--playtest` save always opens separately. If the host keeps a persistent save, omit `--grouped`.
 
-For a pixel comparison, use the same set of capture ticks on both runs. Earlier draws can affect later pixels even when the world hashes match. Reusing GPU resources can also change command digests. Omit `--grouped` to isolate each shot from earlier draws.
+For a pixel comparison, use the same set of capture ticks on both runs. Earlier draws can affect later pixels even when the world hashes match. Reusing GPU resources can also change command digests. Omit `--grouped` to isolate each shot from earlier draws. Each shot then needs a script that ends by its tick.
+
+## Find the closest pass in an animation
+
+A boot can clear both ends of a moving rail and still catch its toe in the middle.
+In a replay test, advance the renderer one tick at a time. Call
+[`sample_boot`](#check-a-boot-between-ticks) once for the toe and once for each
+end of the rail. If a second character carries the rail, sample its ends on
+that character. Compare the three world positions at the same tick and phase.
+
+Project the toe onto the rail’s centre line. Clamp the fraction so that a toe
+beyond either end is measured against that end. Keep the smallest gap and
+where it occurred so you can replay that pose. Here the rail rises as the toe
+dips, bringing them closest halfway through tick 7.
+
+```rust
+use exact_game_core::{math::Vec3, Tick};
+fn rail_gap(toe: Vec3, a: Vec3, b: Vec3) -> f32 {
+    let edge = b - a;
+    let offset = toe - a;
+    let length2 = edge.length_squared();
+    assert!(length2 > 0.0, "the rail needs two distinct ends");
+    let along = (offset.dot(edge) / length2).clamp(0.0, 1.0);
+    (offset - edge * along).length()
+}
+for x in [-2.0, 2.0] {
+    assert_eq!(rail_gap(Vec3::X * x, -Vec3::X, Vec3::X), 1.0);
+}
+// sample_boot returns each point’s positions at phases 0, 0.5 and 1.
+let toe = [Vec3::Y, Vec3::new(0.5, 0.625, 0.0), Vec3::Y];
+let centre = [Vec3::ZERO, Vec3::Y * 0.5, Vec3::ZERO];
+let a = centre.map(|v| v - Vec3::X);
+let b = centre.map(|v| v + Vec3::X);
+let motion = [
+    (Tick(6), [Vec3::Y; 3], [-Vec3::X; 3], [Vec3::X; 3]),
+    (Tick(7), toe, a, b),
+];
+let mut closest = (f32::INFINITY, Tick(0), 0.0);
+for (tick, toe, a, b) in motion {
+    for (i, phase) in [0.0_f32, 0.5, 1.0].into_iter().enumerate() {
+        let gap = rail_gap(toe[i], a[i], b[i]);
+        if gap < closest.0 {
+            closest = (gap, tick, phase);
+        }
+    }
+}
+let (gap, tick, phase) = closest;
+assert!(gap > 0.1, "toe to rail {gap} m at {tick:?}, phase {phase}");
+assert_eq!(closest, (0.125, Tick(7), 0.5));
+```
+
+Choose the threshold in world units to cover the rail radius and the clearance
+the toe needs. Repeat for the heel and sole. A closer pass can occur between
+samples. For a fast swing, sample more phases with `AnimationState::node`
+because joining the two tick positions with a straight line can miss the arc.
 
 ## Check a boot between ticks
 
@@ -835,7 +1113,7 @@ world Y as `t` goes from 0 to 1. Both ends stay on the grips.
 
 ## Check the delivered pixels
 
-A scenario can check an entity's projected size with `Look::entity(entity, 0).inside_view().at_least(width, height)`. Attach the game's producers to its renderer as in [chapter 13 of Write a game](../GUIDE.md#13-testing-a-game). To check actual pixels as well, pass a normal held command to the native runner.
+A scenario can check an entity's projected size with `Look::entity(entity, 0).inside_view().at_least(width, height)`. Attach the game's producers to its renderer as in [Testing a game](../GUIDE.md#13-testing-a-game). To check actual pixels as well, pass a normal held command to the native runner.
 
 ```rust
 use exact_game_core::Game;
@@ -844,19 +1122,22 @@ use exact_game_native::{held, Command, Options};
 fn check_parcel<G: Game>(options: &Options<G>, input: &str, parcel: [u32; 2]) -> Result<(), String> {
     let flags = ["--held", "--ticks", "231", "--input", input, "--screenshot", "delivery.png"];
     let command = Command::parse(flags.map(String::from))?;
-    let (_world, drawn) = held::run(options, &command)?;
+    let (mut world, drawn) = held::run(options, &command)?;
     let [width, height] = drawn.report.pixels;
-    let rgba = drawn.picture.expect("screenshot requested");
+    let rgba = drawn.picture.as_deref().expect("screenshot requested");
     assert_eq!(rgba.len(), (width * height * 4) as usize);
     let [x, y] = parcel;
     assert!(x < width && y < height);
     let i = (4 * (y * width + x)) as usize;
     let [r, g, b] = [rgba[i], rgba[i + 1], rgba[i + 2]];
     assert!(r > 170 && r > g.saturating_add(30) && g > b.saturating_add(25), "gold parcel");
+    held::write(&command, &mut world, &drawn)?;
     Ok(())
 }
 ```
 
-Choose a pixel inside the expected parcel at the held viewport size. The first return value gives access to the same simulation through `sim()`. Check the colour of the parcel and its carrier in a region around their destination, and the carrier's absence at its starting location. The runner returns the readback in memory. The CLI's separate write step writes the PNG.
+Choose a pixel inside the expected parcel at the held viewport size. Check the colour of the parcel and its carrier in a region around their destination, and the carrier's absence at its starting location. Use `world.sim()` to inspect the same simulation.
+
+`held::run` returns the pixels in memory. Borrow them with `as_deref()` so `held::write` can still use `drawn` to write `delivery.png` in the current folder. Omit `held::write` if you only want to check the pixels. It also writes the files for `--report`, `--frames` and `--save`. The command line calls it after every held run.
 
 On Linux, “no adapter” can mean the Vulkan loader or driver is missing from the process's search path. An existing software Vulkan installation also works headlessly. Put its loader directory on `LD_LIBRARY_PATH` and point `VK_ICD_FILENAMES` at its ICD JSON for the run.

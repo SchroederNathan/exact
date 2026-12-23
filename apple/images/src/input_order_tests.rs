@@ -193,10 +193,7 @@ fn order(input: Input, rows: usize, overtakes: bool) -> Result<(), String> {
         !edit_queued(),
         "a parked observation belongs to another session"
     );
-    assert_eq!(
-        session.run_next::<0>(Some(dispatch_shown)).unwrap().0,
-        Verdict::WrongSession
-    );
+    assert_eq!(session.run_next::<0>().unwrap().0, Verdict::WrongSession);
     let before = session.base.engine().unwrap().engine.next_turn_index();
     assert!(input.post(raw, owner, shown));
     assert_eq!(edit_queued(), matches!(input, Input::Text));
@@ -241,6 +238,52 @@ fn an_image_press_retires_the_later_edit_key_and_hover_before_they_run() {
             );
         }
     }
+}
+
+#[test]
+fn image_callbacks_must_match_the_published_target() {
+    let plan = contract::compile(
+        r#"component App:
+  state count = 0
+  action accept:
+    count = count + 1
+  view:
+    column:
+      image "symbol:star"
+      button "Confirm" press=accept testId="button"
+      probe-view submit=accept testId="probe" width=80 height=40
+"#,
+    )
+    .unwrap()
+    .encode();
+    let mut session = test_session(&plan, |_| {});
+    session.publish();
+    let shown = unsafe { *Box::from_raw(capture(&mut session)) };
+    let button = session.test_target("button");
+    let probe = session.test_target("probe");
+    let engine = &mut session.base.engine().unwrap().engine;
+    let press = Event::Press { node: button.node };
+    let submit = Event::Native {
+        target: probe,
+        kind: NativeEvent::Submit,
+        request: 0,
+        value: String::new(),
+    };
+    for (event, target, other) in [(press, button, probe), (submit, probe, button)] {
+        assert_eq!(
+            session
+                .images
+                .dispatch_shown(engine, shown, other, event.clone(), false),
+            Verdict::Dropped
+        );
+        assert_eq!(
+            session
+                .images
+                .dispatch_shown(engine, shown, target, event, false),
+            Verdict::Accepted
+        );
+    }
+    assert_eq!(engine.state(&["count".into()]).unwrap(), ["2"]);
 }
 
 #[test]
@@ -470,17 +513,11 @@ fn a_shown_press_reads_the_already_due_timer() {
     time.set(6.);
     assert!(unsafe { exact_images_press(raw, &target, &shown, &mut queued) } && queued);
     time.set(10.);
-    assert_eq!(
-        session.run_next::<0>(Some(dispatch_shown)).unwrap().0,
-        Verdict::Accepted
-    );
+    assert_eq!(session.run_next::<0>().unwrap().0, Verdict::Accepted);
     let engine = session.base.engine().unwrap();
     if let Some(arm) = engine.engine.armed_deadline() {
         assert_eq!(engine.engine.post_deadline(arm, 10.), Verdict::Queued);
-        assert_eq!(
-            session.run_next::<0>(Some(dispatch_shown)).unwrap().0,
-            Verdict::Accepted
-        );
+        assert_eq!(session.run_next::<0>().unwrap().0, Verdict::Accepted);
     }
     let engine = session.base.engine().unwrap();
     let turns = engine.turns(before);

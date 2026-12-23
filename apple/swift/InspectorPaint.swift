@@ -24,6 +24,7 @@ import UIKit
   // The controller can change without a paint delta. Reuse the current scene's
   // colors and paint only the surfaces whose ownership has changed.
   host.modals.inspectorFills = (entry == nil ? nil : owner, route, scroll)
+  refreshInspectorCards(host, row?.scroll ?? 0, force: false)
   if old.route != route {
     if old.route != 0 { host.style(old.route) }
     if route != 0 { host.style(route) }
@@ -45,11 +46,19 @@ import UIKit
     let content = host.controllers[entry.visit]?.viewIfLoaded
   else { return }
   var color: UIColor = .systemBackground
-  if let layer = host.layers[id] ?? host.views[id]?.layer,
+  if let layer = host.independentPaint(id) ?? host.views[id]?.layer,
     !layer.isHidden, layer.opacity == 1, layer.cornerRadius == 0, layer.mask == nil,
-    let fill = layer.backgroundColor, fill.alpha == 1
+    let fill = opaqueGroundColor(of: layer, in: sheetGroundTraits(host, content))
   {
-    color = UIColor(cgColor: fill)
+    color = fill
   }
   if content.backgroundColor != color { content.backgroundColor = color }
 }
+
+@MainActor @inline(__always) private func sheetGroundTraits<T: UIView>(
+  _ host: T, _: UIView
+) -> UITraitCollection {
+  host.traitCollection
+}
+
+@inline(__always) private func refreshInspectorCards<T: UIView>(_: T, _: UInt32, force: Bool) {}

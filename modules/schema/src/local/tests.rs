@@ -88,6 +88,58 @@ fn type_only_import_shares_the_contract_without_pulling_in_a_provider() {
         .unwrap_err()
         .contains("web"));
 }
+
+#[test]
+fn swift_escapes_operation_keywords_without_renaming_exports() {
+    let source = "module:
+  async import(label: string) -> string
+  present precedencegroup() -> unit
+  async importFile() -> string
+";
+    let (module, _) = parse::read(source, "local/meter").unwrap();
+    let schema = &module.schema;
+    let swift = codegen::generate_swift6(schema, "core", "ExactModules").unwrap();
+    assert_eq!(schema.operations[0].name, "import");
+    assert!(swift
+        .content
+        .contains("func `import`(context: CallContext, args: LocalMeter_ImportArgs)"));
+    assert!(swift.content.contains("func `precedencegroup`("));
+    assert!(swift.content.contains("func importFile("));
+}
+
+#[test]
+fn swift_escapes_keyword_fields_but_reports_the_declared_names() {
+    let source = "type Reading = { class: string, Protocol: string }
+module:
+  async read(default: string) -> string
+  async measure(await: number, self: number, switch: number, _self: number) -> Reading
+";
+    let (mut module, _) = parse::read(source, "local/meter").unwrap();
+    module.schema.operations[1].args[2].optional = true;
+    let swift = codegen::generate_swift6(&module.schema, "core", "ExactModules").unwrap();
+    for expected in [
+        "public let `default`: String",
+        "public init(`default`: String)",
+        "self.`default` = `default`",
+        "public let `class`: String",
+        "self.`class` = `class`",
+        "public let `Protocol`: String",
+        "`self` _self_: Double",
+        "self.`self` = _self_",
+        "`switch`: Double? = nil, _self: Double",
+        "!`await`.isFinite",
+        "!self.`self`.isFinite",
+        "if let v = `switch`",
+        "invalidArgument(field: \"switch\"",
+    ] {
+        assert!(
+            swift.content.contains(expected),
+            "missing {expected} in {}",
+            swift.content
+        );
+    }
+}
+
 #[test]
 fn seeded_ambiguous_identity_invalid_member_and_cycles_fail_at_the_source() {
     let app = App::new();
@@ -146,18 +198,17 @@ fn platform_dependencies_are_inputs_and_permissions_need_app_approval() {
         app.file(&format!("modules/barcode/android/{name}"), "");
     }
     let mut schema = load(&app.0, "local/barcode", Target::Android).unwrap();
-    let names = ["android.permission.CAMERA".to_owned()];
-    assert!(android_permissions(&app.0, &mut schema, &names).is_err());
+    let name = "android.permission.CAMERA".to_owned();
+    let requests = BTreeSet::from([(name.clone(), "Camera.aar!/AndroidManifest.xml".into())]);
+    assert!(android_permissions(&app.0, &mut schema, &requests).is_err());
     app.file(
         "app.json",
         r#"{"packages":["local/barcode"],"android":{"permissions":["android.permission.CAMERA"]}}"#,
     );
-    android_permissions(&app.0, &mut schema, &names).unwrap();
+    android_permissions(&app.0, &mut schema, &requests).unwrap();
     assert!(schema.slices[0]
         .contributions
-        .contains(&BundleContribution::AndroidPermission {
-            name: names[0].clone()
-        }));
+        .contains(&BundleContribution::AndroidPermission { name }));
     let files = inputs(&app.0, "local/barcode").unwrap();
     for name in [
         "Reader.kt",
@@ -618,6 +669,171 @@ fn seeded_linux_provider_is_one_rooted_source_bound_to_the_release() {
     }
 }
 
+const RECORDING: &str = "geolocation.background-updates";
+const PURPOSE: &str = "NSLocationWhenInUseUsageDescription";
+const BOTH: &str = "geolocation\n  requires geolocation.background-updates";
+
+fn location_release(app: &App, requires: &str, doc: &Value) -> Result<Release, String> {
+    app.file(
+        "modules/scanner/module.contract",
+        &format!("module:\n  requires {requires}\n  present start() -> bool\n"),
+    );
+    app.file("app.json", &doc.to_string());
+    release_for(&app.0, Target::Ios, "map", &["local/scanner"])
+}
+
+fn location_manifest() -> Value {
+    serde_json::json!({
+        "packages":["local/scanner"], "grants":["geolocation", RECORDING],
+        "apple":{"permissions":{(PURPOSE):"Record the route while locked."}}
+    })
+}
+
+#[test]
+fn seeded_ios_location_rejects_unpaired_or_unused_grants() {
+    let app = App::new();
+    let mut doc = location_manifest();
+    for (requires, missing) in [
+        (RECORDING, "requires geolocation"),
+        ("geolocation", RECORDING),
+    ] {
+        let error = location_release(&app, requires, &doc).unwrap_err();
+        assert!(error.contains(missing), "{error}");
+    }
+    for (only, missing) in [(RECORDING, "geolocation"), ("geolocation", RECORDING)] {
+        doc["grants"] = serde_json::json!([only]);
+        assert!(location_release(&app, BOTH, &doc)
+            .unwrap_err()
+            .contains(&format!("Add {missing} ")));
+    }
+}
+
+#[test]
+fn seeded_ios_location_recording_is_ios_only() {
+    let app = App::new();
+    location_release(&app, BOTH, &location_manifest()).unwrap();
+    for path in ["macos/Scanner.swift", "android/Scanner.kt", "web/index.js"] {
+        app.file(&format!("modules/scanner/{path}"), "");
+    }
+    for target in [Target::Macos, Target::Android, Target::Web] {
+        let error = load(&app.0, "local/scanner", target).unwrap_err();
+        assert!(
+            error.contains(RECORDING) && error.contains("iOS"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn seeded_ios_location_refusals_explain_both_safe_configurations() {
+    let app = App::new();
+    for requires in ["geolocation", BOTH] {
+        let mut doc = location_manifest();
+        if requires == "geolocation" {
+            doc["grants"] = serde_json::json!(["geolocation"]);
+        }
+        for field in [
+            "NSLocationAlwaysUsageDescription",
+            "NSLocationAlwaysAndWhenInUseUsageDescription",
+            "host.ios.backgroundModes",
+        ] {
+            let mut other = doc.clone();
+            if field == "host.ios.backgroundModes" {
+                other["host"]["ios"]["backgroundModes"] = serde_json::json!(["location"]);
+            } else {
+                other["apple"]["permissions"][field] = "Track visits.".into();
+            }
+            let error = location_release(&app, requires, &other).unwrap_err();
+            for hint in [
+                field,
+                "When In Use",
+                RECORDING,
+                "allowsBackgroundLocationUpdates",
+                "terminates",
+                PURPOSE,
+            ] {
+                assert!(error.contains(hint), "{error}");
+            }
+        }
+        for blank in [Value::Null, "   ".into()] {
+            doc["apple"]["permissions"][PURPOSE] = blank;
+            assert!(location_release(&app, requires, &doc)
+                .unwrap_err()
+                .contains(PURPOSE));
+        }
+    }
+    for grant in ["geolocation-background", "geolocation.always"] {
+        let mut doc = location_manifest();
+        doc["grants"] = serde_json::json!([grant]);
+        assert!(location_release(&app, grant, &doc)
+            .unwrap_err()
+            .contains("When In Use"));
+    }
+}
+
+#[test]
+fn seeded_ios_location_pins_recording_and_purpose_to_the_binary() {
+    let mut doc = location_manifest();
+    let app = App::new();
+    let reject = |binary: &Release, update: &Release| {
+        assert!(binary.check(update).is_err());
+        assert!(!update
+            .delivery_capabilities()
+            .is_subset(&binary.delivery_capabilities()));
+    };
+    let linked = location_release(&app, BOTH, &doc).unwrap();
+    let mut missing = linked.clone();
+    assert!(missing.grants.remove(&GrantSpec::Capability {
+        name: RECORDING.into()
+    }));
+    reject(&missing, &linked);
+    doc["apple"]["permissions"][PURPOSE] = "Another purpose.".into();
+    let changed = location_release(&app, BOTH, &doc).unwrap();
+    reject(&linked, &changed);
+    doc["grants"] = serde_json::json!(["geolocation"]);
+    let foreground = location_release(&app, "geolocation", &doc).unwrap();
+    reject(&foreground, &changed);
+    doc["apple"]["permissions"][PURPOSE] = "Center the map.".into();
+    reject(
+        &foreground,
+        &location_release(&app, "geolocation", &doc).unwrap(),
+    );
+}
+
+#[test]
+fn ios_device_grants_select_only_the_approved_purpose() {
+    let app = App::new();
+    for (name, key) in [
+        ("device.health-read", "NSHealthShareUsageDescription"),
+        ("device.health-write", "NSHealthUpdateUsageDescription"),
+        ("device.photos-add", "NSPhotoLibraryAddUsageDescription"),
+    ] {
+        let required = [GrantSpec::Capability { name: name.into() }];
+        let access = |target| apple_access(&app.0, "local/scanner", target, &required);
+        let mut doc = serde_json::json!({
+            "grants": [name],
+            "apple": {"permissions": {
+                (key): "  ",
+                "NSPhotoLibraryUsageDescription": "Browse albums."
+            }}
+        });
+        app.file("app.json", &doc.to_string());
+        let Err(error) = access(Target::Ios) else {
+            panic!("accepted a blank purpose for {name}");
+        };
+        assert_eq!(error.missing_purpose, Some(key));
+        assert!(error.message.contains(name));
+        assert!(access(Target::Macos).unwrap().purposes.is_empty());
+
+        doc["apple"]["permissions"][key] = "  Track a workout.  ".into();
+        app.file("app.json", &doc.to_string());
+        assert_eq!(
+            access(Target::Ios).unwrap().purposes,
+            BTreeMap::from([(key.into(), "Track a workout.".into())])
+        );
+    }
+}
+
 #[test]
 fn apple_photo_reader_needs_a_declared_purpose_and_tracks_changes() {
     let app = App::new();
@@ -640,4 +856,264 @@ fn apple_photo_reader_needs_a_declared_purpose_and_tracks_changes() {
     assert!(record("  ")
         .unwrap_err()
         .contains("NSPhotoLibraryUsageDescription"));
+}
+
+#[test]
+fn bindings_preserve_wire_names_and_refuse_ambiguous_fields() {
+    let app = App::new();
+    let file = "modules/barcode/module.contract";
+    for (decl, key) in [
+        ("async read(_: number) -> string", "_"),
+        ("async read(__: string) -> string", "__"),
+        (
+            "async read(ModuleCallError: string, n: number) -> string",
+            "ModuleCallError",
+        ),
+        ("async read(foo-bar: string) -> string", "foo-bar"),
+        ("async read(validate: string) -> string", "validate"),
+        (
+            "async read(ModuleCallError: number) -> string",
+            "ModuleCallError",
+        ),
+        ("view bar-code:\n    prop CodingKeys: string", "CodingKeys"),
+        (
+            "view bar-code:\n    command set(CodingKeys: string) once",
+            "CodingKeys",
+        ),
+    ] {
+        app.file(file, &format!("module:\n  {decl}\n"));
+        let error = declaration(&app.0, "local/barcode").unwrap_err();
+        assert!(
+            error.contains("module.contract") && error.contains(key) && error.contains("fix:"),
+            "{error}"
+        );
+    }
+    for (decl, left, right) in [
+        (
+            "async read(fooBar: string, foo_bar: string) -> string",
+            "fooBar",
+            "foo_bar",
+        ),
+        (
+            "async read(self: string, __self: string) -> string",
+            "self",
+            "__self",
+        ),
+        (
+            "view bar-code:\n    prop fooBar: string\n    prop foo_bar: string",
+            "fooBar",
+            "foo_bar",
+        ),
+        (
+            "view bar-code:\n    command set(self: number, __self: number) once",
+            "self",
+            "__self",
+        ),
+    ] {
+        app.file(file, &format!("module:\n  {decl}\n"));
+        let error = declaration(&app.0, "local/barcode").unwrap_err();
+        for key in [left, right] {
+            assert!(
+                error.contains(&format!("`{key}`")) && error.contains("Rust"),
+                "{error}"
+            );
+        }
+    }
+    app.file(
+        file,
+        "type default = { in: number }\nmodule:\n  async read(default: number) -> default\n",
+    );
+    let schema = interface(&app.0, "local/barcode").unwrap();
+    let swift = codegen::generate_swift6(&schema, "core", "ExactModules")
+        .unwrap()
+        .content;
+    assert!(swift.contains("struct `default`:") && swift.contains("throws -> `default`"));
+    let kt = codegen::generate_kotlin(&schema, "core").unwrap().content;
+    assert!(kt.contains("val `in`: Double"));
+    let ts = codegen::generate_typescript_dts(&schema).content;
+    assert!(ts.contains("read($default: number): Promise<$default>"));
+}
+
+fn meter_schema(source: &str) -> ModuleSchema {
+    let mut schema = parse::read(source, "local/meter").unwrap().0.schema;
+    schema.providers[0].targets = crate::tests::all_targets(&Target::ALL);
+    schema
+}
+
+#[test]
+fn result_names_only_conflict_with_types_the_bindings_use() {
+    for name in [
+        "Option",
+        "Vec",
+        "List",
+        "ExactNativeInstance",
+        "Some",
+        "Ok",
+        "Err",
+        "Array",
+        "Uint8Array",
+        "ExactHandle",
+        "Task",
+        "AsyncStream",
+        "CaseIterable",
+        "CodingKeys",
+        "UI",
+        "VIEWS",
+        "WriteText",
+        "Editor",
+        "Presentations",
+        "Presenter",
+        "Double",
+    ] {
+        let schema = meter_schema(&format!(
+            "type {name} = {{ label: string }}\nmodule:\n  async read() -> {name}\n"
+        ));
+        let export = export::export_declaration_json(&schema).unwrap();
+        let doc: Value = serde_json::from_str(&export).unwrap();
+        assert_eq!(doc["operations"][0]["answers"], name);
+        assert_eq!(doc["shapes"][name]["label"]["type"], "string");
+    }
+}
+
+#[test]
+fn working_identifiers_keep_their_exported_names() {
+    for (words, declaration, key) in [
+        (
+            "receiver get TypeError tailrec fileprivate bool",
+            "module:\n  async read($: string) -> string",
+            "/operations/0/options/$",
+        ),
+        (
+            "then JSONEncoder JSONDecoder target",
+            "module:\n  async read($: number) -> string",
+            "/operations/0/options/$",
+        ),
+        (
+            "Copy later Error Json",
+            "type Reading = { $: string }\nmodule:\n  async read(x: string) -> Reading",
+            "/shapes/Reading/$",
+        ),
+        (
+            "unavailable deinit Bool default_ __owned sliceName",
+            "module:\n  view test-box:\n    command focus($: string) once",
+            "/views/test-box/commands/0/args/0/name",
+        ),
+        (
+            "extern noncopyable noDerivative fields derivative",
+            "module:\n  view test-box:\n    command $(label: string) once",
+            "/views/test-box/commands/0/name",
+        ),
+        (
+            "nonsending setparam static tag number names",
+            "module:\n  view test-box:\n    event $(payload: string)",
+            "/views/test-box/events/0/name",
+        ),
+        (
+            "objc reverse require Operations v companion",
+            "module:\n  async $() -> string",
+            "/operations/0/name",
+        ),
+        (
+            "declare addressWithOwner func Editor LocalMeterCoreSlice dynamicType",
+            "module:\n  view test-box:\n    prop $: number",
+            "/views/test-box/props/0/name",
+        ),
+        (
+            "RawValue Class Key Hashable NaN",
+            "type $ = { label: string }\nmodule:\n  async read(x: string) -> $",
+            "/operations/0/answers",
+        ),
+        (
+            "dependsOn XCTest Option debugger this namespace",
+            "module:\n  view test-box:\n    command $() once",
+            "/views/test-box/commands/0/name",
+        ),
+    ] {
+        for name in words.split_whitespace() {
+            let schema = meter_schema(&declaration.replace('$', name));
+            let export = export::export_declaration_json(&schema).unwrap();
+            let doc: Value = serde_json::from_str(&export).unwrap();
+            let value = doc.pointer(&key.replace('$', name)).expect(name);
+            if key.ends_with('$') {
+                assert!(value.is_object(), "{name}");
+            } else {
+                assert_eq!(value, name);
+            }
+        }
+    }
+}
+
+#[test]
+fn typescript_accepts_symbol_as_a_parameter() {
+    let schema = meter_schema("module:\n  async read(symbol: string) -> string\n");
+    let ts = codegen::generate_typescript_dts(&schema).content;
+    assert!(
+        ts.contains("export function read(symbol: string): Promise<string>;"),
+        "{ts}"
+    );
+}
+
+#[test]
+fn linux_preserves_property_diagnostics_for_unescaped_fields() {
+    let schema = meter_schema("module:\n  view test-box:\n    prop Editor: number\n");
+    let linux = codegen::generate_linux(&schema).unwrap();
+    assert!(
+        linux.contains(
+            r#"props.get("Editor").ok_or("missing editor")?.parse().map_err(|_| "invalid editor")"#
+        ),
+        "{linux}"
+    );
+}
+
+#[test]
+fn emitted_type_references_reserve_their_host_names() {
+    for (host, name, member) in [
+        ("Rust", "Vec", "async send(data: bytes) -> string"),
+        ("Rust", "Vec", "async send(data: string[]) -> string"),
+        (
+            "Rust",
+            "Option",
+            "async send(value: option<string>) -> string",
+        ),
+        ("Kotlin", "List", "async send(data: string[]) -> string"),
+        (
+            "TypeScript",
+            "Array",
+            "async send(data: string[]) -> string",
+        ),
+        (
+            "TypeScript",
+            "Uint8Array",
+            "async send(data: bytes) -> string",
+        ),
+        ("Swift", "Double", "async send(value: number) -> string"),
+        ("Swift", "Double", "view test-box:\n    prop amount: number"),
+        ("Swift", "Double", "stream values: number lossless(2)"),
+        (
+            "Swift",
+            "CancellationError",
+            "stream values: string latest-value",
+        ),
+        ("Swift", "AsyncStream", "stream values: string lossless(2)"),
+        (
+            "Swift",
+            "ExactNativeInstance",
+            "view test-box:\n    prop name: string",
+        ),
+        ("Rust", "Editor", "present show() -> string"),
+        ("Rust", "Presenter", "present show() -> string"),
+        ("Rust", "Presentations", "present show() -> string"),
+    ] {
+        let schema = meter_schema(&format!(
+            "type {name} = {{ label: string }}\nmodule:\n  async read() -> {name}\n  {member}\n"
+        ));
+        let errors = schema.validate().expect_err(member);
+        assert!(
+            errors.iter().any(|e| e.path == format!("shapes.{name}")
+                && e.message.contains(host)
+                && e.message.contains(name)
+                && !e.fix.is_empty()),
+            "{member}: {errors:?}"
+        );
+    }
 }

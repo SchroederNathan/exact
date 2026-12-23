@@ -1,5 +1,6 @@
 //! Standalone expressions over kept scalar slots. The web expression table
 //! supplies the forms and helper definitions (LLP 1177.009).
+use crate::diagnostic::reject_if;
 use crate::{
     expr::{self, Disposition, Helpers},
     plan::Plan,
@@ -66,8 +67,8 @@ impl Expr {
         self.visit(&mut |expr| match expr {
             Self::Fits(_) => *into = into.with(expr::Helper::StringExtent),
             Self::CheckedConcat(_) => *into = into.with(expr::Helper::CheckedConcat),
-            Self::Function(f, _) => {
-                if let Some(helper) = expr::function_helper(*f) {
+            Self::Function(f, args) => {
+                if let (_, Some(helper)) = expr::call_form(*f, |i| args[i].text()) {
                     *into = into.with(helper);
                 }
             }
@@ -161,6 +162,13 @@ impl Expr {
         }
     }
 
+    fn text(&self) -> Option<&str> {
+        match self {
+            Self::Text(s) => Some(s),
+            _ => None,
+        }
+    }
+
     fn known_value(&self) -> Option<Value> {
         match self {
             Self::Number(value) => Some(Value::Number(*value)),
@@ -176,6 +184,18 @@ impl Expr {
             Value::Bool(value) => Some(Self::Bool(value)),
             value => value.as_str().map(|text| Self::Text(text.into())),
         }
+    }
+
+    pub fn initializer(plan: &Plan, code: Code) -> Checked<Self> {
+        crate::plan::scalar_literal(plan, code)
+            .or_else(|| crate::bindings::evaluate(plan, code))
+            .and_then(Self::from_value)
+            .ok_or_else(|| {
+                // Preserve the specific diagnostic for an unsupported call.
+                lower(plan, code)
+                    .err()
+                    .unwrap_or_else(|| "active state needs a constant scalar initializer".into())
+            })
     }
 
     pub fn js(&self) -> String {
@@ -212,7 +232,8 @@ impl Expr {
                 expr::primitive(*op, &operands, true)
             }
             Self::Function(f, args) => {
-                let Disposition::Lowered(form) = expr::function(*f) else {
+                let (Disposition::Lowered(form), _) = expr::call_form(*f, |i| args[i].text())
+                else {
                     unreachable!("admitted standard function {f:?}");
                 };
                 expr::print(form, &args.iter().map(js).collect::<Vec<_>>())
@@ -243,9 +264,7 @@ fn all(mut checks: Args) -> Option<Rc<Expr>> {
 }
 
 fn branch_check(test: &Rc<Expr>, yes: Option<Rc<Expr>>, no: Option<Rc<Expr>>) -> Option<Rc<Expr>> {
-    if yes.is_none() && no.is_none() {
-        return None;
-    }
+    (yes.is_some() || no.is_some()).then_some(())?;
     let pass = || Rc::new(Expr::Bool(true));
     Some(Rc::new(Expr::Choose(
         test.clone(),
@@ -331,6 +350,13 @@ pub(crate) fn lower(plan: &Plan, code: Code) -> Checked<Body> {
     lower_at(plan, code, None, 0, &mut Lowering::default())
 }
 
+pub(crate) fn text(plan: &Plan, code: Code) -> Checked<Option<String>> {
+    Ok(match lower(plan, code)?.value {
+        Expr::Text(value) => Some(value),
+        _ => None,
+    })
+}
+
 pub(crate) fn parameters(plan: &Plan, code: Code, args: &[Expr]) -> Checked<Body> {
     lower_at(plan, code, Some(args), 0, &mut Lowering::default())
 }
@@ -346,10 +372,14 @@ fn scalar_slot(plan: &Plan, id: u32) -> bool {
 
 fn callable(f: Stdlib) -> bool {
     use Stdlib::*;
-    matches!(
+    let scalar = matches!(
         f,
-        ToString | Trim | EscapeHtml | FormatDay | Length | IndexOf | Slice | Includes
-    ) && matches!(expr::function(f), Disposition::Lowered(_))
+        IsEmpty | StartsWith | EndsWith |
+        ToString | Trim | EscapeHtml | Length | IndexOf | Slice | Includes
+        // The runner rounds and compares as JavaScript's Math does.
+        | Floor | Ceil | Round | Max | Min
+    );
+    (scalar || f.localized()) && matches!(expr::function(f), Disposition::Lowered(_))
 }
 
 pub(crate) fn extended(plan: &Plan, code: Code) -> bool {
@@ -525,16 +555,12 @@ fn lower_at(
     depth: usize,
     ctx: &mut Lowering,
 ) -> Checked<Body> {
-    if depth > 32 {
-        return Err("derive depth above 32".into());
-    }
+    reject_if(depth > 32, "derive depth above 32")?;
     let mut frame = Frame::default();
     let mut choices = Vec::<Choice>::new();
     let mut joins = Vec::<(usize, Rc<Expr>, Frame, (usize, usize))>::new();
     let mut writes = Vec::new();
-    let ops = exact_plan::bytecode::instructions(plan.code(code))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("{e:?}"))?;
+    let ops = crate::plan::decode(plan, code).map_err(|e| format!("{e:?}"))?;
     let routed = plan.router.is_some();
     let checked = args.is_some() && !routed;
     for (index, i) in ops.iter().enumerate() {
@@ -563,9 +589,7 @@ fn lower_at(
             Opcode::None => Expr::Option(None),
             Opcode::Some => {
                 let value = pop(&mut frame.stack)?;
-                if value.option() {
-                    return Err("Some lowering (nested option)".into());
-                }
+                reject_if(value.option(), "Some lowering (nested option)")?;
                 Expr::Option(Some(value))
             }
             Opcode::LoadSlot => Expr::Slot(id),
@@ -580,9 +604,7 @@ fn lower_at(
                 }
                 let derive = &plan.derives[id as usize];
                 let body = lower_at(plan, derive.body, args, depth + 1, ctx)?;
-                if !body.writes.is_empty() {
-                    return Err("derive writes state".into());
-                }
+                reject_if(!body.writes.is_empty(), "derive writes state")?;
                 if body.checks.is_empty() && body.staging.is_empty() {
                     ctx.pure.insert((id, depth), body.value.clone());
                 }
@@ -636,11 +658,7 @@ fn lower_at(
             Opcode::Call => {
                 let f = Stdlib::from_wire(id as u8).ok_or("unknown standard function")?;
                 let args = operands(&mut frame.stack, f.arity())?;
-                if f.localized()
-                    && !matches!(args.last().map(Rc::as_ref), Some(Expr::Text(s)) if s.is_empty())
-                {
-                    return Err(format!("Call lowering ({f:?}) in a format locale's table"));
-                }
+                expr::check_format(f, |i| args[i].text())?;
                 call(plan, f, args)
             }
             Opcode::List => Expr::List(operands(&mut frame.stack, id as usize)?),
@@ -700,3 +718,7 @@ fn lower_at(
         temporaries: !ctx.used.is_empty(),
     })
 }
+
+#[cfg(test)]
+#[path = "lowering_tests.rs"]
+pub(crate) mod tests;

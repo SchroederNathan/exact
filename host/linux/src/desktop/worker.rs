@@ -9,15 +9,7 @@ use std::time::{Duration, Instant};
 
 mod input;
 use input::Visits;
-pub(super) use input::{watch_parent, Action, Receipt, Target};
-
-pub(super) struct Port {
-    pub extent: (i32, i32),
-    pub hide_bars: bool,
-    pub quiet: Option<(f64, f64)>,
-    pub rows: Option<(i32, i32)>,
-    pub snap: [scroll::Stops; 2],
-}
+pub(super) use input::{watch_parent, Action, Interactions, Jump, Port, Receipt, Target};
 
 #[cfg(feature = "providers")]
 impl Control {
@@ -120,7 +112,7 @@ pub(super) struct Frame {
     pub step: Step,
     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
     pub reload: bool,
-    pub activation: bool,
+    pub expedite: bool,
     #[cfg(feature = "providers")]
     pub view_commands: Vec<crate::providers::ViewCommand>,
     #[cfg(feature = "account")]
@@ -197,11 +189,16 @@ fn limit_fills(frame: &mut crate::Frame, fills: &mut Vec<paint::Quad>) {
     }
 }
 
+fn reserve_list(controls: &mut Vec<Control>, mounted: usize) {
+    let slots = (1 + 2 * mounted.min(63)).next_power_of_two();
+    controls.reserve(slots.saturating_sub(controls.len()));
+}
+
 fn project<const MOTION: bool>(
     fills: &mut Vec<paint::Quad>,
     host: &Surface<'_>,
     ground: Option<crate::Frame>,
-    visits: Visits,
+    visits: &Visits,
     routed: bool,
     parts: &HashMap<u32, exact_core_engine::ReorderPart>,
     Pictures {
@@ -273,12 +270,10 @@ fn project<const MOTION: bool>(
         let item = scene.item(node).unwrap();
         let flags = item.node.flags;
         // The sparse display omits ordinary boxes. Their children remain visible.
-        let mut meta = companion.nodes.get(&node).cloned().unwrap_or_else(|| {
-            exact_core_engine::TerminalNodeMeta {
-                opacity: 1.,
-                ..Default::default()
-            }
-        });
+        let mut meta = companion
+            .node(node)
+            .cloned()
+            .unwrap_or_else(exact_core_engine::TerminalNodeMeta::plain);
         if matches!(kind, Kind::Button | Kind::Pressable) {
             meta.retain_focus = companion.retains_focus(scene, node);
         }
@@ -507,12 +502,22 @@ fn project<const MOTION: bool>(
                     .row::<exact_scene::ScrollExtent>(node)
                     .map(|(e, _)| (e.width.round() as i32, e.height.round() as i32))
                     .unwrap_or_default();
+                let list = host.engine.list_rows(node);
                 port = Some(Port {
                     extent,
                     hide_bars: flags & flag::SCROLLBARHIDDEN != 0,
                     quiet: host.engine.scroll_quiet_interval(node),
-                    rows: host.engine.list_placement(node)
-                        .and_then(|_| scroll::mounted_rows(scene, &item.children)),
+                    joins_press: host.joins_press,
+                    program: visits.rows.project(
+                        host.engine.plan(),
+                        |name| host.engine.slot_by_name(name),
+                        list,
+                        extent.1,
+                    ),
+                    rows: list.and_then(|_| {
+                        reserve_list(&mut controls, item.children.len());
+                        scroll::mounted_rows(scene, &item.children)
+                    }),
                     snap: scroll::stops(scene, companion, node),
                 });
                 group = true;
@@ -600,11 +605,8 @@ fn project<const MOTION: bool>(
         let ink = symbol_ink
             .get(&style_node)
             .map(|pair| style_palette.pick(*pair))
-            .or_else(|| {
-                style_palette
-                    .text_ink(scene, style_node)
-                    .or_else(|| palette.text_ink(scene, node))
-            });
+            .or_else(|| style_palette.text_ink(scene, style_node))
+            .or_else(|| palette.text_ink(scene, node));
         let style = scene
             .row::<exact_scene::TextStyle>(style_node)
             .map(|(r, _)| *r);
@@ -701,15 +703,10 @@ fn project<const MOTION: bool>(
     let batch = !rows.is_empty() && rows.len() <= MAX_MOVING && ground.is_none();
     let mut staged = paint::paint_with::<true>(
         &host.view,
+        host.sampling,
         host.nav,
         palette,
-        Some(ground.unwrap_or_else(|| crate::Frame {
-            width: host.view.size.0,
-            height: host.view.size.1,
-            pixels: vec![crate::frame::opaque(
-                palette.role(exact_scene::ColourRole::Canvas).unwrap(),
-            )],
-        })),
+        Some(ground.unwrap_or_else(|| host.ground(palette))),
         Vec::new(),
         &mut paint::Scoped(|id, kind, rect, palette| {
             positions.is_none() && native(id, kind, rect, palette)
@@ -717,6 +714,7 @@ fn project<const MOTION: bool>(
         batch.then_some(&mut *fills),
         &|id| effects.get(id),
         None,
+        Default::default(),
     );
     if !fills.is_empty() {
         limit_fills(&mut staged.frame, fills);
@@ -754,6 +752,8 @@ fn project<const MOTION: bool>(
 }
 
 pub(super) struct Channels {
+    pub open_web: Box<dyn Fn(String) + Send>,
+    pub opening: Option<exact_core_plan::lists::program::Handoff>,
     pub scale: i32,
     pub drain_on_close: bool,
     pub system: appearance::System,
@@ -765,13 +765,6 @@ pub(super) struct Channels {
     pub input: Sender<Action>,
     pub events: Receiver<Action>,
     pub frames: UnboundedSender<Result<Frame, String>>,
-}
-
-#[derive(Default)]
-pub(super) struct Interactions {
-    pub(super) routed: bool,
-    pub(super) reorder: bool,
-    pub(super) first: Option<Action>,
 }
 
 mod start;
@@ -790,6 +783,8 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
     symbol_size: f32,
     origin: Instant,
     Channels {
+        open_web,
+        opening,
         scale: _,
         drain_on_close,
         entry: _,
@@ -813,6 +808,7 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
     let clock = move || origin.elapsed().as_secs_f64() * 1000.;
     let mut serial = 0;
     let mut visits = Visits::default();
+    visits.rows = exact_core_plan::lists::program::Visit::new(opening);
     let mut session = |host: &mut B,
                        serial: &mut u64,
                        #[cfg(feature = "signed-live")] update: &mut Option<
@@ -911,11 +907,11 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     if draining {
                         break;
                     }
-                    match account::wait(&events, host.deadline(), clock()) {
+                    match account::wait(&events, &frames, host, clock()) {
                         Action::End => break,
                         Action::Appearance(current) => system = current,
                         Action::Image(url, serial, image) => cache.finish(url, serial, image),
-                        size @ Action::Size(..) => host.input(size)?,
+                        action @ (Action::Size(..) | Action::Retry(_)) => host.input(action)?,
                         _ => host.settle()?,
                     }
                     continue;
@@ -1061,7 +1057,7 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     &mut fills,
                     &surface,
                     ground,
-                    visits,
+                    &visits,
                     interactions.routed,
                     &parts,
                     Pictures {
@@ -1099,7 +1095,7 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     step,
                     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
                     reload: false,
-                    activation,
+                    expedite: receipt.id == 1 || activation,
                     #[cfg(feature = "commands")]
                     epoch,
                     #[cfg(feature = "account")]
@@ -1298,6 +1294,7 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                 _ => {}
             }
             let surface = host.surface();
+            let action = visits.validate(surface.engine, action);
             #[cfg(feature = "commands")]
             if let Action::Command(target, key) = &action {
                 if commands
@@ -1364,6 +1361,13 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                 #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
                 Action::CanvasSize(_) => {}
                 Action::Size(w, h) if dimensions(*w, *h)? != surface.view.size => {}
+                Action::Jump(j) if j.key.is_some() && live(j.owner) => {}
+                Action::Window(t, positions) if live(*t) => {
+                    for position in *positions {
+                        host.input(Action::Scroll(*t, position))?;
+                    }
+                    continue;
+                }
                 Action::Scroll(t, _) | Action::Hover(t, _) if live(*t) => {}
                 Action::Height(t, _) if MOTION && live(*t) => {}
                 Action::Gesture(t, frame, kind)
@@ -1402,7 +1406,7 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     continue;
                 }
                 Action::Press(t) if matches!(shown(*t), Some(Kind::Button | Kind::Pressable)) => {
-                    if input::intercept_press(&surface, *t, host) {
+                    if input::intercept_press(&surface, *t, host, &open_web) {
                         continue;
                     }
                 }
@@ -1463,10 +1467,7 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
             {
                 changed |= host.provider().documents().is_some();
             }
-            activated = matches!(
-                action,
-                Action::Press(_) | Action::Menu(..) | Action::Back(_)
-            );
+            activated = action.activates();
             host.input(action)?;
         }
         host.close()

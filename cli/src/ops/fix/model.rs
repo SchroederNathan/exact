@@ -5,6 +5,8 @@
 //! records, each by one function; nothing else assembles the result. The
 //! verdict is the envelope's, from [`findings`].
 
+use std::collections::BTreeMap;
+use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
 use exact_diag::{ids, Action, Applicability, Diagnostic, FileEdit, Fix, Id, Severity};
@@ -66,19 +68,10 @@ impl Outcome {
     }
 }
 
-/// An edit of a record's fix, before its file is decided.
-#[derive(Clone, Debug)]
-pub struct Asked<'a> {
-    /// The record's place among all records, depth first.
-    pub record: usize,
-    pub fix: &'a Fix,
-    pub edit: &'a FileEdit,
-    pub file: File,
-}
-
 /// An edit, and what became of it.
 #[derive(Clone, Debug)]
 pub struct Item<'a> {
+    /// The record's place among all records, depth first.
     pub record: usize,
     pub fix: &'a Fix,
     pub edit: &'a FileEdit,
@@ -86,21 +79,10 @@ pub struct Item<'a> {
     pub outcome: Outcome,
 }
 
-impl<'a> Item<'a> {
-    pub fn new(asked: Asked<'a>, outcome: Outcome) -> Item<'a> {
-        Item {
-            record: asked.record,
-            fix: asked.fix,
-            edit: asked.edit,
-            file: asked.file,
-            outcome,
-        }
-    }
-}
-
 /// The items of one file with one outcome: what a file row reports.
 pub struct Row<'i, 'a> {
     pub path: &'i str,
+    #[cfg(test)]
     pub identity: &'i Path,
     pub outcome: &'i Outcome,
     pub items: Vec<&'i Item<'a>>,
@@ -110,26 +92,28 @@ pub struct Row<'i, 'a> {
 /// file has one row, or two when it holds both machine-applicable edits and
 /// edits that need a reader.
 pub fn rows<'i, 'a>(items: &'i [Item<'a>]) -> Vec<Row<'i, 'a>> {
-    let mut rows: Vec<Row> = Vec::new();
+    let (mut rows, mut by_file): (Vec<Row<'i, 'a>>, BTreeMap<&'i Path, Vec<usize>>) =
+        (Vec::new(), BTreeMap::new());
     for item in items {
-        let at = rows
-            .iter()
-            .position(|r| r.identity == item.file.identity && *r.outcome == item.outcome);
-        match at {
-            Some(at) => rows[at].items.push(item),
-            None => rows.push(Row {
+        let slots = by_file.entry(&item.file.identity).or_default();
+        if let Some(&at) = slots.iter().find(|&&i| *rows[i].outcome == item.outcome) {
+            rows[at].items.push(item);
+        } else {
+            slots.push(rows.len());
+            rows.push(Row {
                 path: &item.file.written,
+                #[cfg(test)]
                 identity: &item.file.identity,
                 outcome: &item.outcome,
                 items: vec![item],
-            }),
+            });
         }
     }
     rows
 }
 
 /// How many items had each outcome.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct Counts {
     pub applied: usize,
     pub would_apply: usize,
@@ -153,11 +137,17 @@ pub fn counts(items: &[Item]) -> Counts {
 /// The error records, at any depth, that have no edit at all: no item
 /// repairs them, and no file row reports them.
 pub fn without_edits<'r>(items: &[Item], records: &[&'r Diagnostic]) -> Vec<&'r Diagnostic> {
-    let records = records.iter().copied().enumerate();
-    let records = records.filter(|(i, _)| !items.iter().any(|t| t.record == *i));
+    let mut edited = vec![false; records.len()];
+    for item in items {
+        if let Some(slot) = edited.get_mut(item.record) {
+            *slot = true;
+        }
+    }
     records
-        .map(|(_, d)| d)
-        .filter(|d| d.severity == Severity::Error)
+        .iter()
+        .copied()
+        .zip(edited)
+        .filter_map(|(d, has)| (!has && d.severity == Severity::Error).then_some(d))
         .collect()
 }
 
@@ -186,28 +176,28 @@ pub fn next(records: &[&Diagnostic]) -> Vec<Next> {
 }
 
 /// One file per applied row, with what was written.
-pub fn artifacts(items: &[Item]) -> Vec<Artifact> {
-    let rows = rows(items).into_iter();
-    rows.filter_map(|row| match row.outcome {
-        Outcome::Applied(w) => Some(Artifact {
-            path: row.path.to_string(),
-            revision: w.revision.clone(),
-            bytes: w.bytes,
-        }),
-        _ => None,
-    })
-    .collect()
+pub fn artifacts(rows: &[Row<'_, '_>]) -> Vec<Artifact> {
+    rows.iter()
+        .filter_map(|row| match row.outcome {
+            Outcome::Applied(w) => Some(Artifact {
+                path: row.path.to_string(),
+                revision: w.revision.clone(),
+                bytes: w.bytes,
+            }),
+            _ => None,
+        })
+        .collect()
 }
 
 fn help_step(title: &str) -> Fix {
-    Fix::command(title, Applicability::None, ["exact", "help", "fix"])
+    crate::ops::help::step("fix", title)
 }
 
 /// The record of a row that was not applied.
 fn not_applied(row: &Row, reason: &Reason, producer: &Option<Vec<String>>) -> Diagnostic {
     let path = row.path;
     let (message, expected, fixes) = match reason.id {
-        id if id == ids::FIX_STALE_REVISION => {
+        ids::FIX_STALE_REVISION => {
             let mut revisions = row.items.iter().map(|i| &i.edit.revision);
             let expected = revisions.find(|r| **r != reason.detail).cloned();
             let fix = match producer {
@@ -221,12 +211,12 @@ fn not_applied(row: &Row, reason: &Reason, producer: &Option<Vec<String>>) -> Di
             let message = format!("`{path}` changed after its fix was computed");
             (message, expected.unwrap_or_default(), vec![fix])
         }
-        id if id == ids::FIX_EDIT_INVALID => (
+        ids::FIX_EDIT_INVALID => (
             format!("the edits to `{path}` do not fit it"),
             "replacements inside the file, on character boundaries, that do not overlap".into(),
             vec![help_step("Correct the records, or produce them again")],
         ),
-        id if id == ids::FIX_NOT_MACHINE_APPLICABLE => {
+        ids::FIX_NOT_MACHINE_APPLICABLE => {
             let mut fixes: Vec<Fix> = Vec::new();
             for item in &row.items {
                 if !fixes.contains(item.fix) {
@@ -235,7 +225,7 @@ fn not_applied(row: &Row, reason: &Reason, producer: &Option<Vec<String>>) -> Di
             }
             let n = row.items.len();
             let verb = if n == 1 { "needs" } else { "need" };
-            let message = format!("{} to `{path}` {verb} a reader", edits(n));
+            let message = format!("{n} {} to `{path}` {verb} a reader", edits_word(n));
             (message, "a machine-applicable edit".into(), fixes)
         }
         _ => (
@@ -247,14 +237,10 @@ fn not_applied(row: &Row, reason: &Reason, producer: &Option<Vec<String>>) -> Di
         ),
     };
     // A file's other edits may still apply; only these are known not to.
-    let lost = if reason.id == ids::FIX_NOT_MACHINE_APPLICABLE {
-        let n = row.items.len();
-        format!(
-            "{} not applied.",
-            if n == 1 { "It was" } else { "They were" }
-        )
-    } else {
-        format!("`{path}` was not changed.")
+    let lost = match (reason.id, row.items.len()) {
+        (ids::FIX_NOT_MACHINE_APPLICABLE, 1) => "It was not applied.".into(),
+        (ids::FIX_NOT_MACHINE_APPLICABLE, _) => "They were not applied.".into(),
+        _ => format!("`{path}` was not changed."),
     };
     let mut d = Diagnostic::new(reason.id, message)
         .lost(lost)
@@ -264,10 +250,11 @@ fn not_applied(row: &Row, reason: &Reason, producer: &Option<Vec<String>>) -> Di
     d
 }
 
-fn edits(n: usize) -> String {
-    match n {
-        1 => "1 edit".to_string(),
-        n => format!("{n} edits"),
+fn edits_word(n: usize) -> &'static str {
+    if n == 1 {
+        "edit"
+    } else {
+        "edits"
     }
 }
 
@@ -277,10 +264,10 @@ fn edits(n: usize) -> String {
 /// error record is left that no applied item repairs.
 pub fn findings(
     items: &[Item],
+    rows: &[Row<'_, '_>],
     records: &[&Diagnostic],
     producer: &Option<Vec<String>>,
 ) -> Vec<Diagnostic> {
-    let rows = rows(items);
     let mut out: Vec<Diagnostic> = rows
         .iter()
         .filter_map(|row| Some(not_applied(row, row.outcome.reason()?, producer)))
@@ -294,9 +281,7 @@ pub fn findings(
         .expected("a machine-applicable edit")
         .actual(&record.message);
         d.range = record.range.clone();
-        for fix in &record.fixes {
-            d = d.fix(fix.clone());
-        }
+        d.fixes.clone_from(&record.fixes);
         if d.fixes.is_empty() {
             d = d.fix(help_step("Repair it by hand; `fix` applies only edits"));
         }
@@ -306,7 +291,12 @@ pub fn findings(
 }
 
 /// The result, as the row's output schema describes it.
-pub fn result(items: &[Item], records: &[&Diagnostic], dry_run: bool) -> Value {
+pub fn result(
+    items: &[Item],
+    rows: &[Row<'_, '_>],
+    records: &[&Diagnostic],
+    dry_run: bool,
+) -> Value {
     let items_json: Vec<Value> = items
         .iter()
         .map(|i| {
@@ -314,47 +304,46 @@ pub fn result(items: &[Item], records: &[&Diagnostic], dry_run: bool) -> Value {
                     "outcome": i.outcome.word(), "reason": i.outcome.reason_json() })
         })
         .collect();
-    let files: Vec<Value> = rows(items)
+    let files: Vec<Value> = rows
         .iter()
         .map(|r| {
             json!({ "path": r.path, "outcome": r.outcome.word(),
                     "reason": r.outcome.reason_json(), "items": r.items.len() })
         })
         .collect();
-    let c = counts(items);
     json!({
         "dry_run": dry_run,
         "items": items_json,
         "files": files,
-        "counts": { "applied": c.applied, "would_apply": c.would_apply,
-                    "skipped": c.skipped, "failed": c.failed },
+        "counts": counts(items),
     })
 }
 
 /// The result for a terminal: a line per file row, then the counts.
-pub fn text(items: &[Item]) -> String {
-    let mut out = String::new();
-    for row in rows(items) {
-        let because = row
-            .outcome
-            .reason()
-            .map_or(String::new(), |r| format!("  {}: {}", r.id.name, r.detail));
-        let word = row.outcome.word();
-        let n = edits(row.items.len());
-        out.push_str(&format!("{word:<11}  {}  {n}{because}\n", row.path));
+pub fn text(items: &[Item], rows: &[Row<'_, '_>]) -> String {
+    let mut out = String::with_capacity(rows.len() * 48 + 64);
+    for row in rows {
+        let (word, n) = (row.outcome.word(), row.items.len());
+        let _ = write!(out, "{word:<11}  {}  {n} {}", row.path, edits_word(n));
+        if let Some(r) = row.outcome.reason() {
+            let _ = write!(out, "  {}: {}", r.id.name, r.detail);
+        }
+        out.push('\n');
     }
     let c = counts(items);
     if items.is_empty() {
         out.push_str("No edit to apply.\n");
     } else {
-        out.push_str(&format!(
-            "{}: {} applied, {} would apply, {} skipped, {} failed.\n",
-            edits(items.len()),
+        let n = items.len();
+        let _ = writeln!(
+            out,
+            "{n} {}: {} applied, {} would apply, {} skipped, {} failed.",
+            edits_word(n),
             c.applied,
             c.would_apply,
             c.skipped,
             c.failed
-        ));
+        );
     }
     out
 }
