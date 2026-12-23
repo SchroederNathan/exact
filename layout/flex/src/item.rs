@@ -1035,8 +1035,22 @@ impl Item {
         let mut space = self.base_space(s, c, env);
         let a = self.axis;
         let b = 1 - a;
+        // An automatic height can come straight from a single line. Feeding
+        // it back as a limit would split balanced items at zero or after a
+        // negative margin. A minimum can raise that height without capping it.
+        let definite = self.definite_main(c);
+        let natural_column = a == 1
+            && !definite
+            && s.flex_wrap.is_balanced()
+            && crate::intrinsic::wraps_as_column(s)
+            && self.metrics.size[1].is_none()
+            && self
+                .base
+                .is_some_and(|base| base.max(self.metrics.min[1] - self.metrics.edges[1]) == main);
         let main = main + self.metrics.edges[a];
-        space.fixed[a] = Some((main, Definite(self.definite_main(c))));
+        if !natural_column {
+            space.fixed[a] = Some((main, Definite(definite)));
+        }
         space.available[a] = Available::Definite(main);
         let transferred_min = self.transfers_inline_minimum(s);
         // A stretched line must not change limits already used for distribution.

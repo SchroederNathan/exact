@@ -546,6 +546,7 @@ pub(crate) fn simple_max_content_width(
 #[inline]
 pub(crate) fn wraps_as_column(s: &BoxStyle) -> bool {
     s.flex_wrap != FlexWrap::Nowrap
+        && matches!(s.display, Display::Flex | Display::InlineFlex)
         && matches!(
             s.flex_direction,
             FlexDirection::Column | FlexDirection::ColumnReverse

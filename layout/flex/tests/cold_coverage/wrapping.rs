@@ -260,3 +260,70 @@ fn stretching_to_zero_can_split_a_balanced_column() {
         }
     }
 }
+
+fn in_column(parent: BoxStyle, column: BoxStyle, height: f32, margin: f32) -> [LayoutUnit; 3] {
+    let build = |align_items| {
+        let (mut tree, root) = flat(
+            BoxStyle {
+                flex_direction: FlexDirection::Column,
+                align_items,
+                ..parent.clone()
+            },
+            &[],
+        );
+        let key = tree.insert(Some(root), column.clone());
+        tree.insert(Some(key), sized(40., height));
+        let mut last = sized(40., height);
+        last.margin[2] = LengthValue::Px(margin);
+        tree.insert(Some(key), last);
+        (tree, root, key)
+    };
+    let (fast, reference, _) = solve(|| {
+        let (tree, root, _) = build(parent.align_items);
+        (tree, root)
+    });
+    let other = if parent.align_items == AlignItems::FlexStart {
+        AlignItems::Stretch
+    } else {
+        AlignItems::FlexStart
+    };
+    let (tree, root, key) = build(other);
+    let mut style = tree.style(root).clone();
+    style.align_items = parent.align_items;
+    let edited = edits::relaid_by(flex_factory, true, tree, root, &[(root, style)]);
+    let expected = shapes(&reference);
+    assert_eq!(shapes(&fast), expected, "cold");
+    assert_eq!(edited, expected, "edited");
+    let (_, size, offsets) = expected.iter().find(|s| s.0 == key).unwrap();
+    [size.width, size.height, offsets[1].x]
+}
+
+#[test]
+fn a_balanced_column_keeps_one_line_at_its_own_content_height() {
+    use LengthValue::{Auto, Px};
+    for direction in [FlexDirection::Column, FlexDirection::ColumnReverse] {
+        let mut column = BoxStyle {
+            flex_direction: direction,
+            flex_wrap: FlexWrap::Balance,
+            min_size: [Auto, Px(0.)],
+            ..wrapping()
+        };
+        let mut parent = container();
+        assert_eq!(
+            in_column(parent.clone(), column.clone(), 0., 0.),
+            [100., 0., 0.].map(px)
+        );
+        // The parent can still shrink the column to zero.
+        parent.max_size[1] = Px(0.);
+        assert_eq!(
+            in_column(parent, column.clone(), 10., 0.),
+            [100., 0., 50.].map(px)
+        );
+        // A minimum raises the content height without limiting the line.
+        column.min_size[1] = Px(5.);
+        assert_eq!(
+            in_column(container(), column, 10., -20.),
+            [100., 5., 0.].map(px)
+        );
+    }
+}
