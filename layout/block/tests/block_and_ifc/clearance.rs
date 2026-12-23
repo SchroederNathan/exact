@@ -1230,3 +1230,34 @@ fn clearing_one_side_can_expose_a_taller_float_on_the_other() {
         }
     }
 }
+
+#[test]
+fn a_float_clears_from_its_place_after_a_negative_margin() {
+    for (height, nested) in [(20., false), (30., false), (30., true), (32., true)] {
+        for budget in [1, u32::MAX] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, block());
+            tree.insert(Some(root), float(70., 30., FloatSide::Left));
+            let parent = if nested {
+                tree.insert(Some(root), block())
+            } else {
+                root
+            };
+            let mut before = sized(10., height);
+            before.margin[2] = LengthValue::Px(-4.);
+            tree.insert(Some(parent), before);
+            let mut item = float(20., 20., FloatSide::Left);
+            item.clear = ClearSide::Left;
+            tree.insert(Some(parent), item);
+            let mut job = session(tree);
+            let id = run(&mut job, root, 100, budget).root;
+            let y = if nested {
+                let (at, parent) = child(&job, id, 1);
+                at.y + parent.children.get(1).unwrap().offset.y
+            } else {
+                child(&job, id, 2).0.y
+            };
+            assert_eq!(y, px(30), "height {height}, nested {nested}");
+        }
+    }
+}

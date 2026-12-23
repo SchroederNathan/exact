@@ -315,7 +315,9 @@ impl Child {
             margin(f.pending, lm.block_start)
         };
         let base = f.cursor();
-        let y = if f.adjoins { base } else { base + sum(strut) };
+        // A float's margins do not collapse, but it starts after the margin before it.
+        let before = if float { f.pending } else { strut };
+        let y = if f.adjoins { base } else { base + sum(before) };
         let justify = if s.part == Some(BoxPart::RenderedLegend) {
             // Only unprefixed left, right and center move the rendered
             // legend. Its justify-self and the fieldset's justify-items
