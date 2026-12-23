@@ -191,6 +191,8 @@ These are the system interface's own rules, from its guide to writing an app (`d
 
   Nearest sampling is the default. With `smooth-pictures`, a session
   can register a still provider through `Host::smooth_pictures_with`.
+  Apps that supply pictures directly in a `View` can enable
+  `smooth-view-pictures` for both `paint` and `paint_native`.
   For resized pictures, map destination centres to source centres and
   clamp at the edges. Interpolate alpha and premultiplied colour
   bilinearly before applying opacity. Draw directly into the clipped

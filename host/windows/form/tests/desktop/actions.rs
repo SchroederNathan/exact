@@ -5,6 +5,49 @@ const CLIENT: &str = "EXACT_TEST_REVIEW_BUTTON";
 
 #[cfg(feature = "documents")]
 #[test]
+fn seeded_switch_advances_a_pending_save_but_does_not_retry_a_conflict() {
+    use std::{fs, time::Duration};
+    let source = include_str!("../../../../../apps/notes/document/app.contract");
+    let plan = contract::compile(source).unwrap();
+    let mut form = FormPlan::decode(&plan.encode())
+        .unwrap()
+        .open((640, 480))
+        .unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("Camp.md");
+    let file = crate::files::Document::New(path.clone());
+    let mut saves = save::Saves::open(&mut form, Some(file)).unwrap();
+    saves.expedite();
+    assert!(saves.wait().is_none());
+    let page = form.stage().unwrap();
+    let field = &page.fields[0];
+    let mut input = exact_windows_editor::Document::new(field.field, page.revision, "").unwrap();
+    form.present(page.painted).unwrap();
+    form.edit(input.replace(0..0, "Camp").unwrap().unwrap())
+        .unwrap();
+    saves.changed();
+    saves.expedite();
+    assert_eq!(saves.wait(), Some(Duration::ZERO));
+    saves.checkpoint(&mut form);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "Camp");
+    form.edit(input.replace(4..4, "!").unwrap().unwrap())
+        .unwrap();
+    saves.changed();
+    fs::write(&path, "Outside").unwrap();
+    saves.expedite();
+    saves.checkpoint(&mut form);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "Outside");
+    fs::write(&path, "Camp").unwrap();
+    saves.expedite();
+    assert!(saves.wait().is_none());
+    saves.checkpoint(&mut form);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "Camp");
+    saves.write(&mut form, false);
+    assert_eq!(fs::read_to_string(path).unwrap(), "Camp!");
+}
+
+#[cfg(feature = "documents")]
+#[test]
 fn seeded_replace_all_visits_original_text_once_and_refuses_partial_results() {
     let replace = |text: &str, term: &str, insert: &str, ignore| unsafe {
         find::replace_all(
@@ -125,12 +168,15 @@ pub(super) unsafe fn check_save(
     save('B')?;
     assert_eq!(fs::read(path).unwrap(), b"AB");
     note.handle(window, WM_CHAR, WPARAM('C' as usize), LPARAM(1))?;
+    window.handle(window.hwnd, WM_ACTIVATEAPP, WPARAM(0), LPARAM(0))?;
+    window.handle(window.hwnd, WM_ACTIVATEAPP, WPARAM(1), LPARAM(0))?;
     window.handle(window.hwnd, WM_COMMAND, WPARAM(write as usize), LPARAM(0))?;
     let mut input = events.try_iter().filter(|e| !matches!(e, Event::Paint(_)));
     let Some(Event::Edit(edit)) = input.next() else {
         panic!("missing edit before menu save")
     };
     form.edit(edit).unwrap();
+    assert!(matches!(input.next(), Some(Event::Deactivate)));
     assert!(matches!(input.next(), Some(Event::Save)));
     saves.write(form, false);
     assert_eq!(fs::read(path).unwrap(), b"ABC");

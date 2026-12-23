@@ -544,3 +544,128 @@ fn seeded_status_tests_select_amounts_without_reading_inactive_branches() {
         );
     }
 }
+
+#[test]
+fn seeded_lookup_reprices_earlier_orders_undoes_and_reopens() {
+    let source = include_str!("../../../../apps/sheet/Printshop.tsv").trim_end_matches('\n');
+    let (mut app, rx) = open_with_wake(source);
+    let check = |app: &Display<Table>, first, second, total| {
+        assert_eq!(app.host.text("value-F2").as_deref(), Some(first));
+        assert_eq!(app.host.text("value-F3").as_deref(), Some("20"));
+        assert_eq!(app.host.text("value-F4").as_deref(), Some(second));
+        assert_eq!(app.host.text("value-F6").as_deref(), Some(total));
+    };
+    check(&app, "36", "24", "104");
+    click(&mut app, "B3");
+    let (face, shown) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let edit = draft.replace(0..0, "15").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    click(&mut app, "apply");
+    settle(&mut app, &rx);
+    check(&app, "45", "30", "119");
+    check(&open(&export(&mut app)), "45", "30", "119");
+    click(&mut app, "undo");
+    settle(&mut app, &rx);
+    check(&app, "36", "24", "104");
+    assert_eq!(export(&mut app), source);
+}
+
+#[test]
+fn seeded_lookup_reads_only_through_the_first_match_and_only_the_chosen_result() {
+    let app = open(concat!(
+        " Tea \t8\t=xlookup(\"tea\",A1:A4,B1:B4,1/0)\t=XLOOKUP(A1,$A$1:$B$1,A2:B2)\t=XLOOKUP(2,A5:A5,B4:B4,8)\n",
+        "TEA\t=1/0\t=XLOOKUP(4,A1:A3,B1:B3)\t=XLOOKUP(\"4\",A1:A3,B1:B3,3+2)\t=XLOOKUP(2,A5:B6,A5:B6)\n",
+        "4\t7\t=XLOOKUP(5,A1:A3,B1:B3)\t=XLOOKUP(4,A1:A3,B1:B2)\n",
+        "=1/0\t\t=XLOOKUP(9,A1:A4,B1:B4,0)\t=XLOOKUP(A1,A1:A3,D4:D6)\n",
+        "2\t3\t=XLOOKUP(9,A5:B5,A1:B1)\t=XLOOKUP(8,A1:B1,A5:B5)\n",
+        "5\t6\t=IF(1,9,XLOOKUP(2,Z8:Z9,B1:B2))\t=XLOOKUP(5,A6:A6,B6:B6,0+)"
+    ));
+    for (cell, expected) in [
+        ("C1", "8"),
+        ("D1", "#VALUE!"),
+        ("C2", "7"),
+        ("D2", "5"),
+        ("E1", "0"),
+        ("E2", "#REF!"),
+        ("C3", "#N/A"),
+        ("D3", "#REF!"),
+        ("C4", "#DIV/0!"),
+        ("D4", "#CYCLE!"),
+        ("C5", "#N/A"),
+        ("D5", "3"),
+        ("C6", "9"),
+        ("D6", "#ERROR!"),
+    ] {
+        assert_eq!(
+            app.host.text(&format!("value-{cell}")).as_deref(),
+            Some(expected),
+            "{cell}"
+        );
+    }
+}
+
+#[test]
+fn seeded_lookup_reuses_a_catalog_and_refreshes_a_price_after_edit_and_undo() {
+    let mut input = String::from("Product\tRate\tOrder\tQty\tPrice\tTotal");
+    for n in 0..512 {
+        let row = n + 2;
+        input.push_str(&format!(
+            "\nP{:03}\t{}\tP{:03}\t{}\t=XLOOKUP(C{row},$A$2:$A$513,$B$2:$B$513)\t=D{row}*E{row}",
+            n + 1,
+            n % 17 + 2,
+            512 - n,
+            n % 3 + 1
+        ));
+    }
+    input.push_str("\nQuote\t\t\t\t\t=SUM(F2:F513)");
+    let (mut app, rx) = open_with_wake(&input);
+    let key = |app: &mut Display<Table>, name| {
+        app.dispatch(Input::Stroke(name, Held::default(), false), |f, _| Ok(f))
+            .unwrap();
+    };
+    let check = |app: &mut Display<Table>, rate, total| {
+        key(app, "End");
+        assert_eq!(app.host.text("value-E513").as_deref(), Some(rate));
+        assert_eq!(app.host.text("value-F514").as_deref(), Some(total));
+    };
+    check(&mut app, "2", "10207");
+    key(&mut app, "Home");
+    click(&mut app, "B2");
+    let (face, shown) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let edit = draft.replace(0..0, "5").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    click(&mut app, "apply");
+    settle(&mut app, &rx);
+    check(&mut app, "5", "10213");
+    click(&mut app, "undo");
+    settle(&mut app, &rx);
+    check(&mut app, "2", "10207");
+}
+
+#[test]
+fn seeded_lookup_reuses_only_the_first_position_in_the_same_key_range() {
+    let app = open(concat!(
+        "A\t10\t1\t=XLOOKUP(\"B\",A1:A4,B1:B4)\t=XLOOKUP(\"a\",A1:A4,C1:C4)\n",
+        "a\t20\t2\t=XLOOKUP(\"c\",A1:A4,B1:B4)\t=XLOOKUP(\"B\",A1:A4,C1:C4)\n",
+        "B\t30\t3\t=XLOOKUP(\"A\",A2:A4,B2:B4)\t=XLOOKUP(\"B\",A2:A2,B2:B2,0)\n",
+        "=1/0\t40\t4\t=XLOOKUP(1,C1:C4,B1:B4)\t=XLOOKUP(1,B1:B4,C1:C4)"
+    ));
+    for (cell, expected) in [
+        ("D1", "30"),
+        ("E1", "1"),
+        ("D2", "#DIV/0!"),
+        ("E2", "3"),
+        ("D3", "20"),
+        ("E3", "0"),
+        ("D4", "10"),
+        ("E4", "#N/A"),
+    ] {
+        assert_eq!(
+            app.host.text(&format!("value-{cell}")).as_deref(),
+            Some(expected),
+            "{cell}"
+        );
+    }
+}

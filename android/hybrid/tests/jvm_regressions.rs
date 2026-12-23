@@ -457,6 +457,9 @@ object PlainStubParityTest {
     image_kt.push(java.join("symbols/ExactSymbolRenderer.kt"));
     image_kt.push(java.join("images/AppFiles.kt"));
     image_kt.retain(|p| !p.ends_with("ImageSizesStub.kt"));
+    // This app reads the clock but no UTC offset.
+    image_kt.retain(|p| !p.ends_with("ExactWallClockStub.kt"));
+    image_kt.push(java.join("clock/ExactWallClock.kt"));
     image_kt.push(java.join("images/ImageSizes.kt"));
     image_kt.push(java.join("images/ImageStore.kt"));
     image_kt.push(java.join("images/ImageDiskCache.kt"));
@@ -472,6 +475,15 @@ object PlainStubParityTest {
         "kotlinc images without handlers",
     );
     fs::remove_file(image_classes.join("exact/android/images/ImageResultsStubKt.class")).unwrap();
+    let clock = run_checked(
+        jdk.command("javap")
+            .args(["-p", "-c"])
+            .arg(image_classes.join("exact/android/ExactWallClock.class")),
+        "javap ExactWallClock",
+    );
+    for absent in ["OffsetWake", "Offset(", "WallClockSnapshot.copy"] {
+        assert!(!clock.contains(absent), "{absent} in {clock}");
+    }
     let image_cp =
         std::env::join_paths([&stub_android_classes, &image_classes, &android_jar, &stdlib])
             .unwrap();

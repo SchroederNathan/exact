@@ -26,14 +26,14 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   [missing binding](../host/windows/tests/loopback.rs), point to the name
   in Contract. Keep TypeScript's per-file diagnostics for imported code.
 - **Full screen.** Link `full-screen` and set `Sources::FULL_SCREEN` for
-  a Windows display such as Player. With the display focused and no
+  a Windows display such as Player or Files. With the display focused and no
   pointer capture, plain F11 toggles the [window frame](https://devblogs.microsoft.com/oldnewthing/20100412-00/?p=14353).
   Keep the current window and fit its client to its monitor. Save
   [placement](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-windowplacement)
   per window. Restore it on F11 or Escape before handling another
   Escape in Contract. Ignore repeats of both plain keys. Keep the
-  queue, playback and picture size choice in Contract.
-  [Check](../host/windows/tests/desktop/player.rs) normal and
+  queue, playback, preview and picture size choices in Contract.
+  [Check](../host/windows/tests/desktop/mod.rs) normal and
   maximized windows and the original bounds after Restore.
 - **Keyboard focus.** Use the [two Windows focus borders](https://learn.microsoft.com/en-us/windows/apps/develop/input/guidelines-for-visualfeedback)
   for authored faces on a DirectWrite display. Keep the inversion
@@ -274,8 +274,12 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   [Copy and drag](../host/windows/tests/files/selection.rs) always
   offer the opened source, including markup. Switching views cannot
   read the file again.
-  [Check](../host/windows/tests/files/selection.rs) a moved match,
-  a file that changes while open and a match at the 12 KiB limit.
+  Centre the file list and controls in at most 1,120 layout pixels.
+  Keep the filter in place while an expanded text preview narrows to
+  816 pixels including padding. Give the expanded picture the full
+  available width. [Check](../host/windows/tests/files/selection.rs)
+  the reader, picture and filter on resize, a moved match, a file that
+  changes while open and a match at the 12 KiB limit.
   Key the results by the lowercase search term. Start a new set
   of matches at the top, keeping the filter editor mounted.
   Match the row highlight by the same key. Filtering changes the row
@@ -667,6 +671,11 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   closing a window with a draft. Keep the draft on a model switch.
   Keep the two decisions distinct even on a repeated close request.
   An edit withdraws either choice. Neither action sends a message.
+  At the close prompt, offer **Save draft…** for nonempty unsent
+  text without a null character. Exclude the untouched sent question.
+  Write only the draft to a new Markdown file the user chooses.
+  Keep the choice open after saving or canceling. [Check](../host/windows/tests/loopback.rs)
+  that a queued save cannot write a later edit.
   Keep the waiting message in view above a long question. Open
   each answer at its start below a single line of the question.
   Let the reader return to the full question. Give the reading
@@ -1130,6 +1139,23 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     its value or update an aggregate from it. Fill translates
     references in all three arguments. [Check skipped errors,
     active cycles, a 512-row fill and reopening the edited order](../host/windows/tests/sheet/conditions.rs).
+  - Support numeric [XLOOKUP](https://support.microsoft.com/en-us/excel/functions/xlookup-function)
+    with an exact key and equally shaped single rows or columns.
+    Compare a cell, decimal or quoted label as in IF. Read keys
+    through the first match. Read only its result, using the same
+    blank and label rules as a direct reference. On a miss evaluate
+    the optional numeric fallback or return `#N/A`. Check the whole
+    expression before reading cells. Count reads against the ordinary
+    limit and track later rows for incremental updates.
+    [Change a rate, undo and reopen](../host/windows/tests/sheet/conditions.rs)
+    in the [print order](../apps/sheet/Printshop.tsv).
+    For repeated lookups over the same keys, keep the first position
+    of each visited key and the length scanned. Advance only after
+    a successful read. Stop at the match and read the requested
+    result each time. Keep one such index per calculation. Replace
+    it when the key range changes. [Check 512 orders in reverse
+    catalog order, an edit and undo](../host/windows/tests/sheet/conditions.rs)
+    within the 65,536-read limit.
   - In a single cell with an empty draft, offer **Add row** and
     **Add column** at the end of the table. Hide these commands during
     a search visit and when the corresponding growth exceeds a grid
@@ -6840,6 +6866,10 @@ text size. Keep every command on the Format menu.
 
 The [form worker](../host/windows/form/src/desktop/save.rs) starts a
 400 ms timer at the first unsaved edit. Further edits share the deadline.
+On [application deactivation](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-activateapp),
+queue a request behind accepted edits to bring a pending deadline
+forward. Skip this during Save As and close. Keep the worker's normal
+[conflict checks and failure pause](../host/windows/form/tests/desktop/actions.rs).
 At the next opportunity, flush a sibling file, check the original content
 and replace the file. Keep a displaced version if it changed during
 replacement. Name the draft `Draft-<id>.md.pending` and the displaced

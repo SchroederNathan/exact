@@ -440,11 +440,13 @@ impl AxisSizing {
         (start, unit(last.start - start + i64::from(last.base.raw())))
     }
 
-    /// The aligned start of the first track and end of the last, in raw units.
-    pub fn track_span(&self) -> Option<[i64; 2]> {
-        let first = self.tracks.first()?;
-        let last = self.tracks.last()?;
-        Some([first.start, last.start + i64::from(last.base.raw())])
+    /// The aligned start of the first track and end of the last, in raw units. An empty
+    /// axis has one line (CSS Grid 2 §7.1).
+    pub fn track_span(&self) -> [i64; 2] {
+        let (Some(first), Some(last)) = (self.tracks.first(), self.tracks.last()) else {
+            return [self.fit.alignment().0; 2];
+        };
+        [first.start, last.start + i64::from(last.base.raw())]
     }
 
     pub fn positioned_edge(&self, line: i64, start: bool) -> Option<LayoutUnit> {

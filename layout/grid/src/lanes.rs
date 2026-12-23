@@ -398,20 +398,21 @@ enum LanesPhase {
     Publish,
 }
 
+/// An item in its lanes, before it has a size.
+struct LanesPlacement {
+    index: usize,
+    start_lane: usize,
+    span: usize,
+    explicit: bool,
+    stack_pos: i64,
+    geometry: ItemGeometry,
+}
+
 enum LanesPending {
     Intrinsic(usize),
-    Layout {
-        index: usize,
-        start_lane: usize,
-        span: usize,
-        explicit: bool,
-        stack_pos: i64,
-        geometry: ItemGeometry,
-    },
-    PositionedLayout {
-        node: NodeKey,
-        origin: LayoutPoint,
-    },
+    FitInline(LanesPlacement),
+    Layout(LanesPlacement),
+    PositionedLayout { node: NodeKey, origin: LayoutPoint },
 }
 
 /// Full resumable CSS Grid Level 3 Grid Lanes solver (handles intrinsic tracks,
@@ -443,7 +444,11 @@ pub(crate) struct LanesFrame {
     has_item: Vec<bool>,
     cursor: usize,
     index: usize,
+    /// The item whose fit-content width is known and whose layout is next.
+    fitted: Option<LanesPlacement>,
     children: ChildList,
+    /// In a scroll container, each item's place before a relative offset, and its margins.
+    flow: Vec<(LayoutPoint, LayoutSides)>,
     overflow: LayoutRect,
     baselines: Baselines,
     proved: bool,
@@ -481,7 +486,9 @@ impl LanesFrame {
             has_item: Vec::new(),
             cursor: 0,
             index: 0,
+            fitted: None,
             children: ChildList::default(),
+            flow: Vec::new(),
             overflow: LayoutRect::default(),
             baselines: Baselines::default(),
             proved: true,
@@ -822,17 +829,37 @@ impl LanesFrame {
         self.can_bookmark = ctx.provisional.is_none()
             && self.grid_axis == 0
             && !self.ordered
-            && self.out_of_flow.is_empty()
+            // A record numbers its items as the container's children.
+            && self.items.len() == ctx.tree.node_info(ctx.node).children.len()
             && k <= 64
             && geom.writing == Writing::default()
             && geom.basis[0].is_some()
             && !s.is_scroll_container()
             && s.aspect_ratio.is_none();
-        self.overflow_contained = self.can_bookmark && geom.basis[1].is_none();
+        self.overflow_contained = self.can_bookmark && geom.block_holds_content();
         self.phase = LanesPhase::LayoutItems;
     }
 
+    fn ask_placed(&mut self, ctx: &StepContext<'_>, item: LanesPlacement) -> FrameStep {
+        let node = self.items[item.index].node;
+        let space = item.geometry.space;
+        let (kind, pending) = if item.geometry.fit_inline {
+            let input = fit_content_input(&space, ctx.tree.style(node), ctx.tree.epoch(node));
+            (
+                QuestionKind::Intrinsic(input),
+                LanesPending::FitInline(item),
+            )
+        } else {
+            (QuestionKind::Layout(space), LanesPending::Layout(item))
+        };
+        self.pending = Some(pending);
+        crate::GridFrame::child_question(ctx, node, kind)
+    }
+
     fn step_layout_item(&mut self, ctx: &StepContext<'_>) -> Option<FrameStep> {
+        if let Some(item) = self.fitted.take() {
+            return Some(self.ask_placed(ctx, item));
+        }
         let Some(&it) = self.items.get(self.index) else {
             self.index = 0;
             self.phase = if self.out_of_flow.is_empty() {
@@ -886,20 +913,17 @@ impl LanesFrame {
             Ok(g) => g,
             Err(e) => return Some(FrameStep::Refuse(LayoutRefusal::InvalidLength(e))),
         };
-        let child_space = item_geom.space.clone();
-        self.pending = Some(LanesPending::Layout {
-            index: idx,
-            start_lane,
-            span: it.span,
-            explicit: it.explicit.is_some(),
-            stack_pos,
-            geometry: item_geom,
-        });
-        Some(FrameStep::Ask(Question {
-            solver: cs.display.child_solver(),
-            node: it.node,
-            kind: QuestionKind::Layout(child_space),
-        }))
+        Some(self.ask_placed(
+            ctx,
+            LanesPlacement {
+                index: idx,
+                start_lane,
+                span: it.span,
+                explicit: it.explicit.is_some(),
+                stack_pos,
+                geometry: item_geom,
+            },
+        ))
     }
 
     fn step_out_of_flow(&mut self, ctx: &StepContext<'_>) -> Option<FrameStep> {
@@ -974,15 +998,24 @@ impl LanesFrame {
                     sizes.max_content + m_sum,
                 ));
             }
+            (LanesPending::FitInline(mut item), FrameAnswer::Intrinsic(sizes)) => {
+                let style = ctx.tree.style(self.items[item.index].node);
+                let parent = self.geometry.as_ref().unwrap().writing;
+                item.geometry
+                    .resolve_inline_fit(style, parent, Some(sizes), ctx.tree.calc_table())
+                    .map_err(LayoutRefusal::InvalidLength)?;
+                item.geometry.fit_inline = false;
+                self.fitted = Some(item);
+            }
             (
-                LanesPending::Layout {
+                LanesPending::Layout(LanesPlacement {
                     index,
                     start_lane,
                     span,
                     explicit,
                     stack_pos,
                     geometry,
-                },
+                }),
                 FrameAnswer::Layout(fid),
             ) => {
                 let node = self.items[index].node;
@@ -1025,6 +1058,17 @@ impl LanesFrame {
                     x: unit(logical_off[0]),
                     y: unit(logical_off[1]),
                 };
+                if ctx.tree.style(ctx.node).is_scroll_container() {
+                    let [[left, right], [top, bottom]] =
+                        geometry.margin.map(|m| m.map(Option::unwrap_or_default));
+                    let margin = LayoutSides {
+                        top,
+                        right,
+                        bottom,
+                        left,
+                    };
+                    self.flow.push((offset, margin));
+                }
                 if cs.position == Position::Relative && cs.inset != [LengthValue::Auto; 4] {
                     let delta = relative_offset(
                         cs.inset,
@@ -1115,6 +1159,49 @@ impl LanesFrame {
         Ok(())
     }
 
+    /// The items' margin boxes, the lanes and the boxes' own overflow, as in a grid
+    /// (CSS Overflow 3 §2.2).
+    fn scroll_geometry(
+        &self,
+        ctx: &StepContext<'_>,
+        style: &BoxStyle,
+        size: LayoutSize,
+    ) -> Option<Box<ScrollGeometry>> {
+        if !style.is_scroll_container() {
+            return None;
+        }
+        let geom = self.geometry.as_ref().unwrap();
+        let (padding, port) = (geom.padding, style.scrollport(size));
+        let mut content = ScrollContent::default();
+        for (index, placed) in self.children.iter().enumerate() {
+            let (child, overflow) = ctx.arena.with(placed.fragment, |f| {
+                (f.size, f.overflow_for_parent(ctx.tree.style(f.node)))
+            });
+            if let Some(&(flow, margin)) = self.flow.get(index) {
+                content.include_flow(flow, child, margin, padding, [false; 2]);
+                content.include_in_flow(overflow, placed.offset, port, [false; 2]);
+            } else {
+                content.include_positioned(overflow, placed.offset, child, port, [false; 2]);
+            }
+        }
+        let stack = unit(self.running_pos.iter().copied().max().unwrap_or(0));
+        let (mut start, mut lanes) = (geom.start, [stack; 2]);
+        if let Some(&first) = self.track_starts.first() {
+            let count = self.track_starts.len();
+            start[self.grid_axis] = start[self.grid_axis] + unit(first);
+            lanes[self.grid_axis] = span_extent(&self.track_starts, &self.track_sizes, 0, count);
+        }
+        let [x, y] = start;
+        content.include_flow(
+            LayoutPoint { x, y },
+            physical_size(geom.writing, lanes),
+            LayoutSides::default(),
+            padding,
+            [false; 2],
+        );
+        content.finish(style, size, [false; 2])
+    }
+
     fn publish(&mut self, ctx: &StepContext<'_>) -> FrameStep {
         let geom = self.geometry.as_ref().unwrap();
         if matches!(self.kind, QuestionKind::Intrinsic(_)) {
@@ -1136,7 +1223,6 @@ impl LanesFrame {
             [stack_inner + geom.edges[0], self.grid_inner + geom.edges[1]]
         };
         let size = physical_size(geom.writing, logical);
-        let overflow = union(border_box(size), self.overflow, LayoutPoint::default());
         let proof = if geom.definite_block {
             HeightProof::Definite
         } else if self.proved {
@@ -1145,6 +1231,11 @@ impl LanesFrame {
             HeightProof::Unproved
         };
         let s = ctx.tree.style(ctx.node);
+        let scroll = self.scroll_geometry(ctx, s, size);
+        let overflow = scroll.as_deref().map_or_else(
+            || union(border_box(size), self.overflow, LayoutPoint::default()),
+            |scroll| scroll.border_overflow(size),
+        );
         let key = ctx.key.unwrap_or_default();
         let frag = Fragment {
             node: ctx.node,
@@ -1156,6 +1247,7 @@ impl LanesFrame {
             border: s.border,
             baselines: self.baselines,
             children: core::mem::take(&mut self.children),
+            scroll,
             provisional: ctx.provisional,
             ..Default::default()
         };

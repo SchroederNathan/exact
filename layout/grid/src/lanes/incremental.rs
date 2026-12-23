@@ -9,9 +9,7 @@ use crate::geometry::*;
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 use crate::repeat::RepeatPlan;
-use crate::simple_inline::support::{
-    publish_childless, solve_empty_grid_item, solve_leaf_grid_item,
-};
+use crate::simple_inline::support::{publish_childless, solve_childless_item};
 use crate::simple_inline::{plain_item, ItemSolvers};
 use crate::tracks::{unit, SmallBuf};
 use alloc::rc::Rc;
@@ -200,10 +198,6 @@ fn solve_lanes_child(
         return None;
     }
     let (has_kids, is_leaf) = p.solvers.supports(tree, ch, &cinfo)?;
-    // The general solver decides the scroll geometry of a childless scroll container.
-    if !has_kids && cs.is_scroll_container() {
-        return None;
-    }
     let span_size = span_extent(&p.track_starts, &p.track_sizes, at.lane, at.span);
     let mut item_geom = lanes_item_geometry(
         &p.geom,
@@ -218,23 +212,14 @@ fn solve_lanes_child(
     )
     .ok()?;
     let (cid, child_run, child) = if has_kids {
+        if item_geom.fit_inline {
+            return None;
+        }
         let (cid, run, _) =
             cold.layout_child(ctx, (ch, &cinfo), item_geom.space, None, child_prev, budget)?;
         (cid, run, ctx.arena.read_child(cid, cs)?)
     } else {
-        let solved = if is_leaf {
-            solve_leaf_grid_item(
-                tree,
-                ch,
-                cs,
-                &mut item_geom.space,
-                item_geom.fit_inline,
-                cold.leaf_memos,
-                calc,
-            )?
-        } else {
-            solve_empty_grid_item(cs, &item_geom.space, calc)?
-        };
+        let solved = solve_childless_item(tree, ch, cs, &mut item_geom, is_leaf, cold.leaf_memos)?;
         publish_childless(ctx.arena, cold, (ch, &cinfo), &item_geom.space, solved)
     };
     let (f_size, f_ov) = (child.size, child.overflow);
@@ -277,7 +262,7 @@ fn solve_lanes_child(
     }
     let total_w = p.grid_inner + p.geom.edges[0];
     let contained = p.grid_axis == 0
-        && p.geom.basis[1].is_none()
+        && p.geom.block_holds_content()
         && !is_rel
         && m_before >= 0
         && m_after >= 0
@@ -529,7 +514,7 @@ fn try_append_grid_lanes(
     let mut new_items = rec.items.clone();
     let mut checkpoints = rec.checkpoints.clone();
     let mut lanes = LaneState::tail(rec);
-    let mut overflow_contained = rec.overflow_contained && p.geom.basis[1].is_none();
+    let mut overflow_contained = rec.overflow_contained && p.geom.block_holds_content();
     let mut overflow_accum = if overflow_contained {
         LayoutRect::default()
     } else {
@@ -606,7 +591,7 @@ fn try_patch_grid_lanes(
     if n == 0
         || n != rec.items.len()
         || !rec.overflow_contained
-        || p.geom.basis[1].is_some()
+        || !p.geom.block_holds_content()
         || rec.checkpoints.is_empty()
     {
         return None;
@@ -888,7 +873,7 @@ fn solve_cold_grid_lanes(
     } else {
         Vec::new()
     };
-    let mut overflow_contained = p.grid_axis == 0 && p.geom.basis[1].is_none();
+    let mut overflow_contained = p.grid_axis == 0 && p.geom.block_holds_content();
     let mut overflow_accum = LayoutRect::default();
     let mut baselines = Baselines::default();
     let mut proved = true;
@@ -965,7 +950,7 @@ pub(crate) fn try_answer_cold_grid_lanes(
     if !s.display.is_grid_lanes()
         || s.writing != Writing::default()
         || s.aspect_ratio.is_some()
-        || !non_scrolling_overflow(s)
+        || s.is_scroll_container()
         || s.block.is_some()
         || info.has_text
         || info.has_leaf
