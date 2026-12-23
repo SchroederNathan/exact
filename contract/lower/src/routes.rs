@@ -157,6 +157,18 @@ pub(crate) fn route_arm_match(cond: &Expr) -> Option<String> {
     }
 }
 
+pub(super) fn detents(row: &contract_syntax::RouteDecl, android: bool) -> Option<(&str, Span)> {
+    let mut fallback = None;
+    for field in &row.fields {
+        match (field.name.as_str(), &field.value) {
+            (ANDROID_DETENTS, Expr::Str(stops, _)) if android => return Some((stops, field.span)),
+            ("detents", Expr::Str(stops, _)) => fallback = Some((stops.as_str(), field.span)),
+            _ => {}
+        }
+    }
+    fallback
+}
+
 impl Lowerer<'_> {
     pub(super) fn declare_routes(&mut self, file: &File) {
         let Some(routes) = &file.routes else { return };
@@ -203,18 +215,14 @@ impl Lowerer<'_> {
                 self.b
                     .route_sheet_size(id, matches!(&size.value, Expr::Str(s, _) if s == "form"));
             }
-            let mut detents = "";
-            let mut android_detents = None;
+            let stops = detents(row, self.cx.android_target).map_or("", |(stops, _)| stops);
+            self.b.set_route_presentation(id, presentation, stops);
             let mut undimmed = "";
             let mut edge_attached = false;
             let mut scroll_expands = None;
             let mut width_follows = None;
             for field in &row.fields {
                 match (field.name.as_str(), &field.value) {
-                    ("detents", Expr::Str(stops, _)) => detents = stops,
-                    (ANDROID_DETENTS, Expr::Str(stops, _)) if self.cx.android_target => {
-                        android_detents = Some(stops.as_str())
-                    }
                     ("undimmed", Expr::Str(stop, _)) => undimmed = stop,
                     ("edgeAttached", Expr::Bool(edge, _)) => edge_attached = *edge,
                     ("scrollExpands", Expr::Bool(expand, _)) => scroll_expands = Some(*expand),
@@ -224,8 +232,6 @@ impl Lowerer<'_> {
                     _ => {}
                 }
             }
-            self.b
-                .set_route_presentation(id, presentation, android_detents.unwrap_or(detents));
             self.b
                 .route_sheet_options(id, undimmed, edge_attached, scroll_expands, width_follows);
             if row.split {

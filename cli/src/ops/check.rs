@@ -553,7 +553,8 @@ pub(super) fn check_source(
         }
         if host == "android" && request.verb == "check" {
             for (file, text, span) in map.modal_detents() {
-                let message = "Android does not yet apply the sheet heights declared by `detents` on modal routes.";
+                let message =
+                    "Android does not yet apply the sheet heights declared on modal routes.";
                 let mut warning =
                     Diagnostic::new(ids::CHECK_WARNING, message).actual("route.detents");
                 warning.range = locate(file, text, span);
