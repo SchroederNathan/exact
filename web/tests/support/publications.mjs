@@ -1,4 +1,5 @@
 import { test, expect } from 'bun:test';
+import { duoGuest } from './duo-guest.mjs';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { suiteBrowser } from '../../../tools/browser/launch.mjs';
@@ -979,6 +980,8 @@ component App:
         expect(await probes.count()).toBe(0);
       }, path => path.startsWith('/assets/session.') ? new Response(Bun.file(join(out,path))) : undefined);
     });
+    test(`Duo Lab keeps guest document edges separate from sheet padding (dev=${dev})`, () =>
+      duoGuest(build, visit, dev));
 
     test(`Web Owners keeps the composer above the tab bar and the sheet independent (dev=${dev})`, async () => {
       const edges = 'padding-top="var(--exact-safe-area-inset-top, 1px)" padding-right="var(--exact-safe-area-inset-right, 1px)" padding-bottom="var(--exact-safe-area-inset-bottom, 1px)" padding-left="var(--exact-safe-area-inset-left, 1px)"';
