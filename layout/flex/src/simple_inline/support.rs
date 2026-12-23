@@ -528,6 +528,7 @@ pub(super) struct SimpleBox {
 }
 
 impl SimpleBox {
+    #[inline]
     pub(super) fn container(
         s: &BoxStyle,
         space: &ConstraintSpace,
@@ -542,6 +543,7 @@ impl SimpleBox {
         )
     }
 
+    #[inline]
     pub(super) fn resolve(
         s: &BoxStyle,
         basis: [Option<U>; 2],
@@ -562,7 +564,10 @@ impl SimpleBox {
                 if !s.min_size[a].is_zero_px() {
                     min[a] = resolve(s.min_size[a], basis[a].or(Some(ZERO)))?.unwrap_or(edges[a]);
                 }
-                max[a] = resolve(s.max_size[a], basis[a])?;
+                if s.max_size[a] != LengthValue::Auto {
+                    core::hint::cold_path();
+                    max[a] = resolve(s.max_size[a], basis[a])?;
+                }
             }
         }
         Some(Self {
@@ -574,6 +579,7 @@ impl SimpleBox {
         })
     }
 
+    #[inline]
     pub(super) fn clamp(&self, axis: usize, v: U) -> U {
         v.min(self.max[axis].unwrap_or(U::MAX)).max(self.min[axis])
     }
