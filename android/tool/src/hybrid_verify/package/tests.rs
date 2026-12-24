@@ -942,6 +942,8 @@ fn seeded_source_selects_kotlin_sources_by_plan() {
         r#"text "Card""#,
         r#"input aria-label="Name""#,
         r#"textarea aria-label="Notes""#,
+        r#"textarea aria-label="Limited notes" maxlength=0"#,
+        r#"input aria-label="Code" maxlength=4"#,
         CARD,
         THEME,
         TITLE,
@@ -962,6 +964,9 @@ fn seeded_source_selects_kotlin_sources_by_plan() {
         let input = body.starts_with("input ");
         assert!(has("LinkRoleStub.kt"), "{body}");
         assert!(!has("links/LinkRole.kt"), "{body}");
+        let limited = body.contains("maxlength=");
+        assert_eq!(has("FieldLength.kt"), limited);
+        assert_eq!(has("FieldLengthStub.kt"), !limited);
         assert_eq!(has("InputEditText.kt"), input);
         assert_eq!(has("InputEditTextStub.kt"), !input);
         for name in ["RoundedClips", "VirtualHitTest"] {

@@ -134,7 +134,8 @@ pub const DYNAMIC: Links = Links {
         exact_plan::code_pool::PAGING_AVAILABLE,
         true,
     )
-    .with_refusals(),
+    .with_refusals()
+    .with_field_defaults(),
     product: None,
     clipboard: Some(exact_core_plan::admit_clipboard::<true>),
     opcodes: exact_core_eval::supports,
@@ -793,6 +794,9 @@ fn link_product<const EMIT: bool>(
     } else {
         format!("with_timer_delays({property_mask}, PAGED_CODE, {failures})")
     };
+    if !p.declared_defaults().is_empty() {
+        decoder.push_str(exact_plan::code_links::FIELD_DEFAULTS);
+    }
     if !p.refusals.is_empty() {
         decoder.push_str(".with_refusals()");
     }

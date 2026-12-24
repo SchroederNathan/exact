@@ -687,7 +687,7 @@ fn compile_call(
         };
         return Ok(Ty::Bool);
     }
-    if contract_types::records::is_record_call(name, &l.types.shapes) {
+    if contract_types::records::builds_record(name, args, span, scope, &l.types.shapes) {
         return record(l, asm, name, args, scope, locals);
     }
     if let Some((f, shared)) = l.fns.get(name).copied() {

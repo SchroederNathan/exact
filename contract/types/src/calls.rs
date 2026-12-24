@@ -101,7 +101,7 @@ pub(super) fn infer_call(
     if let Some((target, params)) = action_binding(name, args, span, scope, shapes) {
         return component::action_call(name, target, params, args, span, scope, shapes);
     }
-    if records::is_record_call(name, shapes) {
+    if records::builds_record(name, args, span, scope, shapes) {
         return records::infer_record(name, args, span, scope, shapes);
     }
     if let Some((params, ret)) = shapes.fns.get(name) {
@@ -298,7 +298,7 @@ fn action_binding<'a>(
         return None;
     };
     if shapes.fns.contains_key(name)
-        || records::constructs(name, args, shapes)
+        || records::builds_record(name, args, span, scope, shapes)
         || routes::value_call(name, args, scope, shapes)
     {
         return None;

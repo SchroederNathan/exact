@@ -14,6 +14,7 @@ pub(crate) const KOTLIN: &str = "android/hybrid/app/src/main/java/exact/android"
 #[derive(Default)]
 pub(crate) struct Features {
     stub_inputs: bool,
+    field_length: bool,
     keyboard: bool,
     images: bool,
     image_sizes: bool,
@@ -75,6 +76,7 @@ impl Features {
         }
         Self {
             stub_inputs: !crate::uses_single_line_inputs(plan),
+            field_length: exact_core_plan::native_tables::uses_field_length(plan),
             keyboard: crate::uses_ime(plan),
             images,
             image_sizes,
@@ -133,6 +135,7 @@ impl Features {
             (hit_test, "geometry", "VirtualHitTest"),
             (self.decoration, "text", "TextDecoration"),
             (self.keyboard, "keyboard", "KeyboardMotion"),
+            (self.field_length, "fields", "FieldLength"),
         ] {
             if selected {
                 let stub = format!("{name}Stub.kt");
@@ -342,6 +345,7 @@ pub(crate) fn compile_rust(
         "generate Android core links",
     )?;
     for (selected, flag) in [
+        (features.field_length, "--cfg=exact_field_length"),
         (!features.stub_inputs, "--cfg=exact_single_line_inputs"),
         (features.colours, "--cfg=exact_dynamic_colours"),
         (features.child_order, "--cfg=exact_android_child_order"),
