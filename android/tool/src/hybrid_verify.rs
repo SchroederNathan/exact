@@ -106,7 +106,7 @@ impl HybridVerifyOptions {
         Self {
             precompiled_host: true,
             expected_plan: plan.map(exact_plan::Plan::encode),
-            expect_dynamic_colours: plan.is_some_and(exact_core_link::plan_uses_colour_roles),
+            expect_dynamic_colours: plan.is_some_and(exact_core_link::plan_uses_android_palette),
             expect_native_views: Some(false),
             ..Self::default()
         }

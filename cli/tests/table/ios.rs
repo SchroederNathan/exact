@@ -283,6 +283,14 @@ fn ios_distinguishes_an_invalid_filter_from_an_unsupported_surface() {
 }
 
 #[test]
+fn ios_explains_where_to_put_a_blurred_box_margin() {
+    let source = "component App:\n  view:\n    column margin-top=5 filter=\"blur(3px)\"\n";
+    let out = run("exact check ios", &[("app.contract", source.as_bytes())]).0;
+    let error = finding(&out, "value.style.filter").unwrap();
+    assert!(error.message.contains("parent"), "{error:?}");
+}
+
+#[test]
 fn ios_locates_a_refused_filter_and_accepts_the_suggested_blur() {
     let source = r#"component App:
   state query = " "
@@ -1158,6 +1166,29 @@ test "absent":
         !rows[2]["failures"].as_array().unwrap().is_empty(),
         "{rows:?}"
     );
+}
+
+#[test]
+fn scroll_behavior_refusals_name_the_declaration_and_repair() {
+    let source = r#"component App:
+  view:
+    scroll height=100 scroll-behavior="smooth":
+      text "Today"
+"#;
+    for host in ["macos", "android"] {
+        let (report, _) = run(
+            &format!("exact check {host}"),
+            &[("app.contract", source.as_bytes())],
+        );
+        let error = finding(&report, "style.scroll_behavior").unwrap();
+        let range = error.range.as_ref().unwrap();
+        assert_eq!(&source[range.start..range.end], "scroll-behavior");
+        assert!(error
+            .expected
+            .as_deref()
+            .unwrap()
+            .contains("Omit `scroll-behavior`"));
+    }
 }
 
 #[test]

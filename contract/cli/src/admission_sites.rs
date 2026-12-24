@@ -69,6 +69,12 @@ impl SourceMap {
                 errors.push(refusal("share-file-target", span, message.clone()));
             }
         }
+        if let Some(span) = sites.atoms {
+            errors.push(refusal(
+                "lower-atom-field", span,
+                format!("`{target}` cannot draw inline atoms. Remove `atoms` and `atomFaces` to show the source or target web."),
+            ));
+        }
         for (tag, uses) in &sites.svg_filters {
             let mut uses = uses.iter().copied();
             let Some(span) = uses.next() else { continue };
@@ -84,6 +90,9 @@ impl SourceMap {
                 })
                 .collect();
             errors.push(error);
+        }
+        for &span in &sites.grid_reorder {
+            errors.push(crate::collection::grid_refusal(target, span).into());
         }
         for &span in &sites.frame_sizing {
             errors.push(refusal(

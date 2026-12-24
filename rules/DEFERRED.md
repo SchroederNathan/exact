@@ -35,6 +35,12 @@ Without one of the two, a reviewer refuses the change.
   watchOS counter and tvOS scorekeeper to use the shared runtime without a shipping app,
   plus their focused checks. Other work and checks specific to these hosts remain deferred.
   The macOS and Windows waivers below cover staged app-host work.
+  - **Pending watchOS request, 2026-12-23.** The watch host lane requests an owner
+    waiver under LLP 1207 D8 for the companion app and its focused checks in
+    [LLP 1126.002 §4](../llp/1126.002-the-watch-app-and-its-live-driver.rfc.md#4-stages).
+    The proposed consumers are the watch entries of `apps/caltrain` and an
+    authenticator app. The target for iOS `apps/hello` is +0 B (P9). The request
+    grants no new scope and leaves tvOS and the beta release criteria unchanged.
 - **Linux desktop alpha.** An owner waiver on 2026-12-14 admits staged Linux desktop
   work and its focused checks. The first target is Ubuntu x86-64 with `apps/notes`
   ([LLP 1231 §5](../llp/1231-linux-host-on-the-flipper-one-panel.rfc.md)).

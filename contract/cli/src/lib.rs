@@ -23,7 +23,7 @@ pub use build_advice::{
 };
 pub use collection::{
     compile_path_collection_mapped, compile_path_ported, compile_path_ported_for_target,
-    CompiledCollection, PortCompiled,
+    has_mounted_reorder, CompiledCollection, PortCompiled,
 };
 mod activities;
 /// Build-time agent capability manifest and platform projections (LLP 1213.001).
@@ -1484,6 +1484,11 @@ pub fn check_plan_target(
     }
     if let Some(map) = map {
         map.check_host_support(target)?;
+    }
+    if map.is_none() && target != "web" && has_mounted_reorder(plan) {
+        return Err(vec![
+            collection::grid_refusal(target, Span::default()).into()
+        ]);
     }
     module_targets::check_plan_target(plan, target, map, input)?;
     match map.and_then(SourceMap::unpruned) {

@@ -352,6 +352,48 @@ fn links_without_a_refresh_presenter_refuse_either_attribute_and_suggest_a_butto
 }
 
 #[test]
+fn android_link_checks_both_animation_bindings() {
+    for key in ["animation", "-exact-exit-animation"] {
+        let source = format!("view {key}=`breathe 1s ${{count}}ms`");
+        let refusal = emit_android(&feedback_plan(&source)).unwrap_err();
+        assert!(refusal.contains("complete animation string"), "{refusal}");
+    }
+}
+
+#[test]
+fn open_and_baked_button_families_preserve_explicit_inheritance() {
+    let plan = contract::compile(
+        r#"component App:
+  state fam = "inherit"
+  view:
+    button "Go" appearance="auto" font-family=fam
+"#,
+    )
+    .unwrap();
+    let binding = plan
+        .bindings
+        .iter()
+        .find(|b| b.is_style(StyleId::FontFamily))
+        .unwrap();
+    for family in ["inherit", "unset", ""] {
+        let value = exact_plan::Value::str(family);
+        let inherited = Some(exact_core_plan::Declaration::Set(
+            exact_core_plan::StyleValue::Auto,
+        ));
+        assert_eq!(
+            crate::parse_style(&plan, &binding, &value),
+            inherited,
+            "{family}"
+        );
+        assert_eq!(
+            exact_core_plan::parse_scalar_open(&plan, &binding, &value),
+            inherited,
+            "{family}"
+        );
+    }
+}
+
+#[test]
 fn android_links_press_feedback_and_omits_unplayed_keyframe_tracks() {
     for (fixture, refusal) in [
         (

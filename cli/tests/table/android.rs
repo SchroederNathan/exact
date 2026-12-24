@@ -694,3 +694,55 @@ fn a_refused_paragraph_run_keeps_the_sibling_region_binding_error() {
         "{out:?}"
     );
 }
+
+#[test]
+fn android_checks_animation_strings_before_a_hidden_view_can_mount() {
+    let source = r#"keyframes wiggle:
+  from rotate="0deg"
+  to rotate="10deg"
+
+component App:
+  state open = false
+  state delay = 1200
+  action show:
+    open = true
+  view:
+    main:
+      button "Show" press=show
+      if open:
+        view animation=VALUE
+"#;
+    let focus = source.replace("component App:", "type Page = { hasFocus: bool }\ncomponent App:\n  resource page = exactPage() as shape Page");
+    for guard in ["page.hasFocus", "!page.hasFocus"] {
+        let src = focus.replace("VALUE", &format!(r#"({guard} ? "wiggle 5s" : "none")"#));
+        let out = run_app("exact check android", &src);
+        assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+    }
+    for parent in ["main:", "main opacity=(delay / 2000):"] {
+        let source = source.replace("main:", parent);
+        for command in [
+            "exact check android",
+            "exact build android --profile app-drop --plan",
+        ] {
+            for value in [
+                "`wiggle 5s ${delay}ms infinite`",
+                r#"(open ? `wiggle 5s ${delay}ms` : "none")"#,
+            ] {
+                let src = source.replace("VALUE", value);
+                let out = run_app(command, &src);
+                assert_eq!(out.exit_code, 1, "{command} {src}");
+                let issue = finding(&out, "host.android.animation").unwrap();
+                let site = issue.range.as_ref().unwrap();
+                assert_eq!(&src[site.start..site.end], "animation");
+                assert!(issue.expected.as_deref().unwrap().contains("literal"));
+            }
+            for value in [
+                r#""wiggle 5s 1200ms infinite""#,
+                r#"(delay == 1200 ? "wiggle 5s 1200ms" : "none")"#,
+            ] {
+                let out = run_app(command, &source.replace("VALUE", value));
+                assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+            }
+        }
+    }
+}

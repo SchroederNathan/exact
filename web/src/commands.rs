@@ -483,7 +483,7 @@ pub(crate) fn lower(
                 .ok()
                 .and_then(|name| exact_markdown::BlockMove::command(&name))
             {
-                if args.len() != 2 || !plan.facts.replies.editor {
+                if args.len() != 2 || !plan.facts.replies.markdown_editor {
                     return Err(format!(
                         "Use format(id, {command}) with a Markdown textarea."
                     ));

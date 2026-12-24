@@ -167,6 +167,7 @@ selection_flags! {
         mac_reader: false,
         reader_links: false [shown] derived(!base.reader_navigations.is_empty()),
         mac_table: false,
+        mac_type_select: false [hint] from selection::native_property(plan, &[PropId::TypeSelect]),
         selection_events: true,
         composition: false,
         field_length: false,
@@ -323,6 +324,7 @@ selection_flags! {
         nav_chrome: true [hint] => "macosHasNavChrome" from selection::navigation_chrome(plan),
         navigation_scroll: true,
         hidden_bars: true from selection::hidden_bars(plan),
+        header_subtitle: true from selection::header_subtitle(plan),
         header_search: true derived(base.nav_chrome && base.field && selection::header_search(plan)),
         hrefs: true [shown] => "macosHasHrefs" from selection::hrefs(plan),
         drag_links: true from selection::drag_links(plan),
@@ -358,6 +360,7 @@ selection_flags! {
         worlds: false,
         origin: false => "macosUsesOrigin",
         workspace: true from config.workspace.is_some(),
+        workspace_activation: false [shown],
         styled_measure: true,
         tier2: false from selection::needs_tier2_text(plan),
     }
@@ -500,6 +503,9 @@ pub(crate) fn select_with_modules(
     s.document_selection = s.text_selection
         && (s.range_frame || command("removeAllRanges") || listens(NodeType::Text));
     let selection_input = s.field_selection || s.document_selection;
+    s.workspace_columns = config.workspace_columns(plan).unwrap_or_default();
+    s.archive_plan.mac_table = !s.workspace_columns.is_empty();
+    s.workspace_activation = s.archive_plan.mac_table && handles(plan, &[Dblclick]);
     let needs = s.requirements();
     let shown = selection_input || needs.shown || needs.input;
     s.native_events = shown;
@@ -509,6 +515,8 @@ pub(crate) fn select_with_modules(
         || s.image_events.any()
         || selection::shared_native_hints(plan)
         || node_has(plan, NodeType::TextInput, PropId::Type);
+    // The minimal engine leaves the header in the page.
+    s.header_subtitle &= s.native_hints;
 
     s.captured =
         CapturedInputs::for_plan(plan, s.clock || s.dialog_commands, s.scroll, false, shown);
@@ -579,8 +587,6 @@ pub(crate) fn select_with_modules(
                     matches!(name, "focus" | "blur" | "setRangeText")
                 })));
     s.archive_plan.mac_replacements = s.worker_engine && s.replace_text;
-    s.workspace_columns = config.workspace_columns(plan).unwrap_or_default();
-    s.archive_plan.mac_table = !s.workspace_columns.is_empty();
     s.archive_plan.mac_reader = s.worker_engine && s.webview;
 
     s.opening_cover = s.worker_engine

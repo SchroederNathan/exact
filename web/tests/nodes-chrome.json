@@ -563,15 +563,15 @@
   },
   {
    "property": "atoms",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "the editor projects atoms over source ranges"
   },
   {
    "property": "atomStyles",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "the editor projects atoms over source ranges"
   },
   {
    "property": "atomFaces",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "the editor projects atoms over source ranges"
   },
   {
    "property": "reachMargin",
@@ -652,6 +652,14 @@
   {
    "property": "navigationDetentRequest",
    "reason": "the browser has no native sheet detents or grabber"
+  },
+  {
+   "property": "progressiveBlurRadius",
+   "reason": "a rule sets the radius of the material's layer"
+  },
+  {
+   "property": "typeSelect",
+   "reason": "remove `-exact-type-select` and use visible search text outside macOS workspace tables"
   }
  ],
  "View": {

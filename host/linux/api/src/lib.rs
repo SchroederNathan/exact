@@ -669,6 +669,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
     }
     if !missing.is_empty() {
         let mut message = format!("Remove {missing:?} from the Linux entry");
+        exact_core_plan::lists::repair::<{ u32::MAX }>(&missing, &mut message);
         for hint in missing.keys().filter_map(|k| locale_repair(k)) {
             message.push_str(". ");
             message.push_str(hint);
