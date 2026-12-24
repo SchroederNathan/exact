@@ -255,7 +255,7 @@ source-line = ( "url" STRING
 | `next from "/cursor" query "cursor"` | Reads the next cursor at the given JSON Pointer and sends it as a query parameter. Use a separate `pointer` for the items. |
 | `max-pages 25` | Limits a source with `next` to 25 pages. The default is 50 and the range is 1 to 1,000. |
 
-Only `header` can appear more than once in a source. [Resources and mutations](contract.md#resources-and-mutations) shows `source` and `api` in an app. Use `as remote X3RS` for a [server-driven screen](sdui.md) over HTTPS.
+Only `header` can appear more than once in a source. [Resources and mutations](contract.md#resources-and-mutations) shows `source` and `api` in an app. The [server-driven UI demo](sdui.md) declares a source with `as remote X3RS`. On the web, [mount the screen with a script](server-driven-ui.md#draw-the-screen). The declaration alone does not fill a `remote-surface`.
 
 ### collection
 
@@ -1160,7 +1160,7 @@ An element accepts `@media` with `min-width` or `max-width`. Put `prefers-reduce
 
 ### Popover position-area
 
-`position-area` places a popover beside the button that opens it. The web, iOS, macOS and Android accept it, and Linux refuses it.
+`position-area` says which side of its button a [popover](interactions.md#popovers) opens on. The web follows it. iOS, macOS and Android accept every value and place the popover themselves. Linux accepts only `right span-bottom`, on a menu.
 
 | Side | Values |
 | --- | --- |
@@ -1264,7 +1264,7 @@ These events end a drag that resizes or moves an element:
 
 | Event | On | Values | Record | Hosts |
 | --- | --- | --- | --- | --- |
-| `scroll` | `scroll`, `list` | `scrollLeft: number`, `scrollTop: number` | `ScrollEvent` | All five on a virtualized `list`. The web refuses it on a `scroll`. |
+| `scroll` | `scroll`, `list` | `scrollLeft: number`, `scrollTop: number` | `ScrollEvent` | All five. On a `scroll`, the web needs a view that chooses between fixed results, such as `opacity=(stuck ? 1 : 0)`. |
 | `scrollend` | `scroll`, `list` | | | All five |
 | `scrolldragstart` | `scroll` | | | iOS |
 | `scrolldragend` | `scroll` | | `ScrollDragEvent` | None yet |
