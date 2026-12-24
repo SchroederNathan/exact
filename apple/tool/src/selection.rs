@@ -398,9 +398,12 @@ mod account_tests;
 #[path = "selection_tests.rs"]
 mod tests;
 
-/// Only UIKit reads the accent mask to follow a view's tint.
+/// UIKit also reads the accent mask and reports marked text.
 pub fn native_hints(plan: &Plan) -> bool {
-    shared_native_hints(plan) || exact_core_link::plan_paints_accent(plan)
+    shared_native_hints(plan)
+        || marked_input(plan)
+        || composition_end(plan)
+        || exact_core_link::plan_paints_accent(plan)
 }
 
 pub(crate) fn shortcuts(plan: &Plan) -> bool {
@@ -563,6 +566,20 @@ pub(crate) use fields::{
     field_completion, field_handles, field_insets, field_policy, markdown_menu, secure_field_text,
     DatePickers,
 };
+
+pub(crate) fn composition_end(plan: &Plan) -> bool {
+    field_handles(plan, EventKind::Compositionend)
+}
+
+pub(crate) fn marked_input(plan: &Plan) -> bool {
+    fields::inputs(plan).any(|node| {
+        node.handlers.iter().any(|id| {
+            let handler = plan.handler(id);
+            handler.event == EventKind::Input
+                && plan.action(handler.action).params.len > handler.args.len + 1
+        })
+    })
+}
 
 pub(crate) fn field_selection(plan: &Plan) -> bool {
     field_handles(plan, EventKind::Selectionchange)
@@ -1101,8 +1118,33 @@ pub fn navigation_chrome(plan: &Plan) -> bool {
     use PropId::{NavigationBar, NavigationScroll, ViewportFit};
     plan.router.is_some()
         && (native_property(plan, &[NavigationBar, NavigationScroll, ViewportFit])
-            || listens(plan, EventKind::Navigate))
+            || listens(plan, EventKind::Navigate)
+            || replacement_back(plan))
 }
+
+fn replacement_back(plan: &Plan) -> bool {
+    use PropId::{AccessibilityLabel, Disabled, Id, NavigationBack, TestId};
+    let replaces = |node: &NodesRow| {
+        let prop = |key| crate::admit::last_prop(plan, node, key);
+        prop(AccessibilityLabel)
+            .is_some_and(|b| literal_string(plan, b.expr).is_none_or(|s| !s.trim().is_empty()))
+            || prop(TestId).is_some_and(|b| literal_string(plan, b.expr) != Some(""))
+            || prop(Disabled).is_some_and(|b| {
+                exact_core_plan::literal_value(plan, &b) != Some(exact_plan::Value::Bool(false))
+            })
+    };
+    property_values(plan, NavigationBack).any(|code| {
+        let name = literal_string(plan, code);
+        return_if!(name == Some("") => false);
+        plan.nodes.iter().any(|node| {
+            let Some(id) = crate::admit::last_prop(plan, &node, Id) else {
+                return false;
+            };
+            name.is_none_or(|s| may_return_word(plan, &id, s)) && replaces(&node)
+        })
+    })
+}
+
 /// Whether a page can hide its navigation bar.
 pub fn hidden_bars(plan: &Plan) -> bool {
     plan.nodes.iter().any(|node| {

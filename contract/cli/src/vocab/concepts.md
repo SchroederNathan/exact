@@ -1256,7 +1256,7 @@ component App
   a child (a `text`, an `image`).
 
 ## glass: Liquid Glass, a material or a blur behind a box
-names: Liquid Glass, liquid-glass, liquidGlass, material, materials, vibrancy, blur, frosted, UIVisualEffectView, UIGlassEffect, BlurView, GlassView, tintColor, glass tint, tinted glass, isInteractive, UIBlurEffect, dark blur, blur tint, blur intensity, intensity
+names: Liquid Glass, liquid-glass, liquidGlass, material, materials, vibrancy, blur, frosted, UIVisualEffectView, UIGlassEffect, BlurView, GlassView, tintColor, glass tint, tinted glass, isInteractive, UIBlurEffect, dark blur, blur tint, blur intensity, intensity, progressive blur, variable blur, fading blur
 
 Bars, tab bars, sheets and menus are the platform's, glass included: leave them unsaid. A
 surface of your own takes `backgroundMaterial`: `"glass"` or `"glass-clear"` is
@@ -1293,6 +1293,14 @@ component App
   box's own `background-color` is no way to do it, as each host differs: iOS paints it under
   the blur, so it colours what is blurred; the Mac's material covers it; the web and Linux
   paint it in place of the material's tint.
+- `backgroundMaterial="progressive-blur"` blurs what is behind the box most at its top edge and
+  not at all at its bottom, with no tint: a header that floats over a scrolling list.
+  `progressiveBlurRadius` is the blur at the top, a length as in `blur(16px)`, from 0 (none) to
+  100, and 16 when unset. iOS, Android 12 and later, and the web draw it; macOS and Linux refuse it, so choose a
+  uniform material there. System glass behind the box shows through it as a flat tint on iOS.
+  On the web the radius is a number or a choice between numbers, and the material goes on a box
+  around a control or image, not on the element itself. iOS and the web refuse it on a box that
+  scrolls: put it on a box around that one or over it.
 - A navigation bar's buttons share one glass capsule on iOS 26; `buttonStyle="glass"` on
   each gives it a capsule of its own (`contract vocab bar-buttons`).
 - `-exact-glass-tint="rgba(10,12,16,0.55)"` tints the glass itself (`UIGlassEffect.tintColor`);
@@ -1364,20 +1372,21 @@ Use `exact check web`, `exact check ios` or `exact check android` to check the a
 ## status-bar: the phone's status bar icons, and hiding the system bars
 names: status bar, statusbar, setStatusBarStyle, UIStatusBarStyle, preferredStatusBarStyle, system-bars-hidden, statusBarHidden, prefersStatusBarHidden, prefersHomeIndicatorAutoHidden, autoHideHomeIndicator, immersive
 
-`status-bar-style="light-content"` (light text, for a dark surface), `"dark-content"` or
-`"auto"` on any node, bound to state if it changes, sets the status bar on iOS and Android;
-of what the bar sits over, the declaration painted on top wins. `auto` follows the winner's
-scheme; no valid declaration follows the page's scheme. Android's navigation bar icons
-follow the page's scheme independently (LLP 1105 D7). Android's modal routes are covering
-pages, with no native sheet detent or transition completion; see host/android/README.md,
-Edge to edge. `status-bar-animation="fade"` fades a change on iOS alone. Other hosts ignore
-both properties.
+`status-bar-style="light-content"` requests light text on a dark surface.
+Use `"dark-content"` on a light surface or `"auto"` to follow the local
+colour scheme. Bind the value to state to change it with a header.
 
-`system-bars-hidden=true` (or `=toyOpen`) hides the status bar and auto-hides the home
-indicator on iOS, and hides the status and navigation bars on Android (a swipe from the edge
-shows them for a moment), while that node's screen is under them, resolved the same way: a
-`fullscreen` route's wins over the stack, a `medium` sheet's does not (iOS), and a
-descendant's `false` shows them again.
+On Android 11 and later, the last styled box painted at the status bar
+wins. On a page inside the safe area, the first row of content decides.
+The icons keep their contrast during predictive Back. Navigation icons
+follow the system theme, as do both bars on Android 10.
+
+On iOS, the top page controls the icons. A fullscreen presentation
+takes over from the stack. A medium sheet leaves the presenter in
+control. Two more options apply only on iOS (LLP 1105).
+`status-bar-animation="fade"` fades a change. `system-bars-hidden=true`
+requests status bar hiding and home indicator auto-hiding. A descendant’s
+`false` requests visibility.
 
 More: docs/contract-for-agents.md (`status-bar-style`, `system-bars-hidden`)
 

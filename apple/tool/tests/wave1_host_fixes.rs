@@ -702,7 +702,11 @@ fn dialogs_update_disabled_in_place_and_retry_show_mid_transition() {
 const DISPOSE_HARNESS_SWIFT: &str = r#"
 import UIKit
 
-enum SceneTable: UInt32 { case dialog = 1, dialogpart = 2, invocation = 3 }
+enum SceneTable: UInt32 { case dialog = 1, dialogpart = 2, invocation = 3, paint = 4 }
+struct ExactScenePaint {
+  var background_light: UInt32 = 0
+  var background_dark: UInt32 = 0
+}
 enum SceneKind: UInt32 { case box = 1, text = 2, button = 3, field = 4 }
 enum SceneFlag { static let disabled: UInt32 = 1 << 4, editable: UInt32 = 1 << 1 }
 enum SceneNativeEvent: UInt32 { case activate = 1, close = 2, requestclose = 3 }
@@ -716,6 +720,7 @@ final class RadioGroups {
 }
 struct NativeTarget { var target: ExactSceneTarget }
 struct ExactSceneNode {
+  var frame: CGRect { CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)) }
   var node: UInt32 = 0; var generation: UInt32 = 1; var kind: UInt32 = 1; var flags: UInt32 = 0
   var width: Float = 0; var height: Float = 0
 }
@@ -768,7 +773,7 @@ extension SessionView: UINavigationControllerDelegate, UITextFieldDelegate {
   func hostViewController(for view: UIView? = nil) -> UIViewController? { nil }
   var viewportOutlet: UInt32? { nil }
   func fieldCompletionAcknowledged(_ accepted: Bool) {}
-  func take() {}
+  func take(resizingDialog: Bool = false) {}
   func presentDocumentTitle() {}
   func publishWindowActivity() {}
   func presentWaitingModals() {}
@@ -1248,22 +1253,21 @@ mod tab_stacks;
 #[test]
 fn reorder_viewport_tracks_the_native_row_during_inset_changes() {
     let src = include_str!("../../motion/ReorderGesture.swift");
-    let geometry = src.split_once("extension SessionView {").unwrap().0;
+    let geometry = src.split_once("@MainActor\nstruct ReorderState").unwrap().0;
     let resize = include_str!("../../swift/GestureBridge.swift")
         .split_once("@MainActor private func cancelFoldAnimations")
         .unwrap()
         .0;
-    let probe = include_str!("gestures/ReorderViewport.swift");
-    let recognizer = src
-        .split_once("final class ExactReorderRecognizer:")
-        .unwrap()
-        .1;
-    let reset = &recognizer[recognizer.find("override func reset()").unwrap()
-        ..recognizer.find("  func gestureRecognizer(").unwrap()];
-    let probe = probe.replace("// Recognizer reset implementation", reset);
+    let recognizer = &src[src
+        .find("@MainActor\nfinal class ExactReorderRecognizer:")
+        .unwrap()..];
+    let modals = include_str!("../../swift/ModalPresent.swift");
+    let helpers = applier_helpers::extract_applier_animation_helpers(include_str!(
+        "../../swift/Applier.swift"
+    ));
     check_gesture_probe(
-        &format!("{resize}\n{geometry}"),
-        &probe,
+        &format!("{resize}\n{geometry}\n{recognizer}\n{helpers}\n{modals}"),
+        include_str!("gestures/ReorderViewport.swift"),
         "reorder geometry passed",
     );
 }

@@ -526,6 +526,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "cut" => Handler("cut"),
         "paste" => Handler("paste"),
         "beforeinput" => Handler("beforeinput"),
+        "compositionend" => Handler("compositionend"),
         "selectionchange" => Handler("selectionchange"),
         "reachstart" => Handler("reachstart"),
         "intersect" => Handler("intersect"),
@@ -649,6 +650,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "backgroundMaterial" => Prop(BackgroundMaterial),
         "glassGroup" => Prop(GlassGroup),
         "glassInteractive" => Prop(GlassInteractive),
+        "progressiveBlurRadius" => Prop(ProgressiveBlurRadius),
         // The order a trigger's menu shows its rows in (LLP 1115 §2).
         "menuOrder" => Prop(MenuOrder),
         "buttonStyle" => Prop(ButtonStyle),

@@ -204,12 +204,14 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
         &mut full_kt,
     );
     full_kt.push(root.join("android/hybrid/app/src/main/java/exact/android/ExactProtocolStub.kt"));
+    full_kt.push(root.join("android/hybrid/app/src/main/java/exact/android/ExactControlsStub.kt"));
     full_kt.push(root.join("modules/packages/clipboard/android/ClipboardText.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/AndroidHybridRegressionTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/HttpTransportTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/PressAndPriorityTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/OwnerSettleWaitersTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/SplashExitTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/NativePressTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/url/Grants.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/GeometryProjectionTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/MotionPositionsTest.kt"));
@@ -220,11 +222,19 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     full_kt.push(root.join("android/hybrid/tests/jvm/Wave3AccessibilityTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/DatePickerTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/GlyphBackgroundTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/BackdropBlurTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/ImageEventsTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/FontWeightAxisTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/VideoCanvasTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/ListPlacementTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/WallClockTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/SupabaseTest.kt"));
+    collect_files(
+        &root.join("android/hybrid/tests/fixtures/supabase/modules/supabase/android"),
+        "kt",
+        None,
+        &mut full_kt,
+    );
     full_kt.push(root.join("android/hybrid/tests/jvm/VideoControlsTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/DialogSheetTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/GradientCanvasTest.kt"));
@@ -511,6 +521,8 @@ object PlainStubParityTest {
     }
     fs::remove_file(stub_classes.join("exact/android/FieldCommandsStubKt.class")).unwrap();
     let android = stub_classes.join("exact/android");
+    fs::remove_file(android.join("StatusBarStubKt.class")).unwrap();
+    fs::remove_file(android.join("BoxShadowStubKt.class")).unwrap();
     fs::remove_file(android.join("CaretStubKt.class")).unwrap();
     fs::remove_file(android.join("RoundedClipsStubKt.class")).unwrap();
     fs::remove_file(android.join("SceneCommandsKt.class")).unwrap();
@@ -519,6 +531,7 @@ object PlainStubParityTest {
     fs::remove_file(android.join("ExactGradientsStubKt.class")).unwrap();
     fs::remove_file(android.join("ScrollSnapStubKt.class")).unwrap();
     fs::remove_file(android.join("TextDecorationStubKt.class")).unwrap();
+    fs::remove_file(android.join("ExactControlsStubKt.class")).unwrap();
     assert!(!android.join("SettingsNative.class").exists());
     // D8 keeps unused methods and the callbacks Kotlin generates for them.
     let mut keyboard_callers = Vec::new();
@@ -538,6 +551,8 @@ object PlainStubParityTest {
                 "nativeCursorFilter",
                 "caretColor",
                 "ExactGradientsStubKt",
+                "StatusBarStubKt",
+                "BoxShadowStubKt",
                 "FieldCommandsStubKt",
                 "ListRevealsStubKt",
                 "MaterialBackdropStubKt",
@@ -549,6 +564,11 @@ object PlainStubParityTest {
                 "SceneOverflowStubKt",
                 "SceneOverflowIndex",
                 "windowedScroll",
+                "ExactControlsStubKt",
+                "nativeControl",
+                "NativeControl",
+                "tabBar",
+                "indexControl",
             ] {
                 assert!(!contains(name), "plain host retained {name} in {file:?}");
             }
@@ -571,6 +591,9 @@ object PlainStubParityTest {
             "CaretBinding.class",
             "CaretHint.class",
             "GestureController$ScaleSlot.class",
+            "StatusHost.class",
+            "StatusProjection.class",
+            "ShadowHost.class",
             "ChildOrder.class",
             "MaterialBackdrop.class",
             "LinkRole.class",
@@ -617,6 +640,8 @@ object PlainStubParityTest {
         );
         assert_eq!(provider.contains("LinkRoleKt.applyLinkRole:"), selected);
         assert!(!provider.contains("LinkRoleStubKt.applyLinkRole:"));
+        // Both hosts select the stub. No instruction may read or write its field.
+        assert!(!activity.contains("Field controls:"));
         let app = fs::read(host.join("ExactApplication.class")).unwrap();
         for name in ["SettingsKt", "createApp", "getSharedPreferences"] {
             let present = app.windows(name.len()).any(|part| part == name.as_bytes());
@@ -859,12 +884,14 @@ object PlainStubParityTest {
         stdout.contains("AndroidHybridRegressionTest passed"),
         "unexpected JVM output: {stdout}"
     );
-    for suite in ["HttpTransportTest", "ListPlacementTest"] {
+    for suite in [
+        "exact.android.BackdropBlurTest",
+        "exact.android.HttpTransportTest",
+        "exact.android.ListPlacementTest",
+        "exact.local.supabase.SupabaseTest",
+    ] {
         run_checked(
-            jdk.command("java")
-                .arg("-cp")
-                .arg(&run_cp)
-                .arg(format!("exact.android.{suite}")),
+            jdk.command("java").arg("-cp").arg(&run_cp).arg(suite),
             suite,
         );
     }

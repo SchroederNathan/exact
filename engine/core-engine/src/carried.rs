@@ -399,6 +399,7 @@ fn style_index(set: Option<&dyn Set>, key: PropId, names: &[&str]) -> u32 {
         .map_or(0, |index| (index + 1) as u32)
 }
 
+#[cfg(any(exact_native, not(exact_core_no_std)))]
 pub(crate) fn spacing(value: exact_core::style_ir::StyleValue) -> Option<f32> {
     use exact_core::style_ir::StyleValue;
     match value {
@@ -444,6 +445,21 @@ pub(super) fn material_row_in(
             (1, computed_style.map_or(0., resolve_auto_gap))
         } else {
             (2, (value as f32).clamp(0.0, 10000.0))
+        };
+    }
+    // `progressive-blur` (37) reads the authored radius; unset uses 16 pt, and zero or less draws no blur.
+    if row.material == 37 {
+        row.blur_radius = match set.get(PropId::ProgressiveBlurRadius as u16) {
+            Some(Value::Float(bits)) => {
+                let v = f64::from_bits(*bits);
+                if v.is_finite() {
+                    (v as f32).clamp(0.0, 100.0)
+                } else {
+                    16.0
+                }
+            }
+            Some(Value::Int(v)) => (*v as f32).clamp(0.0, 100.0),
+            _ => 16.0,
         };
     }
     // Only glass (21) and glass-clear (22) honor tint and interaction.
@@ -1280,6 +1296,16 @@ pub(super) fn display_fields(
                 any(not(exact_core_product), exact_date_input)
             )) && matches!(kind, Kind::Date | Kind::Time)),
     )?;
+    // The heading row carries the weight of a system face. Hosts resolve any other family
+    // from the text style row.
+    #[cfg(all(exact_typography, exact_family_headings))]
+    if let (Some(_), Some(text), Some(layout)) =
+        (fields.heading, &mut fields.typography, row.layout)
+    {
+        if text.face.family >= 3 {
+            text.weight = layout.text.scene_weight(false).into();
+        }
+    }
     #[cfg(all(exact_native, any(not(exact_core_product), exact_file_input)))]
     if kind == Kind::File {
         if let Some(set) = row.properties.carried() {

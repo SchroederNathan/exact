@@ -584,7 +584,7 @@ impl<'a> NodeContext<'a> {
         }
         let img_auto = crate::img_dims::auto_css(plan, id, tag);
         if !img_auto.is_empty() {
-            style_parts.static_css.push(quote(img_auto));
+            style_parts.static_css.push(quote(&img_auto));
         }
         let style_prefix_len = style_parts.static_css.len();
         let omitted_color = census.paint.is_some()
@@ -1202,7 +1202,8 @@ impl<'a> NodeContext<'a> {
                                 && matches!(tag, "input" | "select"))
                                 || plan.facts.modules.admits_view(plan, &node)))
                         || (*kind == exact_plan::EventKind::Input
-                            && !(census.development || transactional(plan)))
+                            && (!(census.development || transactional(plan))
+                                || crate::modules::is_file_input(plan, id, &node)))
                 })
                 .map(crate::active::events::event_field)
                 .unwrap_or_default();

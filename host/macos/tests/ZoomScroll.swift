@@ -73,6 +73,27 @@ MainActor.assumeIsolated {
     reference.scrollerInsets = zero
     checkTracks()
   }
+  // The pane gets its new safe area before the list fills the last 80 points.
+  // An explicit vertical request can choose the temporary limit itself.
+  list.additionalSafeAreaInsets = zero
+  reference.additionalSafeAreaInsets = zero
+  pane.additionalSafeAreaInsets.bottom = 12
+  let clip = list.contentView
+  for axes: UInt32 in [0, 1, 2] {
+    list.frame = NSMakeRect(0, 80, 400, 220)
+    pane.layoutSubtreeIfNeeded()
+    let start = CGPoint(x: 0, y: 509)
+    clip.scroll(to: start)
+    reference.contentView.scroll(to: start)
+    list.updateExtent(list.flippedDoc.frame.size, paneSize: pane.bounds.size) {
+      list.frame = pane.bounds
+    }
+    precondition(clip.bounds.minY == 500)
+    if axes != 0 { list.acceptScrollRequest(axes) }
+    checkTracks()
+    let expected = axes == 2 ? 500 : reference.contentView.bounds.minY
+    precondition(clip.bounds.minY == expected, "axis \(axes) moved the clip to \(clip.bounds.minY)")
+  }
 }
 
 // AppKit can start and finish a live scroll without changing the legal offset.
@@ -137,6 +158,15 @@ private enum EdgeGesture: CaseIterable {
   precondition(
     clip.bounds == plain.bounds && clip.animator().bounds.origin == target,
     "reveal to \(target) started at \(clip.bounds), AppKit at \(plain.bounds)")
+  // AppKit does not advance animations while the display sleeps. Go to the end without one.
+  if CGDisplayIsAsleep(CGMainDisplayID()) != 0 {
+    print("The display is asleep: the reveal to \(target) was not animated.")
+    NSAnimationContext.runAnimationGroup { context in
+      context.duration = 0
+      clip.animator().setBoundsOrigin(target)
+      plain.animator().setBoundsOrigin(target)
+    }
+  }
   let deadline = Date().addingTimeInterval(2)
   while !finished && Date() < deadline {
     _ = RunLoop.main.run(mode: .default, before: deadline)
