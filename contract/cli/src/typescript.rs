@@ -615,6 +615,10 @@ pub(crate) fn parameter(name: &str) -> Option<String> {
     (key(name) == name && !RESERVED.contains(&name)).then(|| name.into())
 }
 
+pub(crate) fn binding_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('@')
+}
+
 /// Export `export type <Name> = T<id>;` for every uniquely named `TypeKind::Record` in
 /// `plan.types` that does not collide with reserved `app.d.ts` or TypeScript identifiers
 /// (`LLP 1259.005`).
@@ -709,8 +713,7 @@ fn emit_named_record_exports(plan: &Plan, out: &mut String) {
             continue;
         }
         let name = plan.str(row.name);
-        if name.is_empty()
-            || name.starts_with('@')
+        if !binding_name(name)
             || name.starts_with("__")
             || counts.get(name).copied().unwrap_or(0) != 1
             || BUILTIN_EXPORTS.contains(&name)

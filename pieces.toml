@@ -393,6 +393,7 @@ grow = [
   [43, "A web player can show its own element full screen and reset its controls when that ends."],
   [39, "Apps can open source links in Safari or a Custom Tab and resume on dismissal while apps that never open links omit the provider and browser queries."],
   [65, "Publish inline SVG filters on the web. Let the browser draw highlights and shadows inside a stroke."],
+  [3, "An app can choose its layout from whether a split pane is collapsed, with the same window sample that places the panes."],
 ]
 
 [[piece]]
@@ -663,6 +664,7 @@ grow = [
   [14, "Emit the development or production APS environment for push registration (LLP 1209.003 D1)."],
   [30, "The iOS development hosts load an app’s gestures, images, SVG and fonts without relinking, and the stamper identifies plans that need a source build."],
   [1, "A full-screen iOS app can count late UIKit updates without drawing over its content and copy the report on demand."],
+  [1, "An app can choose its layout from whether a split pane is collapsed, with the same window sample that places the panes."],
 ]
 
 [[piece]]
@@ -2343,7 +2345,7 @@ grow = [
   [57, "The engine decides from the changed rows whether a native navigation, tool or tab bar reads any of them, so that changing one text in an app with bars does not compare the whole scene."],
   [24, "Native paragraphs wrap and clamp conditional and repeated links together, and admission identifies invalid mount parents and non-text runs at their declarations."],
   [32, "Apps can update a label beside a snap pager without rebuilding unrelated snap targets."],
-  [46, "Android apps include the localized link label only when a control can be a link, even when its role and destination depend on the same state."],
+  [59, "An app can choose its layout from whether a split pane is collapsed, with the same window sample that places the panes."],
 ]
 
 [[piece]]
@@ -4528,6 +4530,7 @@ grow = [
   [10, "Validate each distinct PNG once and charge each path against both bundle limits (LLP 1231.000 D3)."],
   [11, "Expand PNG rows into the final pixel buffer while preserving interlace order (LLP 1231.000 D3)."],
   [50, "Expand checked opaque PNGs into native pixels and preserve RGBA for catalogue callers (LLP 1231.000 D3)."],
+  [2, "An app can choose its layout from whether a split pane is collapsed, with the same window sample that places the panes."],
 ]
 
 [[piece]]
