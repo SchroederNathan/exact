@@ -2343,6 +2343,7 @@ grow = [
   [57, "The engine decides from the changed rows whether a native navigation, tool or tab bar reads any of them, so that changing one text in an app with bars does not compare the whole scene."],
   [24, "Native paragraphs wrap and clamp conditional and repeated links together, and admission identifies invalid mount parents and non-text runs at their declarations."],
   [32, "Apps can update a label beside a snap pager without rebuilding unrelated snap targets."],
+  [46, "Android apps include the localized link label only when a control can be a link, even when its role and destination depend on the same state."],
 ]
 
 [[piece]]
