@@ -1313,7 +1313,7 @@ To put text on the clipboard, call [`copyText`](#text-and-the-clipboard).
 | `loadedmetadata`, `canplay`, `play`, `playing`, `pause`, `waiting`, `ended`, `seeking`, `seeked`, `ratechange`, `volumechange` | `video`, `audio` | | Web |
 | `timeupdate` | `video`, `audio` | `currentTime: number` | Web |
 | `durationchange` | `video`, `audio` | `duration: number` | Web |
-| `fullscreenchange` | `video` | `fullscreen: bool` | Web |
+| `fullscreenchange` | The element entering or leaving full screen | `fullscreen: bool` | Web |
 | `enterpictureinpicture`, `leavepictureinpicture` | `video`, `image` | | None yet |
 | `pictureinpictureerror` | `image` | `message: string` | None yet |
 | `seekbackward`, `seekforward`, `seekto`, `previoustrack`, `nexttrack`, `stop` | `video` or `audio` with `metadata` | Record: `MediaSessionActionDetails` | None yet |
@@ -1435,7 +1435,7 @@ A host can accept a command and do nothing. For example, `haptic` plays only on 
 | `close()` | Closes the window. | iOS, macOS, Android, Linux |
 | `hideWindow()` | Hides the window. | macOS |
 | `setWindowOpacity(value)` | Sets the window's opacity, from 0 to 1. | macOS |
-| `exitFullscreen()` | Leaves full screen. | macOS |
+| `exitFullscreen()` | Leaves full screen for the app's element on the web or the window on macOS. | Web, macOS |
 
 ### Links, sharing and files
 
@@ -1476,7 +1476,7 @@ A host can accept a command and do nothing. For example, `haptic` plays only on 
 | Command | Does | Hosts |
 | --- | --- | --- |
 | `load(id)`, `fastSeek(id, seconds)` | Loads a `video` or `audio` again, or moves it to a time. | None yet |
-| `requestFullscreen(id)` | Shows a `video` full screen. | None yet |
+| `requestFullscreen(id)` | Asks the browser to show an element full screen. Call it from a press. To [keep custom video controls visible](migrate.md#keep-custom-video-controls-in-full-screen-on-the-web), pass the container's ID. | Web |
 | `requestPictureInPicture(id[, presentation=, title=, width=, height=])`, `exitPictureInPicture()` | Opens and closes a floating picture. | None yet |
 | `playSound(src[, at=, gain=, group=, playbackRate=, pan=])`, `playSounds(hits)` | Plays one or more declared sounds. | None yet |
 | `setSounds(group=, gain=, playbackRate=, pan=, ramp=)`, `stopSounds([group=])` | Changes and stops sounds. | None yet |
