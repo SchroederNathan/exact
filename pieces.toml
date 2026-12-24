@@ -398,6 +398,11 @@ grow = [
   [21, "Apps can omit fields with literal defaults in constructors, imported data and replies while apps without defaults leave the reader out of their fixed products."],
   [3, "Web pages pass the marker of a sandboxed preview through the style escaper before it enters the page."],
   [23, "The publisher asks whether the small script holds each action of a page and selects the script with turns otherwise."],
+  [29, "A split web route keeps the keyed list renderer and separate cache entries whenever one of its reachable loops is not a plain range, so a fetched list beside a fixed range still draws and keeps its drafts and focus."],
+  [648, "Anonymous request routes can serve styled HTML with settled data while CoreEngine checks guards and bounds upstream reads without mounting a native scene."],
+  [16, "A route can search with its own draft and keep the earlier visit’s results when the user goes Back."],
+  [98, "Move a Markdown block from a web field shortcut. Let an app bind its keys to moveBlockUp and moveBlockDown through format."],
+  [1, "A macOS message reader reports clicked web links in order while keeping the message visible, retrying a busy worker and discarding links when the document retires."],
 ]
 
 [[piece]]
@@ -538,6 +543,7 @@ grow = [
   [2, "A web player can show its own element full screen and reset its controls when that ends."],
   [17, "Native paragraphs wrap and clamp conditional and repeated links together, and admission identifies invalid mount parents and non-text runs at their declarations."],
   [4, "Publish inline SVG filters on the web. Let the browser draw highlights and shadows inside a stroke."],
+  [22, "Move a Markdown block from a web field shortcut. Let an app bind its keys to moveBlockUp and moveBlockDown through format."],
 ]
 
 [[piece]]
@@ -1501,6 +1507,8 @@ grow = [
   [16, "Apps can omit fields with literal defaults in constructors, imported data and replies while apps without defaults leave the reader out of their fixed products."],
   [125, "UIKit asks about an edit before it makes it and reports a composition only afterwards, so the host keeps the extents outside the edit, settles marked text that ends without a callback, and trims to the limit without splitting a character."],
   [70, "A macOS app can switch text and regional formats together in each window and restore the system settings even when a local collection supplies the content."],
+  [11, "These lines run an app on the simulator's own clock from its first frame, so its timers and time readings are real while a tool drives it. session: these lines keep each iOS host on the clock it was opened with, check waits while the app runs by itself, and refuse the commands that need a replay."],
+  [19, "A macOS message reader reports clicked web links in order while keeping the message visible, retrying a busy worker and discarding links when the document retires."],
 ]
 
 [[piece]]
@@ -1576,6 +1584,7 @@ grow = [
   [212, "Design checks can compare text lines with nearby elements in one presented browser frame without drawing the text again."],
   [137, "Hostless tests can keep a mutation pending while the app handles a second press and then deliver the original reply."],
   [7, "Apps can omit fields with literal defaults in constructors, imported data and replies while apps without defaults leave the reader out of their fixed products."],
+  [162, "Apple: these lines run an app on the simulator's own clock from its first frame, so its timers and time readings are real while a tool drives it. session: these lines keep each iOS host on the clock it was opened with, check waits while the app runs by itself, and refuse the commands that need a replay."],
 ]
 
 [[piece]]
@@ -2358,6 +2367,10 @@ grow = [
   [21, "The scene, plan and wire carry an optional limit, so a plan without one links and sends nothing."],
   [227, "A macOS app can switch text and regional formats together in each window and restore the system settings even when a local collection supplies the content."],
   [6, "Move the terminal links out of core-link's crate root. The crate root passed 1,500 lines when two landings met."],
+  [171, "Anonymous request routes can serve styled HTML with settled data while CoreEngine checks guards and bounds upstream reads without mounting a native scene."],
+  [268, "A route can search with its own draft and keep the earlier visit’s results when the user goes Back."],
+  [47, "A Badge on iOS follows the surrounding colour scheme when the app supplies label ink and restores its default scheme when the app removes the ink."],
+  [70, "A macOS message reader reports clicked web links in order while keeping the message visible, retrying a busy worker and discarding links when the document retires."],
 ]
 
 [[piece]]
@@ -4947,6 +4960,7 @@ grow = [
   [1, "Keep Mac draft text visible across appearance changes. AppKit can refresh the session while the editor still reports its previous appearance."],
   [1, "The table of selected features names each one, also those that macOS does not have."],
   [24, "A macOS app can switch text and regional formats together in each window and restore the system settings even when a local collection supplies the content."],
+  [82, "A macOS message reader reports clicked web links in order while keeping the message visible, retrying a busy worker and discarding links when the document retires."],
 ]
 
 [[piece]]

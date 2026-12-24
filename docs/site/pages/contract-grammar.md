@@ -1058,7 +1058,7 @@ The compiler has 102 tags, including the headings `h1` to `h6`. Other tags with 
 | `video` | A video. | Web, iOS, macOS, Android |
 | `audio` | A sound with playback events. | Web, iOS |
 | `canvas` | A surface that a module or a game draws. | macOS, Android. The web needs a module or a game that draws it. |
-| `iframe` | Another page. Set `sandbox`. | Web, Android. macOS takes only a local HTML file. |
+| `iframe` | Another page. Set `sandbox`. | Web, Android. macOS takes a local HTML file or a `data:text/html` URL. |
 | `remote-surface`, `widget-surface` | A place for content from a server or a widget. | Web, iOS, macOS, Android |
 
 ### SVG
@@ -1301,7 +1301,7 @@ To put text on the clipboard, call [`copyText`](#text-and-the-clipboard).
 
 | Event | On | Values | Hosts |
 | --- | --- | --- | --- |
-| `load` | `image`, `iframe` | | All five on an `image`. Web and Android on an `iframe`. |
+| `load` | `image`, `iframe` | | All five on an `image`. On an `iframe`, Android, web previews and local macOS documents. |
 | `error` | `image`, `video`, `audio` | `message: string` | iOS, macOS, Android and Linux on an `image`. Web on a `video` or `audio`. |
 | `loadedmetadata`, `canplay`, `play`, `playing`, `pause`, `waiting`, `ended`, `seeking`, `seeked`, `ratechange`, `volumechange` | `video`, `audio` | | Web |
 | `timeupdate` | `video`, `audio` | `currentTime: number` | Web |
@@ -1317,12 +1317,22 @@ To put text on the clipboard, call [`copyText`](#text-and-the-clipboard).
 | Event | On | Values | Record | Hosts |
 | --- | --- | --- | --- | --- |
 | `message` | `canvas`, `iframe` | `data: string` | | macOS and Android. On the web, an `iframe` needs a separately hosted page. |
-| `navigate` | `iframe` | | `FrameNavigation` | Android |
+| `navigate` | `iframe` | | `FrameNavigation` | macOS with `sandbox=""` |
 | `currententrychange`, `navigatesuccess`, `navigateerror` | `iframe` | | `FrameNavigation` | None yet |
 | `newwindow` | `iframe` | | `FrameNewWindow` | None yet |
 | `download` | `iframe` | | `FrameDownload` | None yet |
 | `capture` | `iframe` | | `FrameCapture` | None yet |
 | `userpromptopened` | `iframe` | | `FrameUserPrompt` | None yet |
+
+On macOS, `navigate=` requires a passive frame with `sandbox=""` and no `message=` or `close=` handler. When someone clicks an HTTP or HTTPS link that targets the same frame, the action receives the link in `e.destination`. The frame blocks the navigation even without `preventDefault()`. The message stays visible and the committed URL in `e.url` stays `about:blank`. To open the link in the default browser, call `openURL` in the action.
+
+```contract
+component App
+  action follow(e: FrameNavigation)
+    openURL(e.destination)
+  view
+    iframe src="data:text/html,<a href='https://example.com/'>Read more</a>" sandbox="" navigate=follow
+```
 
 ### Event records
 

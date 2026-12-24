@@ -85,6 +85,7 @@ pub(crate) const DYNAMIC: Links = Links {
     data: Some(
         &SOURCES
             .with_members()
+            .with_visit_inputs()
             .with_failures()
             .with_viewport()
             .with_host_facts()

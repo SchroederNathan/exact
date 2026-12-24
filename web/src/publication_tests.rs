@@ -512,6 +512,50 @@ fn server_driven_documents_do_not_copy_the_hoisted_background() {
 }
 
 #[test]
+fn only_a_markdown_move_command_selects_the_block_editor() {
+    use base64::Engine;
+    let publish = |action: &str, markup: &str| {
+        crate::expr_tests::build(&format!(
+            r#"component App:
+  state body = "moveBlockUp"
+  action apply:
+    {action}
+  view:
+    column:
+      textarea {markup} aria-label="Draft" id="draft" bind=body
+      button "Format" press=apply
+"#
+        ))
+    };
+    let markup = r#"markup="markdown""#;
+    let ordinary = publish(r#"format("draft", "quote")"#, markup).unwrap();
+    let down = r#"format("draft", "moveBlockDown")"#;
+    let moves = publish(down, markup).unwrap();
+    let both = publish(
+        &format!("{down}\n    setRangeText(\"draft\", \"x\")"),
+        markup,
+    )
+    .unwrap();
+    assert!(both.contains("move_block") && both.contains("fieldCommand"));
+    for result in [
+        publish(r#"format("draft", "moveBlockUp", "extra")"#, markup),
+        publish(r#"format("draft", "moveBlockUp")"#, ""),
+    ] {
+        assert!(result.is_err_and(
+            |error| error.contains(r#"Use format(id, "moveBlockUp") with a Markdown textarea"#)
+        ));
+    }
+    let editor = base64::engine::general_purpose::STANDARD
+        .encode(include_bytes!(concat!(env!("OUT_DIR"), "/editor.wasm")));
+    assert!(ordinary.contains(&editor));
+    assert!(!ordinary.contains("move_block"));
+    assert!(ordinary.contains("fieldCommand"));
+    assert!(!moves.contains(&editor));
+    assert!(moves.contains("move_block"));
+    assert!(!moves.contains("fieldCommand"));
+}
+
+#[test]
 fn a_match_that_joins_string_cases_publishes() {
     let html = crate::expr_tests::build(
         r#"component App:

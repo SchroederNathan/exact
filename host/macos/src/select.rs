@@ -50,6 +50,7 @@ macro_rules! selection_flags {
             pub image_events: exact_apple_tool::build::ImageEvents,
             pub route_heights: Vec<(u32, String)>,
             pub reader_loads: Vec<usize>,
+            pub reader_navigations: Vec<usize>,
             pub reader_messages: Vec<usize>,
             pub reader_closes: Vec<usize>,
             pub launch: Vec<String>,
@@ -95,6 +96,7 @@ macro_rules! selection_flags {
                     },
                     $($($flag: $predicate,)?)*
                     reader_loads: crate::reader::listeners($plan, Load),
+                    reader_navigations: crate::reader::listeners($plan, Navigate),
                     reader_messages: crate::reader::listeners($plan, Message),
                     reader_closes: crate::reader::listeners($plan, Close),
                     worker_font_weights: worker_font_weights($plan),
@@ -143,7 +145,8 @@ macro_rules! selection_flags {
                 add("store", mac_store.is_some() || mac_store_package.is_some() || !mac_store_sources.is_empty());
                 add("launch", !self.launch.is_empty());
                 add("route_heights", !self.route_heights.is_empty());
-                add("reader", !self.reader_loads.is_empty() || !self.reader_messages.is_empty() || !self.reader_closes.is_empty());
+                add("reader", !self.reader_loads.is_empty() || !self.reader_navigations.is_empty()
+                    || !self.reader_messages.is_empty() || !self.reader_closes.is_empty());
                 flags
             }
         }
@@ -162,6 +165,7 @@ selection_flags! {
         debug_info: false from release,
         appkit_host: true from true,
         mac_reader: false,
+        reader_links: false [shown] derived(!base.reader_navigations.is_empty()),
         mac_table: false,
         selection_events: true,
         composition: false,
