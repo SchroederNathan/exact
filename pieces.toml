@@ -3330,6 +3330,7 @@ grow = [
   [119, "Keep per box whether its style suits the cold flex path, so that a first layout does not ask again, and store what a resize replaces once for its root and in smaller records (LLP 1186.006 D6)."],
   [170, "Release, compare and store the layouts a resize replaces with fewer steps and allocations, and keep the rows of a list as places where an edit can stop (LLP 1186, 1186.006)."],
   [3, "Hold a stretched item with a preferred ratio at the width of its content in a row of definite height, as Chromium does (LLP 1186.000 S5.7)."],
+  [212, "Choose the breaks of balanced flex lines, and resolve the gaps and limits of ordinary wrapping at the fitted width as Chromium does (LLP 1186.000 S5.3)."],
 ]
 
 [[piece]]
