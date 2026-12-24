@@ -107,6 +107,13 @@ Without one of the two, a reviewer refuses the change.
 
 ## Authoring and verification
 
+- **Kept secrets from stateless TypeScript** (LLP 1172.009.000 D1–D6,
+  LLP 1209.001 D1). The beta waiver requested on 2026-12-23 is pending.
+  The watch host team proposes `exact:secrets` for the phone and watch
+  entries of an authenticator app. Stateless calls could read declared
+  `secret.keep` names. Only a one-shot `send` could write or remove them.
+  Sign-in and header credentials stay with the account door. The proposal
+  allows only reads on watchOS and excludes the web.
 - **Refusing unnamed dialogs on non-web hosts** (LLP 1172.024 V11).
   Web admission checks `dialog` elements and literal `dialog` and `alertdialog`
   roles (LLP 1172.011 E6). Extend the check to each other host once its
