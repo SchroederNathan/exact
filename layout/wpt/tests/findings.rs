@@ -18,10 +18,13 @@ fn zoomed_float_wrap_keeps_the_target_on_the_next_line() {
     </div>"#;
     admit(page, "<script>checkLayout('#target')</script>");
 
-    // A box that takes its width from an unscaled container does not scale as a whole.
-    let auto = r#"<div style="width:400px"><div style="zoom:2">
-        <div id="t" data-expected-width="200"></div></div></div>"#;
-    refuse(auto, CHECK, "zoom without a width");
+    // A size changes with the scale, and an automatic width comes from an unscaled container.
+    for page in [
+        r#"<div id="t" style="width:100px;zoom:2" data-expected-bounding-client-rect-width="200"></div>"#,
+        r#"<div style="zoom:2"><div id="t" data-offset-x="0"></div></div>"#,
+    ] {
+        refuse(page, CHECK, "zoom geometry");
+    }
 }
 
 mod alignment;

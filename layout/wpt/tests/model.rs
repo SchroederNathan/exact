@@ -450,9 +450,17 @@ fn compute(
                     continue;
                 }
                 "zoom" => {
-                    // The solvers keep unscaled pixels, which hold for a box that scales as a whole.
-                    if !get("width").is_some_and(|width| width.ends_with("px")) {
-                        return Err("zoom without a width".into());
+                    // The solvers keep unscaled pixels. A box with a width in px scales as a whole,
+                    // and a checked zero is zero at every scale.
+                    let zero = |(key, value): (&String, &String)| {
+                        !key.starts_with("data-") || value == "0"
+                    };
+                    let mut attributes = doc.elements.iter().flat_map(|node| &node.attrs);
+                    if !get("width").is_some_and(|width| width.ends_with("px"))
+                        || !doc.actions.is_empty()
+                        || !attributes.all(zero)
+                    {
+                        return Err("zoom geometry".into());
                     }
                     reading_extras.push_str(&format!("zoom:{value};"));
                     continue;
