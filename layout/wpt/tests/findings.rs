@@ -8,6 +8,17 @@ use crate::{
     Outcome,
 };
 
+#[test]
+fn zoomed_float_wrap_keeps_the_target_on_the_next_line() {
+    let page = r#"<div style="position:relative;width:254px;zoom:0.8">
+        <canvas style="float:left;width:30%" width="1" height="1"></canvas>
+        <canvas style="float:left;width:30%" width="708" height="708"></canvas>
+        <canvas id="target" style="float:left;width:60%" width="2" height="1"
+            data-offset-x="0"></canvas>
+    </div>"#;
+    admit(page, "<script>checkLayout('#target')</script>");
+}
+
 mod alignment;
 pub(crate) mod auto_placement;
 mod baselines;

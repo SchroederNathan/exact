@@ -449,6 +449,10 @@ fn compute(
                     reading_extras.push_str(&format!("{name}:{value};"));
                     continue;
                 }
+                "zoom" => {
+                    reading_extras.push_str(&format!("zoom:{value};"));
+                    continue;
+                }
                 "margin-trim" => {
                     margin_trim = values::margin_trim(value)?;
                     reading_extras.push_str(&format!("margin-trim:{value};"));
