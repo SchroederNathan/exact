@@ -450,6 +450,10 @@ fn compute(
                     continue;
                 }
                 "zoom" => {
+                    // The solvers keep unscaled pixels, which hold for a box that scales as a whole.
+                    if !get("width").is_some_and(|width| width.ends_with("px")) {
+                        return Err("zoom without a width".into());
+                    }
                     reading_extras.push_str(&format!("zoom:{value};"));
                     continue;
                 }

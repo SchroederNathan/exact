@@ -17,6 +17,11 @@ fn zoomed_float_wrap_keeps_the_target_on_the_next_line() {
             data-offset-x="0"></canvas>
     </div>"#;
     admit(page, "<script>checkLayout('#target')</script>");
+
+    // A box that takes its width from an unscaled container does not scale as a whole.
+    let auto = r#"<div style="width:400px"><div style="zoom:2">
+        <div id="t" data-expected-width="200"></div></div></div>"#;
+    refuse(auto, CHECK, "zoom without a width");
 }
 
 mod alignment;
