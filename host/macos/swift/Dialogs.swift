@@ -347,7 +347,9 @@ final class MacDialogHost {
   }
 
   /// Handle pressing an invoker (`commandfor` / `command`) or a dialog action part (`part == 4`).
-  func handleInvokerOrPart(_ buttonId: UInt32, _ snapshot: Snapshot, _ mouseValue: String) -> Bool {
+  @MainActor func handleInvokerOrPart(
+    _ buttonId: UInt32, _ snapshot: Snapshot, _ mouseValue: String
+  ) -> Bool {
     let row: ExactSceneInvocation? = snapshot.row(buttonId, .invocation)
     let inv = row?.command == 0 ? nil : row
     let part: ExactSceneDialogPart? = snapshot.row(buttonId, .dialogpart)
@@ -359,7 +361,10 @@ final class MacDialogHost {
     let opening = partOwner.flatMap { id in stack.first { $0.node == id } }
     let targetGeneration = inv.flatMap { snapshot.node($0.target)?.generation }
     // Native event wire: activate = 0.
-    if postAppNativeEvent(session, target, 0, mouseValue, snapshot) { host.take() }
+    if postAppNativeEvent(session, target, 0, mouseValue, snapshot) {
+      activateNativeModules(host)
+      host.take()
+    }
     if let owner = partOwner {
       // Taking the action can close and reopen this dialog.
       guard let opening, stack.contains(where: { $0 === opening }) else { return true }
@@ -408,7 +413,9 @@ final class MacDialogHost {
     openAlerts[presentation.target.node] === presentation
   }
 
-  func finishAlert(_ presentation: MacAlertPresentation, _ response: NSApplication.ModalResponse) {
+  @MainActor func finishAlert(
+    _ presentation: MacAlertPresentation, _ response: NSApplication.ModalResponse
+  ) {
     guard ownsAlert(presentation), finishPrompt(presentation) else { return }
     presentation.alert = nil
     let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
@@ -450,7 +457,7 @@ final class MacDialogHost {
       transitions.enqueue(on: window) { [weak self, weak window] done in
         guard let self, let window, self.ownsAlert(presentation) else { return done() }
         alert.beginSheetModal(for: window) { response in
-          self.finishAlert(presentation, response)
+          MainActor.assumeIsolated { self.finishAlert(presentation, response) }
           done()
         }
         presentation.installKeys(on: alert)

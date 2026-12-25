@@ -1274,6 +1274,10 @@ fn host_cfgs(
             plan.development && links_path.is_some(),
             "exact_core_development",
         ),
+        (
+            mac && plan.development && links_path.is_none(),
+            "exact_names_issuers",
+        ),
         (mac && plan.shared_settings, SHARED_SETTINGS),
         (mac && plan.interest, "exact_interest"),
         (plan.popover_side, "exact_popover_side"),

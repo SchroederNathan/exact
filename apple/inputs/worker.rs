@@ -443,7 +443,7 @@ impl Engine for WorkerCore {
 
     fn post(&mut self, event: Event) -> Verdict {
         #[cfg(exact_mac_modules)]
-        let gesture = modules::gesture(&event);
+        let gesture = modules::gesture(&self.loaded.engine, &event);
         let v = self.post_event(event);
         #[cfg(exact_mac_modules)]
         self.modules.posted(gesture, v);

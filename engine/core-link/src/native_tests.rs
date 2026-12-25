@@ -344,17 +344,27 @@ component Row
 }
 
 #[test]
-fn android_links_a_range_and_refuses_a_radio_input() {
-    for (kind, presented) in [("range", true), ("radio", false)] {
+fn android_links_a_range_and_refuses_the_inputs_it_cannot_draw() {
+    for (kind, repair) in [
+        ("range", None),
+        ("radio", Some("button")),
+        ("time", Some("select")),
+        ("datetime-local", Some("type=\"date\"")),
+        ("color", Some("text field")),
+        ("month", Some("text field")),
+        ("week", Some("text field")),
+    ] {
         let source =
             format!("component App:\n  view:\n    input type=\"{kind}\" aria-label=\"Level\"\n");
         let plan = contract::compile(&source).unwrap();
         for target in android_targets() {
             let linked = emit_for(&plan, false, false, false, Some(target), false, false);
-            assert_eq!(linked.is_ok(), presented, "{kind}: {:?}", linked.err());
-            if let Err(error) = linked {
-                assert!(error.contains(kind) && error.contains("button"), "{error}");
-            }
+            let Some(repair) = repair else {
+                linked.unwrap();
+                continue;
+            };
+            let error = linked.expect_err("Android has no presenter for this control");
+            assert!(error.contains(kind) && error.contains(repair), "{error}");
         }
     }
 }

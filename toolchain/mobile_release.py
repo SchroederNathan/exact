@@ -744,9 +744,11 @@ def require_simple_app(info, signed, entries, selected=()):
                   for p in Path(n).parts) for n in entries),
           "The simple iOS archive cannot contain nested code. Use ios-archive to import an "
           "externally signed App Store archive or ios-payload to build an unsigned IPA for AppDrop signing.")
+    # Xcode names the icon of an iPad-only app in the iPad's dictionary alone.
+    icons = "CFBundleIcons~ipad" if info.get("UIDeviceFamily") == [2] else "CFBundleIcons"
     check(info.get("DTPlatformName") == "iphoneos" and info.get("DTPlatformBuild")
           and info.get("DTXcode") and info.get("DTSDKName", "").startswith("iphoneos")
-          and info.get("CFBundleIcons", {}).get("CFBundlePrimaryIcon", {}).get("CFBundleIconName"),
+          and info.get(icons, {}).get("CFBundlePrimaryIcon", {}).get("CFBundleIconName"),
           "missing compiled device metadata or AppIcon")
 
 

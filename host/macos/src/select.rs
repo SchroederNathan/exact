@@ -251,7 +251,7 @@ selection_flags! {
         bound_path: true derived(base.vectors && (0..plan.nodes.len() as u32)
             .any(|i| exact_vector::lower::has_bound_path(plan, i))),
         sizing_titles: true from exact_core_plan::sizing_titles(plan),
-        date_picker: true derived(base.day_picker || base.time_picker),
+        date_picker: true derived(base.day_picker || base.time_picker || base.date_time_picker),
         control_label: true [shown] from selection::control_label(plan),
         select_control: true from exact_core_link::plan_uses_select(plan),
         live_options: true from exact_core_plan::select_mounts(plan).next().is_some(),
@@ -341,6 +341,7 @@ selection_flags! {
         form_controls: true [shown] derived(base.archive_plan.control_label || plan_uses_form_controls(plan)),
         day_picker: true from selection::native(plan, "Date"),
         time_picker: true from selection::native(plan, "Time"),
+        date_time_picker: true from selection::native(plan, "DateTimeLocal"),
         tab_strips: true from plan_uses_segments(plan, "tablist", "tab", AccessibilitySelected),
         radio_strips: true from plan_uses_segments(plan, "radiogroup", "radio", AccessibilityChecked),
         choice_states: true from selection::native_property(plan, &[

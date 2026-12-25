@@ -6,7 +6,7 @@ use crate::build::world;
 use exact_module_schema::{
     codegen,
     local::rust::build::{self, keep, Provider},
-    ModuleSchema,
+    ModuleSchema, Target,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -96,13 +96,15 @@ pub(super) struct Built {
 impl Library {
     pub(super) fn new(
         schema: &ModuleSchema,
+        host: Target,
         directory: PathBuf,
         inputs: BTreeSet<PathBuf>,
     ) -> Result<Self, String> {
         Ok(Self {
             provider: Provider::new(directory, inputs)?,
             api: codegen::generate_rust_provider(schema).map_err(|error| {
-                format!("{error}. To keep the declaration, add a Swift provider in ios/")
+                let folder = host.as_str();
+                format!("{error}. To keep the declaration, add a Swift provider in {folder}/")
             })?,
         })
     }
@@ -122,11 +124,13 @@ impl Library {
         let target = match ctx.sdk_name {
             "iphoneos" => "aarch64-apple-ios",
             "iphonesimulator" => "aarch64-apple-ios-sim",
+            "macosx" => "aarch64-apple-darwin",
             other => return Err(format!("no Rust target for the {other} SDK")),
         };
         let minimum = ctx
             .triple
             .trim_start_matches("arm64-apple-ios")
+            .trim_start_matches("arm64-apple-macos")
             .trim_end_matches("-simulator");
         let interface = ctx.out.join(format!("{module}Rust"));
         fs::create_dir_all(&interface).map_err(|e| e.to_string())?;
@@ -167,6 +171,11 @@ impl Library {
         let stage = stage.join(module);
         let libraries = stage.join(format!("libraries-{target}.txt"));
         crate::raise_open_file_limit();
+        let oldest = if target.ends_with("-darwin") {
+            "MACOSX_DEPLOYMENT_TARGET"
+        } else {
+            "IPHONEOS_DEPLOYMENT_TARGET"
+        };
         let archive = self.provider.build(&build::Library {
             stage: &stage,
             target,
@@ -177,7 +186,7 @@ impl Library {
                 ("module.rs", build::MODULE),
                 ("worker.rs", WORKER),
             ],
-            variables: &[("IPHONEOS_DEPLOYMENT_TARGET", minimum.as_ref())],
+            variables: &[(oldest, minimum.as_ref())],
             arguments: &[
                 // Put the provider's own code in one member. The calls need it, so `isolate` takes
                 // it all.
@@ -256,7 +265,7 @@ fn yield_unwinder(object: &mut [u8]) -> Option<()> {
 #[cfg(not(target_os = "macos"))]
 fn isolate(_: &Path, _: &str, _: &str, module: &str, _: &Path) -> Result<(), String> {
     Err(format!(
-        "{module} is written in Rust. Build it for iOS on a Mac"
+        "{module} is written in Rust. Build the app on a Mac"
     ))
 }
 

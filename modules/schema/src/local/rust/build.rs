@@ -1,4 +1,5 @@
-//! Builds a provider written in Rust with Cargo, for the tool of each phone (LLP 1172.008.003 D3).
+//! Builds a provider written in Rust with Cargo, for the tools of Android and Apple's systems
+//! (LLP 1172.008.003 D3).
 use super::{home, left_out, named, staged_manifest};
 use serde_json::Value;
 use std::{
@@ -20,7 +21,7 @@ pub struct Provider {
     inputs: BTreeSet<PathBuf>,
 }
 
-/// The library that a phone's tool asks for.
+/// The library that a host's tool asks for.
 pub struct Library<'a> {
     /// The folder of the crate that Cargo builds. Cargo's own folder is beside it.
     pub stage: &'a Path,

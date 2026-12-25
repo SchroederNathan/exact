@@ -493,9 +493,23 @@ pub fn compile_with_reservations(
         let arena = oxc_allocator::Allocator::default();
         let parsed =
             oxc_parser::Parser::new(&arena, &built.bundle_mjs, oxc_span::SourceType::mjs()).parse();
+        let links = secrets::Links {
+            files: &Default::default(),
+            modules: &[secrets::functions()],
+        };
         kept = reserved
-            .admit(lines, &parsed.program, Default::default())
-            .map_err(|(id, message, _)| BuildError::new(id, message))?;
+            .admit(
+                lines,
+                Default::default(),
+                secrets::calls(&parsed.program, &links),
+            )
+            .map_err(|refusal| {
+                let mut error = BuildError::new(refusal.id, refusal.message);
+                error.location = refusal
+                    .name
+                    .and_then(|name| built.bundle_mjs.secret_sites.get(&name).cloned());
+                error
+            })?;
     }
     if let Some(err) = &built.bundle_mjs.native_error {
         return Err(err.clone());

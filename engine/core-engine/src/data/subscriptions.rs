@@ -117,6 +117,14 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         })
     }
 
+    /// The action whose input issued this call. Only a development build records it.
+    pub fn issuer(&self, _cap: &Capability) -> Option<&str> {
+        #[cfg(exact_names_issuers)]
+        return Some(self.plan.str(*self.calls.issuers.get(&_cap.ticket())?));
+        #[cfg(not(exact_names_issuers))]
+        None
+    }
+
     /// `None` leaves the call to the provider. A resource that joins a running call can take its
     /// latest value.
     fn join_stream(&mut self, call: &Call<Capability>) -> Option<Option<Value>> {

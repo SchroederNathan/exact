@@ -800,6 +800,16 @@ pub(crate) fn check_path_source_in(
                 .or_insert_with(|| display_for_target(&display, &canonical, p))
                 .clone()
         };
+        // A related location in another file is shown with that file's text.
+        for other in err.related.iter().filter_map(|r| r.file.as_deref()) {
+            let key = other.to_string_lossy().into_owned();
+            let held = checked.texts.get(other).filter(|_| other != canonical);
+            if held.is_some() && !files.contains_key(&key) {
+                let policy = cx.policy.as_mut();
+                let text = crate::workspace_policy::diagnostic_source(policy, other, held);
+                files.extend(text.map(|text| (key, text)));
+            }
+        }
         let ftext = files.entry(fdisp.clone()).or_insert_with(|| {
             if p == canonical {
                 src.to_string()
@@ -1449,9 +1459,10 @@ fn sibling_use_fix(
     }
     let spec = format!("./{}", matches[0]);
     let parsed_self = contract_syntax::parse(text).ok();
+    // A `by platform` line names components only, and stays as it is.
     let use_line = match parsed_self
         .as_ref()
-        .and_then(|f| f.uses.iter().find(|u| u.path == spec))
+        .and_then(|f| f.uses.iter().find(|u| u.path == spec && !u.by_platform))
     {
         Some(existing) => {
             let mut all: Vec<String> = existing

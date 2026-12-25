@@ -252,6 +252,10 @@ the watch reads it. watchOS delivers the latest value, also after the watch app 
 the first save on the phone, the watch shows its own initial value. The states together hold at
 most 60,000 bytes. An update can arrive at any time, so copy a value that must stay the same.
 
+An iPhone app cannot use both `watch.sync` and [`background_tasks`](#background-tasks-on-ios).
+`exact check ios` refuses the pair. Remove one of them from `app.json`. A `watch` entry without
+`sync` can stay beside background tasks.
+
 A timer runs while the watch app is open. watchOS suspends the app some time after the wrist drops,
 and a timer that missed ticks fires once when the app wakes. For a rest or a countdown, save the
 Unix time at which it ends in a `persist` state, as the example does. After a sleep or a launch it

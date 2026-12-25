@@ -11,21 +11,8 @@ pub(super) struct Publisher {
     notices: Vec<Notice>,
 }
 
-pub(super) fn gesture(event: &Event) -> bool {
-    let_or_return!(Event::Shown { input, .. } = event => false);
-    match **input {
-        Event::Press { .. } => true,
-        #[cfg(exact_native)]
-        Event::Submit { .. } => true,
-        #[cfg(exact_native)]
-        Event::Native {
-            kind: exact_scene::NativeEvent::Activate,
-            ref value,
-            request,
-            ..
-        } if !value.is_empty() || cfg!(exact_mac_text_export) && request != 0 => true,
-        _ => false,
-    }
+pub(super) fn gesture(engine: &CoreEngine, event: &Event) -> bool {
+    matches!(event, Event::Shown { input, .. } if engine.person_behind(input).is_some())
 }
 
 impl Publisher {

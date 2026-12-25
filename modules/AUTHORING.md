@@ -497,6 +497,9 @@ module:
     command focus() once
 ```
 
+Write each member on one line. Only a list of arguments in parentheses can
+continue on the lines below.
+
 A declaration describes all the members the provider must implement.
 Keep helper functions private. Import a shared record with
 `use Reading from "local/meter"` in another declaration. Both packages
@@ -506,8 +509,12 @@ must be listed. An import used only for its type brings in no provider.
   again when its arguments change or the app calls `refresh`.
 - Use `async` for an operation that a Contract action sends to a mutation.
   Keep writes here so a resource cannot repeat them.
-- Use `present` in place of `async` for foreground UI. Initiate the call
-  from a user action. Handle busy, denied and cancelled results.
+- Use `present` in place of `async` for foreground UI. Handle busy, denied
+  and cancelled results. Start the call from a person's press, key or
+  choice, such as the `change` of a checkbox, a `select` or a date field.
+  iOS and macOS refuse it from a timer, a `focus`, a `blur` or the `input`
+  of a `range` during a drag. A development build logs the refused call and
+  the name of its action.
 - Read a published value or a stream as a Contract resource, for example
   `resource last = samples() when shown as shape string else empty()`.
   Closing the gate retires the request. Stop the producer on cancellation.
@@ -521,6 +528,11 @@ must be listed. An import used only for its type brings in no provider.
   `meter-view.focus(target="first")` from an action after mounting
   `meter-view id="first" label="Meter" height=60`. The view owns cleanup.
   Commands targeting a hidden or retired instance can fail.
+- A command cannot target a view inside a `for`, including
+  `for e in stack(nav)`. The check says that the ID `must identify exactly one`
+  view. Pass the request as a prop instead: declare `prop zoomed: number = 0`, add
+  one to a state from the action, bind `zoomed` to that state, and act in the
+  provider when the number changes.
 
 In an async function in `app.ts`, you can await an `async` or `present`
 operation. For example, add `import { describe as describeMeter } from "local/meter"`
@@ -701,6 +713,15 @@ session ends. For small files,
 `try await self.context.readFile(args.path, for: context)` returns all the
 bytes. To discard the pick, also declare `requires fs.write`, grant
 `"fs.write app:/tmp"` and call `try await self.context.removeFile(args.path, for: context)`.
+
+On macOS, a Swift provider can read files dropped from Finder on a view with
+`dropAccept="x-exact/file"`. Use the same `withFile` and `readFile` calls. Pass
+a path from the drop action's `e.files`, declare `requires fs.read` and grant
+`"fs.read app:/tmp"`.
+
+Leave out the `removeFile` step on macOS. `exact check macos` refuses a provider
+that declares `requires fs.write` with the `"fs.write app:/tmp"` grant. The
+session removes the copies when it closes.
 
 ### Keep 64-bit IDs and revisions exact
 
@@ -924,23 +945,38 @@ import against its own `packages` list in `app.json` and its own
 | Host | Provider entry | Libraries and resources |
 |---|---|---|
 | Web | Export operations from one `web/index.mjs`, `index.js` or `index.ts`. Each receives an options object and a context with an abort signal. Export `implementation(context)` for per-session state. | Use statically resolvable imports within the app. The publisher bundles lazy imports into the same content-addressed module. A second output such as an extracted CSS file requires separate packaging. |
-| iOS and macOS | Put shared Swift in `apple/`, and platform-specific files in `ios/` or `macos/`. Give each selected file a distinct name. Import `ExactAppModules`, subclass `ExactModule` and implement the generated method signature. An operation, stream or published value named after a Swift keyword keeps its name, written in backticks, as in `` func `import`(context: CallContext, args: LocalMeter_ImportArgs) async throws -> String ``. The generator also puts backticks around Swift keywords used to name arguments, record types and fields, view properties or view commands, as in `` public let `default`: String ``. Wire keys and argument validation errors use the declared names without backticks. | Put a Swift package under `SDK/<Product>/Package.swift` in the platform directory. Use the product name for its directory. [Pin Swift dependencies](#pin-swift-dependencies) in `modules/Package.resolved`. Use `Resources/*.bundle` and `Frameworks/<sdk>/*.framework` for native inputs. Put Metal shaders (`.metal`) and their headers beside the Swift files. A shader in `ios/` or `macos/` includes a shared header as `"../apple/Name.h"`. The build compiles the shaders of all selected modules into the app's default library, which [`makeDefaultLibrary()`](https://developer.apple.com/documentation/metal/mtldevice/makedefaultlibrary()) and SwiftUI's [`ShaderLibrary.default`](https://developer.apple.com/documentation/swiftui/shaderlibrary) open, so give each function a name of its own. An iOS module without Swift sources can [answer its operations in Rust](#write-an-ios-and-android-provider-in-rust). |
-| Android | Put Kotlin sources under `android/` in the generated package. Implement a suspending function with `ExactModuleContext` first, followed by the declared arguments in order. The class path holds Kotlin's standard library without `kotlinx.coroutines`: to wait, use `suspendCoroutine` with an Android callback or a `Handler`. | Place JARs and AARs alongside the Kotlin provider. Give resource libraries distinct namespaces. A byte-identical shared archive is packaged once. A module without Kotlin sources can [answer its operations in Rust](#write-an-ios-and-android-provider-in-rust). |
+| iOS and macOS | Put shared Swift in `apple/`, and platform-specific files in `ios/` or `macos/`. Give each selected file a distinct name. Import `ExactAppModules`, subclass `ExactModule` and implement the generated method signature. An operation, stream or published value named after a Swift keyword keeps its name, written in backticks, as in `` func `import`(context: CallContext, args: LocalMeter_ImportArgs) async throws -> String ``. The generator also puts backticks around Swift keywords used to name arguments, record types and fields, view properties or view commands, as in `` public let `default`: String ``. Wire keys and argument validation errors use the declared names without backticks. | Put a Swift package under `SDK/<Product>/Package.swift` in the platform directory. Use the product name for its directory. [Pin Swift dependencies](#pin-swift-dependencies) in `modules/Package.resolved`. Use `Resources/*.bundle` and `Frameworks/<sdk>/*.framework` for native inputs. Put Metal shaders (`.metal`) and their headers beside the Swift files. A shader in `ios/` or `macos/` includes a shared header as `"../apple/Name.h"`. The build compiles the shaders of all selected modules into the app's default library, which [`makeDefaultLibrary()`](https://developer.apple.com/documentation/metal/mtldevice/makedefaultlibrary()) and SwiftUI's [`ShaderLibrary.default`](https://developer.apple.com/documentation/swiftui/shaderlibrary) open, so give each function a name of its own. A module without Swift sources can [answer its operations in Rust](#write-a-provider-in-rust). |
+| Android | Put Kotlin sources under `android/` in the generated package. Implement a suspending function with `ExactModuleContext` first, followed by the declared arguments in order. The class path holds Kotlin's standard library without `kotlinx.coroutines`: to wait, use `suspendCoroutine` with an Android callback or a `Handler`. | Place JARs and AARs alongside the Kotlin provider. Give resource libraries distinct namespaces. A byte-identical shared archive is packaged once. A module without Kotlin sources can [answer its operations in Rust](#write-a-provider-in-rust). |
 | Linux | Put the provider in one `linux/lib.rs`. Any other file or directory in `linux/` is refused. Import the generated `super::api` module. For `async` and `read` operations, implement `Operations` on a `pub struct Provider` that implements `Default`. For `present` operations, implement `Presentations` on a `pub struct Presenter`. For a view, implement the view's `Implementation` on a `pub struct` named after the view in PascalCase, such as `ItemEntry`. Its `widget` method returns a `gtk::Widget`. | The provider builds against the `exact-linux` crate alone, and any other compiler input is refused. Keep it self-contained in `lib.rs`. Use GTK from `exact_linux::desktop::views::gtk`. Operation arguments and view props must be required `bool`, `number`, `string` or `Id<T>` values, and view events take no payload or one of those types. A result can be `unit`, one of those types or a record, and a record can hold lists, optional fields and other records. A Linux module can require at most one capability: `clipboard.write` or `media.camera`. With a capability, it needs at least one operation, and every operation must be `present` and return `bool` (`media.camera` also allows `string` or `Id<T>` and needs a view). A view command must use `once` and take only required `bool`, `number`, `string` or `Id<T>` arguments, none named `target`. Streams and published values are refused. An app that uses Linux modules cannot also use an `app.ts` worker, a Rust query worker or custom protocol handlers. |
 | Windows | Put the provider in one `windows/lib.rs`, written as for Linux. For `async` and `read` operations, implement `Operations` on a `pub struct Provider` that implements `Default`. Any other file or directory in `windows/` is refused. | Call Win32 through `super::api::windows_sys`, the [`windows-sys`](https://docs.rs/windows-sys) crate. The provider can use no other crate. Arguments and results are those of a Linux operation. A module can require `clipboard.write` and `device` grants that the app lists. An `image` can show a file that the provider saved in `data_dir()`, as `app:/data/modules/<name>/<file>`. For a stream, the function also takes a `Sender`, and a stream can have arguments. `present` operations, published values and views are refused. The app can also have an `app.ts`, though `app.ts` cannot call the module. |
+
+`ExactModule` runs on the main actor, and so does a closure written inside one
+of its methods. If a system framework calls that closure on a thread of its
+own, the app stops with `SIGTRAP` and no message. This concerns any callback
+that is not called on the main thread and whose type is not marked
+`@Sendable`, such as the render block of an `AVAudioSourceNode` or the block
+given to `installTap`. Create the closure in a `nonisolated` function outside
+the class, and pass it what it needs as arguments.
 
 For a Swift package that returns records, see [Reuse a Swift package
 result](#reuse-a-swift-package-result).
 
-### Write an iOS and Android provider in Rust
+### Write a provider in Rust
 
-Put the provider in `modules/<slug>/rust/lib.rs`, written as for Linux.
-iOS builds it when `ios/` and `apple/` contain no Swift, and Android when
-`android/` contains no Kotlin. Delete the files that `exact module new` put
-there, or keep one to use Rust on the other phone alone. For a module that
-declares `read catalog(source: string, limit: number) -> Page`, which a
-Contract [resource can request](#read-a-page-from-a-local-module), the
-provider can be as follows.
+Put the provider in `modules/<slug>/rust/lib.rs`, written as for Linux. Each
+host builds it when the module has no provider of its own for that host:
+
+- iOS: no Swift in `ios/` or `apple/`.
+- macOS: no Swift in `macos/` or `apple/`.
+- Android: no Kotlin in `android/`.
+
+Delete the files that `exact module new` put there, or keep one to use Swift
+or Kotlin on that host alone. Linux and Windows do not read `rust/` yet.
+
+For a module that declares
+`read catalog(source: string, limit: number) -> Page`, which a Contract
+[resource can request](#read-a-page-from-a-local-module), the provider can be
+as follows.
 
 ```rust
 use super::api::{CatalogArgs, Context, Operations, Page};
@@ -979,9 +1015,9 @@ A dependency can name one of the app’s own crates by `path`. Keep that crate
 in a folder of its own, because a change to a file there requires a new
 [native release](#check-an-update). The build uses the dependencies,
 features, patches and `[profile.release]` settings of the manifest. For iOS
-it compiles the provider as a static library in one codegen unit, and for
-Android as a shared library. It ignores the `rustflags`, the compiler and
-the wrappers of a Cargo configuration. It refuses a build script in the
+and macOS it compiles the provider as a static library in one codegen unit,
+and for Android as a shared library. It ignores the `rustflags`, the compiler
+and the wrappers of a Cargo configuration. It refuses a build script in the
 provider’s own package, vendored crates, and a local crate that only a Cargo
 configuration names or only a downloaded crate uses.
 
@@ -1006,29 +1042,32 @@ logic that you want to test with `cargo test` in a crate of its own.
 Each session has its own provider, which opens on the first call, runs on
 its own thread and answers one call at a time. Stop long work when
 `context.cancelled()` answers `true`. An `Err` or a panic fails the call
-with the message `native provider declined the request` on iOS and
+with the message `native provider declined the request` on iOS and macOS and
 `Android module operation failed` on Android. The text of a panic goes to the
-standard error on iOS and to the log on Android, under the tag `Exact`. That
-log does not have the panic’s line. To log it, set a panic hook in the
-provider. After a panic, the module’s later calls in that session fail too.
-Save files under `context.data_dir()`. Create the directory first.
+standard error on iOS and macOS and to the log on Android, under the tag
+`Exact`. That log does not have the panic’s line. To log it, set a panic hook
+in the provider. After a panic, the module’s later calls in that session fail
+too. Save files under `context.data_dir()`, which belongs to this module of
+this app. Create the directory first.
 
 Arguments and results are those of a Linux operation, as in
 `type Page = { rows: Row[], best: Row? }`. A result has no bytes or enums. Views,
 streams, published values and `present` operations need Swift or Kotlin.
 
-The build needs [Rust](https://rustup.rs) and the target `aarch64-apple-ios`,
-`aarch64-apple-ios-sim` for the simulator or `aarch64-linux-android`. Android
-also needs the NDK, where the `cc` crate finds the compiler for C code. An
-Android module can link the [libraries of the NDK](https://developer.android.com/ndk/guides/stable_apis)
-that Android 10 has, such as `liblog` and `libz`. Link any other library
-statically. The build refuses a crate with a function that Android itself can
-call, such as `JNI_OnLoad`.
+The build needs [Rust](https://rustup.rs) and the target
+`aarch64-apple-ios`, `aarch64-apple-ios-sim` for the simulator,
+`aarch64-apple-darwin` for a Mac or `aarch64-linux-android`. Android also
+needs the NDK, where the `cc` crate finds the compiler for C code. An
+Android module can link the [libraries of the
+NDK](https://developer.android.com/ndk/guides/stable_apis) that Android 10
+has, such as `liblog` and `libz`. Link any other library statically. The
+build refuses a crate with a function that Android itself can call, such as
+`JNI_OnLoad`.
 
 Each module in Rust brings its own copy of the standard library, so keep
-related operations in one module. On iOS, two modules cannot use the same
-distributed slice, as in `linkme`. `exact dev ios` watches the app’s folder.
-Press `r` after an edit in a crate outside it.
+related operations in one module. On iOS and macOS, two modules cannot use the
+same distributed slice, as in `linkme`. `exact dev ios` and `exact dev macos`
+watch the app’s folder. Press `r` after an edit in a crate outside it.
 
 For a dynamic Apple framework, select the platform directory
 `iphoneos`, `iphonesimulator` or `macosx` inside `Frameworks/`. Supply the
@@ -1858,6 +1897,13 @@ Omit `--device` to skip the check for a specific phone. Exact reads the
 team and App ID prefix separately from the profile. It signs only for
 this build. It never registers devices or creates credentials.
 
+For an app with a `watch` entry in `app.json`, `exact build ios` refuses
+`--sign-identity`, because the watch app needs a provisioning profile of
+its own. From an Exact checkout, run
+`exact build ios --sdk device --unsigned` without a host pack. Then sign
+the watch app and the iPhone app as `contract/reference/APP-JSON.md`
+describes under "An Apple Watch app".
+
 Use the original profile file, up to 2 MiB. Exact accepts the standard
 Apple XML plist declaration and binary plists. It refuses symbolic links,
 internal DTD subsets and entity declarations. These checks catch mismatches
@@ -1962,6 +2008,28 @@ and exported view `item-entry`.
   return it from `widget`, update it in `update(&mut self, props: Props)` and
   call `events.emit_entered(value)` from its signal handler.
 
+On Android, each prop arrives as a `String`. A number is its digits, such as
+`3` or `0.5`, a boolean is `true` or `false`, and a record or a list is JSON
+text. A prop that is `none` is missing from the map. Convert each one to its
+declared type, and send a number in an event as a number.
+
+```kotlin
+override fun setProps(props: Map<String, String>) {
+    dial.steps = props.getValue("steps").toInt()
+    dial.level = props.getValue("level").toDouble()
+    dial.isEnabled = !props.getValue("locked").toBooleanStrict()
+    dial.marks = JSONArray(props.getValue("marks"))
+    dial.caption = props["caption"]
+}
+
+private fun turned(step: Int) {
+    events.event("turned", step)
+}
+```
+
+Send a record as a `JSONObject` and a list as a `JSONArray`, both from
+`org.json`.
+
 For a command, implement `command(name, args)` on web,
 `override fun command(name: String, arguments: Map<String, Any?>)` on
 Android, `override func perform(_ command: Command) throws` on Apple and
@@ -1998,8 +2066,16 @@ class ItemEntry {
 export const roster = { "item-entry": { view: ItemEntry } }
 ```
 
+After the page opens, it fetches the code of the app's own modules when it is
+idle, so a page that goes offline later can still show their views and call
+their operations. If the connection is lost before that, the view shows
+“View unavailable. Retry”. Load a file that the module fetches itself, such as
+a font or a WebAssembly binary, before the person needs it offline.
+
 `exact check` checks the declaration and its callers. Build each target to
-compile its provider. Exercise the widget in the built app to check mounting,
+compile its provider. A mistake in a provider is listed by file, line and
+column. `exact dev macos --once` compiles Swift providers before the rest of
+its first build, so it finds one in seconds. Exercise the widget in the built app to check mounting,
 event payloads, commands and cleanup. If a hostless walk reaches a call it cannot
 answer, `exact verify` reports `verify.incomplete`. Test that call on its target.
 
@@ -2037,6 +2113,19 @@ in it. The opening also removes text, images and borders that come before the
 widget and lie inside its box, even where the widget is transparent. Only
 backgrounds and gradients of those earlier elements stay visible. Put the
 widget first, then the text to draw over it with `position="relative"`.
+
+On macOS, Tab skips a widget unless its instance overrides `keyView`. Return
+the widget's `view` or a view inside it. That view must return `true` from
+`acceptsFirstResponder` and `canBecomeKeyView`. In the AppKit provider linked
+above, return the text field:
+
+```swift
+override var keyView: NSView? { field }
+```
+
+Exact reads `keyView` again when the person presses Tab, so a widget can
+replace that view without a props update. Return `nil`, the default, to leave
+the widget out of the Tab order.
 
 Test navigation away and back, two widgets
 at once, focus, button overlays and denied permission on every target.

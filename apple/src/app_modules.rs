@@ -406,6 +406,26 @@ pub unsafe extern "C" fn exact_app_modules_settled(raw: *mut c_void) -> bool {
         .is_none_or(|pending| pending.live.values().all(|call| call.stream))
 }
 
+/// The action whose input issued a live call, or null for a timer, a task or a reply. Only a
+/// development archive knows it.
+///
+/// # Safety
+/// The caller exclusively owns this live session. The name stays readable until the next call.
+#[no_mangle]
+pub unsafe extern "C" fn exact_app_modules_issuer(
+    raw: *mut c_void,
+    ticket: u64,
+    length: &mut usize,
+) -> *const u8 {
+    let name = raw.cast::<Session>().as_ref().and_then(|session| {
+        let request = session.modules.as_ref()?.live.get(&ticket)?;
+        let loaded = session.engine.as_ref()?;
+        loaded.engine.issuer(&request.capability)
+    });
+    *length = name.map_or(0, str::len);
+    name.map_or(std::ptr::null(), str::as_ptr)
+}
+
 unsafe fn update_modules(
     raw: *mut c_void,
     update: impl FnOnce(&mut Pending<Ticket>, &mut CoreEngine) -> bool,

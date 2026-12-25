@@ -111,7 +111,7 @@ final class SessionView: UIView {
   var views: [UInt32: UIView] = [:]
   func sessionError() -> String { "" }
   func refuse(_ message: String) {}
-  func runPosted(activation:Bool = false) {}
+  func runPosted(shown: Bool = false, activation: Bool = false) {}
   func frameView(_ view: UIView, _ frame: CGRect) { view.frame = frame }
 }
 "#,

@@ -881,6 +881,11 @@ echo "$f"
             "has_keyboard",
             "keyboard/KeyboardMotion.kt",
         ),
+        (
+            "KeyboardDismissalStub.kt",
+            "has_keyboard_dismissal",
+            "keyboard/KeyboardDismissal.kt",
+        ),
     ] {
         for (value, expected) in [("0", base), ("1", alternate)] {
             let output = std::process::Command::new("/bin/sh")

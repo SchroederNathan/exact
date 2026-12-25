@@ -966,6 +966,7 @@ fn every_concepts_code_compiles_and_its_names_are_its_own() {
         "stepper",
         "menu",
         "search",
+        "keyboard",
         "menubar",
         "::placeholder",
         "glass",

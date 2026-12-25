@@ -1048,6 +1048,8 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 .ticket_visits
                 .set(self.calls.ticket_visits.get() + 1 + extra);
             self.calls.settled.set(self.calls.settled.get() + 1);
+            #[cfg(exact_names_issuers)]
+            self.calls.issuers.remove(&cap.ticket());
         }
         use exact_core_plan::WorkFailure;
         #[cfg(not(exact_core_no_std))]

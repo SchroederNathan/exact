@@ -78,7 +78,7 @@ color scheme](../web/AUTHORING.md#read-the-browser-clock-and-color-scheme).
 
 ### Clock fields
 
-Every host accepts all seven fields of `exactTime()`.
+Every host accepts all eight fields of `exactTime()`.
 
 | Field | Type | Value |
 |---|---|---|
@@ -88,7 +88,13 @@ Every host accepts all seven fields of `exactTime()`.
 | `formatLocale` | `string` | Locale for dates and numbers |
 | `resolvedLocale` | `string` | Locale of the strings table that `t` reads. Without a table, the device's or browser's `locale` on every host |
 | `timeZone` | `string` | Time zone, such as `"Europe/Paris"` |
+| `firstDayOfWeek` | `number` | First day of the week, from 1 for Monday to 7 for Sunday |
 | `seed` | `number` | Random whole number for each launch on the web, Linux and Windows. Always 0 on iOS, Android and macOS |
+
+On iOS, macOS and Windows, `firstDayOfWeek` follows the region and the
+person's own choice in system settings. Android, Linux and the web follow
+`formatLocale`, which includes that choice on Android 14 and later. A
+browser that does not report week data gives 7.
 
 ### Viewport fields
 

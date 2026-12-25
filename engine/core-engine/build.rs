@@ -70,6 +70,10 @@ fn main() {
     let product = enabled("CORE_PRODUCT");
     let development = env::var_os("CARGO_FEATURE_DEVELOPMENT").is_some();
     let general = !no_std && !product;
+    println!("cargo:rustc-check-cfg=cfg(exact_names_issuers)");
+    if !no_std && (development || enabled("IOS_DEVELOPMENT") || enabled("CORE_DEVELOPMENT")) {
+        println!("cargo:rustc-cfg=exact_names_issuers");
+    }
     println!("cargo:rustc-check-cfg=cfg(exact_markdown_runs)");
     println!("cargo:rustc-check-cfg=cfg(exact_no_markdown)");
     if enabled("APPLE_MARKDOWN") {

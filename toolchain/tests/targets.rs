@@ -41,6 +41,7 @@ fn seeded_mobile_products_check_source_and_signing_inputs() {
             "Products.test_import_checks_embedded_profile_and_signed_grants_separately",
             "Products.test_store_sign_in_requires_a_linked_provider_app_grant_and_profile",
             "Products.test_unsigned_archive_has_its_own_inspection_and_cannot_sign_a_rehearsal",
+            "Products.test_archive_keeps_the_device_families_of_the_linked_app",
         ])
         .status()
         .unwrap()

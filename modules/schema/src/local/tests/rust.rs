@@ -82,13 +82,14 @@ opt-level = "s"
 fn record(repository: &Path) -> Release {
     let app = repository.join("apps/shop");
     let record = |target| release_for(&app, target, "shop", &[ID]).unwrap();
-    let (ios, android) = (record(Target::Ios), record(Target::Android));
+    let [ios, android, macos] = [Target::Ios, Target::Android, Target::Macos].map(record);
     assert_eq!(ios.implementations, android.implementations);
+    assert_eq!(ios.implementations, macos.implementations);
     ios
 }
 
 #[test]
-fn a_phone_builds_rust_when_its_own_folder_has_no_provider() {
+fn a_host_builds_rust_when_its_own_folder_has_no_provider() {
     let repository = repository();
     let app = repository.0.join("apps/shop");
     let rust = |target| selected(&load(&app, ID, target).unwrap(), target);
@@ -98,20 +99,23 @@ fn a_phone_builds_rust_when_its_own_folder_has_no_provider() {
         "apps/shop/modules/barcode/android/AndroidManifest.xml",
         "<manifest/>",
     );
-    assert!(rust(Target::Ios) && rust(Target::Android));
-    for target in [Target::Macos, Target::Linux, Target::Windows] {
+    assert!(rust(Target::Ios) && rust(Target::Android) && rust(Target::Macos));
+    for target in [Target::Linux, Target::Windows] {
         let error = refusal(target);
         let expected = format!("needs a {} implementation", target.as_str());
         assert!(error.contains(&expected), "{error}");
     }
     repository.file("apps/shop/modules/barcode/ios/Barcode.swift", "");
-    assert!(!rust(Target::Ios) && rust(Target::Android));
+    assert!(!rust(Target::Ios) && rust(Target::Android) && rust(Target::Macos));
+    repository.file("apps/shop/modules/barcode/macos/Barcode.swift", "");
+    assert!(!rust(Target::Macos));
     repository.file("apps/shop/modules/barcode/android/Barcode.kt", "");
     assert!(!rust(Target::Android));
     // Without the entry, the folder is the author's own.
     fs::remove_file(app.join("modules/barcode/rust/lib.rs")).unwrap();
-    assert!(!rust(Target::Ios) && !rust(Target::Android));
-    for (target, folder) in [(Target::Ios, "ios"), (Target::Android, "android")] {
+    for target in [Target::Ios, Target::Android, Target::Macos] {
+        assert!(!rust(target));
+        let folder = target.as_str();
         fs::remove_dir_all(app.join("modules/barcode").join(folder)).unwrap();
         let error = refusal(target);
         let expected = format!("under modules/barcode/{folder}/ or modules/barcode/rust/lib.rs");

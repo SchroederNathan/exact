@@ -631,10 +631,10 @@ fn corpus_composed_input_map_cannot_supply_an_admission_origin() {
     with_source(
         dir.path(),
         concat!(
-        "import { read } from './helper';\n",
-        "import { offset } from './node_modules/schema/index';\n",
-        "export function countLetters(text: string) { return read() + offset + text.length; }\n",
-    ),
+            "import { read } from './helper';\n",
+            "import { offset } from './node_modules/schema/index';\n",
+            "export function countLetters(text: string) { return read() + offset + text.length; }\n",
+        ),
         |req| {
             let err = build(&tools, &req).unwrap_err();
             assert_eq!(err.code(), "contract-ts-admission");
@@ -1453,4 +1453,41 @@ export async function load(): Promise<number> {
             "export const grants = 'secret.keep test';\n{plain}"
         ))
     );
+}
+
+#[test]
+fn a_reserved_secret_name_is_refused_at_its_source_line() {
+    let Some(tools) = resolve_tools_or_skip("secret_location") else {
+        return;
+    };
+    let app = tempfile::tempdir().unwrap();
+    let req = BuildRequest {
+        app_dir: app.path(),
+        entry_file: "app.ts",
+        contract_dts: "export interface TypeScriptSources { load(): Promise<number> }",
+        expected_sources: &["load".into()],
+        dep_root: None,
+        grants: Default::default(),
+        mode: BuildMode::Release,
+    };
+    std::fs::write(
+        app.path().join("app.ts"),
+        "export const grants = `secret.keep totp.entries\nsecret.keep session`;\nexport { load } from \"./keys\";\n",
+    )
+    .unwrap();
+    std::fs::write(
+        app.path().join("keys.ts"),
+        "import { read } from \"exact:secrets\";\n\nexport async function load(): Promise<number> {\n  const entries = await read(\"totp.entries\");\n  const token = await read(\"session\");\n  return (entries ?? \"\").length + (token ?? \"\").length;\n}\n",
+    )
+    .unwrap();
+    let bundle = build(&tools, &req).unwrap();
+    let reserved = exact_js_admit::secrets::Reservations {
+        auth: None,
+        headers: ["session".into()].into(),
+    };
+    let error = exact_js_ts_build::compile_with_reservations(&bundle, &reserved).unwrap_err();
+    assert_eq!(error.code, "secret-name-header", "{error:?}");
+    let location = error.location.expect("a refusal names its source line");
+    assert!(location.file.ends_with("keys.ts"), "{location:?}");
+    assert_eq!((location.line, location.col), (5, 28), "{location:?}");
 }
