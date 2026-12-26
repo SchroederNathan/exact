@@ -50,8 +50,9 @@ derives them from a box outside the checker's visits. The replay reports
 a mismatch as `browser reading differs`.
 The browser runs sandboxed unless `CHROME_NO_SANDBOX=1` says the host cannot
 start one. [`browser.tsv`](browser.tsv) records, for each file the converter
-classifies, `pass` or `reading-differs`, the harness subtest count and the
-checker call count, from Headless Chrome 156.0.8078.4. The Rust suite checks
+classifies, `pass`, `reading-differs` or `fails`, the harness subtest count and
+the checker call count, from Headless Chrome 156.0.8078.4. `fails` means the
+original document does not pass its own harness checks. The Rust suite checks
 the record against its admission and counts, and the hourly unit requires the
 live replay to reproduce it.
 
@@ -169,7 +170,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
   `justify-self`. The pinned browser also discards `position: -webkit-sticky`,
   so it cannot override `position: sticky` even with `!important`. It also
   discards an invalid single-keyword `writing-mode`
-  declaration. Sideways modes, legacy SVG aliases, CSS-wide keywords and
+  declaration. It drops `display: grid-lanes` and `display: inline grid-lanes`
+  because the pinned browser rejects both values, leaving the ordinary display
+  fallback in the cascade. Sideways modes, legacy SVG aliases, CSS-wide keywords and
   unsupported scripted writes still cause a refusal. The cascade applies
   importance, inline precedence, specificity and source order. In a list
   such as `#t > div, .short::first-line`, rank the element and its first

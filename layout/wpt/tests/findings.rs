@@ -972,6 +972,19 @@ fn seeded_invalid_align_self_preserves_the_cascade() {
 }
 
 #[test]
+fn seeded_grid_lanes_display_matches_pinned_browser_drop() {
+    for display in ["grid-lanes", "inline grid-lanes"] {
+        admit(
+            &format!(
+                r#"<div id="t" style="display:{display};width:20px;height:10px"
+                    data-expected-width="20" data-expected-height="10"></div>"#
+            ),
+            CHECK,
+        );
+    }
+}
+
+#[test]
 fn seeded_honest_declarative_admissions_and_fail_closed_refusals() {
     // Non-flex intrinsic keywords lower natively onto `LengthValue::Keyword(SizeKeyword::...)`
     // and are solved by the production block/grid/positioned solvers with zero converter hacks.
