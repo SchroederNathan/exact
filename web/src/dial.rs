@@ -2,13 +2,20 @@
 //! value is one custom property on the app's root. Each token that follows it
 //! is a custom property there too, because `var()` is resolved on the element
 //! that declares it. A step so writes one property and visits no element.
-use crate::{census::Census, control_emission::pick, mode, plan::Plan};
-use exact_plan::{BindingsRow, Value};
+use crate::{
+    census::Census, control_emission::pick, mode, plan::Plan, resource::quote, web_persist,
+};
+use exact_plan::{BindingsRow, DialsRow, Value};
 use exact_plan_kernel_helpers::bridge;
 use std::fmt::Write;
 
 pub(crate) fn enabled(plan: &Plan) -> bool {
     !plan.dials.is_empty()
+}
+
+/// Whether derive `id` is the value of a dial, which the page computes at each turn.
+pub(crate) fn evaluates(plan: &Plan, id: usize) -> bool {
+    plan.dials.iter().any(|dial| dial.value.0 as usize == id)
 }
 
 /// The text of token `index` in `tuple`, when it follows a dial.
@@ -92,6 +99,46 @@ pub(crate) fn sheet(plan: &Plan, census: &Census) -> String {
     css
 }
 
+/// The slot of a dial that the page keeps.
+fn kept(plan: &Plan, census: &Census, dial: &DialsRow) -> Option<u32> {
+    let body = plan.derives[dial.value.0 as usize].body;
+    crate::derive::dependencies(plan, body)
+        .into_iter()
+        .find(|&id| web_persist::persisted(plan, census, id))
+}
+
+/// The script that gives each kept dial its saved value before the first paint. It
+/// computes the value with the dial's own derive, as the page does when it starts. A
+/// page with sign-in keeps a value for each account, so it waits for the account. The
+/// markup of a request goes into a published document, which has the script.
+pub(crate) fn head(plan: &Plan, census: &Census) -> Result<String, String> {
+    if census.markup_only || crate::admission::auth::declared(plan) {
+        return Ok(String::new());
+    }
+    let mut rows = Vec::new();
+    for dial in &plan.dials {
+        let Some(id) = kept(plan, census, &dial) else {
+            continue;
+        };
+        let key = web_persist::key(
+            census.app_id.as_deref(),
+            plan.str(plan.slots[id as usize].name),
+        );
+        let slots = crate::resource::slots(plan);
+        let slot = slots.binary_search(&id).map_err(|_| "unreached dial")?;
+        let value = crate::resource::expr(plan, plan.derives[dial.value.0 as usize].body)?;
+        let (key, name) = (quote(&key), plan.str(dial.name));
+        rows.push(format!("[{key},'--exact-dial-{name}',s{slot}=>{value}]"));
+    }
+    Ok(crate::control_emission::optional(!rows.is_empty(), || {
+        let script = crate::events::compact_script(include_str!("dial-head.js"));
+        format!(
+            "<script>{}</script>",
+            script.replacen("KEPT_DIALS", &rows.join(","), 1)
+        )
+    }))
+}
+
 /// `writeDials()`, which writes each property whose value the last turn changed.
 pub(crate) fn runtime(plan: &Plan, census: &Census) -> Result<String, String> {
     if !enabled(plan) {
@@ -99,14 +146,25 @@ pub(crate) fn runtime(plan: &Plan, census: &Census) -> Result<String, String> {
     }
     let own = census.fragment.is_some() || census.embed.is_some();
     let root = crate::control_emission::choose(own, "r", "document.documentElement");
-    let (mut state, mut writes) = (String::new(), String::new());
+    let (mut state, mut writes, mut start) = (String::new(), String::new(), "");
     for (i, dial) in plan.dials.iter().enumerate() {
         let value = crate::resource::expr(plan, plan.derives[dial.value.0 as usize].body)?;
         let name = plan.str(dial.name);
-        write!(state, "let dial{i}={};", dial.initial).unwrap();
+        if kept(plan, census, &dial).is_some() {
+            // The head's script has shown the saved value, unless it could not run.
+            write!(
+                state,
+                "let dial{i}=+({root}.style.getPropertyValue('--exact-dial-{name}')||{});",
+                dial.initial
+            )
+            .unwrap();
+            start = "writeDials();";
+        } else {
+            write!(state, "let dial{i}={};", dial.initial).unwrap();
+        }
         write!(writes, "{{const v={value};if(v!==dial{i}){root}.style.setProperty('--exact-dial-{name}',dial{i}=v);}}").unwrap();
     }
-    Ok(format!("{state}function writeDials(){{{writes}}}"))
+    Ok(format!("{state}function writeDials(){{{writes}}}{start}"))
 }
 
 /// Write the dials where a turn is accepted, and again where it is put back: a

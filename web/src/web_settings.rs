@@ -50,6 +50,11 @@ pub struct TestSettings {
     pub(crate) settings: Option<Settings>,
 }
 
+/// Where a page of app `id` keeps the root slot `name` without a declared settings key.
+pub(crate) fn key(id: Option<&str>, name: &str) -> String {
+    prefix(id.unwrap_or_default()) + name
+}
+
 fn prefix(id: &str) -> String {
     format!("exact:persist:v1:{id}:")
 }
@@ -80,7 +85,7 @@ impl TestSettings {
         if text.encode_utf16().count() > 65_536 {
             return Err("exceeds the 65,536 UTF-16 code units that the page saves");
         }
-        Ok((prefix(&self.app_id) + name, false))
+        Ok((key(Some(&self.app_id), name), false))
     }
 }
 
@@ -181,10 +186,12 @@ impl Settings {
             return Err("web_settings.slots needs at least one root persisted state".into());
         }
         for (name, slot) in &settings.slots {
-            if !plan
-                .slots
-                .iter()
-                .any(|s| s.persist && s.owner.is_none() && plan.str(s.name) == name)
+            // A dial's key is the one that the script in the head reads.
+            if name.starts_with(contract_syntax::scope::DIAL_SLOT)
+                || !plan
+                    .slots
+                    .iter()
+                    .any(|s| s.persist && s.owner.is_none() && plan.str(s.name) == name)
             {
                 return Err(format!(
                     "web_settings.slots.{name} must name a root state declared persist"

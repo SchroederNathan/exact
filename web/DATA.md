@@ -260,9 +260,9 @@ For an editor buffer, `exact check --strict --stdin` checks preview admission ag
 
 For a feed that needs a subscription on open, [declare a WebSocket source](../contract/reference/docs/recipes/socket-ticket.md) and send a JSON message from the opening action.
 
-The web, iOS and macOS read server-sent events. Only the web reads a WebSocket. Android, Linux and Windows refuse `event_streams`, so give them a separate source that answers once.
+The web, iOS and macOS read server-sent events and [NDJSON](#read-a-json-value-from-each-line). Only the web reads a WebSocket. Android, Linux and Windows refuse `event_streams`, so give them a separate source that answers once.
 
-The [reply viewer](tests/fixtures/live-replies/app.contract) follows a same-origin GET. In an iOS or macOS app, use a full URL and a standalone build. In [app.json](tests/fixtures/live-replies/app.json), `event_streams.event.on_event` names the root action that runs once per decoded event. Set `idle_ms` to the longest expected gap between bytes. Send a comment heartbeat to keep an otherwise quiet connection open. Read the stream in a root resource of a standalone page without routes. The source is a GET without a body or its own `Accept` header. Optional `on_open` and `on_end` callbacks take no arguments. Callbacks cannot refresh resources. To fetch paginated history alongside a stream, declare a separate resource with `pages`.
+The [reply viewer](tests/fixtures/live-replies/app.contract) follows a same-origin GET. In an iOS or macOS app, use a full URL and a standalone build. In [app.json](tests/fixtures/live-replies/app.json), `event_streams.event.on_event` names the root action that runs once per decoded event. Set `idle_ms` to the longest expected gap between bytes. Send a comment heartbeat to keep an otherwise quiet connection open. Read the stream in a root resource of a standalone page without routes. The source is a GET without a body. It sets an `Accept` header only to read NDJSON. Optional `on_open` and `on_end` callbacks take no arguments. Callbacks cannot refresh resources. To fetch paginated history alongside a stream, declare a separate resource with `pages`.
 
 For the example, send HTTP 200 with Content-Type `text/event-stream`. End each record with a blank line.
 
@@ -334,6 +334,64 @@ An `on_end` action that changes an argument opens the next connection at once, s
 A malformed event stops this reader. Earlier commits remain visible. Refresh the resource to open the stream again. Use a new snapshot or a separate history request to recover a gap. The example preserves order within one connection. It offers no replay guarantee.
 
 On iOS, the system suspends an app in the background and closes its connections. If the app returns after `idle_ms`, the stream has ended with `failure(event).code` equal to `timeout`, or `reconnect` opens the next connection.
+
+### Read a JSON value from each line
+
+Some servers answer with one JSON value on each line, as [NDJSON](https://github.com/ndjson/ndjson-spec), in place of server-sent events. Name that format in the source, and declare the resource in `event_streams` as before:
+
+```contract
+type Part = { type: string, text: string? }
+type Line = { n: number?, ev: Part?, end: string? }
+source events(run: string, from: number, token: string) -> Line:
+  url "https://api.example.com/runs/{run}/events?from={from}"
+  header "Authorization" "Bearer {token}"
+  header "Accept" "application/x-ndjson"
+component App:
+  state run = "a"
+  state token = "example"
+  state from = 1
+  state next = 1
+  state open = true
+  state down = false
+  state tries = 0
+  state reply = ""
+  resource line = events(run) with from, token when open && !down as shape Line?
+  action record:
+    tries = 0
+    match line:
+      case some(l):
+        reply = reply + (match l.ev { case some(e) => e.text ?? "", case none => "" })
+        next = match l.n { case some(n) => n + 1, case none => next }
+        open = l.end == none
+      case none:
+        reply = ""
+  action closed:
+    down = true
+  action again:
+    tries = tries + 1
+    from = next
+    down = false
+  task retry when down key=tries:
+    after(min(30000, 1000 * pow(2, tries)), again)
+  action stop:
+    open = false
+  view:
+    column:
+      text reply
+      button "Stop" press=stop
+```
+
+```json
+{"event_streams": {"line": {"on_event": "record", "on_end": "closed"}}}
+```
+
+`record` runs once for each line, in order, also when one read brings several. The server must send HTTP 200 with `Content-Type: application/x-ndjson`, because iOS and macOS can hold back an answer of another type until the connection closes. End each line with LF or CRLF, and keep it within 64 KiB. Send an empty line to keep a quiet connection open.
+
+In this example, each line has a number and the server can start from any of them. When a connection drops, `closed` closes the gate, and `again` opens the next connection after the last line that arrived. A line that the connection cut in half fails the stream, so the next connection asks for it again. `reconnect` repeats the same request instead, with the old `from`, so with it the app would have to skip the lines that it has.
+
+`stop`, a change to `run` and leaving the page close the connection.
+
+The token is an argument, because `event_streams` takes no `auth` block on iOS and macOS, and a `{secret:…}` header needs one there. Do not write a real token in the source, which a site publishes.
 
 ## Preview a selected Markdown document
 

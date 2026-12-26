@@ -38,6 +38,22 @@ fn grouped_symbol_metrics_follow_the_apple_host_and_fixed_theme() {
 }
 
 #[test]
+fn a_mac_app_keeps_a_value_beside_its_title() {
+    use exact_plan::{builder::PlanBuilder, BindingKind, Code};
+    let binding = BindingsRow {
+        kind: BindingKind::Style,
+        id: StyleId::FlexWrap as u16,
+        expr: Code { offset: 0, len: 0 },
+        written: false,
+    };
+    let plan = PlanBuilder::new(0, 0).finish().unwrap();
+    let value = Value::str("-exact-grouped-value-wrap");
+    let read = |column| metric(&plan, &binding, &value, column).unwrap();
+    let mac = appkit_metric(&plan, &binding, &value, Column::Web).unwrap();
+    assert!(mac == read(Column::Mac) && mac != read(Column::Ios));
+}
+
+#[test]
 fn lower_rem_and_em_match_property_sign_and_acceptance_rules() {
     use exact_core::style_ir::{StylePropId as P, StyleValue as V};
     use exact_kernel_style::{style::relative::Unit, StyleId, StyleProps};

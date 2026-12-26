@@ -672,7 +672,7 @@ component ContactRow(contact: Contact, toggle: action(string), compact: bool = f
 
 ### provide and inject
 
-`provide` makes a value available to every component in the providing component's view, without a prop at each use. A component reads it with `inject` and its type. The nearest providing component wins.
+`provide` makes a value available to every component in the providing component's view, without a prop at each use. A component reads it with `inject` and its type. Repeat a list's maximum there, as in `rows: Row[50]`. With `rows: Row[]` the component's actions read a list without a limit, which [`lower-termination-bound`](https://github.com/expo/exact/blob/main/diag/REFERENCE.md#lower-termination-bound) warns about. The nearest providing component wins.
 
 ```contract
 component App:
@@ -817,7 +817,13 @@ A router is a value. An action moves to another screen by assigning a new router
 
 Use `reset` when a person signs in or out. In an app without `partition account`, it deletes every answer that a resource with [`keep`](contract-grammar.md#resources-and-mutations) stored. A `keep` resource that the same action refreshes can store its new answer.
 
-`reset` also ends every visit. On the web, an older page that loads again after it opens as a new visit with empty fields. That includes a draft that the same person has in another tab. To return to the first screen, use `go`.
+`reset` also ends every visit. On the web, an older page that loads again after it opens as a new visit with empty fields. That includes a draft that the same person has in another tab.
+
+To move inside the app, use these instead. They leave the answers that `keep` stored:
+
+- `go(nav, location)` returns to a screen that is open under the current one, such as the first one. If another tab shows the screen, that tab opens. Otherwise it adds the screen on top of the open tab.
+- `open(nav, location)` shows a screen in the tab that declares it, over the screens that lead to it. So `open(nav, path("home"))` returns to the first screen from any tab.
+- `select(nav, tab)` shows a tab as the person left it. If that tab is already open, it returns to the tab's first screen.
 
 On the web, use `replace` to change a filter in the current visit. If the visit ID and tab stay the same, the router leaves the window and each scroller alone. The browser stops at the end of shorter results. A virtual list follows its first visible row when that row moves. To show a particular result, call `scrollIntoView` on it in the same action. If the app reads `fragment(top(nav))`, a new fragment can scroll to an element with the matching `id`. A new visit resets positions, even when only an `identity` query changed.
 
@@ -1450,6 +1456,8 @@ A keyed `for` row can call a timed child directly in a `column` or a virtualized
 Moving a row or editing a prop preserves a `mount` deadline. Removing the row cancels its timer. In a virtualized list, native hosts discard the timer with the row's state when it leaves the mounted window. Scrolling back starts a fresh timer. On the web, stateful rows keep their state and timers offscreen.
 
 A row can follow a value from its parent. In `task follow key=selected:` with the body `change(sync)`, each row runs `sync` when it mounts and after `selected` changes. Moving a row does not run it.
+
+A `change` task does not run in the same step as the action that changed its key. The app runs it right after. In a test, write `clock settle` after the `tap`, because [`clock data`](testing.md) lands replies and runs no timers.
 
 For an optional `match` arm, a tab panel or a route screen, declare the task in the root and pass values and actions as props.
 

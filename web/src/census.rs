@@ -26,6 +26,7 @@ pub(crate) struct Census {
     pub(crate) test_plan: Option<(Box<exact_plan::Plan>, Option<contract::WebAuth>)>,
     pub(crate) drawings: crate::drawing::Drawings,
     pub(crate) worlds: crate::world::Worlds,
+    pub(crate) surfaces: crate::world::Compiler,
     pub(crate) tooltips: contract::TooltipSettings,
     pub(crate) shortcuts: Option<crate::shortcuts::Policy>,
     pub(crate) modules: crate::modules::Modules,

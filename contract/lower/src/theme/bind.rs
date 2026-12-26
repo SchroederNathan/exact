@@ -191,16 +191,6 @@ pub(crate) fn bind(
     Vec<ThemeEntry>,
     exact_kernel_style::style::theme::ThemeScope,
 ) {
-    for d in folding.design.dials.iter().filter(|d| d.persist) {
-        sink.push(LowerError {
-            id: "forma-dial-runtime",
-            message: format!(
-                "`persist` on `{}` is not built yet. Remove it to change the value while the app runs",
-                d.name.value
-            ),
-            span: sink.span(origin, d.name.line, d.name.col),
-        });
-    }
     let dial = |i: usize| folding.design.dials[i].name.value.clone();
     let mut entries = Vec::new();
     for (i, t) in folding.tokens.iter().enumerate() {

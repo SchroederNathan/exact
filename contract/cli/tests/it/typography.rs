@@ -735,3 +735,35 @@ component App:
         .collect();
     assert_eq!(sites, [(2, vec![8]), (4, vec![8]), (8, vec![])]);
 }
+
+/// `-webkit-line-clamp` draws the ellipsis on the web. A native host reads it from a row.
+#[test]
+fn a_clamped_text_ends_in_an_ellipsis() {
+    use exact_core_plan::BindingKey;
+    use exact_kernel_style::StyleId::TextOverflow;
+    let ends = |plan: &exact_plan::Plan| {
+        let rows = plan.bindings.iter().filter(|b| b.is_style(TextOverflow));
+        rows.map(|b| b.direct_text(plan).unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let source = |attrs: &str| {
+        format!("style Cut\n  line-clamp=2\ncomponent App\n  state yes = true\n  view\n    text \"A\" {attrs}\n")
+    };
+    for (attrs, expected) in [
+        ("line-clamp=1", vec!["ellipsis"]),
+        ("line-clamp=(yes ? 0 : 1)", vec!["ellipsis"]),
+        ("class=Cut", vec!["ellipsis"]),
+        (r#"line-clamp=1 text-overflow="clip""#, vec!["clip"]),
+        ("line-clamp=0", vec![]),
+        ("class=Cut line-clamp=0", vec![]),
+        (r#"white-space="nowrap""#, vec![]),
+    ] {
+        let plan = contract::compile(&source(attrs)).unwrap();
+        assert_eq!(ends(&plan), expected, "{attrs}");
+    }
+    let app = std::env::temp_dir().join(format!("exact-clamp-{}.contract", std::process::id()));
+    std::fs::write(&app, source("line-clamp=1")).unwrap();
+    let web = contract::compile_path_mapped_with_omissions(&app, false);
+    std::fs::remove_file(&app).unwrap();
+    assert_eq!(ends(&web.unwrap().0), Vec::<String>::new());
+}

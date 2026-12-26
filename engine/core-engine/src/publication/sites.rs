@@ -87,6 +87,14 @@ impl<const SELECT: u32> Sites<SELECT> {
             slider_text: (cfg!(exact_slider_text) || uikit)
                 && exact_core_plan::needs_slider_text(plan)
                 || (cfg!(exact_own_spinbutton) || uikit) && exact_core_plan::own_spinbutton(plan),
+            #[cfg(any(
+                exact_hover_look,
+                not(any(target_os = "android", target_os = "ios", exact_no_scene_colours))
+            ))]
+            hovers: links
+                .styles
+                .and_then(|s| exact_core_plan::paint::hover::Looks::new(plan, s.parse))
+                .map(Box::new),
             #[cfg(exact_canvas_images)]
             portable_symbols: false,
             #[cfg(exact_native)]
@@ -126,6 +134,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             #[cfg(all(exact_native, exact_host_appkit))]
             pointer: crate::carried::uses_pointer(_uses),
             concentric: Default::default(),
+            #[cfg(exact_accent_roles)]
+            accents: accents::Accents::new(plan, links),
             #[cfg(exact_native)]
             snap,
             #[cfg(exact_native)]

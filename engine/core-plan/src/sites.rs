@@ -836,6 +836,11 @@ pub fn file_inputs(p: &Plan) -> impl Iterator<Item = NodesId> + '_ {
     controls_of_kind(p, LayoutKind::File)
 }
 
+/// Whether `node` is an `input type="file"`.
+pub fn file_input(p: &Plan, node: &NodesRow) -> bool {
+    form_control(p, node) == Some(LayoutKind::File)
+}
+
 pub fn range_inputs(p: &Plan) -> impl Iterator<Item = NodesId> + '_ {
     controls_of_kind(p, LayoutKind::Range)
 }

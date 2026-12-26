@@ -1,4 +1,5 @@
 <!-- Published on exact.expo.dev. Keep contributor notes, LLPs, and checklists in README.md or issues/. -->
+<!-- Published on exact.expo.dev. The toolchain ships this file without docs/site, so link to site pages as https://exact.expo.dev/docs/. -->
 
 # Build an app-owned module
 
@@ -92,7 +93,7 @@ prevents linking.
 The installed CLI uses the simulator SDK pinned by the toolchain.
 If you built the CLI from source, keep Git and the Exact checkout available.
 The first run prepares the SDK from that checkout, also with `--once`. Later
-runs [reuse it](../docs/site/pages/platforms/ios.md#run-the-app-in-the-simulator)
+runs [reuse it](https://exact.expo.dev/docs/platforms/ios#run-the-app-in-the-simulator)
 until Exact's source files, its revision, Xcode, Rust, the CLI or a build
 environment variable changes.
 
@@ -164,6 +165,7 @@ key a sentence in `apple.permissions` explaining how the app uses the data.
 | `speech` | iOS, macOS | `speech.recognize`, `media.microphone` | `NSSpeechRecognitionUsageDescription`, `NSMicrophoneUsageDescription` |
 | [`speech-synthesis`](#highlight-the-spoken-text) | iOS, macOS, Android, web | None | None |
 | [`storage`](#keep-files-between-launches) | iOS, macOS, Android | `storage.files` | None |
+| [`window-capture`](#capture-one-window) | macOS 15.2+ | `device.window-capture` | None |
 
 Import the members you use, for example
 `use { requestCamera, camera-preview } from "local/camera"`.
@@ -328,6 +330,49 @@ Use positive widths in CSS pixels and `#rrggbb` or `#rrggbbaa` colors.
 Higher `zIndex` paints later. Ties follow list order, polygons first.
 Each list needs unique, nonempty IDs. Keep the ID to edit an item and
 remove it from the list to hide it. Markers stay above both layers.
+
+### Capture one window
+
+Run `exact module install window-capture` and add `device.window-capture` to
+`grants` in `app.json`. Opening the stream shows the Mac's window picker.
+Turning off the resource or leaving the page stops capture.
+
+```contract
+use WindowCaptureState, windowCapture from "local/window-capture"
+
+component App:
+  state sharing = false
+  resource capture = windowCapture() when sharing as shape WindowCaptureState else empty()
+  action toggle:
+    sharing = !sharing
+  view:
+    column:
+      button (sharing ? "Stop" : "Choose a window") press=toggle
+      text capture.state
+      text capture.reason
+      text `Skipped ${capture.skipped}`
+```
+
+The stream reports `choosing`, `running`, `paused` or `ended`. A still picture
+leaves the count alone. A new frame that replaces a waiting frame adds one
+to `skipped`. When capture ends, `reason` is `cancelled`, `window-closed`,
+`stopped`, `invalid-selection`, `failed` or `unsupported`. Another start while
+the picker or capture is open ends with `busy`.
+
+Replace `FrameProbe()` in `macos/Provider.swift` with your own
+`WindowFrameConsumer` in the same module. Its `consume` method runs on a
+serial queue off the main thread. The capture time is a `CMTime`,
+the pixel format is BGRA and `validRect` is in pixels within the texture.
+When the window size stays the same for 100 ms, the stream adjusts the
+texture to match. During a drag, the image can be scaled to fit the
+previous texture. Check each frame's dimensions and read only `validRect`.
+
+Finish reading the texture before `consume` returns, or call `frame.keep()`
+to keep it without copying the pixels. A session can keep two frames at
+once. When both slots are full, `keep()` returns `nil` immediately. Treat
+the texture and `pixelBuffer` as read-only. Hold the `KeptWindowFrame`
+until the GPU or encoder finishes reading it, even if capture stops or the
+window changes size. Releasing the last reference frees the slot.
 
 ### Move the window and hold its shape
 
@@ -848,6 +893,9 @@ must be listed. An import used only for its type brings in no provider.
   An adapter for a push API must bound its own buffering and honor the
   declared delivery policy. Choose `latest-value`, `lossless(n)` or
   `loss-tolerant(n)`. Use a lossless source when every sample matters.
+  Except on the web, declare the resource of a stream in the root component.
+  `provide` its value there for a screen in an `outlet` to `inject`, or pass
+  it as a prop to a component inside a `for`.
   On every host but Linux and tvOS a stream can take arguments, as in
   `stream observeDeck(deck: string, search: string): DeckPage latest-value`.
 - A view has typed props, events with zero or one payload, and commands.

@@ -592,3 +592,31 @@ test('an embed with a fixed scheme keeps it inside a page of the other scheme', 
     }
   } finally { await browser?.close(); server?.stop(true); rmSync(app,{recursive:true,force:true}); }
 }, 30000);
+
+test('a drag region of an installed app leaves its controls out', async () => {
+  const source = `component App:
+  state held = false
+  action hold:
+    held = !held
+  view:
+    main:
+      row testId="library"
+      column app-region=(held ? "no-drag" : "drag") testId="player":
+        text "Episode one" testId="title"
+        button "Hold" press=hold testId="hold"
+        input type="range" min=0 max=9 value=3 aria-label="Volume" testId="volume"
+        row app-region="no-drag" testId="wave":
+          row app-region="drag" tabindex=0 testId="handle"
+`;
+  await publications(source, {display_override:['window-controls-overlay']}, async (page, url) => {
+    await page.goto(url);
+    const regions = async () => Object.fromEntries(await Promise.all(
+      ['library', 'player', 'title', 'hold', 'volume', 'wave', 'handle'].map(async id =>
+        [id, await page.getByTestId(id).evaluate(node => getComputedStyle(node).getPropertyValue('app-region'))])));
+    const controls = {library:'none', hold:'no-drag', volume:'no-drag', wave:'no-drag', handle:'drag'};
+    expect(await regions()).toEqual({...controls, player:'drag', title:'drag'});
+    await page.getByTestId('hold').click();
+    await page.locator('[data-testid=player][data-exact-app-region=no-drag]').waitFor();
+    expect(await regions()).toEqual({...controls, player:'no-drag', title:'no-drag'});
+  });
+});

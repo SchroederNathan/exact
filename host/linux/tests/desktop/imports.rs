@@ -132,7 +132,7 @@ fn seeded_file_import_requires_the_original_live_session_even_after_copying() {
                 generation: 0,
             },
             field: field.clone(),
-            step: Step::Read(vec![path.clone()]),
+            step: Step::Read(Ok(vec![path.clone()])),
             cancel: cancel.clone(),
             reply,
         };
@@ -156,7 +156,10 @@ fn seeded_file_import_requires_the_original_live_session_even_after_copying() {
             assert!(result.try_recv().is_err());
         } else {
             assert!(committed);
-            assert_eq!(result.try_recv().unwrap().unwrap(), Ok("image.png".into()));
+            assert_eq!(
+                result.try_recv().unwrap().unwrap(),
+                Ok(Some("image.png".into()))
+            );
             host.frame().unwrap();
         }
     }
@@ -172,6 +175,152 @@ fn seeded_file_import_requires_the_original_live_session_even_after_copying() {
     assert_eq!(budget.storage.lock().unwrap().files, 1);
     drop(decoding);
     assert_eq!(budget.storage.lock().unwrap().files, 0);
+}
+
+const RETRY: &str = r#"component Attach:
+  state draft = "none"
+  state problem = ""
+  state failures = 0
+  action loaded(files: Picked[]):
+    draft = files.map(f => f.name).join(",")
+    problem = ""
+  action failedImport(message: string):
+    failures = failures + 1
+    problem = message
+  view:
+    column:
+      input type="file" multiple change=loaded error=failedImport testId="attach" aria-label="Import"
+      text testId="log" `${draft}|${problem}|${failures}`
+"#;
+
+/// Hands `chosen` to the store as the dialog does, and returns its answer with whether the app
+/// heard one. `between` runs while the copy waits to be taken.
+fn import(
+    store: &mut Store,
+    host: &mut crate::Host,
+    chosen: Result<Vec<PathBuf>>,
+    between: impl FnOnce(&gio::Cancellable),
+) -> (bool, Option<Result<Option<String>>>) {
+    let node = host.find("attach").unwrap();
+    let (tx, rx) = mpsc::channel();
+    let (reply, mut answer) = futures_channel::oneshot::channel();
+    let cancel = gio::Cancellable::new();
+    let copies = chosen.is_ok();
+    let request = Request {
+        target: Target {
+            visit: 0,
+            node,
+            generation: 0,
+        },
+        field: Arc::new(host.engine.picker(node).unwrap()),
+        cancel: cancel.clone(),
+        step: Step::Read(chosen),
+        reply,
+    };
+    let mut heard = store.handle(request, &tx, None, host).unwrap();
+    if copies {
+        let limit = std::time::Duration::from_secs(5);
+        let Action::Files(done) = rx.recv_timeout(limit).unwrap() else {
+            panic!("missing selection")
+        };
+        between(&cancel);
+        heard = store.handle(*done, &tx, None, host).unwrap();
+    }
+    host.frame().unwrap();
+    (heard, answer.try_recv().ok().flatten())
+}
+
+#[test]
+fn seeded_a_failed_import_sends_one_error_and_keeps_the_draft() {
+    let boot = |source: &str| -> crate::Host {
+        let plan = contract::compile(source).unwrap();
+        let links = api::desktop_links();
+        let mut host = crate::Host::boot_product(plan, "/", (), (), (300, 300), links).unwrap();
+        host.frame().unwrap();
+        host
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let [one, two] = ["one.txt", "two.txt"].map(|name| dir.path().join(name));
+    std::fs::write(&one, "1").unwrap();
+    let both = || Ok(vec![one.clone(), two.clone()]);
+    let idle = |_: &gio::Cancellable| {};
+    let caption = |text: &str| (true, Some(Ok(Some(text.to_owned()))));
+    let told = (true, Some(Ok(None)));
+
+    let mut host = boot(RETRY);
+    let mut store = Store::default();
+    let log = |host: &crate::Host| host.text("log").unwrap();
+    let first = import(&mut store, &mut host, Ok(vec![one.clone()]), idle);
+    assert_eq!(first, caption("one.txt"));
+    assert_eq!(log(&host), "one.txt||0");
+
+    // The first file is copied before the second is found missing.
+    assert_eq!(import(&mut store, &mut host, both(), idle), told);
+    assert_eq!(log(&host), "one.txt|copy-failed|1");
+    assert_eq!(store.previews.len(), 1);
+    let budget = store.private.clone().unwrap();
+    assert_eq!(budget.storage.lock().unwrap().files, 1);
+
+    // The dialog's own refusal, such as a file without a local path.
+    let refused = import(&mut store, &mut host, Err(UNREADABLE), idle);
+    assert_eq!(refused, told);
+    assert_eq!(log(&host), "one.txt|copy-failed|2");
+
+    // The field left while the copy ran.
+    let late = import(&mut store, &mut host, both(), |cancel| cancel.cancel());
+    assert_eq!(late, (false, None));
+    assert_eq!(log(&host), "one.txt|copy-failed|2");
+
+    std::fs::write(&two, "22").unwrap();
+    let retry = import(&mut store, &mut host, both(), idle);
+    assert_eq!(retry, caption("2 files selected"));
+    assert_eq!(log(&host), "one.txt,two.txt||2");
+
+    // Without a handler the window says why.
+    let mut host = boot(&RETRY.replace(" error=failedImport", ""));
+    std::fs::remove_file(&two).unwrap();
+    let silent = import(&mut Store::default(), &mut host, both(), idle);
+    assert_eq!(silent, (false, Some(Err(UNREADABLE))));
+    assert_eq!(log(&host), "none||0");
+}
+
+#[test]
+fn seeded_an_import_that_must_wait_reaches_no_error_action() {
+    let plan = contract::compile(RETRY).unwrap();
+    let links = api::desktop_links();
+    let mut host = crate::Host::boot_product(plan, "/", (), (), (300, 300), links).unwrap();
+    host.frame().unwrap();
+    let node = host.find("attach").unwrap();
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mut choose = |store: &mut Store| {
+        let (reply, mut answer) = futures_channel::oneshot::channel();
+        let request = Request {
+            target: Target {
+                visit: 0,
+                node,
+                generation: 0,
+            },
+            field: Arc::new(host.engine.picker(node).unwrap()),
+            cancel: gio::Cancellable::new(),
+            step: Step::Read(Ok(vec![file.path().into()])),
+            reply,
+        };
+        let (tx, _) = mpsc::channel();
+        assert!(!store.handle(request, &tx, None, &mut host).unwrap());
+        host.frame().unwrap();
+        assert_eq!(host.text("log").unwrap(), "none||0");
+        answer.try_recv().unwrap().unwrap().unwrap_err()
+    };
+
+    let mut store = Store::default();
+    let group = store.private.get_or_insert_default().clone();
+    let readers: Vec<_> =
+        std::iter::from_fn(|| Reader::start(&group, &gio::Cancellable::new())).collect();
+    let other = choose(&mut store);
+    assert_eq!(other, "Wait for an import to finish in another window.");
+    store.reading = Arc::downgrade(&readers[0]);
+    let previous = choose(&mut store);
+    assert_eq!(previous, "Wait for the previous import to finish.");
 }
 
 /// The action that receives a picked file sends a part of it through app.ts (LLP 1185.002 D4).
@@ -239,7 +388,7 @@ export {{ put }};"#
             generation: 0,
         },
         field: Arc::new(host.engine.picker(node).unwrap()),
-        step: Step::Read(paths.to_vec()),
+        step: Step::Read(Ok(paths.to_vec())),
         cancel: gio::Cancellable::new(),
         reply,
     };
@@ -287,13 +436,13 @@ pub(in crate::desktop) fn pick(
     control: &Control,
     paths: Vec<PathBuf>,
     mut pages: Option<&mut origin::tests::Pages>,
-) -> Result<String> {
+) -> Result<Option<String>> {
     let (reply, answer) = futures_channel::oneshot::channel();
     let job = Request {
         target: control.target,
         field: control.picker.clone().unwrap(),
         cancel: gio::Cancellable::new(),
-        step: Step::Read(paths),
+        step: Step::Read(Ok(paths)),
         reply,
     };
     input.send(Action::Files(Box::new(job))).unwrap();

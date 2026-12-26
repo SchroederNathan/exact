@@ -220,7 +220,7 @@ const twoLines = {
   texts: ['Listening Audio on front, transcript on back', 'Listening Transcript on front'],
   value: 'listening', attributes: [],
 };
-test('an option shows its title and the line under it on one line', async () => {
+test('an option with a line under its title keeps one text, with a space between them', async () => {
   await page('select-lines', async (e, send) => {
     expect(await optionLines(e)).toEqual(twoLines);
     await pointer(e, send, '[data-testid=revise]');
@@ -232,9 +232,9 @@ test('an option shows its title and the line under it on one line', async () => 
 });
 test('two texts without a space between them fail that check', async () => {
   // The page prints the text, and its script writes it again.
-  const joined = s => ['\t\n', '\\t\\n'].reduce((s, end) => once(s, `Listening${end}Transcript`, 'ListeningTranscript'), s);
+  const joined = s => once(s, 'text:text.slice(0,line)', 'text:text.slice(0,line-2)').replaceAll('\t\n</span>', '</span>');
   const {texts} = await page('select-lines', optionLines, joined);
-  expect(texts).toEqual([twoLines.texts[0], 'ListeningTranscript on front']);
+  expect(texts).toEqual(twoLines.texts.map(text => text.replace('Listening ', 'Listening')));
 });
 async function key(send,key,code,number){await send('Input.dispatchKeyEvent',{type:'keyDown',key,code,windowsVirtualKeyCode:number,...(key==='Enter'?{text:'\r'}:{})});await send('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode:number})}
 async function pointer(e,send,selector,fraction=0.5){const [x,y]=await e(`(()=>{const b=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();return [b.x+8+(b.width-16)*${fraction},b.y+b.height/2]})()`);await send('Input.dispatchMouseEvent',{type:'mousePressed',x,y,button:'left',clickCount:1});await send('Input.dispatchMouseEvent',{type:'mouseReleased',x,y,button:'left',clickCount:1})}

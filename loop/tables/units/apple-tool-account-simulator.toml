@@ -31,6 +31,7 @@ paths = [
   "loader/tests/refused_history.rs",
   "modules/apple-runtime/ExactAppModules.swift",
   "modules/packages/barcode-scanner/tests/ticket/Observe.swift",
+  "modules/packages/clipboard/tests/paste",
   "modules/packages/contacts/tests/Choose.swift",
   "modules/packages/dictionary/tests/words/Observe.swift",
   "modules/packages/local-auth/tests/unlock",

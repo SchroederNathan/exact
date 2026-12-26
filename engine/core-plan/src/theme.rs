@@ -38,13 +38,21 @@ const SEARCHED: usize = 16;
 pub struct SessionTheme {
     resolve: fn(&Plan, &[u32], Field, &Value) -> Option<Value>,
     order: Vec<u32>,
+    #[cfg(exact_accent_roles)]
+    accent: Option<u32>,
 }
 
 impl SessionTheme {
     /// A plan without a theme has nothing to read, whatever its product links.
-    pub(crate) fn of(link: Option<ThemeLink>, p: &Plan) -> Option<Self> {
-        link.filter(|_| !p.theme.is_empty())
-            .map(|link| (link.open)(p))
+    pub(crate) fn of(links: &Links, p: &Plan) -> Option<Self> {
+        let link = links.theme.filter(|_| !p.theme.is_empty())?;
+        #[allow(unused_mut)]
+        let mut theme = (link.open)(p);
+        #[cfg(exact_accent_roles)]
+        {
+            theme.accent = accent_row(links, p);
+        }
+        Some(theme)
     }
 
     /// Rows of one name keep their order, so the first still answers for it.
@@ -61,6 +69,8 @@ impl SessionTheme {
         Self {
             resolve: resolve::<FULL>,
             order,
+            #[cfg(exact_accent_roles)]
+            accent: None,
         }
     }
 
@@ -69,7 +79,39 @@ impl SessionTheme {
     }
 
     pub(crate) fn resolve(&self, p: &Plan, field: Field, v: &Value) -> Option<Value> {
+        #[cfg(exact_accent_roles)]
+        if self
+            .accent
+            .is_some_and(|i| v.as_str() == Some(p.str(p.theme[i as usize].name)))
+        {
+            return None;
+        }
         (self.resolve)(p, &self.order, field, v)
+    }
+}
+
+/// The row that gives `AccentColor` the design's colour, where the links leave that role to the
+/// engine: it takes the nearest `accent-color`, and the design's colour outside every one.
+#[cfg(exact_accent_roles)]
+fn accent_row(links: &Links, p: &Plan) -> Option<u32> {
+    links.accent_pairs()?;
+    let accent = |r: &ThemeRow| p.str(r.role).eq_ignore_ascii_case("AccentColor");
+    p.theme.iter().position(accent).map(|i| i as u32)
+}
+
+#[cfg(exact_accent_roles)]
+pub(crate) fn accent_name(links: &Links, p: &Plan) -> Option<exact_plan::StrId> {
+    accent_row(links, p).map(|i| p.theme[i as usize].name)
+}
+
+/// Whether `name` stays a colour role that the engine resolves, though the design has a colour for it.
+pub(crate) fn follows_accent(links: &Links, p: &Plan, name: &str) -> bool {
+    #[cfg(exact_accent_roles)]
+    return accent_row(links, p).is_some_and(|i| p.str(p.theme[i as usize].name) == name);
+    #[cfg(not(exact_accent_roles))]
+    {
+        let _ = (links, p, name);
+        false
     }
 }
 

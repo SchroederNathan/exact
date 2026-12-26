@@ -22,16 +22,35 @@ beforeAll(async () => {
 afterAll(() => { if (!prebuilt && directory) rmSync(directory, { recursive: true, force: true }); });
 
 /** Open `site` at the root of an origin of its own, with `seed` over its page. */
-async function open(browser, site, run, { seed = html => html, options = {} } = {}) {
+async function open(browser, site, run, { seed = html => html, options = {}, held } = {}) {
   const base = join(directory, site);
+  const policy = held && Bun.file(join(base, 'sdui-csp.json'));
+  const headers = { 'content-type': 'text/html' };
+  if (policy && await policy.exists()) headers['content-security-policy'] = (await policy.json()).policies['index.html'];
   const server = Bun.serve({
     hostname: '127.0.0.1', port: 0,
     async fetch(request) {
       const { pathname } = new URL(request.url);
       if (pathname === '/index.js') return new Response(Bun.file(join(directory, 'embed/index.js')));
+      if (pathname === '/auth/session') {
+        const headers = { 'exact-login': 'first-login-of-ann-0000', 'cache-control': 'no-store' };
+        return Response.json({ state: 'signed-in', subject: 'ann', error: '' }, { headers });
+      }
       const file = Bun.file(join(base, pathname, 'index.html'));
       if (!await file.exists()) return new Response(null, { status: 404 });
-      return new Response(seed(await file.text()), { headers: { 'content-type': 'text/html' } });
+      const html = seed(await file.text(), pathname);
+      if (!held?.waits) return new Response(html, { headers });
+      // The view, and later the scripts that start the page.
+      const starts = html.indexOf('<script', html.indexOf('<body'));
+      const body = new ReadableStream({
+        async start(stream) {
+          stream.enqueue(new TextEncoder().encode(html.slice(0, starts)));
+          await held.waits;
+          stream.enqueue(new TextEncoder().encode(html.slice(starts)));
+          stream.close();
+        },
+      });
+      return new Response(body, { headers });
     },
   });
   const page = await browser.newPage(options);
@@ -301,4 +320,174 @@ test('two copies of an app on one page each keep a value', async () => {
       expect(await page.evaluate(() => document.documentElement.getAttribute('style'))).toBeNull();
     });
   });
+}, 60000);
+
+const KEY = 'exact:persist:v1:dev.exact.dial:#dial.hue';
+const saved = page => page.evaluate(key => localStorage.getItem(key), KEY);
+
+/** Record each write of a dial's property and of the storage, from the start of the next document. */
+const record = context => context.addInitScript(() => {
+  globalThis.writes = { dial: [], storage: [] };
+  const property = CSSStyleDeclaration.prototype.setProperty, item = Storage.prototype.setItem;
+  CSSStyleDeclaration.prototype.setProperty = function (name, value) {
+    if (name.startsWith('--exact-dial-')) writes.dial.push(+value);
+    return property.call(this, name, value);
+  };
+  Storage.prototype.setItem = function (key, value) {
+    writes.storage.push(value);
+    return item.call(this, key, value);
+  };
+});
+
+/**
+ * Visit `path` with `text` in the storage. `painted` is the row's colour once the browser has drawn a
+ * frame, before the page's own scripts arrive, and `started` its colour once they have run.
+ */
+async function reopen(browser, site, path, text, { seed } = {}) {
+  const held = {};
+  return open(browser, site, async page => {
+    const said = [];
+    page.on('console', message => { if (message.text().includes(KEY)) said.push(message.text()); });
+    await page.evaluate(([key, text]) => localStorage.setItem(key, text), [KEY, text]);
+    await record(page.context());
+    const release = Promise.withResolvers();
+    held.waits = release.promise;
+    const ground = () => getComputedStyle(document.querySelector('[data-testid=row]')).backgroundColor;
+    let painted;
+    try {
+      await page.goto(new URL(path, page.url()).href, { waitUntil: 'commit' });
+      await page.waitForFunction(() => performance.getEntriesByName('first-contentful-paint').length, null, { timeout: 8000 });
+      painted = await page.evaluate(ground);
+    } finally {
+      release.resolve();
+    }
+    await page.waitForFunction(() => document.readyState === 'complete');
+    const { text: shown, hue } = await look(page);
+    return { painted, started: await page.evaluate(ground), text: shown.text, slider: hue?.text, writes: await page.evaluate(() => writes), said };
+  }, { seed, held });
+}
+
+const PAGES = [
+  ['kept-false', '/'],
+  ['kept-true', '/'],
+  // It has no slider.
+  ['kept-routed-false', '/about'],
+  // Nothing in the app sets the dial.
+  ['kept-unset-false', '/'],
+  // A server rendered it for the request.
+  ['kept-request-false', '/products/7'],
+  ['kept-policy-false', '/'],
+];
+
+test('the first frame has the hue that was picked, on every page', async () => {
+  const head = /<script>(?:(?!<\/script>)[^])*?#dial\.hue(?:(?!<\/script>)[^])*?<\/script>(?=(?:(?!<body)[^])*<body)/;
+  const without = html => {
+    expect(html).toMatch(head);
+    return html.replace(head, '');
+  };
+  await inBrowsers(async browser => {
+    const opens = async (site, path, seed) => {
+      const { painted, started, writes, said, text, slider } = await reopen(browser, site, path, '120', { seed });
+      expect(painted).toBe(fills[120]);
+      expect(started).toBe(fills[120]);
+      // The head writes the value, and the page that starts finds it there.
+      expect(writes).toEqual({ dial: [120], storage: [] });
+      expect(said).toEqual([]);
+      if (slider) expect([text, slider]).toEqual(['Hue 120', '120']);
+    };
+    for (const [site, path] of PAGES) await opens(site, path);
+    await expect(opens('kept-false', '/', without)).rejects.toThrow('toBe');
+    const late = html => without(html).replace('</body>', () => `${html.match(head)[0]}</body>`);
+    await expect(opens('kept-false', '/', late)).rejects.toThrow('toBe');
+    // Only the document of the slider's route has the script.
+    const some = (html, path) => path === '/' ? html : without(html);
+    await expect(opens('kept-routed-false', '/about', some)).rejects.toThrow('toBe');
+    // The policy names the script by its hash.
+    await expect(opens('kept-policy-false', '/', swap('What was saved is not', 'What was kept is not'))).rejects.toThrow('toBe');
+  });
+}, 240000);
+
+test('a saved value is shown on a step of the range, or not at all', async () => {
+  await inBrowsers(async browser => {
+    const shows = async (text, hue, seed) => {
+      const { painted, text: shown, slider, writes, said } = await reopen(browser, 'kept-false', '/', text, { seed });
+      const bright = 0.11 + 0.1 * Math.max(0, Math.cos((hue - 295) * Math.PI / 180)) ** 3;
+      const [, l, c, h] = painted.match(/^oklch\((\S+) (\S+) (\S+)\)$/).map(Number);
+      expect([l, h % 360]).toEqual([0.54, hue % 360]);
+      expect(c).toBeCloseTo(bright, 4);
+      expect([shown, slider]).toEqual([`Hue ${hue}`, String(hue)]);
+      expect(writes.storage).toEqual([]);
+      return { dial: writes.dial, said };
+    };
+    for (const [text, hue] of [['999', 360], ['-5', 0], ['120.4', 120], ['120.5', 121]]) {
+      expect(await shows(text, hue)).toEqual({ dial: [hue], said: [] });
+    }
+    for (const text of ['"mauve"', 'mauve', '[120]']) {
+      const { dial, said } = await shows(text, 295);
+      expect(dial).toEqual([]);
+      // The head and the page each say so, and neither shows the value.
+      expect(said.length).toBe(2);
+      for (const line of said) expect(line).not.toMatch(/mauve|\[120/);
+    }
+    await expect(shows('999', 360, swap('shown(saved)', 'saved'))).rejects.toThrow('toEqual');
+  });
+}, 240000);
+
+test('a page without storage shows the default and works', async () => {
+  await inBrowsers(browser => open(browser, 'kept-false', async page => {
+    await page.addInitScript(() => Object.defineProperty(globalThis, 'localStorage', {
+      get() { throw new DOMException('Denied', 'SecurityError'); },
+    }));
+    await page.reload();
+    expect((await look(page)).row.ground).toBe(fills[295]);
+    await slide(page, 120);
+    const { row, text } = await look(page);
+    expect([row.ground, text.text]).toEqual([fills[120], 'Hue 120']);
+  }));
+}, 60000);
+
+test('a change in one tab reaches the colours, the slider and the text of another', async () => {
+  await inBrowsers(browser => open(browser, 'kept-false', async page => {
+    await record(page.context());
+    const other = await page.context().newPage();
+    await other.goto(page.url());
+    await slide(page, 120);
+    expect(await saved(page)).toBe('120');
+    await other.waitForFunction(() => document.querySelector('[data-testid=text]').textContent === 'Hue 120');
+    const { row, hue, page: ground } = await look(other);
+    expect([row.ground, hue.text, ground]).toEqual([fills[120], '120', pages[120]]);
+    expect(await other.evaluate(() => writes)).toEqual({ dial: [120], storage: [] });
+  }));
+}, 60000);
+
+test('a page with sign-in shows the hue of the account once the account is confirmed', async () => {
+  await inBrowsers(browser => open(browser, 'kept-account-false', async page => {
+    const keys = () => page.evaluate(() => Object.keys(localStorage).filter(key => key.endsWith('#dial.hue')));
+    // The page saves nothing before it knows the account.
+    await page.waitForFunction(() => {
+      const input = document.querySelector('[data-testid=hue]');
+      input.value = 120;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      return Object.keys(localStorage).some(key => key.endsWith('#dial.hue'));
+    });
+    expect((await keys()).includes(KEY)).toBe(false);
+    await page.reload();
+    await page.waitForFunction(() => document.querySelector('[data-testid=text]').textContent === 'Hue 120');
+    const { row, hue } = await look(page);
+    expect([row.ground, hue.text]).toEqual([fills[120], '120']);
+  }));
+}, 60000);
+
+test('a refused turn saves nothing', async () => {
+  await inBrowsers(browser => open(browser, 'kept-parts-false', async page => {
+    await slide(page, 119.6);
+    expect(await saved(page)).toBe('120');
+    // `broken` sets 10 and then fails. `nothing` sets a value that is not a number.
+    for (const id of ['broken', 'nothing']) {
+      await press(page, id);
+      expect(await saved(page)).toBe('120');
+    }
+    await press(page, 'swatch-30');
+    expect(await saved(page)).toBe('30');
+  }));
 }, 60000);

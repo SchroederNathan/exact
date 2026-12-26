@@ -13,26 +13,44 @@ pub fn inset_rgba(rgba: u32, shadowed: bool) -> u32 {
     inset_color(Some(rgba), shadowed)
 }
 
+/// The light of an sRGB channel.
+fn linear(v: f32) -> f32 {
+    if v <= 0.040_45 {
+        return v / 12.92;
+    }
+    let base = (v + 0.055) / 1.055;
+    #[cfg(exact_core_no_std)]
+    {
+        libm::powf(base, 2.4)
+    }
+    #[cfg(not(exact_core_no_std))]
+    {
+        base.powf(2.4)
+    }
+}
+
+/// Black or white, whichever has the higher contrast with an accent over the canvas.
+#[cfg(any(
+    exact_accent_roles,
+    not(any(target_os = "ios", exact_no_scene_colours))
+))]
+pub(super) fn contrast_ink(accent: u32, dark: bool) -> u32 {
+    let [r, g, b, a] = accent.to_be_bytes().map(|v| f32::from(v) / 255.);
+    let behind = if dark { 0. } else { 1. - a };
+    let [r, g, b] = [r, g, b].map(|v| linear(v * a + behind));
+    let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if (y + 0.05) / 0.05 >= 1.05 / (y + 0.05) {
+        0x0000_00ff
+    } else {
+        0xffff_ffff
+    }
+}
+
 fn inset_color(color: Option<u32>, shadowed: bool) -> u32 {
     let c = color
         .unwrap_or(exact_schema::metrics::INSET_CURRENT_RGBA)
         .to_be_bytes();
-    let linear = |v: u8| {
-        let v = v as f32 / 255.0;
-        if v <= 0.040_45 {
-            v / 12.92
-        } else {
-            let base = (v + 0.055) / 1.055;
-            #[cfg(exact_core_no_std)]
-            {
-                libm::powf(base, 2.4)
-            }
-            #[cfg(not(exact_core_no_std))]
-            {
-                base.powf(2.4)
-            }
-        }
-    };
+    let linear = |v: u8| linear(v as f32 / 255.0);
     let lum = 0.2126 * linear(c[0]) + 0.7152 * linear(c[1]) + 0.0722 * linear(c[2]);
     let shift = |c: [u8; 4], delta: f32| {
         let v = c[0].max(c[1]).max(c[2]) as f32 / 255.0;
@@ -212,6 +230,7 @@ pub(super) fn resolve_vector_paint(
     paint: Option<&exact_core_plan::paint::PaintInputs<'_>>,
     core: &exact_core_plan::paint::Reader<'_>,
     parent_site: impl Fn(exact_core::SlotId) -> Option<exact_core_plan::Site>,
+    inherit: impl Fn(exact_core_plan::paint::VectorColor) -> exact_core_plan::paint::VectorColor,
 ) -> Result<VectorPaintData, String> {
     use exact_core_plan::paint::VectorColor;
     let is_label = |id: u8| {
@@ -245,8 +264,8 @@ pub(super) fn resolve_vector_paint(
             };
             if let Some(psite) = parent_site(pid) {
                 if let Some(pp) = core.paint(psite.declaration, &prow, [0.; 2]) {
-                    fill = fill.or(pp.fill);
-                    stroke = stroke.or(pp.stroke);
+                    fill = fill.or_else(|| pp.fill.map(&inherit));
+                    stroke = stroke.or_else(|| pp.stroke.map(&inherit));
                 }
             }
             if fill.is_some() && stroke.is_some() {
@@ -357,6 +376,7 @@ pub(super) fn project_vector_paint(
     paint: Option<&exact_core_plan::paint::PaintInputs<'_>>,
     core: &exact_core_plan::paint::Reader<'_>,
     parent_site: impl Fn(exact_core::SlotId) -> Option<exact_core_plan::Site>,
+    inherit: impl Fn(exact_core_plan::paint::VectorColor) -> exact_core_plan::paint::VectorColor,
 ) -> Result<(), String> {
     #[cfg(any(not(exact_core_product), exact_bound_path))]
     let path = {
@@ -372,7 +392,7 @@ pub(super) fn project_vector_paint(
         Some(dashes) => path + ";" + dashes,
         None => path,
     };
-    let data = resolve_vector_paint(kind, site, row, paint, core, parent_site)?;
+    let data = resolve_vector_paint(kind, site, row, paint, core, parent_site, inherit)?;
     super::publication::insert(
         sides,
         exact_scene::VectorPaint::new(

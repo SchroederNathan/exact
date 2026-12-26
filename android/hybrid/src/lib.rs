@@ -39,6 +39,10 @@ pub mod dialogs;
 ))]
 pub mod dynamic_colours;
 pub mod entries_delta;
+#[cfg(all(exact_native, any(exact_exit_motion, not(target_os = "android"))))]
+mod exit_motion;
+#[cfg(any(test, exact_exit_motion))]
+mod exit_player;
 #[cfg(all(exact_native, exact_field_decorations))]
 mod field_decorations;
 pub mod fields;
@@ -52,7 +56,7 @@ pub mod http;
 #[cfg(any(target_os = "android", exact_android_open_url))]
 mod jni;
 mod jni_measure;
-#[cfg(any(test, exact_android_keyframes))]
+#[cfg(any(test, exact_android_keyframes, exact_exit_motion))]
 mod keyframes;
 #[cfg(any(test, exact_layout_motion))]
 mod layout_motion;
@@ -263,6 +267,9 @@ pub struct Session {
     dynamic_test_ids: bool,
     pub(crate) test_ids: HashMap<u32, String>,
     pub(crate) delta_buf: Vec<u8>,
+    /// The elements that the next delta removes and that play keyframes on their way out.
+    #[cfg(all(exact_native, any(exact_exit_motion, not(target_os = "android"))))]
+    leaving: Vec<(u32, String)>,
     dark: bool,
     #[cfg(any(exact_app_scheme, not(exact_core_product)))]
     app_scheme: app_scheme::AppScheme,
@@ -600,6 +607,8 @@ impl Session {
             dynamic_test_ids,
             test_ids: HashMap::new(),
             delta_buf: Vec::with_capacity(16 * 1024),
+            #[cfg(all(exact_native, any(exact_exit_motion, not(target_os = "android"))))]
+            leaving: Vec::new(),
             dark,
             #[cfg(any(exact_sounds, not(target_os = "android")))]
             sounds: Default::default(),

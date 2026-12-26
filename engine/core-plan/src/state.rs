@@ -142,6 +142,9 @@ struct State {
     shareable: exact_core_eval::Shareable,
     route_guards: Vec<guards::RouteGuardSpec>,
     settled: guards::Settled,
+    /// After a `reset` the guards ask again once no mutation runs. An earlier request could reach
+    /// the server before the one that signs out.
+    guards_ask: bool,
     open_modals: Vec<String>,
     commands: Vec<(String, Vec<Value>)>,
     #[cfg(any(not(exact_core_product), exact_reveal_results))]
@@ -195,7 +198,9 @@ type MountedRoutes = Box<dyn core::borrow::BorrowMut<exact_core_eval::routes::Ro
 
 impl State {
     /// After a `reset` no screen starts with a kept answer, and none that is on its way is kept.
+    /// The guards ask for their answers again.
     fn end_kept(&mut self) {
+        self.guards_ask = true;
         self.kept_seed = None;
         self.kept_from = self.data.as_ref().map_or(0, |data| data.next_ticket());
     }

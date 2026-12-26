@@ -1,4 +1,4 @@
-//! Streams that `event_streams` in `app.json` declares (LLP 1016.000 D1, D2, D7, D8). The host
+//! Streams that `event_streams` in `app.json` declares (LLP 1016.000 D1, D2, D7, D8, D10). The host
 //! owns the socket and the idle timer. Every turn uses the live request's capability.
 use super::event_decoder::Decoder;
 use super::*;
@@ -57,6 +57,17 @@ struct Spec {
     on_end: Option<ActionsId>,
     idle_ms: u32,
     reconnect: bool,
+    ndjson: bool,
+}
+
+impl Spec {
+    fn media(&self) -> &'static str {
+        if self.ndjson {
+            "application/x-ndjson"
+        } else {
+            "text/event-stream"
+        }
+    }
 }
 
 struct Connection {
@@ -95,8 +106,8 @@ pub(crate) struct Live {
 }
 
 impl Live {
-    /// One row for each stream: its resource, `on_event`, `on_open`, `on_end`, `idle_ms` and
-    /// `reconnect`, with `-` for an action it does not name.
+    /// One row for each stream: its resource, `on_event`, `on_open`, `on_end`, `idle_ms`,
+    /// `reconnect` and whether it reads NDJSON, with `-` for an action it does not name.
     fn declared(&self) -> &str {
         #[cfg(exact_event_streams)]
         return env!("EXACT_EVENT_STREAMS");
@@ -118,6 +129,7 @@ impl Live {
             on_end: action(),
             idle_ms: row.next()?.parse().ok()?,
             reconnect: row.next() == Some("1"),
+            ndjson: row.next() == Some("1"),
         })
     }
 
@@ -178,12 +190,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         };
         let accept = |name: &str| name.eq_ignore_ascii_case("accept");
         work.headers.retain(|(name, _)| !accept(name));
-        let events = ("Accept".into(), "text/event-stream".into());
-        work.headers.push(events);
+        work.headers.push(("Accept".into(), spec.media().into()));
         live.issued.push(Connection {
             work,
             spec,
-            decoder: Decoder::default(),
+            decoder: Decoder::new(spec.ndjson),
             opened: None,
             tries: 0,
         });
@@ -248,8 +259,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         match input {
             StreamInput::Open(status, media) => {
                 let media = media.split(';').next().unwrap_or_default().trim();
-                if status != 200 || !media.eq_ignore_ascii_case("text/event-stream") {
-                    let why = ("error", "Expected HTTP 200 text/event-stream".into());
+                if status != 200 || !media.eq_ignore_ascii_case(spec.media()) {
+                    let why = ("error", format!("Expected HTTP 200 {}", spec.media()));
                     return Err(if status >= 500 || status == 429 {
                         Stop::Dropped(Some(why))
                     } else {
@@ -268,7 +279,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     connection.tries = 0;
                 }
             }
-            StreamInput::Closed => return Err(Stop::Dropped(None)),
+            StreamInput::Closed => {
+                let cut = connection.decoder.unfinished();
+                let why = cut.then(|| ("error", "The last line is not complete".into()));
+                return Err(Stop::Dropped(why));
+            }
             StreamInput::Idle => {
                 return Err(Stop::Dropped(Some(("timeout", "Stream idle".into()))));
             }
@@ -297,7 +312,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     }
                     let wait = 1000 << connection.tries.min(5);
                     connection.tries += 1;
-                    connection.decoder = Decoder::default();
+                    connection.decoder = Decoder::new(connection.spec.ndjson);
                     return self.calls.live.start(connection, wait.min(LONGEST_WAIT_MS));
                 }
                 Err(refused) => stop = refused,

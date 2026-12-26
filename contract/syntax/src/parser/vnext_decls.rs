@@ -342,6 +342,12 @@ impl Parser<'_> {
         // Form 1: `style Child = Base with:` + indented rows
         if self.eat_punct("=") {
             let (base, _) = self.ident()?;
+            if self.at_punct("(") {
+                return self.err(
+                    "syntax-expected",
+                    format!("a style with parameters cannot be extended: write `style {name}:` with only the rows it adds, and apply both with `style=[{base}(…), {name}]`"),
+                );
+            }
             self.expect_word("with")?;
             if self.at_punct("{") {
                 return self.err(
@@ -381,6 +387,12 @@ impl Parser<'_> {
                 }
             }
             self.expect_punct(")")?;
+            if self.at_punct("=") {
+                return self.err(
+                    "syntax-expected",
+                    format!("a style with parameters cannot extend another: write `style {name}(…):` with only the rows it adds, and apply both with `style=[Base, {name}(…)]`"),
+                );
+            }
             if self.at_punct("{") {
                 return self.err(
                     "syntax-legacy-brace-block",

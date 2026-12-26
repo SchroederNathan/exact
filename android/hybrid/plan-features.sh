@@ -26,6 +26,7 @@ plan_answers \
     --has-dialogs \
     --has-disclosures \
     --has-drag-timelines \
+    --has-exit-motion \
     --has-field-commands \
     --has-field-decorations \
     --has-field-sizing \
@@ -37,6 +38,7 @@ plan_answers \
     --has-haptic-commands \
     --has-head \
     --has-hit-slop \
+    --has-hover-look \
     --has-hrefs \
     --has-image-blur \
     --has-image-events \
@@ -57,6 +59,7 @@ plan_answers \
     --has-media-artwork \
     --has-media-seek \
     --has-motion-transaction \
+    --has-orientationlock \
     --has-own-spinbutton \
     --has-page \
     --has-pan \
@@ -132,6 +135,7 @@ read -r \
     has_dialogs \
     has_disclosures \
     has_drag_timelines \
+    has_exit_motion \
     has_field_commands \
     has_field_decorations \
     has_field_sizing \
@@ -143,6 +147,7 @@ read -r \
     has_haptics \
     has_head \
     has_hit_slop \
+    has_hover_look \
     has_hrefs \
     has_image_blur \
     has_image_events \
@@ -163,6 +168,7 @@ read -r \
     has_media_artwork \
     has_media_seek \
     has_motion_transaction \
+    has_orientationlock \
     has_own_spinbutton \
     has_page \
     has_pan \

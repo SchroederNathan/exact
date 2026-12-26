@@ -14,7 +14,7 @@ pub fn target_links(host: &str, plan: &Plan) -> (Links, AdmissionHost) {
     };
     let links = links
         .with_wakelock(matches!(host, "ios" | "macos" | "android"))
-        .with_orientationlock(host == "ios")
+        .with_orientationlock(matches!(host, "ios" | "android"))
         .with_clipboard_writer(exact_core_plan::clipboard_writer_required(plan));
     match host {
         "macos" => (

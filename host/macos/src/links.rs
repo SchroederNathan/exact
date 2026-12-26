@@ -1160,6 +1160,7 @@ func matchesMacFieldView(_ view: NSView, multiline: Bool, hints: MacFieldHints?)
   glyphView.axHidden = snapshot.isAccessibilityHidden(id)
   nameMacText(glyphView, snapshot, id)
   glyphView.pointerEventsNone = pointerNone
+  glyphView.keepsPress = macKeepsTextPress(snapshot, id)
   glyphView.apply(
     wire: snapshot.sideText(id, .glyphlines),
     lightInk: ink?.0 ?? 0, darkInk: ink?.1 ?? 0, hasInk: ink != nil, host: host,

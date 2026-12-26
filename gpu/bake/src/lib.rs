@@ -44,7 +44,7 @@ mod platform;
 pub use platform::{PlatformShader, ShaderPlatform, bake_platform};
 
 mod surface;
-pub use surface::{Call, REFUSED, bake_surface, write_surfaces};
+pub use surface::{Call, REFUSED, bake_surface, check_surface, write_surfaces};
 
 mod game;
 pub use game::{GameShaderLedger, GameTarget, ShaderRequest, bake_game};

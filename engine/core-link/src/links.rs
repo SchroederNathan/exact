@@ -145,7 +145,10 @@ const PRODUCT_STYLES: StyleUnit = product_styles::<BOUND_ROWS>(DYNAMIC_STYLES);
 /// Check the archive's filter choices with the editor's image and colour readers.
 pub const fn ios_target() -> Links {
     const BASE: Links = dynamic_images(StyleColumn::Ios);
-    const STYLES: StyleUnit = product_styles::<IMAGE_ROWS>(*BASE.styles.unwrap());
+    const STYLES: StyleUnit = StyleUnit {
+        paint: Some(&const { paired(loader_paint::<IMAGE_ROWS, false>()) }),
+        ..product_styles::<IMAGE_ROWS>(*BASE.styles.unwrap())
+    };
     Links {
         styles: Some(&STYLES),
         ..BASE
@@ -158,6 +161,7 @@ pub(crate) const DYNAMIC_LITERAL_COLOURS: Links = Links {
     styles: Some(&StyleUnit {
         metric: Some(style::metric_literal_colours),
         parse: style::ios_literal,
+        paint: Some(&const { paired(loader_paint::<BOUND_ROWS, false>()) }),
         ..PRODUCT_STYLES
     }),
     ..DYNAMIC
@@ -167,6 +171,7 @@ pub(crate) const APPKIT_LITERAL_COLOURS: Links = Links {
     styles: Some(&StyleUnit {
         metric: Some(style::appkit_metric),
         parse: style::appkit_literal,
+        paint: Some(&const { paired(loader_paint::<BOUND_ROWS, true>()) }),
         ..DYNAMIC_STYLES
     }),
     ..DYNAMIC_LITERAL_COLOURS
@@ -186,6 +191,12 @@ pub(crate) const fn loader_paint<const ROWS: u32, const PREVIEW: bool>() -> pain
     paint::loader_with::<ROWS, PREVIEW>()
         .rotation_checks::<{ exact_core_plan::presentation::ROTATION_GUARDS }, true>()
         .with_scale_origin()
+}
+
+/// The paint of a scene that carries pairs of colours: a role that follows `accent-color` is left
+/// to the engine.
+pub(crate) const fn paired(paint: paint::PaintUnit) -> paint::PaintUnit {
+    paint.with_accent_roles(style::accent_pair)
 }
 
 /// The columns a session may be given.
@@ -242,7 +253,16 @@ pub(crate) const fn column_links<const ROWS: u32, const PRODUCT: bool>(
         StyleUnit {
             parse: parse_in::<COLUMN>,
             line_height: Some(exact_core_plan::LineHeights::with_theme(parse_in::<COLUMN>)),
-            paint: Some(&const { loader_paint::<ROWS, true>() }),
+            paint: Some(
+                &const {
+                    let paint = loader_paint::<ROWS, true>();
+                    if exact_core_plan::supports_colour_roles(Some(METRIC_COLUMNS[COLUMN])) {
+                        paint
+                    } else {
+                        paired(paint)
+                    }
+                },
+            ),
             ..DYNAMIC_STYLES
         }
     }

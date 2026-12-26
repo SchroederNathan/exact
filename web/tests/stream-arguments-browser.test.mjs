@@ -1,4 +1,5 @@
-// A stream follows its arguments (LLP 1016.000 D7) and reopens a dropped connection (D8).
+// A stream follows its arguments (LLP 1016.000 D7), reopens a dropped connection (D8) and reads
+// NDJSON (D10).
 import {expect, test} from 'bun:test';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -72,7 +73,7 @@ function write(root,source,manifest={}){
 }
 
 /** Publish `source`, serve it with event streams under `/rooms/`, and drive the page. */
-async function rooms(source,drive,{dev=false,socket=false,script,streams,init,status=()=>200}={}){
+async function rooms(source,drive,{dev=false,socket=false,script,streams,init,status=()=>200,media='text/event-stream'}={}){
   const root=mkdtempSync(join(tmpdir(),'exact-rooms-')),out=join(root,'site');
   const calls=[],refused=[],errors=[];
   let browser,serve;
@@ -83,15 +84,16 @@ async function rooms(source,drive,{dev=false,socket=false,script,streams,init,st
       if(pathname==='/picked')return Response.json('b');
       if(pathname.startsWith('/title/'))return Response.json('title '+pathname.slice(7));
       if(pathname.startsWith('/rooms/')){
-        const call={room:decodeURIComponent(pathname.split('/')[2]),token:req.headers.get('x-token')??searchParams.get('token'),closed:false};
+        const call={room:decodeURIComponent(pathname.split('/')[2]),token:req.headers.get('x-token')??searchParams.get('token'),
+          from:searchParams.get('from'),accept:req.headers.get('accept'),closed:false};
         const code=status(refused.length+calls.length);
         if(code!==200){refused.push(code);return new Response(null,{status:code});}
         if(socket)return srv.upgrade(req,{data:call})?undefined:new Response(null,{status:400});
         const body=new ReadableStream({start(c){call.send=text=>c.enqueue(new TextEncoder().encode(text));call.end=()=>c.close();}});
         req.signal.addEventListener('abort',()=>call.closed=true);
-        call.send(': open\n\n');
+        if(media==='text/event-stream')call.send(': open\n\n');
         calls.push(call);
-        return new Response(body,{headers:{'Content-Type':'text/event-stream'}});
+        return new Response(body,{headers:{'Content-Type':media}});
       }
       const {found}=await serve(pathname);
       if(!found)return new Response(null,{status:404});
@@ -542,13 +544,92 @@ test('a busy server is asked again, and a missing address is not',()=>rooms(room
   expect(await page.evaluate(()=>window.waits)).toEqual([1000,2000]);
 },{...again,status:n=>[503,429,404][n]??200}),30000);
 
-test('only a page whose stream reconnects has the script for it',()=>rooms(roomApp(),async({out,call,show,calls})=>{
+test('only a page whose stream reconnects or reads NDJSON has the script for it',()=>rooms(roomApp(),async({out,call,show,calls})=>{
   const files=[...new Bun.Glob('**/*.{html,js,mjs}').scanSync(out)].map(f=>readFileSync(join(out,f),'utf8'));
   expect(files.some(text=>text.includes('reopen('))).toBe(false);
+  expect(files.some(text=>text.includes('ndjson'))).toBe(false);
   (await call(0)).end();
   await show('ends','1');
   expect(calls.length).toBe(1);
 }),30000);
+
+// The first record has no number, and a run resumes after the last number that arrived.
+const runApp=`type Ev = { type: string, text: string? }
+type Line = { n: number?, ev: Ev?, end: string? }
+source events(run: string, from: number, token: string) -> Line:
+  origin serving
+  url "/rooms/{run}/events?from={from}"
+  header "X-Token" "{token}"
+  header "Accept" "application/x-ndjson"
+component App:
+  state run = "a"
+  state from = 1
+  state next = 1
+  state open = true
+  state down = false
+  state tries = 0
+  state reply = ""
+  resource line = events(run) with from, "one" when open && !down as shape Line?
+  action record:
+    tries = 0
+    match line:
+      case some(l):
+        reply = reply + (match l.ev { case some(e) => \`[\${e.type}]\${e.text ?? ""}\`, case none => "" })
+        next = match l.n { case some(n) => n + 1, case none => next }
+        open = l.end == none
+      case none:
+        reply = "none"
+  action closed:
+    down = true
+  action again:
+    tries = tries + 1
+    from = next
+    down = false
+  task retry when down key=tries:
+    after(min(1000, 100 * pow(2, tries)), again)
+  action choose(id: string):
+    run = id
+    from = 1
+    next = 1
+    reply = ""
+  view:
+    column:
+      text reply testId="reply"
+      text (open ? "open" : "over") testId="open"
+      button "B" press=choose("b")
+`;
+const lines=(...values)=>values.map(value=>JSON.stringify(value)+'\n').join('');
+for(const dev of [false,true])
+test('a run in NDJSON loses no record and resumes after the last one, dev='+dev,()=>rooms(runApp,async({call,calls,show,press})=>{
+  const first=await call(0);
+  expect(first).toMatchObject({room:'a',from:'1',token:'one',accept:'application/x-ndjson'});
+  first.send(lines({ev:{type:'meta'}},{n:1,ev:{type:'text',text:'Hel'}},{n:2,ev:{type:'text',text:'lo'}})+'\r\n{"n":3,"ev":{"type":"te');
+  await show('reply','[meta][text]Hel[text]lo');
+  first.end();
+  const second=await call(1);
+  expect(second).toMatchObject({room:'a',from:'3'});
+  second.send(lines({n:3,ev:{type:'text',text:'!'}}));
+  await show('reply','[meta][text]Hel[text]lo[text]!');
+  await press('B');
+  const other=await call(2);
+  await until(()=>second.closed,'the first run to close');
+  expect(other).toMatchObject({room:'b',from:'1'});
+  other.send(lines({n:1,ev:{type:'text',text:'b'}},{n:2,end:'complete'},{n:3,ev:{type:'text',text:'late'}}));
+  await show('open','over');
+  await show('reply','[text]b');
+  await until(()=>other.closed,'the finished run to close');
+  expect(calls.length).toBe(3);
+},{dev,media:'application/x-ndjson',streams:{line:{on_event:'record',on_end:'closed'}}}),30000);
+
+test('a cut line fails the stream',()=>rooms(roomApp({source:`  origin serving
+  url "/rooms/{id}/events"
+  header "Accept" "application/x-ndjson"`}),async({call,show,text})=>{
+  const first=await call(0);
+  first.send(lines({text:'a1'})+'{"text":"a2"}');
+  first.end();
+  await show('status','failed');
+  expect([await text('log'),await text('ends')]).toEqual(['a1','1']);
+},{media:'application/x-ndjson'}),30000);
 
 test('publication refuses a stream that keeps, pages or repeats, and says why',()=>{
   const root=mkdtempSync(join(tmpdir(),'exact-rooms-refused-'));

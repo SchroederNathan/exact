@@ -574,6 +574,24 @@ fn seeded_backdrop_requires_matching_plan_library_and_reader() {
     }
 }
 
+#[test]
+fn seeded_bound_shapes_require_matching_plan_library_and_reader() {
+    let chart = contract::compile(
+        "component App:\n  state n = 1\n  view:\n    svg width=9 height=9:\n      circle r=n\n",
+    )
+    .unwrap()
+    .encode();
+    for (plan, selected) in [(&chart[..], true), (minimal_plan_bytes(), false)] {
+        check_wire_pair(
+            "BoundShapes",
+            "EXACT_BOUND_SHAPES",
+            "bound SVG shapes",
+            plan,
+            Some(selected),
+        );
+    }
+}
+
 fn check_wire_pair(class: &str, marker: &str, label: &str, plan: &[u8], selected: Option<bool>) {
     let opts = HybridVerifyOptions::default();
     let expected = resolve_expectations(&opts).unwrap();
@@ -581,6 +599,9 @@ fn check_wire_pair(class: &str, marker: &str, label: &str, plan: &[u8], selected
     let mut activity = minimal_dex("Lexact/android/ExactActivity;");
     set_marker(&mut activity, "R8", expected.min_sdk);
     let order = minimal_dex(&format!("Lexact/android/{class};"));
+    let decoded = exact_plan::Plan::decode(plan).unwrap();
+    let drawings = exact_core_link::plan_uses_vectors(&decoded)
+        .then(|| exact_vector::bake_android(&decoded).unwrap());
     for reader in [false, true] {
         let mut entries = vec![
             ("AndroidManifest.xml", b"manifest".as_slice(), 0),
@@ -589,6 +610,9 @@ fn check_wire_pair(class: &str, marker: &str, label: &str, plan: &[u8], selected
             ("lib/arm64-v8a/libexact_android.so", &so, 0),
             ("classes.dex", &activity, 0),
         ];
+        if let Some(drawings) = &drawings {
+            entries.push(("assets/vectors.bin", drawings, 0));
+        }
         if reader {
             entries.push(("classes2.dex", &order, 0));
         }

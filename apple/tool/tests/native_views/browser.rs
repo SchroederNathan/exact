@@ -42,6 +42,7 @@ fn reader_requires_the_matching_swift_provider() {
             exact_pkg_media::schema,
             exact_pkg_notifications::schema,
             exact_pkg_in_app_browser::schema,
+            exact_pkg_clipboard::schema,
             exact_pkg_contacts::schema,
             exact_pkg_device::schema,
             exact_pkg_local_auth::schema,

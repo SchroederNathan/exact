@@ -42,6 +42,7 @@ mod rows;
 mod screens;
 mod scroll_bound;
 mod shared_then;
+mod signed_out_answer;
 mod sounds;
 mod stale_answer;
 mod states;
@@ -223,6 +224,7 @@ pub(crate) fn with_text_styles(
     // @ref LLP 1240.002 D4 — gating a `keep` resource on `!pending(r)` / `r is Ok` hides commit 0.
     launch::keep_gated_by_pending(root, &mut out);
     stale_answer::check(checked, &mut out);
+    signed_out_answer::check(checked, &mut out);
     first_page::check(checked, &mut out);
     unheard_failure::check(checked, &mut out);
     byte_bound::check(checked, &mut out);
@@ -906,7 +908,7 @@ fn one_scheme(
             s.name.clone(),
         ))
     });
-    let why = "Leave the accent unsaid (the platform's; a brand is an `app.forma`), or write it as a role or one `light-dark(light, dark)` pair on `accent-color`. A forced `color-scheme` is no repair: the app then has no dark mode (docs/contract-for-agents.md, \"Colours: say a role, not a value\")";
+    let why = "Leave the accent unsaid (the platform's; a brand is an `app.forma`), or write it as a role or one `light-dark(light, dark)` pair on `accent-color`. A forced `color-scheme` is no repair: the app then has no dark mode (docs/site/pages/styles.md)";
     // `#fff` on `color` stays; `#fff`, `#eee` on `background-color` stay.
     let shown = |s: &Site| {
         let mut shown: Vec<String> = s.colours.iter().take(3).map(|c| format!("`{c}`")).collect();

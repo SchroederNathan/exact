@@ -436,8 +436,8 @@ final class SceneVideoView: UIView {
     var rel = source.trimmingCharacters(in: .whitespacesAndNewlines)
     while rel.hasPrefix("./") { rel.removeFirst(2) }
     while rel.hasPrefix("/") { rel.removeFirst() }
-    let lower = rel.lowercased()
-    guard lower.hasSuffix(".mp4") || lower.hasSuffix(".m4v") else { return nil }
+    guard ["mp4", "m4v", "mov"].contains((rel as NSString).pathExtension.lowercased())
+    else { return nil }
     return ExactAppFiles.bundledMedia(rel, in: Bundle.main.bundleURL)
   }
 

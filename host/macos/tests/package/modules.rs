@@ -373,6 +373,31 @@ fn a_definition_opens_at_the_baseline_of_its_word() {
     }
 }
 
+#[test]
+#[ignore = "reads a named pasteboard from a menu command of an AppKit window"]
+fn a_menu_command_reads_what_another_app_copied() {
+    let ws = workspace_root();
+    let page = ws.join("modules/packages/clipboard/tests/paste");
+    let app = tempfile::tempdir().unwrap();
+    fs::copy(page.join("app.json"), app.path().join("app.json")).unwrap();
+    let source = fs::read_to_string(page.join("app.contract")).unwrap();
+    let button = "button \"Paste\" press=paste";
+    assert_eq!(source.matches(button).count(), 1);
+    let command = format!("{button} -exact-menu=\"file\" aria-keyshortcuts=\"Meta+Shift+V\"");
+    fs::write(
+        app.path().join("app.contract"),
+        source.replace(button, &command),
+    )
+    .unwrap();
+    exercise_window(
+        app.path(),
+        &ws.join("target/macos-pasteboard"),
+        "Pasteboard",
+        include_str!("PasteWindow.swift"),
+        false,
+    );
+}
+
 pub(super) fn check_app_modules(cache: &Path) {
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path();

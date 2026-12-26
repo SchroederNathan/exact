@@ -63,6 +63,7 @@ pub(crate) fn expand(
                             low: line.low,
                             high: line.high,
                             step: line.step,
+                            persist: d.persist,
                             span: Span::at(d.name.line, d.name.col, d.name.col, design.source_id),
                         });
                     } else {

@@ -12,6 +12,7 @@ pub mod parse;
 pub mod render;
 pub mod schema;
 pub mod spec;
+pub mod web_surfaces;
 
 mod ops;
 

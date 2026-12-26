@@ -654,6 +654,11 @@ book! {
         true
     }
 
+    /// Whether a mutation runs or waits.
+    fn sending(&self) -> bool {
+        (self.mutations.iter()).any(|m| !m.active.is_empty() || !m.waiting.is_empty())
+    }
+
     fn waiting(&self, index: usize) -> usize {
         if SENDS {
             self.mutations[index].waiting.len()

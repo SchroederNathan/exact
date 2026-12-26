@@ -101,6 +101,76 @@ component App
         }
     }
 
+    const CHART: &str = r##"component App:
+  state n = 0
+  action step:
+    n = n + 1
+  view:
+    column:
+      svg width=100 height=60 viewBox="0 0 100 60" fill="none" stroke="#ff5a47":
+        path d=(n == 1 ? "" : n == 2 ? "M0 0L1 1 Q" : n == 3 ? "M0 0L100001 1" : `M0 ${n}L9 8`)
+        circle cx=5 cy=5 r=(n + 0.5) stroke-width=(n * 2) stroke-opacity=(1 - n * 0.25)
+        line x1=0 y1=n x2=9 y2=9
+        g fill="#0000ff" stroke-dasharray="4 2":
+          rect x=2 y=3 width=(n + 4) height=5 stroke="none"
+          path d="M0 0L9 9" stroke-width=(n * 2)
+        path d="M0 0L9 9"
+      button "Step" press=step
+"##;
+
+    #[cfg(not(exact_bound_shapes))]
+    #[test]
+    fn a_bound_shape_needs_the_library_that_sends_it() {
+        let plan = contract::compile(CHART).unwrap().encode();
+        let safe = SafeAreaInsets::default();
+        let err = Session::boot(&plan, 1, viewport(), safe, FixedMeasure)
+            .err()
+            .unwrap();
+        assert!(err.contains("exact_bound_shapes"), "{err}");
+    }
+
+    #[cfg(exact_bound_shapes)]
+    #[test]
+    fn a_press_sends_the_new_outline_and_scalars_of_its_drawing() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        use exact_android::vectors::ShapeValues;
+        use exact_vector::lower::{line_wire, path_wire};
+        let plan = contract::compile(CHART).unwrap().encode();
+        let safe = SafeAreaInsets::default();
+        let mut session = Session::boot(&plan, 1, viewport(), safe, FixedMeasure).unwrap();
+        let mut scene = super::wire::Mirror::default();
+        for n in 0..5 {
+            let delta = session
+                .take_and_acknowledge_delta()
+                .expect("a change of shape");
+            scene.apply(&delta);
+            let tail = extract_exvc(&delta).unwrap();
+            assert_eq!(tail.upserts.len(), 1);
+            let parts = &tail.upserts[0].overrides;
+            let shapes: Vec<&ShapeValues> = parts.iter().filter_map(|p| p.shape.as_ref()).collect();
+            let sent = |outline: &str| shapes.iter().any(|s| s.outline == outline);
+            let text = |wire: Option<Vec<u8>>| STANDARD.encode(wire.unwrap());
+            assert!(sent(&text(line_wire([0., n as f32, 9., 9.]))), "{n}");
+            assert_eq!(
+                sent(&text(path_wire(&format!("M0 {n}L9 8")))),
+                n % 4 == 0,
+                "{n}"
+            );
+            // The line, the rectangle and, when it is good, the path. A cleared path sends no values.
+            let outlines = shapes.iter().filter(|s| !s.outline.is_empty()).count();
+            assert_eq!(outlines, if n % 4 == 0 { 3 } else { 2 }, "{n}");
+            let circle = shapes.iter().find(|s| s.radius != 0.).unwrap();
+            let scalars = [circle.radius, circle.stroke_width, circle.stroke_opacity];
+            let n = n as f32;
+            assert_eq!(scalars, [n + 0.5, n * 2., 1. - n * 0.25]);
+            assert!(circle.outline.is_empty());
+
+            let (button, generation) = find_button(&session, "Step");
+            let time = 16 * (n as u64 + 1);
+            assert!(session.press(scene.revision, button, generation, time));
+        }
+    }
+
     #[test]
     fn inline_svg_emits_exvc_tail_updates_dynamic_color_and_retires_cleanly() {
         let plan_bytes = contract::compile(SVG_APP)

@@ -63,6 +63,7 @@ pub(super) fn supports(p: &Plan) -> bool {
         && !p.has_live_sources()
         && !p.has_timeouts()
         && p.keyframes.is_empty()
+        && !exact_core_plan::hover_looks(p)
         && !entry::may_show_dialog(p)
         && !exact_core_plan::any_command(p, |name, _| {
             matches!(name, "requestFullscreen" | "exitFullscreen")

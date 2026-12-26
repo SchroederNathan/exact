@@ -1,5 +1,5 @@
 //! A declaration that reads a colour some mode changes, as each mode has it.
-use super::{set, theme_batch};
+use super::{set, theme_batch, Roles};
 use crate::{Declaration, StyleValue};
 use exact_core_plan::{modes, BindingKey};
 use exact_kernel_style::{style::theme, StyleId};
@@ -11,7 +11,7 @@ pub(super) fn vary(
     plan: &Plan,
     binding: &BindingsRow,
     value: &Value,
-    allow_roles: bool,
+    allow_roles: Roles,
     declared: Declaration,
     read: &[Box<str>],
 ) -> Option<Declaration> {
@@ -69,7 +69,7 @@ pub(super) fn vary(
 
 /// What a generated arm checks before it answers with colours that modes change.
 pub(crate) fn guard(plan: &Plan, binding: &BindingsRow, value: &Value) -> String {
-    let (_, read) = theme::recorded(|| set(plan, binding, value, true));
+    let (_, read) = theme::recorded(|| set(plan, binding, value, Roles::Scene));
     let mut guard = String::new();
     for name in read {
         let Some(row) = modes::token(plan, &name) else {

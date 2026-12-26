@@ -1,7 +1,7 @@
 use super::{parse_nm_symbol_line, HashSet, Result};
 use exact_core_plan::{
-    lists, needs_date_picker, needs_time_picker, open_url_required, share_required,
-    wakelock_required,
+    lists, needs_date_picker, needs_time_picker, open_url_required, orientationlock_required,
+    share_required, wakelock_required,
 };
 use exact_plan::Plan;
 
@@ -90,10 +90,21 @@ pub(super) fn bridges(
             &["play"],
         ),
         ("KeyframesStubKt", false, &[]),
+        (
+            "ExitNative",
+            exact_core_link::plan_uses_exits(plan),
+            &["play", "sample", "end"],
+        ),
+        ("ExitMotionStubKt", false, &[]),
         ("PlacementNative", placement, &["scale", "answer", "scroll"]),
         ("SettingsNative", settings, &["createApp"]),
         ("LocalCalls", calls, &["take", "complete", "sample"]),
         ("app.GeneratedLocalCalls", calls, &[]),
+        (
+            "orientation.OrientationNative",
+            orientationlock_required(plan),
+            &["observe"],
+        ),
         ("power.WakeNative", wakelock_required(plan), &["takeDelta"]),
         ("PageNative", page, &["set"]),
         ("ExactPageStubKt", false, &[]),

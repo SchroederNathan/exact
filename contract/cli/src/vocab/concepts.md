@@ -58,7 +58,7 @@ component App
 - To rest on a card or a page, use `scroll-snap-type` and `scroll-snap-align`
   (`contract vocab snap`).
 
-More: docs/contract-grammar.md#host-commands (`scrollIntoView`)
+More: docs/site/pages/contract-grammar.md#host-commands (`scrollIntoView`)
 
 ## snap: a scroller that comes to rest on a card or a page
 names: snapping, scroll-snap, paging, pager, carousel
@@ -154,7 +154,7 @@ component App
 - A refresh keeps the last answer on screen (`pending(feed)` is true meanwhile): show the
   spinner only while nothing is loaded.
 
-More: docs/recipes/fetch-loading-error.md (typed HTTP reads, retained rows and retry)
+More: `contract vocab fetch-loading-error` (typed HTTP reads, retained rows and retry)
 
 ## plural: a count with its noun ("1 card", "2 cards")
 names: plurals, pluralize, count-noun
@@ -236,7 +236,7 @@ component App
           text item
 ```
 
-More: docs/recipes/persisted-setting.md
+More: `contract vocab persisted-setting`
 
 ## select: one value from six or more, or from long labels (a picker)
 names: picker, Picker, combobox, pop-up button, UIPickerView, NSPopUpButton
@@ -348,7 +348,7 @@ component App
   leaves the web page in place. Native hosts fall back to the top and log a missing id.
   Back restores the reading position. A test opens there with `at "/recipe/Ramen#steps"`.
 - A welcome shown at first launch only is not a second route: the main screen is the root
-  route and shows the welcome while a `persist` flag is unset (docs/recipes/first-launch.md).
+  route and shows the welcome while a `persist` flag is unset (`contract vocab first-launch`).
   A stack's first visit keeps its root route: `replace` to another route is refused there.
 - A route's first child, a `header` holding one heading, is iOS's navigation bar: an
   `aria-level=1` heading is its large title, a lower level the inline title. A pushed route
@@ -363,12 +363,12 @@ component App
   later is a bare chevron. For "‹ Settings", put a
   `button id="back" press=back` with `text "Settings"` (no `‹`: iOS draws it) in the pushed
   route's `header`, with `navigationBack="back"` on the root.
-- A deep link (`protocol_handlers` in app.json, docs/recipes/app-json.md) arrives at `navigate`.
+- A deep link (`protocol_handlers` in app.json, `contract vocab app-json`) arrives at `navigate`.
   In a session, open or deliver one directly (e.g. `exact open ios /p/sample%3A%2F%2Fp%2Fabc`, or
   `type <root> sample://p/abc` against the `navigate=` root node in an authored test; a path such
   as `/recipe/Ramen` works on every host).
 
-More: docs/recipes/navigation-stack.md (a list, its detail, a create sheet, a delete alert)
+More: `contract vocab navigation-stack` (a list, its detail, a create sheet, a delete alert)
 
 ## notfound: a location no route matches (404, an unknown page)
 names: not-found, 404, unknown-route, unknown-url, missing-page
@@ -456,7 +456,7 @@ component App
   on the route is its corner radius (UIKit's `preferredCornerRadius`), which also runs a large sheet to the
   bottom edge.
 
-More: docs/recipes/navigation-stack.md (a list, its detail, a create sheet, a delete alert)
+More: `contract vocab navigation-stack` (a list, its detail, a create sheet, a delete alert)
 
 ## confirm: ask before what can't be undone (delete, close, cancel)
 names: confirmation, alert, alertdialog, delete-confirmation, Alert, showModal, prompt, rename, action sheet, action-sheet, actionSheet, ActionSheetIOS, showActionSheetWithOptions, UIAlertController
@@ -517,7 +517,7 @@ component App
   write no Cancel, iOS and the Mac add one in the person's language; it runs `cancel`,
   then `close`, like a tap outside on the web.
 
-More: docs/recipes/navigation-stack.md, docs/recipes/error-alert.md
+More: `contract vocab navigation-stack error-alert`
 
 ## date: the date, the time and the day
 names: day, today, clock, time, Date, exactTime
@@ -561,7 +561,7 @@ component App
 - Without a `strings/<locale>.json` table, dates, times and numbers are as in American English
   on every device. `{}` in `strings/en.json` and `strings/en-GB.json` gives British devices theirs.
 
-More: docs/recipes/dates-and-days.md, docs/recipes/timers.md
+More: `contract vocab dates-and-days timers`
 
 ## persist: keep a setting across launches
 names: persisted, remember, localStorage, AsyncStorage, UserDefaults
@@ -584,11 +584,11 @@ component App
 
 - A number, string, bool or record of these, or an option or list of one. Changing a kept
   record's fields starts the state from its declared value; keep data that must survive in
-  a source (docs/recipes/files-and-grants.md). Only the root's state
+  a source (`contract vocab files-and-grants`). Only the root's state
   persists, keyed by its name. A test's `reload` relaunches on the same store; a drive
   keeps it across runs with the same `--storage s1` (on the web, with `--keep-storage` too).
 
-More: docs/recipes/persisted-setting.md
+More: `contract vocab persisted-setting`
 
 ## form: keep what a person typed, and only for that person
 names: forms, draft, drafts, unsaved, wizard
@@ -744,7 +744,7 @@ On Android, `toggle=` on a row with `delete=` says when Delete opens and closes:
 `toggle=swiped(item)` with `action swiped(item: string, event: ToggleEvent)`, where
 `event.newState` is `"open"` or `"closed"`. The other hosts refuse it there.
 
-More: docs/recipes/list-rows.md (search, filter, the long-press menu)
+More: `contract vocab list-rows` (search, filter, the long-press menu)
 
 ## task: a timer, once or repeating (every, after)
 names: every, after, timer, interval, setInterval, setTimeout, debounce
@@ -772,7 +772,7 @@ component App
   Hiding an unkeyed child with `if` or view `match` stops its timer but keeps
   its state. Keep tasks outside option arms, tabs and routes.
 
-More: docs/recipes/timers.md, docs/recipes/timer-in-a-component.md
+More: `contract vocab timers timer-in-a-component`
 
 ## mutation: send a write and observe its reply
 names: send, mutate, post, put, patch, request
@@ -811,7 +811,7 @@ component App:
 
 Send once per path unless queued or parallel.
 
-More: docs/recipes/after-a-write.md
+More: `contract vocab after-a-write`
 
 ## resource: a read from the data module
 names: sources, fetch, load, useEffect, useQuery, query, transient, no-store, volatile, ephemeral
@@ -835,10 +835,10 @@ component App
 ```
 
 - Ladder (`Contract → .ts → Rust`): prefer declared `source`/collections; export one named function
-  per source in `app.ts` for JS logic; use Rust only when necessary. Answers match the shape
+  per source in `app.ts` for JS logic; Rust only when necessary. Answers match the shape
   strictly. `transient` skips launch caching.
 
-More: docs/recipes/fetch-loading-error.md
+More: `contract vocab fetch-loading-error`
 
 ## source: one HTTP request declared in Contract (a GET, a GraphQL query), with no data module
 names: declared, http, get, rest, endpoint, url, api, graphql, json, pointer, refusal, live, timeout
@@ -889,7 +889,7 @@ component App
   exports in `app.ts`, or Rust when TypeScript cannot express the work well.
 - A `send` may use one with `method "POST"` and `body json`; rename a field in a `derive`.
 
-More: docs/recipes/declared-source.md
+More: `contract vocab declared-source`
 
 ## match: take an option apart (some, none)
 names: case, option, optional, null, undefined, nullable
@@ -1408,7 +1408,7 @@ component App
   the query, then `clock data` before it reads the answer; on the Search key, `type "search"
   key "Enter"`.
 
-More: docs/recipes/list-rows.md
+More: `contract vocab list-rows`
 
 **A search tab.** Add `rel="search"` to the last root tab and keep `role="tab"`. On iOS 18
 and later, UIKit shows a `UISearchTab` with the tab's own symbol and label.
@@ -1470,7 +1470,7 @@ component App
   `rel="search"`, or one before the last tab, triggers a warning.
 - A test taps the tab and types its field: `tap "tab-find"`, `type "speaker-search" "One"`.
 
-More: docs/recipes/tabs.md
+More: `contract vocab tabs`
 
 ## keyboard: close the keyboard after a submit, or keep it open
 names: dismiss keyboard, hide keyboard, close keyboard, keyboard dismiss, Keyboard.dismiss, resignFirstResponder, endEditing, hideSoftInputFromWindow, blurOnSubmit, submitBehavior
@@ -1499,7 +1499,7 @@ component App
       text sent
 ```
 
-More: docs/recipes/keyboard-and-focus.md, docs/recipes/chat-thread.md
+More: `contract vocab keyboard-and-focus chat-thread`
 
 ## menubar: adding commands to the Mac and iPad menu bars
 names: -exact-menu, -exact-menu-remove, -exact-menu-keys
@@ -1896,7 +1896,7 @@ component App
 - A `popovertarget` button is the bar item's pull-down menu (`contract vocab menu`). Write the
   menu beside the header; one written in it is still its button's menu, never more bar buttons.
 
-More: docs/contract-for-agents.md, "Bar buttons, glass and the search field"
+More: docs/site/pages/navigation.md
 
 ## haptics: a tap the hand feels
 names: haptic, vibrate, vibration, Haptics, impactAsync, selectionAsync, notificationAsync, UIImpactFeedbackGenerator, UISelectionFeedbackGenerator, UINotificationFeedbackGenerator, sensoryFeedback,
@@ -1939,7 +1939,6 @@ control. Two more options apply only on iOS (LLP 1105).
 requests status bar hiding and home indicator auto-hiding. A descendant’s
 `false` requests visibility.
 
-More: docs/contract-for-agents.md (`status-bar-style`, `system-bars-hidden`)
 
 ## toast: a message that shows for a moment
 names: Toast, snackbar, Snackbar, burnt
@@ -1981,7 +1980,7 @@ component App
   commits, not by the clock.
 
 ## titlebar: a row beside the Mac's traffic lights
-names: titlebar-area, titlebar-area-x, titlebar-area-y, titlebar-area-width, titlebar-area-height, title-bar, traffic-lights, trafficLightPosition, window-controls-overlay, hiddenInset
+names: titlebar-area, titlebar-area-x, titlebar-area-y, titlebar-area-width, titlebar-area-height, title-bar, traffic-lights, trafficLightPosition, window-controls-overlay, hiddenInset, drag-window, drag-region, isMovableByWindowBackground, windowBackgroundDragBehavior
 
 Window Controls Overlay's `env(titlebar-area-x|y|width|height)` is the part of the title
 bar the page may draw in, beside the window's controls. On the Mac, under
@@ -2012,7 +2011,9 @@ component App
 ```
 
 - Nothing moves the traffic lights or sets the row's height: the title bar is AppKit's.
-- More: docs/contract-grammar.md (lengths).
+- `app-region="drag"` on a box below the title bar moves the Mac window by the box's empty
+  space. Its controls and selectable text keep their own drag.
+- More: docs/site/pages/contract-grammar.md (lengths).
 
 ## share: share text, a link or a picture of an element
 names: share-sheet, sharesheet, UIActivityViewController, NSSharingServicePicker, navigator.share, Share.share, Sharing.shareAsync, shareAsync, share-card, share-image, share-png
@@ -2095,7 +2096,7 @@ its parameters and result, a type its fields and an enum its values; a style's r
 body and the content of `data` can differ. Put the types and functions that both files need in a
 third file that both `use`.
 
-More: docs/contract-grammar.md (`use`, its paths and packages)
+More: docs/site/pages/contract-grammar.md (`use`, its paths and packages)
 
 ## members: a component's members written in another file
 names: members file
@@ -2130,7 +2131,7 @@ component TypingRow
     text who
 ```
 
-More: docs/contract-grammar.md (members files)
+More: docs/site/pages/contract-grammar.md (members files)
 
 ## camera: the live camera, and reading a QR code or barcode
 names: qr, qr code, qr-code, qrcode, barcode, barcodes, scan, scanner, webcam, take a picture, getUserMedia, media.camera
@@ -2205,10 +2206,10 @@ component App
 ```
 
 - In place of another `if`, keep the shape and hide it with a value: `fill=(on ? "red" : "none")`,
-  or `r=(on ? 10 : 0)` on a host other than Android. In place of a `for`, draw the list on Linux
-  and Windows as one `path` whose `d` a `fn` computes. On Android put the `for` around the `svg`.
+  or `r=(on ? 10 : 0)`. In place of a `for`, draw the list on Android, Linux and Windows as one
+  `path` whose `d` a `fn` computes.
 - An icon the platform has is `image "symbol:<role>"`, drawn from each host's own set; a one-colour
-  SVG file is an `app.forma` icon (docs/recipes/symbols.md), and an `.svg` asset is an
+  SVG file is an `app.forma` icon (`contract vocab symbols`), and an `.svg` asset is an
   `image` source too.
 - A `foreignObject` draws on the web only; on every host, place a box over the `svg`.
 
@@ -2237,7 +2238,6 @@ for the launch.
 - A native module is not the way to read one: this read holds the value before the module's
   first request.
 
-More: docs/reference.md ("A setting a launch gives")
 
 ## safe-area: the notch, the status bar and the home indicator
 names: env(), safe-area-inset, safe-area-inset-top, safe-area-inset-bottom, safe-area-inset-left, safe-area-inset-right, SafeAreaView, useSafeAreaInsets, safeAreaInsets, notch, home indicator, home-indicator, --exact-safe-area-inset-top, --exact-safe-area-inset-bottom, --exact-safe-area-inset-left, --exact-safe-area-inset-right, bar height, navigation bar height, headerHeight, useHeaderHeight, -exact-safe-area, ignoresSafeArea, contentInsetAdjustmentBehavior
@@ -2330,7 +2330,7 @@ component App
 - A token of another kind (`color="var(--space)"` for a length) is refused as its name is.
 - JavaScript's `var`, a name inside an action, is `let` (`contract vocab let`).
 
-More: docs/recipes/forma.md, docs/recipes/theme.md
+More: `contract vocab forma theme`
 
 ## media: a layout by width, where CSS has `@media`
 names: @media, responsive, media-query, media-queries, breakpoint, breakpoints, matchMedia, container-query
@@ -2367,7 +2367,7 @@ component App
         text "Stacked" testId="narrow"
 ```
 
-More: docs/recipes/responsive-columns.md
+More: `contract vocab responsive-columns`
 
 ## css: CSS without a stylesheet (a class, a global style, tokens.css)
 names: stylesheet, style-sheet, global-css, global-styles, app.css, index.css
@@ -2392,7 +2392,7 @@ component App
         text "Ivysaur"
 ```
 
-More: docs/recipes/web-look.md
+More: `contract vocab web-look`
 
 ## cache: keeping an API's answers (HTTP caching, memoizing)
 names: caching, http-cache, cache-control, max-age, memoize, memoization
@@ -2405,7 +2405,7 @@ module has no clock or timer to expire one, and on the server each render runs i
 module state lasts one render. An API that sends no `Cache-Control` is asked every time; to cache
 its answers, have it say how long they keep.
 
-More: docs/recipes/rest-backend.md
+More: `contract vocab rest-backend`
 
 ## rtl: an app in Arabic, Hebrew, Persian or Urdu (right to left)
 names: right-to-left, RTL, dir, bidi, I18nManager, isRTL, forceRTL, writing-direction, layout-direction
@@ -2428,7 +2428,7 @@ agent's `state` shows the page's as `language {"lang":"ur","dir":"rtl"}`.
 `lang` and `dir` alone. Use it for a run that reads against the page, as `direction="ltr"` on a
 phone number in Arabic text.
 
-More: docs/contract-for-agents.md (`t`, `setLocale`)
+More: docs/site/pages/contract.md (`t`, `setLocale`)
 
 ## data: typed build-time static data from `.json`, `.md`, or `.txt`
 names: static-data, from, fixture-data
@@ -2443,7 +2443,7 @@ JavaScript runtime (`LLP 1234`).
 - Combine with `render=build pages=items.map(i => i.slug)` to prerender 0-JS static web pages (`contract vocab pages`).
 - `.md` and `.txt` bind `string` (or `where !isEmpty` string); on `!live` static pages, `text(a.body, markup="markdown")` settles at build time with 0 B JS.
 
-More: docs/recipes/shipped-data.md (`web/AUTHORING.md`)
+More: `contract vocab shipped-data` (`web/AUTHORING.md`)
 
 ## pages: data-driven static route prerendering (`render=build pages=…`)
 names: prerender, static-pages, ssg, static-routes
@@ -2490,7 +2490,7 @@ component NotFoundPage:
 - Recorded builds with `--previous` enforce URL continuity (`web.url-continuity`): add a `redirect`
   before removing a previously published slug.
 
-More: web/AUTHORING.md (`docs/recipes/website.md`)
+More: web/AUTHORING.md (`contract vocab website`)
 
 ## aria: describe a composite widget
 names: aria-multiselectable, aria-readonly, aria-posinset, aria-setsize, aria-rowcount, aria-colcount, aria-rowindex, aria-colindex, aria-roledescription

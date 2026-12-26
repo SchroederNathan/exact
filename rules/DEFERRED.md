@@ -432,7 +432,8 @@ than the beta still needs that reason answered.
   LLP 1264.002 D4). The project owner pulled declared streaming HTTP into beta.
   The owner waiver of 2026-12-23 also covers declared web WebSocket streams, and
   arguments, `with` values, `pointer` and `reconnect` on both kinds. It covers
-  declared SSE on iOS and macOS too. Android and Linux still refuse the key.
+  declared SSE on iOS and macOS too, and declared NDJSON on the web, iOS and
+  macOS. Android and Linux still refuse the key.
   Keep ordinary app output unchanged. General actor streaming, CRDTs and
   rich-text editing keep their prior milestones.
 

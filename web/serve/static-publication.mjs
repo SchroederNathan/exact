@@ -208,8 +208,9 @@ export function staticPublication(dist) {
   }
   const localWorkers = result.local_workers ?? false;
   const holds = directory => [...files.keys()].some(file => file.startsWith(directory));
-  if (localWorkers !== false && (localWorkers !== true || !holds('exact-pkg/local/')
-      || !holds('exact-app-modules/') && !holds('exact-pkg/barcode-scanner/'))) {
+  const surfaces = [...files.keys()].some(file => /^worlds\/[0-9a-f]{64}\/surface\.wasm$/.test(file));
+  if (localWorkers !== false && (localWorkers !== true || !surfaces && (!holds('exact-pkg/local/')
+      || !holds('exact-app-modules/') && !holds('exact-pkg/barcode-scanner/')))) {
     throw Error('Invalid recorded local workers');
   }
   const policies = new Map(Object.entries(result.regions?.policies ?? reader ?? {}));

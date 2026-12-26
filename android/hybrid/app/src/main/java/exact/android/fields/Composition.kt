@@ -161,7 +161,9 @@ internal fun ExactFieldHost.finishComposition(
 internal fun InputConnection.observeAttributes(before: () -> Unit, changed: () -> Unit): InputConnection =
     object : InputConnectionWrapper(this, false) {
         override fun commitText(text: CharSequence, position: Int, attr: TextAttribute?) =
-            super.commitText(text, position, attr).also { changed() }
+            // A line break can be Return, which the target tells apart.
+            if (text.toString() == "\n") commitText(text, position)
+            else super.commitText(text, position, attr).also { changed() }
         override fun setComposingText(text: CharSequence, position: Int, attr: TextAttribute?): Boolean {
             before()
             return super.setComposingText(text, position, attr).also { changed() }

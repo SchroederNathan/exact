@@ -78,6 +78,7 @@ class ImageStore(
         }
         override fun entryRemoved(evicted: Boolean, key: ImageCacheKey, oldValue: Decoded, newValue: Decoded?) {
             if (evicted) liveKeys.remove(key)
+            appImages.forget(key, oldValue)
         }
     }
     private val diskCache = ImageDiskCache(context.cacheDir)
@@ -263,9 +264,10 @@ class ImageStore(
     /** Non-blocking draw-time lookup (falls back to triggering a load only on dynamic size changes). */
     fun getOrFetch(url: String, reqWidthPx: Int, reqHeightPx: Int, fit: Int = 0): Bitmap? {
         val key = cacheKey(url, reqWidthPx, reqHeightPx, fit)
-        (if (url.startsWith("app:/")) appImages[key] else cache.get(key))?.let { return it.bitmap }
+        val appFile = url.startsWith("app:/")
+        (if (appFile) appImages[key] else cache.get(key))?.let { return it.bitmap }
         requestIfNeeded(key, HTTP_PRIORITY_HIGH, null)
-        return null
+        return if (appFile) appImages[key]?.bitmap else null
     }
 
     private fun requestIfNeeded(key: ImageCacheKey, priority: Int, spec: ImageDemandSpec?) {
@@ -279,6 +281,9 @@ class ImageStore(
             // Only the UI starts flights. Observe the flight before reading its results
             // so a worker finishing during this lookup forces a fresh check below.
             val existing = flights[url]
+            if (appFile && appImages.wanted(key)) {
+                cache.get(key)?.let { if (!appImages.back(key, it)) cache.remove(key) }
+            }
             if (appFile && !appImages.wanted(key)) {
                 val hit = appImages[key]
                 if (IMAGE_SIZES && hit != null) sizes?.decoded(key, hit)
@@ -541,7 +546,12 @@ class ImageStore(
             val key = flight.nextUnprocessedOrComplete(processed) ?: break
             processed.add(key)
             if (flight.cancelled || shutdown.get()) return
-            val decoded = appImages.load(key, IMAGE_BODY_CEILING_BYTES, { !flight.cancelled }) { bytes ->
+            val decoded = appImages.load(
+                key,
+                IMAGE_BODY_CEILING_BYTES,
+                current = { !flight.cancelled },
+                keep = { cache.put(key, it) },
+            ) { bytes ->
                 decodeBitmap(bytes, null, key.bucketW, key.bucketH, key.fit)?.also { it.bitmap.prepareToDraw() }
             }
             if (decoded) {

@@ -64,6 +64,9 @@ component Note(id: string):
 
 - A guard also covers the routes indented under its route.
 - A sign-out clears what the root holds about the person and calls `reset` in the same action. The browser's Back then opens none of the last person's screens. In an app without `partition account`, `reset` also deletes every answer that `keep` stored, and public content is stored again when it next loads. On iOS, macOS and Android it does so from any window, also without a connection.
+- Give every resource of the root that is asked with the person's token or ID a `when` that is false while nobody is signed in, as in `resource orders = getOrders(token) when token != ""`. Signing out then removes its answer at once. Without the `when`, the next person sees the last one's answer until a new one arrives. `exact check` names such resources (`lower-signed-out-answer`).
+- An action that switches from one person to another, with no moment signed out between them, shows the first one's answer until the new one arrives. If the request has the token or ID as an argument, `current(orders)` is false meanwhile.
+- Call `reset` only for a sign-in and a sign-out. [To move between screens](contract.md#move-between-screens), use `select`, `open` or `go`.
 - A guard chooses the screen and protects no data. The server must still check who asks before it answers.
 - If the guard reads a resource with `keep`, the last answer opens the guarded screen at the next launch and in a new window when the server cannot be reached. An answer 401 or 403 from the server deletes it, and the guard refuses. In an app without `partition account`, `reset` deletes it too. A state of the app, such as `locked`, does not: it starts at its declared value in the next window, which then opens the screen. Let the server or a sign-out with `reset` end the access.
 - Keep what a person types [where the next person cannot see it](forms.md).

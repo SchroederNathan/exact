@@ -21,3 +21,4 @@ component App:
       button "Paste" press=paste testId="paste"
       button "Read later without a press" press=later testId="later"
       text status testId="status"
+      text (failure(pasted)?.code ?? "") testId="code"

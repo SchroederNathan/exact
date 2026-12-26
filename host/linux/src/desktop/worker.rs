@@ -66,6 +66,7 @@ pub(super) struct Control {
     pub description: String,
     pub meta: exact_core_engine::TerminalNodeMeta,
     pub motion: Option<Box<motion::Motion>>,
+    pub hover: Option<Box<native::hover::Hover>>,
     /// What moves inside can leave this box without being cut off.
     pub spills: bool,
     pub menu: Option<Box<layers::Command>>,

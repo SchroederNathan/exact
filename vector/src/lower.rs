@@ -15,12 +15,14 @@ use exact_svg_parse::{
 
 use crate::{record::*, Catalogue};
 
+mod bound;
 pub(crate) mod dashes;
 mod gradient;
 mod loops;
 mod modes;
 mod motion;
 
+pub use bound::{binds_outlines, binds_shapes};
 pub use loops::SERIES_HINT;
 use loops::{inside, Tree};
 
@@ -592,7 +594,7 @@ impl<'a, const META: bool> Lowering<'a, META> {
         let mut name = None;
         // Scalar updates target a retained shape. Inherited group metrics still
         // require literals because one group can feed many descendants.
-        let metrics = self.catalogue.binds_shapes() && !definition && ty != SvgGroup;
+        let metrics = !definition && ty != SvgGroup;
         let mut take_metric = |s: StyleId| {
             metrics
                 && b.styles
@@ -601,11 +603,12 @@ impl<'a, const META: bool> Lowering<'a, META> {
                     .map(|i| b.styles.remove(i))
                     .is_some()
         };
-        let dash_list = self.catalogue != Catalogue::Android && take_metric(StyleId::StrokeDasharray);
+        let measures = metrics && self.catalogue.measures_outlines();
+        let dash_list = measures && take_metric(StyleId::StrokeDasharray);
         let radius = ty == NodeType::SvgCircle && take_metric(StyleId::R);
         let width = take_metric(StyleId::StrokeWidth);
         let alpha = take_metric(StyleId::StrokeOpacity);
-        let dash_offset = take_metric(StyleId::StrokeDashoffset);
+        let dash_offset = measures && take_metric(StyleId::StrokeDashoffset);
         let (mut test_id, mut live_path, mut text) = (None, false, [None; 6]);
         let mut path_length = None;
         for &(id, v) in &b.props {
@@ -643,7 +646,7 @@ impl<'a, const META: bool> Lowering<'a, META> {
                     Value::Num(_) | Value::Str(_) => text[PROPS.iter().position(|&k| k == p).unwrap()] = Some(v),
                     Value::Bool(_) => self.refuse(site, format!("a boolean {}", attribute_name(p)), "Write a number"),
                 },
-                Some(PropId::PathLength) if metrics => match length(v) {
+                Some(PropId::PathLength) if measures => match length(v) {
                     Some(n) if n > 0.0 => path_length = Some(n),
                     _ => self.refuse_binding(
                         site,
@@ -792,6 +795,9 @@ impl<'a, const META: bool> Lowering<'a, META> {
         };
         // The host measures an outline whose dashes move.
         let live = live_path || radius || dash_offset || dash_list;
+        if live && !measures && paint.strokes() && !paint.shape.dashes.is_empty() {
+            return self.refuse(site, "dashes on a bound outline", "Use a solid stroke or a literal outline");
+        }
         let measured = path_length.filter(|_| live);
         if let (false, Some(units), Some(outline)) = (live, path_length, &geometry) {
             dashes::to_user_units(&mut paint.shape, outline, units, 0.0);
@@ -1031,7 +1037,21 @@ impl<'a, const META: bool> Lowering<'a, META> {
         let role = svg::color_role(token.unwrap_or(s));
         // A design that gives the role a colour of its own replaces the system's.
         let own = |role| plan.theme.iter().any(|t| svg::color_role(plan.str(t.role)) == Some(role));
+        // The engine gives a role that follows `accent-color` its pair, in the row of a bound paint.
+        let follows = |role: usize| {
+            let accent = match self.catalogue {
+                Catalogue::Uikit => svg::ACCENT_ROLES[role][0],
+                Catalogue::Appkit => svg::ACCENT_ROLES[role][1],
+                _ => false,
+            };
+            accent && (!own(role) || svg::COLOR_ROLES[role] == "AccentColor")
+        };
+        let accent = StyleId::AccentColor as u16;
+        let scoped = || plan.bindings.iter().any(|b| b.kind == BindingKind::Style && b.id == accent);
         let system = role.filter(|&r| self.catalogue == Catalogue::Uikit && svg::UIKIT_COLORS[r]);
+        if role.is_some_and(|role| follows(role) && (system.is_none() || scoped())) {
+            return Some(self.row(site, what));
+        }
         if let Some(role) = system.filter(|&role| !own(role)) {
             return Some(Paint::System(role as u8 + 1));
         }
@@ -1081,7 +1101,13 @@ impl<'a, const META: bool> Lowering<'a, META> {
         }
         let number = |s: StyleId, slot: &mut f32, min: f32, this: &mut Self| match get(s) {
             None => {}
-            Some(Value::Bound) if this.catalogue.binds_shapes() && s != StyleId::StrokeMiterlimit => {
+            Some(Value::Bound)
+                if match s {
+                    StyleId::StrokeMiterlimit => false,
+                    StyleId::StrokeDashoffset => this.catalogue.measures_outlines(),
+                    _ => true,
+                } =>
+            {
                 this.dynamic_style(site, s, "Write a literal number here, or bind it on each shape")
             }
             Some(Value::Bound) => this.dynamic_style(site, s, "Write a literal number"),
@@ -1139,7 +1165,7 @@ impl<'a, const META: bool> Lowering<'a, META> {
                 None => self.refuse(site, format!("stroke-dasharray {s:?}"), "Write none or non-negative numbers"),
             },
             Some(Value::Num(n)) if n > 0.0 => p.shape.dashes = vec![n as f32, n as f32],
-            Some(Value::Bound) if self.catalogue != Catalogue::Android => self.dynamic_style(
+            Some(Value::Bound) if self.catalogue.measures_outlines() => self.dynamic_style(
                 site,
                 StyleId::StrokeDasharray,
                 "Write a literal list here, or bind it on each shape",

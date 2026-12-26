@@ -424,13 +424,6 @@ pub(crate) fn apply_recognizer_event(
             GestureEventKind::Ended => {
                 let (vx, vy) = (clamp_vel(velocity[0]), clamp_vel(velocity[1]));
                 if let Some(start) = active.take() {
-                    let _ = engine.advance(now_s);
-                    let _ = engine.observe(Change {
-                        node,
-                        property: Property::Translate,
-                        value: Value::new(0.0, 0.0),
-                        velocity: None,
-                    });
                     let _ = engine.end_hold_with_fallback(
                         start.token,
                         now_s,
@@ -442,7 +435,7 @@ pub(crate) fn apply_recognizer_event(
                     push_life(
                         out,
                         GestureEventKind::Ended,
-                        Some(Value::new(0.0, 0.0)),
+                        engine.target(node, Property::Translate),
                         [vx, vy],
                     );
                 }

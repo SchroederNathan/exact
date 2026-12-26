@@ -496,6 +496,7 @@ extension SessionView {
       }
       if !fresh || macHasTitle(snapshot, id) { applyMacTitle(view, snapshot, id) }
       if !fresh || macHasPointerTarget(snapshot, id) { applyMacPointerTarget(view, snapshot, id) }
+      applyMacWindowRegion(view, snapshot, id)
       syncMacLeafPad(view, snapshot, id, node)
       if prevZ != nextZ, let parent = view.superview { markDirtyParent(parent) }
     }

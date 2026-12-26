@@ -153,6 +153,17 @@ fn map_reports_a_pan_and_a_camera_change_across_the_date_line() -> exact_apple_t
 }
 
 #[test]
+#[ignore = "answers the paste prompts of an owned iOS simulator"]
+fn a_press_reads_the_clipboard_after_the_person_allows_it() -> exact_apple_tool::Result<()> {
+    check_native_fixture(
+        "clipboard-read",
+        "../../../modules/packages/clipboard/tests/paste/app.contract",
+        "testPaste",
+        include_str!("../../../../modules/packages/clipboard/tests/paste/Observe.swift"),
+    )
+}
+
+#[test]
 #[ignore = "answers Face ID prompts on an owned iOS simulator"]
 fn face_id_answers_reach_the_app() -> exact_apple_tool::Result<()> {
     check_native_fixture(
@@ -198,6 +209,7 @@ fn seeded_map_registration_requires_a_placed_view_and_its_schema() {
             exact_pkg_media::schema,
             exact_pkg_notifications::schema,
             exact_pkg_in_app_browser::schema,
+            exact_pkg_clipboard::schema,
             exact_pkg_contacts::schema,
             exact_pkg_device::schema,
             exact_pkg_local_auth::schema,

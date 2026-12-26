@@ -65,9 +65,8 @@ impl<'a> Tree<'a> {
 }
 
 const CONSTANT_CHILDREN: &str = "Choose SVG children with literal component arguments and constants.";
-const ONE_IF: &str = "An `svg` can have one `if` that follows state, directly inside it and beside plain shapes only. Elsewhere keep the shape and hide it with a value: fill=(on ? colour : \"none\"), or r=(on ? 10 : 0) on a host other than Android.";
+const ONE_IF: &str = "An `svg` can have one `if` that follows state, directly inside it and beside plain shapes only. Elsewhere keep the shape and hide it with a value: fill=(on ? colour : \"none\"), or r=(on ? 10 : 0).";
 const ONE_PATH: &str = "Draw the items as one `path` whose `d` a `fn` computes from the list: path d=dots(points), with fn dots(points: number[]) -> string = points.map(x => `M${x} 50h4`).join(\"\").";
-const FOR_AROUND: &str = "Put the `for` around the `svg`, which then draws one item.";
 pub const SERIES_HINT: &str = r##"Overlay one absolutely positioned SVG per series, keyed by a stable series ID.
     column width=20 height=20 position="relative":
       for s in series key=s.id:
@@ -129,12 +128,11 @@ impl<const META: bool> Lowering<'_, META> {
                 && at(&tree.regions, body).is_empty()
                 && ty == NodeType::Svg as u8
                 && independent_path(plan, plan.node(NodesId(site)), at(&tree.nodes, body));
-            let fix = match (each, self.catalogue.binds_shapes()) {
+            let fix = match each {
                 _ if ty != NodeType::Svg as u8 && ty != NodeType::SvgGroup as u8 => CONSTANT_CHILDREN,
-                (true, true) if series => SERIES_HINT,
-                (true, true) => ONE_PATH,
-                (true, false) => FOR_AROUND,
-                (false, _) => ONE_IF,
+                true if series => SERIES_HINT,
+                true => ONE_PATH,
+                false => ONE_IF,
             };
             // The first shape inside shows which `if` or `for` it is.
             let first = at(&tree.nodes, body).first().map_or(site, |n| n.2);

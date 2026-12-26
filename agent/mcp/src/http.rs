@@ -5,8 +5,8 @@
 //! app's token before the listener reads its body or runs any of the app's code.
 use crate::local::{ready, transient, CONSENT_TIMEOUT};
 use crate::{
-    jsonrpc_error, parse_rpc_frame, McpSession, OperationHost, RpcFrame, MAX_FRAME_BYTES,
-    MCP_PROTOCOL_VERSION,
+    jsonrpc_error, parse_rpc_frame, ClientInfo, McpSession, OperationHost, RpcFrame,
+    MAX_FRAME_BYTES, MCP_PROTOCOL_VERSION,
 };
 use rustix::event::{poll, PollFd, PollFlags};
 use rustix::net::{self, sockopt, AddressFamily, SocketType};
@@ -30,6 +30,8 @@ const MAX_ACTIVE: usize = 16;
 const MAX_THREADS: usize = 64;
 /// Open sessions. The least recently used one gives way to the next.
 const MAX_SESSIONS: usize = 16;
+/// The largest limit that an app can set for one message.
+const MAX_MESSAGE_BYTES: usize = 64 << 20;
 /// The time to send a whole request, and again to read a whole reply.
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(10);
 /// The time to let a refused client finish sending, so that it can read the refusal.
@@ -54,12 +56,69 @@ impl LocalMcpHttp {
     /// `authorize` runs once for each client that initializes, one at a time, with the
     /// same rules as [`crate::LocalMcp::bind`]. Its `cancelled(wait)` wakes for a client
     /// that resets its connection. One that only closes may still read the answer.
+    ///
+    /// [`Self::options`] also shows which client asks and takes larger messages.
     pub fn bind<H: OperationHost + Send + 'static>(
         app_json: &str,
         token: &str,
-        authorize: impl FnMut(&dyn Fn(Duration) -> bool) -> Option<McpSession<H>> + Send + 'static,
+        mut authorize: impl FnMut(&dyn Fn(Duration) -> bool) -> Option<McpSession<H>> + Send + 'static,
     ) -> io::Result<Self> {
+        Self::options(app_json, token).bind(move |_, cancelled| authorize(cancelled))
+    }
+
+    /// The choices that [`Self::bind`] leaves at their defaults.
+    pub fn options<'a>(app_json: &'a str, token: &'a str) -> LocalMcpHttpOptions<'a> {
+        LocalMcpHttpOptions {
+            app_json,
+            token,
+            max_message_bytes: MAX_FRAME_BYTES,
+        }
+    }
+
+    /// A new 256-bit token.
+    pub fn new_token() -> io::Result<String> {
+        random_hex::<32>()
+    }
+
+    /// The URL to give to clients with the token. It names 127.0.0.1 instead of
+    /// `localhost` when the listener could not take ::1.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+}
+
+/// The choices for a [`LocalMcpHttp`] listener.
+pub struct LocalMcpHttpOptions<'a> {
+    app_json: &'a str,
+    token: &'a str,
+    max_message_bytes: usize,
+}
+
+impl LocalMcpHttpOptions<'_> {
+    /// Take messages of up to `bytes`, from 65,536, the default, to 67,108,864. The app holds up to
+    /// 16 at once, so set what its largest operation needs.
+    pub fn max_message_bytes(mut self, bytes: usize) -> Self {
+        self.max_message_bytes = bytes;
+        self
+    }
+
+    /// Open the listener as [`LocalMcpHttp::bind`] does. `authorize` also receives what the client
+    /// says about itself.
+    pub fn bind<H: OperationHost + Send + 'static>(
+        self,
+        authorize: impl FnMut(&ClientInfo, &dyn Fn(Duration) -> bool) -> Option<McpSession<H>>
+            + Send
+            + 'static,
+    ) -> io::Result<LocalMcpHttp> {
+        let Self {
+            app_json,
+            token,
+            max_message_bytes,
+        } = self;
         let invalid = |why: &str| io::Error::new(ErrorKind::InvalidInput, why);
+        if !(MAX_FRAME_BYTES..=MAX_MESSAGE_BYTES).contains(&max_message_bytes) {
+            return Err(invalid("set max_message_bytes from 65536 to 67108864"));
+        }
         let manifest: Value = serde_json::from_str(app_json)?;
         let url = manifest
             .pointer("/host/macos/mcpHttp")
@@ -94,6 +153,7 @@ impl LocalMcpHttp {
         let server = Server {
             hosts: ["localhost", "127.0.0.1", "[::1]"].map(|host| format!("{host}:{port}")),
             token: token.to_owned(),
+            max_message_bytes,
             authorize: Mutex::new(authorize),
             sessions: Mutex::default(),
             peers: Mutex::default(),
@@ -102,22 +162,11 @@ impl LocalMcpHttp {
         let worker = thread::Builder::new()
             .name("exact-mcp-http".into())
             .spawn(move || server.run(&listeners))?;
-        Ok(Self {
+        Ok(LocalMcpHttp {
             url,
             stop,
             worker: Some(worker),
         })
-    }
-
-    /// A new 256-bit token.
-    pub fn new_token() -> io::Result<String> {
-        random_hex::<32>()
-    }
-
-    /// The URL to give to clients with the token. It names 127.0.0.1 instead of
-    /// `localhost` when the listener could not take ::1.
-    pub fn url(&self) -> &str {
-        &self.url
     }
 }
 
@@ -174,6 +223,7 @@ struct Server<H, F> {
     /// The values of `Host` that name this listener.
     hosts: [String; 3],
     token: String,
+    max_message_bytes: usize,
     authorize: Mutex<F>,
     /// In order of use, the latest last.
     sessions: Mutex<Vec<(String, SharedSession<H>)>>,
@@ -403,7 +453,7 @@ impl<'a> Head<'a> {
         }
     }
 
-    fn body_len(&self) -> Result<usize, Reply> {
+    fn body_len(&self, max: usize) -> Result<usize, Reply> {
         let length = self.get("Content-Length")?;
         if self.get("Transfer-Encoding")?.is_some() || length.is_none() {
             return Err(Reply::new(
@@ -418,11 +468,11 @@ impl<'a> Head<'a> {
         digits
             .parse()
             .ok()
-            .filter(|len| *len <= MAX_FRAME_BYTES)
+            .filter(|len| *len <= max)
             .ok_or_else(|| {
                 Reply::new(
                     "413 Content Too Large",
-                    &format!("Send at most {MAX_FRAME_BYTES} bytes."),
+                    &format!("Send at most {max} bytes."),
                 )
             })
     }
@@ -440,7 +490,7 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 impl<H, F> Server<H, F>
 where
     H: OperationHost + Send,
-    F: FnMut(&dyn Fn(Duration) -> bool) -> Option<McpSession<H>> + Send,
+    F: FnMut(&ClientInfo, &dyn Fn(Duration) -> bool) -> Option<McpSession<H>> + Send,
 {
     fn run(&self, listeners: &[TcpListener]) {
         // The scope joins every connection. Each one watches `cancel` while it waits.
@@ -581,18 +631,21 @@ where
                 "Send Content-Type: application/json.",
             ));
         }
-        let len = head.body_len()?;
+        let len = head.body_len(self.max_message_bytes)?;
         let expect = head.get("Expect")?;
         if expect.is_some_and(|e| e.eq_ignore_ascii_case("100-continue")) {
             peer.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
         }
         let mut body = start[..start.len().min(len)].to_vec();
-        let have = body.len();
-        body.resize(len, 0);
-        peer.read_exact(&mut body[have..])?;
+        // The memory grows with the bytes that arrive, not with the length that the client claims.
+        let rest = len - body.len();
+        let arrived = Read::take(&mut *peer, rest as u64).read_to_end(&mut body)?;
+        if arrived < rest {
+            return Err(io::Error::from(ErrorKind::UnexpectedEof).into());
+        }
         let text = std::str::from_utf8(&body)
             .map_err(|_| Reply::new("400 Bad Request", "Send the message in UTF-8."))?;
-        match parse_rpc_frame(text) {
+        match parse_rpc_frame(text, self.max_message_bytes) {
             RpcFrame::Reply(error) => Err(Reply::json("400 Bad Request", error)),
             RpcFrame::Request(id, method, params) if method == "initialize" => {
                 self.initialize(id, &params, peer)
@@ -611,12 +664,13 @@ where
     }
 
     fn initialize(&self, id: Value, params: &Value, peer: &Peer<'_>) -> Result<Reply, Reply> {
+        let client = ClientInfo::of(params);
         let session = {
             let mut authorize = lock(&self.authorize);
             let end = Instant::now() + CONSENT_TIMEOUT;
             let cancelled = |wait| cancelled(peer.stream, &self.cancel, end, wait);
             // The client may have left while another one was waiting for consent.
-            (!cancelled(Duration::ZERO)).then(|| authorize(&cancelled))
+            (!cancelled(Duration::ZERO)).then(|| authorize(&client, &cancelled))
         };
         let mut session = session
             .flatten()

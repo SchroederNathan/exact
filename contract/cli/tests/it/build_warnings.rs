@@ -322,3 +322,59 @@ component Desk(rows: string[200], terms: string[450]):
     }
     assert!(!pairs.message.contains("charged again"), "{pairs}");
 }
+
+/// The place of a derive in a component that is compiled once, beside other derives.
+#[test]
+fn a_derive_of_an_imported_component_is_named_in_its_own_file() {
+    let app = App::new("imported-derive-bounds");
+    app.write(
+        "stage.contract",
+        r#"type Mark = { id: string, x: number }
+component Stage(id: string, extra: number):
+  inject:
+    marks: Mark[1000]
+  derive one = extra + 1
+  derive crowd = marks.filter(m => marks.some(n => n.x == m.x && n.id != m.id)).length + one
+  view:
+    text `${crowd}` testId=id
+"#,
+    );
+    let path = app.write(
+        "app.contract",
+        r#"use Stage, Mark from "./stage.contract"
+source entries() -> Mark[]:
+  url "https://bounds.example/entries"
+
+component App:
+  resource got = entries() else empty()
+  state n = 0
+  derive marks = got.slice(0, 1000)
+  derive a = n + 1
+  derive b = a + 1
+  derive c = b + 1
+  derive d = c + 1
+  derive e = d + 1
+  action bump:
+    n = e
+  provide:
+    marks
+  view:
+    column:
+      button "Bump" press=bump
+      text `${a} ${b} ${c} ${d} ${e}`
+      Stage(id="a", extra=n)
+      Stage(id="b", extra=1)
+"#,
+    );
+    let report = contract::check_path(&path);
+    let bounds: Vec<_> = (report.diagnostics.iter().map(|d| &d.error))
+        .filter(|e| e.id == "lower-termination-bound")
+        .collect();
+    let [bound] = bounds.as_slice() else {
+        panic!("{bounds:#?}")
+    };
+    assert!(bound.message.contains("derive `crowd`"), "{bound}");
+    let file = bound.file.as_ref().expect("a file");
+    assert!(file.ends_with("stage.contract"), "{bound:?}");
+    assert_eq!((bound.span.line, bound.span.col), (6, 3), "{bound:?}");
+}

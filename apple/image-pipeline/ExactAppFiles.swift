@@ -25,8 +25,8 @@ struct ExactAppFiles {
     }
   }
 
-  /// Opens the regular file `name` means, and answers its path and size.
-  func open(_ name: String) throws -> (file: FileHandle, path: String, size: Int) {
+  /// Opens the regular file `name` means, and answers its path and what `fstat` says of it.
+  func open(_ name: String) throws -> (file: FileHandle, path: String, info: stat) {
     // Split literal bytes so a combining mark cannot hide a separator.
     let parts = name.utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false)
       .map { String(decoding: $0, as: UTF8.self) }
@@ -59,7 +59,7 @@ struct ExactAppFiles {
     var info = stat()
     guard fstat(fd, &info) == 0, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG)
     else { throw CocoaError(.fileReadCorruptFile) }
-    return (file, path, Int(info.st_size))
+    return (file, path, info)
   }
 
   /// The file for a player, which opens it again by its path. Only the app writes under its

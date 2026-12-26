@@ -244,6 +244,7 @@ component App:
         toolchain: "test-toolchain-1",
         previous: None,
         app_source_maps: false,
+        surfaces: None,
     };
     let res1 = build_recorded(
         &Build {
@@ -262,6 +263,7 @@ component App:
         toolchain: "test-toolchain-1",
         previous: Some(&v1_out),
         app_source_maps: false,
+        surfaces: None,
     };
     let res2 = build_recorded(
         &Build {

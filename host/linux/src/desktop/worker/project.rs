@@ -171,6 +171,8 @@ pub(super) fn project<const MOTION: bool>(
     let mut unsupported = None;
     let mut unread = None;
     let mut movers = std::collections::HashSet::new();
+    let hovers = !scene.rows::<exact_scene::HoverFeedback>().is_empty();
+    let owners = native::hover::owners(scene);
     #[cfg(feature = "world-trial")]
     {
         receipt.canvas = None;
@@ -305,15 +307,21 @@ pub(super) fn project<const MOTION: bool>(
             }
             ancestor = scene.parent(id);
         }
-        if motion.is_some() {
+        let hovered = paint::hover_paints(scene, node);
+        moving |= hovered;
+        if motion.is_some() || hovered {
             movers.insert(node);
         }
-        // A label that moves keeps a widget of its own.
+        // A label that moves, or changes under the pointer, keeps a widget of its own.
         let labels_move = MOTION
             && item.children.iter().any(|&id| {
                 let label = companion.nodes.get(&id);
                 label.is_some_and(|m| m.motion.is_some())
-            });
+            })
+            || item
+                .children
+                .iter()
+                .any(|&id| paint::hover_paints(scene, id));
         let raised = scene
             .row::<exact_scene::PaintOrder>(node)
             .is_some_and(|(r, _)| r.rank > 1);
@@ -512,6 +520,8 @@ pub(super) fn project<const MOTION: bool>(
                     && !meta.height_drag
                     && !meta.has_gesture
                     && motion.is_none()
+                    && !hovered
+                    && !owners.contains(&node)
                     && !meta.has_hover
                     && !layers::asks_context(&meta)
                     && !bound
@@ -532,7 +542,7 @@ pub(super) fn project<const MOTION: bool>(
                 return false;
             }
         };
-        let spills = MOTION && scene.row::<exact_scene::ClipRect>(node).is_none();
+        let spills = (MOTION || hovers) && scene.row::<exact_scene::ClipRect>(node).is_none();
         // A box that has lost its last child still holds that child's exit.
         if rect.is_empty() && !(spills && group && kind == Kind::Box) {
             return true;
@@ -702,6 +712,13 @@ pub(super) fn project<const MOTION: bool>(
                 }
                 None => None,
             },
+            hover: native::hover::Hover::read(
+                scene,
+                palette,
+                node,
+                style_node,
+                owners.contains(&node),
+            ),
             // What moves in a box, or leaves it, is cut off only where the app asks for that.
             spills,
         });

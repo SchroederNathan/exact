@@ -155,6 +155,23 @@ pub const UIKIT_COLORS: &[bool] = &[
     }
     out.push_str(
         "];
+
+/// Whether an `accent-color` changes each role of [`COLOR_ROLES`] in UIKit and in AppKit: the tint,
+/// a share of it, or the ink on it.
+pub const ACCENT_ROLES: &[[bool; 2]] = &[
+",
+    );
+    for row in colors {
+        let ink = row[0] == "AccentColorText";
+        let follows = |i: usize| {
+            ink || row[i]
+                .as_str()
+                .is_some_and(|name| name.starts_with("@tint"))
+        };
+        let _ = writeln!(out, "    [{}, {}],", follows(2), follows(3));
+    }
+    out.push_str(
+        "];
 ",
     );
 

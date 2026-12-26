@@ -35,7 +35,7 @@
     "surfaces": {
       "type": "object",
       "x-ios-impact": "native-binary",
-      "description": "Canvases that the app's own Rust draws on iOS, macOS and Linux (LLP 1009): maps each Contract canvas surface name to its crate and type, such as meter_view::Meter.",
+      "description": "Canvases that the app's own Rust draws on iOS, macOS, Linux and the web (LLP 1009): maps each Contract canvas surface name to its crate and type, such as meter_view::Meter.",
       "additionalProperties": {
         "type": "string",
         "pattern": "^[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)+$"

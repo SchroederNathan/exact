@@ -26,7 +26,7 @@ nothing.
 | [`setLocale`](../contract/reference/docs/contract-grammar.md#formatting-by-locale) | Live standalone pages | Yes | Yes | Yes | Yes | Yes |
 | `haptic` | Yes | Yes | Yes | Yes | Accepted | No |
 | `wakelock` attribute | No | Yes | Yes | Yes | No | No |
-| `orientationlock` attribute | No | Yes | No | No | No | No |
+| `orientationlock` attribute | No | Yes | Yes | No | No | No |
 | `video` element | Yes | Yes | Yes | Yes | No | No |
 | `audio` element | Yes | Standalone only | Yes | No | No | No |
 | Live activities | No | [Push-to-start token](#start-an-activity-by-push-on-ios) | Accepted | Accepted | Yes | Accepted, but `exactActivities` is refused |
@@ -611,9 +611,9 @@ element and a `data/Cargo.toml` file.
 
 ## Lock the screen orientation
 
-In a standalone iOS app, set `orientationlock` on an element to request
-an orientation while the element is displayed on a visible route. iOS
-can decline to rotate.
+In a standalone iOS app or an Android app, set `orientationlock` on an
+element to request an orientation while the element is displayed on a
+visible route. The system can decline to rotate.
 
 ```contract
 component App:
@@ -623,17 +623,23 @@ component App:
 ```
 
 `"portrait"` and `"landscape"` each allow both rotations. Add `-primary`
-or `-secondary` to pick one. `"natural"` requests upright portrait.
-`"current"` keeps the orientation the screen has when the request begins.
-If iOS hasn't reported one yet, Exact waits for the first reading.
-`"any"` adds no restriction. Hiding the element, removing it or setting
-`"none"` withdraws the request.
+or `-secondary` to pick one. `"natural"` requests upright portrait on iOS.
+On Android it requests the display's natural orientation, which is landscape
+on many tablets. `"current"` keeps the orientation the screen has when the
+request begins. If the system hasn't reported one yet, Exact waits for the
+first reading. `"any"` adds no restriction. Hiding the element, removing it
+or setting `"none"` withdraws the request.
 
-Requests can only narrow the orientations the app and device allow.
-On iPhone, `orientation` in `app.json` limits that set. On iPad, the app
-allows all four orientations by default. If no allowed orientation
-satisfies every visible request, the app ignores the requests until
-the conflict clears.
+Requests can only narrow the orientations the app and device allow. On
+iPhone and Android, `orientation` in `app.json` limits that set. On iPad, the
+app allows all four orientations by default. If no allowed orientation
+satisfies every visible request, the app ignores the requests until the
+conflict clears.
+
+Android ignores requests in split screen. [From Android
+16](https://developer.android.com/about/versions/16/behavior-changes-16), it
+also ignores them on displays at least 600dp wide, such as a tablet or an
+unfolded foldable. Lay the screen out for both orientations there.
 
 If `app.json` sets `orientation` to `"landscape"`, `exact check` rejects
 the portrait example above with `orientationlock-outside-manifest`.

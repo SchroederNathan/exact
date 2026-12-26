@@ -87,6 +87,7 @@ pub(crate) fn disposition(id: PropId) -> Disposition {
         P::AccessibilityActions => Attribute("aria-actions", Printer::References, Target::Any),
         P::AccessibilityDetails => Attribute("aria-details", Printer::References, Target::Any),
         P::AccessibilitySpeakAs => Attribute("data-exact-speak-as", Printer::String, Target::Any),
+        P::AppRegion => Attribute("data-exact-app-region", Printer::String, Target::Any),
         P::AccessibilityControls => Attribute("aria-controls", Printer::References, Target::Any),
         P::AccessibilityDescribedBy => Attribute("aria-describedby", Printer::References, Target::Any),
         P::AccessibilityLabelledBy => Attribute("aria-labelledby", Printer::References, Target::Any),

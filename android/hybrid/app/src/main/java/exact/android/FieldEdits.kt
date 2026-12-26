@@ -67,10 +67,21 @@ internal fun ExactFieldHost.endComposition() {
 }
 
 internal fun ExactFieldHost.FieldBinding.endComposition() {
-    if (view.inImeBatchEdit || BaseInputConnection.getComposingSpanStart(view.text ?: return) < 0) return
+    if (view.inImeBatchEdit || !marked) return
     keepMarkedText()
     view.onCompositionChanged?.invoke()
-    // The keyboard would write the word it remembers after the one that stays.
+    forgetWord()
+}
+
+private val ExactFieldHost.FieldBinding.marked: Boolean
+    get() = view.text?.let { BaseInputConnection.getComposingSpanStart(it) >= 0 } == true
+
+/** The keyboard would write the word it remembers after the one that stays. */
+private fun ExactFieldHost.FieldBinding.forgetWord() {
+    if (view.inImeBatchEdit) {
+        view.post { forgetWord() }
+        return
+    }
     view.context.getSystemService(InputMethodManager::class.java)?.restartInput(view)
 }
 
@@ -84,7 +95,9 @@ internal fun ExactFieldHost.commitAndEnd(id: Int, binding: ExactFieldHost.FieldB
     val edit = binding.view
     // The keyboard has not finished the text. The change follows when the focus leaves.
     if (!submit && edit.inImeBatchEdit) return
+    val marked = binding.marked
     binding.keepMarkedText()
+    if (marked) binding.forgetWord()
     if (FIELD_COMPOSITION && binding.hasMark && edit.inImeBatchEdit) {
         binding.submitAfterBatch = submit
         return

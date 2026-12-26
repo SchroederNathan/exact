@@ -335,6 +335,10 @@ fn a_source_names_a_file_directly_in_a_player_without_a_src() {
         ),
         (format!("video:\n      {file} width=10"), "takes no `width`"),
         (
+            format!("video:\n      {file} src=\"assets/b.mov\""),
+            "one `source` for each file",
+        ),
+        (
             "video:\n      source \"assets/a.webm\" type=\"vp9\"".into(),
             "no MIME type",
         ),

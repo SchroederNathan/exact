@@ -674,6 +674,11 @@ impl<const SELECT: u32> PublicationState<SELECT> {
             let changed = change.as_mut().map(|change| &mut change.updated);
             self.sites
                 .add_concentric(core, numbers, self.last.as_ref().zip(changed));
+            #[cfg(exact_accent_roles)]
+            if let Some((last, change)) = self.last.as_ref().zip(change.as_mut()) {
+                self.sites
+                    .add_accented(core, numbers, last, &mut change.updated);
+            }
         }
         let keyed = |row: &exact_core::scene_delta::TextNode| {
             let held = numbers.held(row.id);

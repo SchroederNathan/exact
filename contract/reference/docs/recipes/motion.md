@@ -64,8 +64,7 @@ component App:
   Leaving restores it.
 - **Keyframes:** literals or app `fn` on constants.
 - **Exit:** an `if` arm or `for` row leaves layout at once, inert; siblings use their layout
-  transitions. The exit must end. Unsupported in a screen being popped. Android
-  removes the element at once.
+  transitions. The exit must end. An element in a screen being popped plays none.
 - **Layout:** moves/resizes the surface; children take their final layout and ride with it, unscaled.
   Give the style to each neighbour that moves too.
 - **Shared element:** one `sharedElement` name on an element of each screen, or of each `if` arm.

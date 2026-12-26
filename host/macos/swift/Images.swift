@@ -91,6 +91,8 @@ private func fittedSize(_ natural: CGSize, in box: CGSize, fit: UInt32) -> CGSiz
 
 final class MacLoadedImage {
   var original = MacImageOriginal()
+  /// For an `app:/` picture whose file nothing wrote to during the read.
+  var file: AppImageFile?
   let cgImage: CGImage
   let natural: CGSize
   let decodedOnMain = Thread.isMainThread
@@ -653,9 +655,15 @@ final class MacImageLoader {
     done: @escaping (Result<MacLoadedImage, Error>) -> Void
   ) {
     let appFile = relPath.utf8.starts(with: "app:/".utf8)
+    let kept = CacheKey(relPath, pixels, fit, bundled: true)
+    // The app can write to its own file or replace it. The pixels of one count only while the
+    // file they were read from is still there, unchanged.
+    if let cached = cachedImage(kept) {
+      if cached.file?.isCurrent != false { return done(.success(cached)) }
+      if let old = decoded[kept] { evict(old) }
+    }
     // A file can change while another request for the same path is in flight.
-    let key = CacheKey(appFile ? "app:/\(UUID())" : relPath, pixels, fit, bundled: true)
-    if !appFile, let cached = cachedImage(key) { return done(.success(cached)) }
+    let key = appFile ? CacheKey("app:/\(UUID())", pixels, fit, bundled: true) : kept
     assetWaiters[key, default: []].append(done)
     guard assetWaiters[key]?.count == 1 else { return }
     let queue = appFile ? diskQueue : decodeQueue
@@ -663,9 +671,12 @@ final class MacImageLoader {
       guard let self else { return }
       let result = Result {
         let source: CGImageSource?
-        var original = MacImageOriginal()
+        var (original, file) = (MacImageOriginal(), nil as AppImageFile?)
         if appFile {
-          source = try original.source(self.appFiles, relPath)
+          let (bytes, read) = try self.appFiles.imageBytes(relPath)
+          file = read
+          original.keep(self.appFiles, relPath, read)
+          source = ImagePixels.source(bytes)
         } else {
           guard let dir = Bundle.main.resourceURL else { throw CocoaError(.fileNoSuchFile) }
           let svg = relPath.suffix(4).lowercased() == ".svg"
@@ -683,12 +694,15 @@ final class MacImageLoader {
               Data(contentsOf: dir.appendingPathComponent(relPath), options: .mappedIfSafe))
         }
         let loaded = try Self.decodeCGImage(source, pixels: pixels, fit: fit)
-        loaded.original = original
+        (loaded.original, loaded.file) = (original, file)
         return loaded
       }
       DispatchQueue.main.async {
         let waiters = self.assetWaiters.removeValue(forKey: key) ?? []
-        if !appFile, case .success(let img) = result { self.remember(img, key) }
+        // No later view could use the pixels of a file that has changed since its read.
+        if case .success(let img) = result, !appFile || img.file?.isCurrent == true {
+          self.remember(img, kept)
+        }
         for waiter in waiters { waiter(result) }
       }
     }

@@ -194,6 +194,31 @@ component App:
 - **Linux:** the window covers its display without its title bar and its menu bar, whose shortcuts still work. The app does not hear the Escape that leaves full screen. `fullscreen` is also `true` when the person or the desktop made the window full screen, and Escape then goes to the app. An app with a collection or an account can use both commands but cannot read `exactViewport()`. A game, an app with live activities and an app with live signed updates have neither command.
 - **iOS and Android:** `exact check` refuses both commands. The app already fills the screen.
 
+## Move a small window by its empty space
+
+A Mac window moves by its title bar. In a small one, such as a player whose [title is hidden](../../@main/contract/reference/APP-JSON.md#macos-window-size), `app-region="drag"` on a box lets a person move it by the empty space in that box too:
+
+```contract
+component Player:
+  state playing = false
+  state volume = 40
+  action toggle:
+    playing = !playing
+  view:
+    column app-region="drag" width="100%" height="100%" padding=16 gap=8:
+      text "Episode 12"
+      button (playing ? "Pause" : "Play") press=toggle
+      input type="range" min=0 max=100 bind=volume aria-label="Volume"
+      text "The first train leaves at dawn." user-select="text"
+```
+
+- Give it to the root of one route, and only the windows of that route move this way.
+- A control, a field, selectable text and a scroll bar inside keep their own drag. So does a box that can take the focus or that listens for a pointer, a swipe or a double-click. Other text moves the window.
+- `app-region="no-drag"` on a box inside takes that box out, such as the space between small buttons.
+- A box with `press` and a `label` take every press on them, so they cannot have the attribute. Write it on the box around them.
+- The value can change with state, such as `app-region=(locked ? "no-drag" : "drag")`.
+- `app-region` is a CSS property. On the web it works in an installed app that [covers its title bar](../../@main/contract/reference/APP-JSON.md) and does nothing in a tab. There the browser also takes a drag over selectable text, so put `app-region="no-drag"` on a box around it. iOS ignores it. `exact check` refuses it for Android, Linux and Windows.
+
 ## Window size and relaunch
 
 Set the first Mac window's size with [`host.macos.window`](platforms/macos.md#window-and-system-version) in `app.json`. Its default content size is 900 by 640 points and its default minimum is 320 by 240. A new window normally starts at the size of the window that opened it.

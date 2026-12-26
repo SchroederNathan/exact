@@ -137,6 +137,34 @@ export async function countFiles(): Promise<number> {
 }
 
 #[test]
+fn seeded_window_capture_requires_its_own_grant_on_macos() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path();
+    let manifest = app.join("app.json");
+    let mut doc = serde_json::json!({"app":{"id":"example.capture","name":"Capture"}});
+    fs::write(&manifest, doc.to_string()).unwrap();
+    let install = ["module", "install", "window-capture"].map(String::from);
+    let out = exact_cli::run(&install, app);
+    assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
+    let page =
+        include_str!("../../../modules/schema/src/local/install/window-capture/example.contract");
+    assert!(include_str!("../../../modules/AUTHORING.md").contains(page));
+    fs::write(app.join("app.contract"), page).unwrap();
+    doc["packages"] = serde_json::json!(["local/window-capture"]);
+    let check = |host: &str| exact_cli::run(&["check".into(), host.into()], app);
+    doc["grants"] = serde_json::json!(["device.screen-capture"]);
+    fs::write(&manifest, doc.to_string()).unwrap();
+    let out = check("macos");
+    assert_ne!(out.verdict, Verdict::Pass);
+    assert!(format!("{:?}", out.findings).contains("device.window-capture"));
+    doc["grants"] = serde_json::json!(["device.window-capture"]);
+    fs::write(&manifest, doc.to_string()).unwrap();
+    let out = check("macos");
+    assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
+    assert_ne!(check("ios").verdict, Verdict::Pass);
+}
+
+#[test]
 fn seeded_a_desktop_app_moves_its_window_without_a_press() {
     use exact_module_schema::{local, Target};
     let tmp = tempfile::tempdir().unwrap();

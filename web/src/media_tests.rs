@@ -171,6 +171,23 @@ fn fast_seek_needs_a_player() {
 }
 
 #[test]
+fn a_file_input_reports_no_failed_import() {
+    let source = r#"component App:
+  state problem = ""
+  action failed(message: string):
+    problem = message
+  view:
+    column:
+      input type="file" error=failed aria-label="Import"
+      text problem
+"#;
+    let manifest = r#"{"name":"Import","app":{"id":"dev.exact.import","name":"Import"}}"#;
+    let (_dir, result) = crate::tests::build_app(manifest, source, false);
+    let findings = format!("{:?}", result.findings);
+    assert!(findings.contains("it reports no `error`"), "{findings}");
+}
+
+#[test]
 fn media_refuses_javascript_and_data_src_urls() {
     for bad in [
         "javascript:alert(1)",

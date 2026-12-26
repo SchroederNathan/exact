@@ -41,17 +41,17 @@ async function startEvents(entry,spec){
       return;
     }
     /*}else{*//*}socket*//*sse{*/const headers=new Headers(request.headers);
-    headers.set('Accept','text/event-stream');/*reconnect{*/
+    headers.set('Accept',/*ndjson{*/spec.media/*}else{*/'text/event-stream'/*}ndjson*/);/*reconnect{*/
     entry.dropped=true;/*}else{*//*}reconnect*/
     const response=await fetch(request.url,{method:'GET',headers,signal:controller.signal,
-      cache:'no-store',credentials:'omit',redirect:'error'});
+      cache:'no-store',credentials:'omit',redirect:'error'/*development{*/,eventStream:true/*}else{*//*}development*/});
     clearTimeout(timeout);
     if(!current())return;
     controller.signal.throwIfAborted();/*reconnect{*/
     entry.dropped=response.status>=500||response.status===429;/*}else{*//*}reconnect*/
     if(response.status!==200||!response.body||
-        response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='text/event-stream'){
-      throw Error('Expected HTTP 200 text/event-stream');
+        response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!==/*ndjson{*/spec.media/*}else{*/'text/event-stream'/*}ndjson*/){
+      throw Error(/*ndjson{*/'Expected HTTP 200 '+spec.media/*}else{*/'Expected HTTP 200 text/event-stream'/*}ndjson*/);
     }
     reader=response.body.getReader();/*reconnect{*/
     entry.opened=performance.now();/*}else{*//*}reconnect*/
@@ -65,7 +65,10 @@ async function startEvents(entry,spec){
       if(!current())return;
       controller.signal.throwIfAborted();/*reconnect{*/
       entry.dropped=chunk.done;/*}else{*//*}reconnect*/
-      if(chunk.done)break;
+      if(chunk.done)/*ndjson{*/{
+        if(spec.ndjson&&size)throw Error('The last line is not complete');
+        break;
+      }/*}else{*/break;/*}ndjson*/
       if(!chunk.value.length)continue;
       clearTimeout(timeout);
       for(const byte of chunk.value){
@@ -80,11 +83,12 @@ async function startEvents(entry,spec){
           if(byte===10){if(total&&++total>line.length)throw Error('Event exceeds 64 KiB');continue;}
         }
         if(++total>line.length)throw Error('Event exceeds 64 KiB');
-        if(byte!==10&&byte!==13){line[size++]=byte;continue;}
+        if(byte!==10&&/*ndjson{*/(spec.ndjson||byte!==13)/*}else{*/byte!==13/*}ndjson*/){line[size++]=byte;continue;}
         skipLF=byte===13;
         let text=decoder.decode(line.subarray(0,size));
         size=0;
-        if(first){first=false;if(text.charCodeAt(0)===65279)text=text.slice(1);}
+        if(first){first=false;if(text.charCodeAt(0)===65279)text=text.slice(1);}/*ndjson{*/
+        if(spec.ndjson){if(text.trim())data.push(text);text='';}/*}else{*//*}ndjson*/
         if(text===''){
           total=0;
           if(!data.length)continue;

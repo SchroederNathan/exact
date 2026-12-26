@@ -183,6 +183,14 @@
   },
   "slices": {
     "core": {
+      "adapterSources": {
+        "ios": [
+          "swift/ReadText.swift"
+        ],
+        "macos": [
+          "swift/ReadText.swift"
+        ]
+      },
       "grants": [],
       "linkUnit": "exact_clipboard_core"
     },

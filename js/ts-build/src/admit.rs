@@ -445,7 +445,7 @@ fn admit(
             None => format!("bundle line {l}"),
         };
         let hint = if f.symbol == "[<dynamic>]" && helper.is_none() {
-            ". Use a finite `switch` or `Map.get(k)`. For array reads with a nonnegative integer index, use `.at(i)`. Negative indices count from the end."
+            ". If the key is a number, write `list[+i]`, for a read or a write and also on a typed array. For a text key, use a finite `switch` or `Map.get(k)`."
         } else {
             ""
         };

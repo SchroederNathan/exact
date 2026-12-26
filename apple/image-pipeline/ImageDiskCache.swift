@@ -519,8 +519,10 @@ final class ImageDiskCache: @unchecked Sendable {
       return LoadedImage(cg, natural: natural, mode: .automatic)
     }
     if appFile {
-      let files = ExactAppFiles(home: NSHomeDirectory(), mac: nil)
-      return try decode(files.source(name))
+      let (data, file) = try ExactAppFiles(home: NSHomeDirectory(), mac: nil).imageBytes(name)
+      let image = try decode(ImagePixels.source(data))
+      image.file = file
+      return image
     }
     if let source = try imageDataURL(name, limit: encodedLimit) { return try decode(source) }
     // A computed source can supply a scheme absent from the plan.

@@ -318,8 +318,10 @@ impl<'a> Lowerer<'a> {
                     && read.contains(p.name.as_str())
                 {
                     let ty = self.ty_id(pty)?;
-                    let id = self.b.derive(&format!("{def_name}::{}", p.name), ty, unit);
+                    let prop = format!("{def_name}::{}", p.name);
+                    let id = self.b.derive(&prop, ty, unit);
                     self.b.set_derive_unsettled(id, Some(arm));
+                    self.derive_site(prop, p.span, instance);
                     Some(id)
                 } else {
                     None
@@ -328,10 +330,10 @@ impl<'a> Lowerer<'a> {
             }
             let group = if grouped.contains(name.as_str()) {
                 let ty = self.ty_id(&Ty::Bool)?;
-                let id = self
-                    .b
-                    .derive(&format!("{def_name}::{}", fieldset::GROUP), ty, unit);
+                let group = format!("{def_name}::{}", fieldset::GROUP);
+                let id = self.b.derive(&group, ty, unit);
                 self.b.set_derive_unsettled(id, Some(arm));
+                self.derive_site(group, c.span, instance);
                 Some(id)
             } else {
                 None
@@ -469,6 +471,18 @@ impl<'a> Lowerer<'a> {
         Ok(())
     }
 
+    /// Record where the plan's newest derive is declared. Each derive of the plan has its row here.
+    pub(crate) fn derive_site(&mut self, name: String, span: Span, instance: u32) {
+        if let Some(sites) = &mut self.sites {
+            sites.derives.push(crate::sites::Declared {
+                name,
+                span,
+                instance,
+                component: None,
+            });
+        }
+    }
+
     /// Pass 2: lower each declared component's derives and view under its own name
     /// tables, then restore the root's.
     pub(crate) fn lower_component_bodies(&mut self) -> Result<(), LowerError> {
@@ -557,8 +571,10 @@ impl<'a> Lowerer<'a> {
             self.derives = vec![DerivesId(0); c.derives.len()];
             for &di in &def.derives {
                 let ty = self.ty_id(&ct.derives[di])?;
-                let id = self.b.derive(&c.derives[di].name, ty, unit);
+                let d = &c.derives[di];
+                let id = self.b.derive(&d.name, ty, unit);
                 self.b.set_derive_unsettled(id, Some(def.arm));
+                self.derive_site(d.name.clone(), d.span, def.instance);
                 self.derives[di] = id;
             }
             if let Some(group) = def.group {

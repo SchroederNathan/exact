@@ -185,6 +185,7 @@ fn readers(plan: &str) -> Selection {
             shared_derives: true,
             run_room: true,
             text_language: true,
+            accent_roles: true,
             theme_modes: true,
         };
         return Selection {

@@ -301,6 +301,7 @@ class SceneState : MotionOwner() {
         if (IMAGE_BLUR) removeImageBlur(node)
         if (HIT_SLOP) removeHitSlop(node)
         if (PRESS_FEEDBACK) removePress(node)
+        if (HOVER_LOOK) removeHover(node)
         if (INLINE_ATOMS) removeAtoms(node)
         if (FIELD_DECORATIONS) node.removeDecorations()
         if (ELEMENT_ACTIONS) forgetElementActions(node)
@@ -373,6 +374,7 @@ class SceneState : MotionOwner() {
         if (hardReset) {
             layoutMotion.clear()
             if (SHARED_ELEMENTS) shared.clear()
+            if (EXIT_MOTION) exits.clear()
         }
     }
 
@@ -422,7 +424,8 @@ class SceneState : MotionOwner() {
             scrollRequests = null
         }
         generation = incomingGeneration
-        val whole = frameKind != 0
+        val whole = frameKind == 1
+        if (EXIT_MOTION && frameKind == 3) exits.read(this, buf)
 
         val rootCount = buf.int
         check(rootCount >= 0 && rootCount <= buf.remaining() / 4) {
@@ -791,6 +794,7 @@ class SceneState : MotionOwner() {
                 if (HIT_SLOP) readHitSlop(node, buf)
                 if (CONTEXT_MENUS) node.readContext(buf)
                 if (PRESS_FEEDBACK) readPress(node, buf)
+                if (HOVER_LOOK) readHover(node, buf)
                 if (ELEMENT_ACTIONS) readElementActions(node, buf)
                 if (ACCESS_SETS) readAccessSet(node, buf)
                 if (SHARED_ELEMENTS) shared.read(this, node, buf)
@@ -1082,7 +1086,8 @@ class SceneState : MotionOwner() {
             sceneOverflowFinishDelta(this, ovChildTouched, ovParentTouched, oldEntries)
         }
         if (SHARED_ELEMENTS) shared.commit(this, whole)
-        if (layoutMotion.commit(whole)) rebuildGestureAncestors()
+        val left = EXIT_MOTION && exits.commit(this, whole)
+        if (layoutMotion.commit(whole) || left) rebuildGestureAncestors()
         if (SHARED_ELEMENTS) shared.settle(this)
         check(buf.remaining() == 0) { "trailing ${buf.remaining()} unconsumed delta bytes" }
         if (DATE_PICKERS) reconcilePicker()

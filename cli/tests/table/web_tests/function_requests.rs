@@ -4,9 +4,15 @@ use super::{run, wrong_lines};
 const MANIFEST: &[u8] = br#"{"app":{"id":"example.test","name":"Test"},"modules":["app-sources"]}"#;
 
 /// The messages of the errors that `exact test web` reports, each with its line.
-fn errors(app: &str, module: &str, read: &str, suite: &str) -> Vec<(usize, String)> {
+fn errors(
+    manifest: &[u8],
+    app: &str,
+    module: &str,
+    read: &str,
+    suite: &str,
+) -> Vec<(usize, String)> {
     let files: super::super::Files = &[
-        ("app.json", MANIFEST),
+        ("app.json", manifest),
         ("app.contract", app.as_bytes()),
         ("app.ts", module.as_bytes()),
         ("read.ts", read.as_bytes()),
@@ -129,7 +135,7 @@ test "a failure that no reply explains":
   expect text "said" == "lost"
   expect no failures // wrong
 "#;
-    let errors = errors(app, module, READ, suite);
+    let errors = errors(MANIFEST, app, module, READ, suite);
     let lines: Vec<_> = errors.iter().map(|(line, _)| *line).collect();
     let wrong: Vec<_> = wrong_lines(suite).into_iter().map(|w| w.1).collect();
     assert_eq!(lines, wrong, "{errors:#?}");
@@ -151,7 +157,7 @@ component App:
   view:
     column:
       text (failed(said) ? "lost" : pending(said) ? "asking" : said.words) testId="said"
-      text (pending(more) ? "asking" : "") testId="more"
+      text (pending(more) ? "asking" : told ? more.words : "") testId="more"
       text (match worked { case some(w) => w.words, case none => "" }) testId="worked"
       button "Ask" press=ask testId="ask"
       button "Work" press=work testId="work"
@@ -173,8 +179,8 @@ export const workLong = async (): Promise<Said> => {
   return { words: 'done' };
 };
 export const tell = async (): Promise<Said> => {
-  await fetch('https://api.test/told', { headers: { Accept: 'text/event-stream' } });
-  return { words: '' };
+  const reply = await fetch('https://api.test/told', { headers: { Accept: 'text/event-stream' } });
+  return (await reply.json()) as Said;
 };
 "#;
     let suite = r#"test "no step answers":
@@ -192,26 +198,69 @@ test "a step for a request of the page":
   answer fetch "https://" with 200 {"words":"hello"}
   tap "work"
   expect fetch "https://cdn.test/press" times == 1
-test "a stream":
+test "a function that asks for events":
   answer fetch "https://api.test/" with 200 {"words":"hello"}
   expect text "said" == "hello"
   tap "ask"
-  expect text "more" == ""
+  expect text "more" == "hello"
 "#;
-    let errors = errors(app, module, READ, suite);
-    let [(1, said), (4, early), (19, stream)] = &errors[..] else {
+    let errors = errors(MANIFEST, app, module, READ, suite);
+    let [(1, said), (4, early)] = &errors[..] else {
         panic!("{errors:#?}");
     };
     assert!(
         said.contains("No reply for GET https://api.test/said. Add `answer fetch`"),
         "{said}"
     );
-    for (name, path, why) in [("readSaid", "early", early), ("tell", "told", stream)] {
-        let end = format!("`{name}` did not finish in 10 seconds. These requests have no reply: ");
-        let (_, requests) = why.split_once(&end).expect(why);
-        assert!(
-            requests.contains(&format!("GET https://api.test/{path}")),
-            "{why}"
-        );
-    }
+    let end = "`readSaid` did not finish in 10 seconds. These requests have no reply: ";
+    let (_, requests) = early.split_once(end).expect(early);
+    assert!(requests.contains("GET https://api.test/early"), "{early}");
+}
+
+/// The build declares a stream. The format that a request accepts makes it none.
+#[test]
+#[ignore = "launches a browser"]
+fn only_a_declared_stream_stays_open_without_a_reply() {
+    let manifest = br#"{"app":{"id":"example.test","name":"Test"},"modules":["app-sources"],
+"grants":["net.fetch https://api.test"],"event_streams":{"line":{"on_event":"heard"}}}"#;
+    let app = r#"type Said = { words: string }
+source follow() -> Said:
+  url "https://api.test/follow"
+  header "Accept" "application/x-ndjson"
+source once() -> Said:
+  url "https://api.test/once"
+  header "Accept" "application/x-ndjson"
+component App:
+  state lines = 0
+  resource line = follow() as shape Said?
+  resource said = once() as shape Said
+  resource told = tell() as shape Said
+  action heard:
+    lines = lines + 1
+  view:
+    column:
+      text (pending(line) ? "open" : "over") testId="line"
+      text (failed(said) ? "lost" : pending(said) ? "asking" : said.words) testId="said"
+      text (failed(told) ? "lost" : pending(told) ? "asking" : told.words) testId="told"
+      text `${lines}` testId="lines"
+"#;
+    let module = r#"
+export const grants = 'net.fetch https://api.test';
+type Said = { words: string };
+export const tell = async (): Promise<Said> => {
+  const reply = await fetch('https://api.test/told', { headers: { Accept: 'application/x-ndjson' } });
+  return (await reply.json()) as Said;
+};
+"#;
+    let suite = r#"test "every request":
+  answer fetch "https://api.test/" with 200 {"words":"hello"}
+  expect text "said" == "hello"
+  expect text "told" == "hello"
+  expect text "line" == "open"
+  expect fetch "https://api.test/follow" times == 1
+  expect text "lines" == "1" // wrong
+"#;
+    let errors = errors(manifest, app, module, READ, suite);
+    let lines: Vec<_> = errors.iter().map(|(line, _)| *line).collect();
+    assert_eq!(lines, [7], "{errors:#?}");
 }

@@ -108,6 +108,50 @@ fn seeded_an_optional_part_needs_a_presenter_that_links_it() {
 }
 
 #[test]
+fn a_presenter_that_reports_no_failed_import_is_refused() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let root = dir.path();
+    let cli = root.join("exact");
+    fs::hard_link(env!("CARGO_BIN_EXE_exact"), &cli).unwrap();
+    let app = r#"{"app":{"id":"org.example.import","name":"Import"}}"#;
+    fs::write(root.join("app.json"), app).unwrap();
+    let source = r#"component App:
+  state problem = ""
+  action failed(message: string):
+    problem = message
+  view:
+    column:
+      input type="file" error=failed aria-label="Import"
+      text problem
+"#;
+    fs::write(root.join("app.contract"), source).unwrap();
+    let commands = exact_linux_api::Provider::Commands;
+    let current = commands.protocol();
+    let word = current.split('/').nth(1).unwrap();
+    let build = |protocol: &str| {
+        let presenter = root.join(commands.runner());
+        fs::write(&presenter, format!("#!/bin/sh\necho '{protocol}'\n")).unwrap();
+        fs::set_permissions(&presenter, fs::Permissions::from_mode(0o700)).unwrap();
+        let output = Command::new(&cli)
+            .current_dir(root)
+            .args(["build", "linux", "--json"])
+            .output()
+            .unwrap();
+        let reply = String::from_utf8(output.stdout).unwrap();
+        (output.status.success(), reply)
+    };
+    let (built, reply) = build(&current);
+    assert!(built, "{reply}");
+    // `gtk4-v17` is the last word of the presenters without the event.
+    let (built, reply) = build(&current.replace(word, "gtk4-v17"));
+    assert!(!built, "{reply}");
+    assert!(
+        reply.contains("install the matching Linux toolchain"),
+        "{reply}"
+    );
+}
+
+#[test]
 fn seeded_a_game_needs_no_part_for_app_surfaces() {
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let root = dir.path();

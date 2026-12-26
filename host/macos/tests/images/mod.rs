@@ -46,9 +46,33 @@ fn seeded_app_image_files_are_read_afresh_inside_their_roots() {
         ),
         (
             "shared pending read",
-            r#"appFile ? "app:/\(UUID())" : relPath"#,
-            "relPath",
+            r#"appFile ? CacheKey("app:/\(UUID())", pixels, fit, bundled: true) : kept"#,
+            "kept",
             "a replaced file stayed cached",
+        ),
+        (
+            "every view reads the file again",
+            "!appFile || img.file?.isCurrent == true",
+            "!appFile",
+            "an unchanged file was read again",
+        ),
+        (
+            "held pixels without a look at the file",
+            "cached.file?.isCurrent != false",
+            "true",
+            "a recycled row showed the file before this one",
+        ),
+        (
+            "whole seconds",
+            "a.tv_sec == b.tv_sec && a.tv_nsec == b.tv_nsec",
+            "a.tv_sec == b.tv_sec",
+            "a rewritten file stayed held",
+        ),
+        (
+            "a link to the held file",
+            "AT_SYMLINK_NOFOLLOW_ANY",
+            "0",
+            "held pixels were reached through a link",
         ),
         (
             "recycled app file",
@@ -82,14 +106,14 @@ fn seeded_app_image_files_are_read_afresh_inside_their_roots() {
         ),
         (
             "any file at the same path",
-            "guard let old = first else {",
-            "guard let old = first, now.st_size < 0 else {",
+            "let now, file.same(now)\n",
+            "now != nil\n",
             "export read a replacement file",
         ),
         (
             "bytes kept for a moved file",
-            "readFile = { try? read() }",
-            "readFile = { files.url(name) == nil ? bytes : try? read() }",
+            "      else { return nil }\n      return bytes\n",
+            "      else { return files.url(name) == nil ? Data() : nil }\n      return bytes\n",
             "export read a moved file",
         ),
         (
@@ -107,8 +131,8 @@ fn seeded_app_image_files_are_read_afresh_inside_their_roots() {
         ),
         (
             "no check after the read",
-            "    try check(file, size)\n    return data\n",
-            "    return data\n",
+            "fstat(file.fileDescriptor, &now) == 0 && read.same(now) ? read : nil",
+            "fstat(file.fileDescriptor, &now) == 0 ? read : nil",
             "a file can change while it is read",
         ),
     ];

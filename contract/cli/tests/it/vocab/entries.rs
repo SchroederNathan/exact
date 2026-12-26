@@ -365,3 +365,43 @@ fn video_policy_is_checked_even_in_an_unused_player() {
         assert!(help.contains(word), "{help}");
     }
 }
+
+#[test]
+fn a_command_that_is_also_an_event_shows_its_call() {
+    for (name, call) in [
+        ("blur", "`blur()`"),
+        ("focus", "`focus(id)`"),
+        ("showModal", "`showModal(id)`"),
+    ] {
+        let out = stdout(&vocab(&[name]));
+        let command = out.lines().find(|line| line.contains("host command"));
+        assert!(command.is_some_and(|line| line.contains(call)), "{out}");
+    }
+}
+
+#[test]
+fn every_page_the_vocabulary_names_is_in_the_repository() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for text in [
+        include_str!("../../../src/vocab.rs"),
+        include_str!("../../../src/vocab/concepts.md"),
+    ] {
+        let part = |c: char| !(c.is_ascii_alphanumeric() || "/-_.{}".contains(c));
+        for page in text.split(part) {
+            let page = page.trim_end_matches('.');
+            if page.contains("docs/") && page.ends_with(".md") && !page.contains('{') {
+                assert!(root.join(page).exists(), "{page}");
+            }
+        }
+    }
+    let concepts = include_str!("../../../src/vocab/concepts.md");
+    let names: std::collections::BTreeSet<_> = concepts
+        .split("`contract vocab ")
+        .skip(1)
+        .filter_map(|rest| rest.split('`').next())
+        .filter(|name| *name != "<name>")
+        .collect();
+    let names: Vec<_> = names.into_iter().flat_map(str::split_whitespace).collect();
+    let out = vocab(&names);
+    assert!(out.status.success(), "{out:?}");
+}

@@ -14,7 +14,7 @@ const CARD: &str = r##"component App:
           text "Card"
 "##;
 
-fn boot(source: &str) -> Host<(), impl Http> {
+pub(super) fn boot(source: &str) -> Host<(), impl Http> {
     let plan = contract::compile(source).unwrap();
     Host::boot_product(plan, "/", (), (), (400, 300), api::desktop_links()).unwrap()
 }

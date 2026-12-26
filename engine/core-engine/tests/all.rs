@@ -1,3 +1,4 @@
+mod accent_roles;
 mod audit_p2p3_regressions;
 mod background_layers;
 mod contract;

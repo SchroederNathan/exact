@@ -294,6 +294,7 @@ fn update_kinds() {
 
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_android_frames)");
+    println!("cargo:rustc-check-cfg=cfg(exact_hover_look)");
     println!("cargo:rustc-check-cfg=cfg(exact_modal_blur)");
     println!("cargo:rustc-check-cfg=cfg(exact_field_decorations)");
     println!("cargo:rustc-check-cfg=cfg(exact_inline_atoms)");
@@ -303,6 +304,7 @@ fn main() {
     product::marked("exact_format_hours", product::code_links::FORMAT_HOURS);
     product::marked("exact_first_day", product::code_links::FIRST_DAY);
     update_kinds();
+    product::marked("exact_accent_roles", product::code_links::ACCENT_ROLES);
     println!("cargo:rustc-check-cfg=cfg(exact_localized)");
     println!("cargo:rustc-check-cfg=cfg(exact_locale_choice)");
     if localized() {

@@ -1010,7 +1010,7 @@ Arguments:
   --trust-root <path>  optional. Root trust file or enrolled directory for read-only --releases verification.
 Flags:
   --check      Report the qualified pin without changing app.json.
-  --releases   Verify and list qualified releases from the signed release catalog (read-only; requires --check).
+  --releases   With --check, verify and list the releases of the signed catalog.
   --all-pages  Walk hash-chained catalog history pages back to sequence 1 (requires --releases).
 Global flags: --json, --strict, --help.
 Side effects: writes-files.
@@ -1303,13 +1303,13 @@ exact module: Manage app-owned native modules.
 
 Usage: exact module <action> <name> [--receipt <string>] [--app <string>]
 
-`exact module new barcode` writes modules/barcode and adds it to app.json.
-`exact module install NAME` adds Apple camera, contacts, reminders, scanner or
-speech, Apple/Android storage, Android documents, web camera, maps or
-reading-text, Windows global-shortcuts or screen-capture, Mac/Windows
-desktop-window, audio or midi on standalone iOS, Android, web, or
+`new NAME` creates modules/NAME and updates app.json.
+`install NAME` adds Apple camera, contacts, reminders, scanner or speech,
+Apple/Android storage, Android documents, web camera, maps or reading-text,
+Windows global-shortcuts or screen-capture, Mac window-capture, Mac/Windows
+desktop-window, audio or midi on standalone iOS, Android and web, or
 speech-synthesis on those and macOS.
-`exact module inspect ios` lists members and grants.
+`inspect ios` lists members and grants.
 
 Hosts: none; it takes no host.
 Target: <action>, required. Use new, install or inspect.

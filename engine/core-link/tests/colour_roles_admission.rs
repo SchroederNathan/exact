@@ -411,6 +411,111 @@ fn uikit_links_keep_the_accent_of_a_role_and_never_of_its_literal_pair() {
     }
 }
 
+/// Only a product that sets `accent-color` and paints a role that follows it links the code that
+/// resolves such a role, and a presentation can still dim the paint.
+#[test]
+fn a_role_waits_for_its_accent_only_in_a_plan_that_sets_one() {
+    use exact_plan::code_links::ACCENT_ROLES;
+    let emit = |scope: &str, paint: &str, sheet: bool| {
+        let sheet = if sheet {
+            "      dialog id=\"sheet\":\n        text \"Details\"\n"
+        } else {
+            ""
+        };
+        let source = format!("component App:\n  state on = true\n  view:\n    column{scope}:\n{sheet}      text \"Board\" {paint}\n");
+        let plan = contract::compile(&source).unwrap();
+        let ios = exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
+        let mac = exact_core_link::emit_appkit(&plan, false, false, true, true).unwrap();
+        for links in [&ios, &mac] {
+            let reads = links.contains(".with_accent_roles(");
+            assert_eq!(links.contains(ACCENT_ROLES), reads, "{source}");
+        }
+        // One origin archive serves both.
+        assert_eq!(
+            exact_core_link::archive_code(&plan).links(ACCENT_ROLES),
+            [&ios, &mac]
+                .iter()
+                .any(|links| links.contains(ACCENT_ROLES)),
+            "{source}"
+        );
+        assert_eq!(
+            ios.contains("accent_role("),
+            exact_core_link::plan_paints_accent(&plan)
+        );
+        assert!(!mac.contains("PaintOp::accent_role("), "{mac}");
+        (ios, mac)
+    };
+    let scope = r##" accent-color="#8844cc""##;
+    let reads = |links: &str| links.contains(".with_accent_roles(");
+    for paint in [
+        r#"color="AccentColor""#,
+        r#"background-color="AccentColor""#,
+        r#"border-top-color="AccentColor""#,
+        r##"color=(on ? "AccentColor" : "#cc4411")"##,
+    ] {
+        let (ios, mac) = emit(scope, paint, false);
+        assert!(reads(&ios) && reads(&mac), "{paint}: {ios}\n{mac}");
+        assert!(ios.contains("AccentUse::Accent"), "{ios}");
+        let (ios, mac) = emit("", paint, false);
+        assert!(!reads(&ios) && !reads(&mac), "{paint}: {ios}\n{mac}");
+    }
+    for paint in [r##"color="#8844cc""##, r#"color="CanvasText""#] {
+        let (ios, mac) = emit(scope, paint, false);
+        assert!(!reads(&ios) && !reads(&mac), "{paint}: {ios}\n{mac}");
+    }
+    // UIKit tints a link's text, and AppKit gives it a colour of its own.
+    let (ios, mac) = emit(scope, r#"color="LinkText""#, false);
+    assert!(
+        ios.contains("AccentUse::Share(255)") && !reads(&mac),
+        "{ios}\n{mac}"
+    );
+    let (ios, _) = emit(scope, r#"background-color="Highlight""#, false);
+    assert!(ios.contains("AccentUse::Share(51)"), "{ios}");
+    let (ios, _) = emit(scope, r#"color="AccentColorText""#, false);
+    assert!(ios.contains("AccentUse::Ink"), "{ios}");
+    let (ios, _) = emit(scope, r#"background-color="AccentColor""#, true);
+    assert!(ios.contains("PaintOp::accent_role("), "{ios}");
+}
+
+/// The colour that a design gives `AccentColor` is also a colour that the app can write or read
+/// from its state, and the one colour of a placeholder.
+#[test]
+fn a_design_with_an_accent_keeps_its_colour_apart_from_the_role() {
+    let source = r##"theme:
+  AccentColor="#aa5500"
+component App:
+  state ink = "#112233"
+  action change(next: string):
+    ink = next
+  view:
+    column accent-color="#8844cc":
+      text "Accent" color="AccentColor"
+      view background-color="AccentColor"
+      view background-color=(ink)
+      input aria-label="Name" change=change:
+        ::placeholder:
+          color="AccentColor"
+"##;
+    let plan = contract::compile(source).unwrap();
+    for links in [
+        exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap(),
+        exact_core_link::emit_appkit(&plan, false, false, true, true).unwrap(),
+    ] {
+        assert!(links.contains("ColorRole("), "{links}");
+        let own = links
+            .lines()
+            .flat_map(|line| line.split("Some(\"#aa5500ff\")").skip(1));
+        for arm in own {
+            let arm = arm.split("),").next().unwrap();
+            assert!(!arm.contains("Role("), "{arm}");
+        }
+        assert!(
+            links.contains("PlaceholderColour([2857697535, 2857697535])"),
+            "{links}"
+        );
+    }
+}
+
 #[test]
 fn only_open_colours_link_the_srgb_parser() {
     for (declaration, srgb) in [

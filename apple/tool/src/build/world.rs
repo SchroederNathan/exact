@@ -1,5 +1,6 @@
 #[path = "world_audit.rs"]
 pub(super) mod world_audit;
+use super::surface::crate_name;
 use super::*;
 use exact_diag::{ids, Diagnostic, Range};
 use std::collections::{BTreeMap, BTreeSet};
@@ -292,17 +293,6 @@ pub(super) fn emit_swift_hooks(
 pub(super) const ENTRY: &str = "apple_world";
 
 const TABLE_PACKAGE: &str = "exact-apple-world-table";
-
-/// A package name as the crate name Rust code calls it by.
-pub(super) fn crate_name(package: &str) -> Option<String> {
-    let name = package.replace('-', "_");
-    let mut chars = name.chars();
-    let starts = chars.next()?;
-    (starts.is_ascii_alphabetic() || starts == '_')
-        .then_some(())
-        .filter(|()| chars.all(|c| c.is_ascii_alphanumeric() || c == '_'))
-        .map(|()| name)
-}
 
 /// The world table's source: one row a `worlds` entry, its surface and the
 /// named package's [`ENTRY`], which `exact_apple_world::world_table!` makes

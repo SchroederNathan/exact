@@ -474,7 +474,9 @@ selection_flags! {
             .any(|b| b.is_prop(PropId::Href) && b.direct_text(plan) != Some(""))
             || ["Button", "Pressable"].iter().any(|kind| selection::native(plan, kind))
             || exact_core_plan::native_tables::listeners(plan, Press)
-                .any(|(_, node)| [NodeType::View as u8, NodeType::Text as u8].contains(&node.node_type)),
+                .any(|(_, node)| [NodeType::View as u8, NodeType::Text as u8].contains(&node.node_type))
+            || exact_core_plan::app_region(plan),
+        app_region: true from exact_core_plan::app_region(plan),
         hrefs: true [shown] => "macosHasHrefs" from selection::hrefs(plan),
         links: true => "macosHasLinks" from selection::appkit::links(plan),
         external_links: true from exact_core_plan::plan_uses_hrefs(plan),

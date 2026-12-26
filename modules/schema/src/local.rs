@@ -1005,6 +1005,7 @@ pub fn standalone_apple_calls(plan: &exact_plan::Plan) -> impl Iterator<Item = (
             {
                 Some((name, id))
             }
+            clipboard::PACKAGE_ID if name == clipboard::READ_TEXT => Some((name, id)),
             _ => None,
         }
     })
@@ -1077,7 +1078,7 @@ pub fn links_call(package: &str, slice: &str, declared: &str, target: &str) -> b
             matches!(target, "ios" | "android")
         }
         (clipboard::PACKAGE_ID, clipboard::CORE, clipboard::READ_TEXT) => {
-            matches!(target, "android" | "linux")
+            matches!(target, "ios" | "macos" | "android" | "linux")
         }
         (clipboard::PACKAGE_ID, clipboard::CORE, clipboard::WRITE_HTML)
         | (clipboard::PACKAGE_ID, clipboard::LINK, clipboard::WRITE_URL)

@@ -6,12 +6,14 @@ import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
 import android.text.method.KeyListener
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -89,7 +91,7 @@ internal class ExactFieldHost(
     private val axManager = context.getSystemService(AccessibilityManager::class.java)
 
     init {
-        if (FIELD_MOTION) canvasView?.fieldHost = this
+        if (FIELD_MOTION || EXIT_MOTION) canvasView?.fieldHost = this
     }
 
     internal open class ExactEditText(context: Context) : InputEditText(context) {
@@ -307,8 +309,22 @@ internal class ExactFieldHost(
             }
 
             override fun finishComposingText() = super.finishComposingText().also { changed() }
-            override fun commitText(text: CharSequence?, newCursorPosition: Int) =
-                super.commitText(text, newCursorPosition).also { changed() }
+            override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                // Gboard takes Enter on a number pad and sends a line break. In an `input` it is still Enter.
+                if (text?.toString() == "\n" && binding?.run { !isMultiline || isVertical } == true) return pressEnter()
+                return super.commitText(text, newCursorPosition).also { changed() }
+            }
+
+            private fun pressEnter(): Boolean {
+                val now = SystemClock.uptimeMillis()
+                return intArrayOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP).all { action ->
+                    sendKeyEvent(KeyEvent(
+                        now, now, action, KeyEvent.KEYCODE_ENTER, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
+                        KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE,
+                    ))
+                }
+            }
+
             override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
                 composes()
                 return super.setComposingText(text, newCursorPosition).also { changed() }
@@ -508,7 +524,9 @@ internal class ExactFieldHost(
             } else {
                 syncGeometry(binding, node, density)
             }
-            syncVisualStyle(binding, node, axHidden, darkMode, density)
+            if (HOVER_LOOK && canvasView != null) {
+                canvasView.withLooks { syncVisualStyle(binding, node, axHidden, darkMode, density) }
+            } else syncVisualStyle(binding, node, axHidden, darkMode, density)
             syncTraitsAndPolicy(binding, node, forceApply = isNewBinding)
             if (EXACT_FIELD_SIZING_ENABLED) syncGrowingField(node, binding.view, density)
             if (SINGLE_LINE_INPUTS || binding.isMultiline) {

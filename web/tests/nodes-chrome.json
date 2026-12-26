@@ -680,6 +680,14 @@
   {
    "property": "textAxis",
    "reason": "only Android wraps an `input` with `-exact-text-axis`; put a `text` with the same value and `overflow-wrap=\"break-word\"` below it"
+  },
+  {
+   "property": "accessibilityInputLabels",
+   "reason": "this property needs host behaviour beyond an HTML attribute"
+  },
+  {
+   "property": "accessibilityActivationPoint",
+   "reason": "this property needs host behaviour beyond an HTML attribute"
   }
  ],
  "View": {
@@ -3182,6 +3190,18 @@
   "generated": "<div id=\"target\"><div aria-details=\"\"></div></div>",
   "live": "[{tag:'div',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'div',key:'n1'+k,attrs:{'aria-details':\"\"},children:[]}]}]",
   "reference": "<div id=\"target\"><div aria-details=\"\"></div></div>",
+  "same": true
+ },
+ "appRegion=\"sample\"": {
+  "generated": "<div id=\"target\"><div data-exact-app-region=\"sample\"></div></div>",
+  "live": "[{tag:'div',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'div',key:'n1'+k,attrs:{'data-exact-app-region':\"sample\"},children:[]}]}]",
+  "reference": "<div id=\"target\"><div data-exact-app-region=\"sample\"></div></div>",
+  "same": true
+ },
+ "appRegion=\"a & < b\"": {
+  "generated": "<div id=\"target\"><div data-exact-app-region=\"a &amp; &lt; b\"></div></div>",
+  "live": "[{tag:'div',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'div',key:'n1'+k,attrs:{'data-exact-app-region':\"a & \\u003c b\"},children:[]}]}]",
+  "reference": "<div id=\"target\"><div data-exact-app-region=\"a &amp; &lt; b\"></div></div>",
   "same": true
  }
 }

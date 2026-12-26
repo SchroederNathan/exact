@@ -84,6 +84,21 @@ fn exact_canvas_images_with_typography_compiles_cleanly() {
     );
 }
 
+/// The selection of an Android app with a `:hover` block and only literal colours. The unit tests
+/// of the engine list the scene's sparse tables under conditions of their own.
+#[test]
+fn a_hover_look_without_colour_roles_or_a_text_language_compiles() {
+    let out = Command::new("cargo")
+        .current_dir(repo_root())
+        .args(["check", "--offline", "--lib", "--profile", "test", "-p", "exact-core-engine"])
+        .arg("--target-dir")
+        .arg(check_target_dir("hover-literal"))
+        .env("RUSTFLAGS", "--cfg exact_no_scene_colours --cfg exact_hover_look")
+        .output()
+        .expect("spawn cargo check");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
 #[test]
 fn hosted_ios_scene_catalogues_compile_without_native_tables() {
     let out = Command::new("cargo")

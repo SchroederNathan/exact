@@ -347,7 +347,7 @@ pub(super) fn worlds(
     manifest: &serde_json::Value,
 ) -> Result<std::collections::BTreeMap<String, String>> {
     let mut rows = world_packages(manifest)?;
-    surface::declared(manifest, &mut rows)?;
+    contract::surfaces::declare(manifest, &mut rows)?;
     Ok(rows)
 }
 

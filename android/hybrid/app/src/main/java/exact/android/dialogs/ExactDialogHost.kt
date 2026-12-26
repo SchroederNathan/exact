@@ -15,6 +15,7 @@ import android.view.MotionEvent
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.TextView
 import android.window.BackEvent
@@ -1262,6 +1263,11 @@ internal class ExactDialogHost(
         // ensuring ExactNativeInstance.destroy() precedes ExactModule.destroy() and sheet recreation.
         held.destroyNativeViews()
         if (held.dialog.isShowing) {
+            // Android 10 and 11 leave the keyboard open. Without its window it cannot be closed any more.
+            if (!held.replacedByRecreation) held.dialog.window?.let {
+                activity.getSystemService(InputMethodManager::class.java)
+                    ?.hideSoftInputFromWindow(it.decorView.windowToken, 0)
+            }
             try {
                 held.dialog.dismiss()
             } catch (_: Throwable) {

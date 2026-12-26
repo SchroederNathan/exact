@@ -374,6 +374,24 @@ component App:
         text "No connection. Try again."
       text note
 ---
+== lower-signed-out-answer
+type Orders = { title: string }
+source getOrders(token: string) -> Orders:
+  url "https://notes.example/orders?of={token}"
+routes nav:
+  tab home "/"
+  login "/login"
+component App:
+  state token = "" persist
+  resource orders = getOrders(token) as shape Orders
+  action signOut():
+    token = ""
+    nav = reset(nav, "/login")
+  view:
+    column navigationKey=`${top(nav).id}`:
+      text orders.title
+      button "Sign out" press=signOut
+---
 == lower-stale-answer
 source oneNote(id: string) -> string:
   url "https://notes.example/notes/{id}"

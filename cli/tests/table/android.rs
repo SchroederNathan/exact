@@ -1077,17 +1077,20 @@ component App:
       box animation="none" gesture="pan"
       if busy:
         text "Leaving" -exact-exit-animation="pulse 200ms"
+        box -exact-exit-animation="pulse 200ms" gesture="pan"
+        text "Red" -exact-exit-animation=(busy ? "glow 200ms" : "none")
 "#;
     let warned = |command| {
         let out = run_app(command, source);
         assert_eq!(out.exit_code, 0, "{:?}", out.findings);
-        let line = |f: &exact_diag::Diagnostic| {
+        let lines = |f: &exact_diag::Diagnostic| {
             assert_eq!(f.id, "check.warning", "{f:?}");
-            f.range.as_ref().unwrap().line
+            let places = f.range.iter().chain(f.related.iter().map(|loc| &loc.range));
+            places.map(|range| range.line).collect::<Vec<_>>()
         };
-        out.findings.iter().map(line).collect::<Vec<_>>()
+        out.findings.iter().map(lines).collect::<Vec<_>>()
     };
-    assert_eq!(warned("exact check android"), [16, 17, 21]);
+    assert_eq!(warned("exact check android"), [vec![16, 23], vec![17]]);
     assert!(warned("exact check ios").is_empty());
 }
 

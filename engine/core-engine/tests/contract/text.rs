@@ -179,6 +179,9 @@ mod text_fit;
 #[path = "text_language.rs"]
 mod text_language;
 
+#[path = "hover_look.rs"]
+mod hover_look;
+
 const SHORT_SCROLL: &str = "scroll height=32";
 
 #[test]

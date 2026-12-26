@@ -176,7 +176,7 @@ pub fn describe(root: &Path, dev: bool) -> Result<App, String> {
         .as_object()
         .is_some_and(|rows| !rows.is_empty())
     {
-        return Err("Windows does not draw app surfaces yet. Build this app for iOS, macOS or Linux, or leave the canvas out.".into());
+        return Err("Windows does not draw app surfaces yet. Build this app for iOS, macOS, Linux or the web, or leave the canvas out.".into());
     }
     let name = json["app"]["name"].as_str().unwrap_or("Exact").trim();
     if name.is_empty() || name.len() > 100 || name.chars().any(char::is_control) {

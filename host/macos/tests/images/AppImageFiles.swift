@@ -36,6 +36,12 @@ extension MacImageLoader {
       }
       return result!
     }
+    /// The picture that a new view shows in its first frame.
+    func held(_ name: String) -> MacLoadedImage? {
+      var image: MacLoadedImage?
+      loader.loadBundledAsset(name, pixels: pixels, fit: 2) { image = try? $0.get() }
+      return image
+    }
     func refused(_ name: String, _ domain: String, _ code: Int) {
       guard case .failure(let error as NSError) = load(name), error.domain == domain,
         error.code == code
@@ -53,8 +59,9 @@ extension MacImageLoader {
       precondition(image.natural == CGSize(width: 40, height: 20) && !image.decodedOnMain)
       precondition(loader.appFiles.url(name)?.lastPathComponent == "a b.png")
       precondition(image.cgImage.width == 10 && image.cgImage.height == 5)
+      precondition(held(name) === image, "an unchanged file was read again")
     }
-    precondition(!loader.hasPendingLoads && loader.decoded.isEmpty && loader.session == nil)
+    precondition(!loader.hasPendingLoads && loader.decoded.count == 3 && loader.session == nil)
 
     let name = "app:/data/d/a b.png"
     let path = support.appendingPathComponent("a b.png")
@@ -75,10 +82,20 @@ extension MacImageLoader {
     }
     precondition(shown == [CGSize(width: 40, height: 20)] && view.currentImage != nil)
     precondition(exported.originalImageData() == png)
+    func recycle(_ id: UInt32) {
+      view.resetForRecycle(newId: id, bundledSource: name)
+      precondition(view.currentImage == nil, "a recycled row kept a file the app can replace")
+      view.configure(
+        source: name, kind: 1, fit: 0, tint: nil, label: "", scale: 1, loader: loader,
+        onNatural: nil)
+    }
+    recycle(8)
+    precondition(view.currentImage != nil, "a recycled row was blank until its file was read")
+    precondition(exported.originalImageData() == png)
     try png.write(to: path, options: .atomic)
     precondition(exported.originalImageData() == nil, "export read a replacement file")
-    view.resetForRecycle(newId: 5, bundledSource: name)
-    precondition(view.currentImage == nil, "a recycled row kept a file the app can replace")
+    recycle(5)
+    precondition(view.currentImage == nil, "a recycled row showed the file before this one")
     precondition(exported.originalImageData() == nil)
     // Export the original JPEG even when the view holds only a thumbnail.
     let photo = NSBitmapImageRep(
@@ -100,9 +117,20 @@ extension MacImageLoader {
       precondition(view.currentImage?.width == 64 && exported.originalImageData() == jpeg)
     }
     show()
-    var checks = 0
-    _ = try loader.appFiles.imageBytes("app:/data/d/full.jpg") { _, _ in checks += 1 }
-    precondition(checks == 2, "a file can change while it is read")
+    // Keep changing a file until one read notices. Only the check after the read can.
+    let busy = support.appendingPathComponent("busy.png")
+    try Data(count: 8 << 20).write(to: busy)
+    let writer = Thread {
+      while !Thread.current.isCancelled {
+        for mode in [0o600, 0o644] { chmod(busy.path, mode_t(mode)) }
+      }
+    }
+    writer.start()
+    let noticed = Date().addingTimeInterval(10)
+    while try loader.appFiles.imageBytes("app:/data/d/busy.png").file != nil {
+      precondition(Date() < noticed, "a file can change while it is read")
+    }
+    writer.cancel()
     view.configure(
       source: name, kind: 1, fit: 2, tint: nil, label: "", scale: 1, loader: loader, onNatural: nil)
     precondition(exported.originalImageData() == nil, "export read the picture before this one")
@@ -136,6 +164,37 @@ extension MacImageLoader {
       replacement, "public.png" as CFString, 1, nil)!
     CGImageDestinationAddImage(destination, wide, nil)
     precondition(CGImageDestinationFinalize(destination))
+    // Write another picture of the same size into the same file, within the same second.
+    let pair = [png, replacement as Data].map { $0 + Data(count: 4096 - $0.count) }
+    let even = support.appendingPathComponent("even.png")
+    var info = [stat(), stat()]
+    repeat {
+      try pair[0].write(to: even)
+      stat(even.path, &info[0])
+      let before = try load("app:/data/d/even.png").get()
+      let edit = try FileHandle(forWritingTo: even)
+      try edit.write(contentsOf: pair[1])
+      try edit.close()
+      stat(even.path, &info[1])
+      precondition(held("app:/data/d/even.png") == nil, "a rewritten file stayed held")
+      let after = try load("app:/data/d/even.png").get()
+      precondition(before.natural.width == 40 && after.natural.width == 30)
+    } while info[0].st_mtimespec.tv_sec != info[1].st_mtimespec.tv_sec
+    precondition(info[0].st_ino == info[1].st_ino && info[0].st_size == info[1].st_size)
+
+    // Reach the very file that is held through a link.
+    let folder = support.appendingPathComponent("folder")
+    try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+    try png.write(to: folder.appendingPathComponent("a.png"))
+    let linked = "app:/data/d/folder/a.png"
+    let direct = try load(linked).get()
+    precondition(held(linked) === direct)
+    let elsewhere = support.appendingPathComponent("elsewhere")
+    try manager.moveItem(at: folder, to: elsewhere)
+    try manager.createSymbolicLink(at: folder, withDestinationURL: elsewhere)
+    precondition(held(linked) == nil, "held pixels were reached through a link")
+    refused(linked, NSPOSIXErrorDomain, Int(ELOOP))
+
     // Finish the first read but keep its delivery queued until after the second request.
     var first: CGSize?
     loader.loadBundledAsset(name, pixels: pixels, fit: 2) { first = try! $0.get().natural }

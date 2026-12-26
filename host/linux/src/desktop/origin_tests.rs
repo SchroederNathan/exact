@@ -674,10 +674,32 @@ fn seeded_collection_files_publish_only_accepted_selections() {
         |frame, input| {
             let save = frame.controls.iter().find(|c| c.name == "Save").unwrap();
             let chosen = forms::files::tests::pick(input, save, vec![two, one], None);
-            assert_eq!(chosen.unwrap(), "2 files selected");
+            assert_eq!(chosen.unwrap().unwrap(), "2 files selected");
         },
     );
     assert_eq!(saved, ["two.txt+one.txt"]);
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_files_report_a_failed_copy_to_the_error_action_alone() {
+    let folder = tempfile::tempdir().unwrap();
+    let one = folder.path().join("one.txt");
+    std::fs::write(&one, "1").unwrap();
+    let saved = saved_by_controls(
+        r#"  action record(files: Picked[]):
+    write notes.add(Note(title="picked", updatedAt=1))
+  action failedImport(message: string):
+    write notes.add(Note(title=message, updatedAt=1))"#,
+        r#"input type="file" multiple input=record change=record error=failedImport aria-label="Save""#,
+        |frame, input| {
+            let save = frame.controls.iter().find(|c| c.name == "Save").unwrap();
+            let chosen = vec![one, folder.path().join("missing.txt")];
+            let answer = forms::files::tests::pick(input, save, chosen, None);
+            assert_eq!(answer, Ok(None));
+        },
+    );
+    assert_eq!(saved, ["copy-failed"]);
 }
 
 #[cfg(feature = "commands")]
@@ -695,6 +717,7 @@ fn seeded_collection_files_allow_a_caption_without_writing_a_row() {
                 .unwrap();
             let name =
                 forms::files::tests::pick(input, control, vec![file.path().into()], None).unwrap();
+            let name = name.unwrap();
             assert_eq!(name, file.path().file_name().unwrap().to_str().unwrap());
         },
     );

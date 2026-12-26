@@ -431,7 +431,7 @@ fn one_text(name: &str, shown: &mut Shown) -> bool {
             println!("  `focus` and `blur` apply to the control itself. `focusin` and `focusout` bubble without making ancestors Tab stops. Moving between descendants or removing the focused child also sends `focusout`.\n  On the web, `FocusEvent.within` tells whether the other element is this listener or a descendant, even without an ID. On macOS, `blur` and `focusout` name the next control in `relatedTarget`. Other native focus events supply `none`. Native hosts refuse reads of `within`.");
         }
         if matches!(name, "swiperight" | "swipeleft") {
-            println!("  the node follows a sideways drag in that direction (a node may have both), 64 points freely and then a fifth of the finger's travel; its action runs once, when the finger lifts at or past 64 points. The direction is the screen's, in a right-to-left layout too. A finger reaches it only with `touch-action=\"pan-y\"`. A list row's Delete is `delete=` (the concept `swipe`). docs/contract-for-agents.md#swipe-to-reply");
+            println!("  the node follows a sideways drag in that direction (a node may have both), 64 points freely and then a fifth of the finger's travel; its action runs once, when the finger lifts at or past 64 points. The direction is the screen's, in a right-to-left layout too. A finger reaches it only with `touch-action=\"pan-y\"`. A list row's Delete is `delete=` (the concept `swipe`). docs/site/pages/motion.md");
         }
         if matches!(name, "scrolldragstart" | "scrolldragend") {
             println!("  on a scroller: a finger began to drag it, and let go or lost the touch. Each `scrolldragstart` is followed by one `scrolldragend` while the scroller stays on the page. `scrolldragend`'s action may take `ScrollDragEvent(velocityX: number, velocityY: number, targetLeft: option<number>, targetTop: option<number>, settling: bool)`: CSS pixels per millisecond, positive as `scrollLeft`/`scrollTop` grow; where the scroller will stop, or `none` where the host cannot tell; and whether it still moves, by momentum or to a snap position, so that a `scrollend` follows. A cancelled drag ends with no velocity and `settling` false. A wheel, a keyboard or a programmatic scroll sends neither. iOS sends the start, Android both");
@@ -446,7 +446,7 @@ fn one_text(name: &str, shown: &mut Shown) -> bool {
             println!("  on `head`, the document's title; elsewhere HTML's advisory text, the platform's tooltip (prop title, str)");
         }
         if name == "navigationBar" {
-            println!("  on a route (LLP 1115.000 D5.2). \"none\": the screen has no navigation bar on iOS, a full-bleed screen that draws its own chrome and way back (a photo viewer, a header laid out by hand); its `header` paints as written and the edge swipe still goes back. \"auto\", the default, is the platform's bar: the route's `header` when it is one (`contract vocab header`), else the system Back button alone on a pushed route, and no bar on a stack's first route. \"transparent\" clears the iOS bar's background at the top of the scroller and starts the content under it (a photo); \"clear\" draws no background at any position, for a page read behind the title and buttons; \"opaque\" draws one at every position. A `navigationBack` control drawn in a pushed route's page without it is a second Back (warning `lower-back-twice`). On the navigation root or off a route it is refused. docs/recipes/navigation-stack.md");
+            println!("  on a route (LLP 1115.000 D5.2). \"none\": the screen has no navigation bar on iOS, a full-bleed screen that draws its own chrome and way back (a photo viewer, a header laid out by hand); its `header` paints as written and the edge swipe still goes back. \"auto\", the default, is the platform's bar: the route's `header` when it is one (`contract vocab header`), else the system Back button alone on a pushed route, and no bar on a stack's first route. \"transparent\" clears the iOS bar's background at the top of the scroller and starts the content under it (a photo); \"clear\" draws no background at any position, for a page read behind the title and buttons; \"opaque\" draws one at every position. A `navigationBack` control drawn in a pushed route's page without it is a second Back (warning `lower-back-twice`). On the navigation root or off a route it is refused. contract/reference/docs/recipes/navigation-stack.md");
         }
         if name == "navigationDetent" {
             println!("  {DETENT}");
@@ -473,13 +473,13 @@ fn one_text(name: &str, shown: &mut Shown) -> bool {
             println!("  on a sheet route (`navigationPresentation=\"modal\"`). \"visible\" shows the sheet's grabber, the short bar at its top edge, \"hidden\" hides it; \"auto\", the default, is the platform's: iOS shows one on a sheet with several detents (`navigationDetent=\"medium large\"`), which the grabber resizes, and none on a sheet of one height. UIKit's `prefersGrabberVisible`. Draw no grabber of your own: say this. Hosts whose sheets have none ignore it");
         }
         if name == "navigationSplit" {
-            println!("  on a stack's root route (LLP 1116.004 D1.2). A wide window (900 px and up on the web) shows a stack whose root route is a list whose rows push beside its top, as a split view does, with nothing to write: a row pushes when its press does: a `link` to one of the app's routes, or a `button` or pressable whose action writes the router (`push`, `open`, `go`). On the published web, the split appears only when the root route declares a positive width with `navigationSplit`. The publisher infers no split (LLP 1172.007.000 D3). A row's `image \"symbol:forward-chevron\"` (the disclosure an iOS list draws) is paint, which neither splits a list nor keeps one from splitting, and a list whose rows only select stays pushed. An action that writes the router only to go back or open a sheet looks the same, so say `navigationSplit=\"none\"` for such a list. The list is a 320-wide column, its chevrons hidden and the row whose press pushed the detail marked; the top route is the detail beside it (a detail a row pushed has no Back), a `navigationPresentation=\"modal\"` route stays a sheet, and a phone pushes. The router is unchanged: a push from a row while a detail shows stacks it, so `replace` there to swap the detail. \"none\" keeps the stack pushed; a number is the column's width and splits a list the rule does not find. While nothing is selected the detail pane shows the platform's placeholder (\"No Selection\" on a Mac or an iPad, \"Select an item\" on the web, centred, in the secondary label's colour); \"placeholder\" on a box in the root route (an `EmptyState`) is your own instead, shown only there and then and laid out nowhere else. A root `tablist` left as the tabs recipe places it is a sidebar on the same window. docs/recipes/navigation-stack.md");
+            println!("  on a stack's root route (LLP 1116.004 D1.2). A wide window (900 px and up on the web) shows a stack whose root route is a list whose rows push beside its top, as a split view does, with nothing to write: a row pushes when its press does: a `link` to one of the app's routes, or a `button` or pressable whose action writes the router (`push`, `open`, `go`). On the published web, the split appears only when the root route declares a positive width with `navigationSplit`. The publisher infers no split (LLP 1172.007.000 D3). A row's `image \"symbol:forward-chevron\"` (the disclosure an iOS list draws) is paint, which neither splits a list nor keeps one from splitting, and a list whose rows only select stays pushed. An action that writes the router only to go back or open a sheet looks the same, so say `navigationSplit=\"none\"` for such a list. The list is a 320-wide column, its chevrons hidden and the row whose press pushed the detail marked; the top route is the detail beside it (a detail a row pushed has no Back), a `navigationPresentation=\"modal\"` route stays a sheet, and a phone pushes. The router is unchanged: a push from a row while a detail shows stacks it, so `replace` there to swap the detail. \"none\" keeps the stack pushed; a number is the column's width and splits a list the rule does not find. While nothing is selected the detail pane shows the platform's placeholder (\"No Selection\" on a Mac or an iPad, \"Select an item\" on the web, centred, in the secondary label's colour); \"placeholder\" on a box in the root route (an `EmptyState`) is your own instead, shown only there and then and laid out nowhere else. A root `tablist` left as the tabs recipe places it is a sidebar on the same window. contract/reference/docs/recipes/navigation-stack.md");
         }
         if matches!(
             name,
             "transition" | "animation" | "-exact-exit-animation" | "-exact-layout-transition"
         ) {
-            println!("  how motion is written, and what animates: `contract vocab motion` (docs/recipes/motion.md)");
+            println!("  how motion is written, and what animates: `contract vocab motion` (contract/reference/docs/recipes/motion.md)");
         }
         if name == "direction" {
             println!("  one box's direction; an app in a right-to-left language takes the page's from its strings table: `contract vocab rtl`");
@@ -539,7 +539,7 @@ fn one_text(name: &str, shown: &mut Shown) -> bool {
             if above {
                 println!();
             }
-            println!("{name}: the recipe docs/recipes/{recipe}.md");
+            println!("{name}: the recipe contract/reference/docs/recipes/{recipe}.md");
             print!("{text}");
             shown.recipes.push(recipe);
         }
@@ -553,7 +553,7 @@ fn one_text(name: &str, shown: &mut Shown) -> bool {
 /// What `image "symbol:…"` takes: the roles each host draws from its own set.
 fn symbol_roles() -> String {
     format!(
-        "symbol: an image's source `symbol:<role>` is an icon each host draws from its own set; the roles: {}; `symbol:sf/<name>` is any SF Symbol, drawn on Apple and blank elsewhere (docs/recipes/symbols.md)",
+        "symbol: an image's source `symbol:<role>` is an icon each host draws from its own set; the roles: {}; `symbol:sf/<name>` is any SF Symbol, drawn on Apple and blank elsewhere (contract/reference/docs/recipes/symbols.md)",
         exact_kernel_style::generated::SYMBOL_ROLES.join(", ")
     )
 }
@@ -681,7 +681,7 @@ fn function_text(f: &Function) -> String {
     if let Some(means) = means(&f.name) {
         out += &format!("  `{}` elsewhere: {means}\n", f.name);
     }
-    out += "  docs/contract-grammar.md#standard-functions-and-intrinsics\n";
+    out += "  docs/site/pages/contract-grammar.md#standard-functions-and-intrinsics\n";
     out
 }
 
@@ -702,6 +702,15 @@ const NOTIFICATIONS: &str = "On the web, on Linux and in standalone iOS, macOS a
 /// A host command: an action statement, never a value.
 fn command_text(name: &str) -> String {
     let what = match name {
+        "blur" => "; `blur()` or `blur(id)` removes focus. Windows takes `blur()` alone",
+        "focus" => "; `focus(id)` focuses an element. In a native app `focus()` brings the window forward",
+        "selectText" => "; `selectText(id)` focuses a field and selects its text on web, iOS, macOS and Linux",
+        "setSelectionRange" => "; `setSelectionRange(id, start, end[, direction])` selects a range of a field on web, iOS, macOS and Linux",
+        "removeAllRanges" => "; `removeAllRanges()` clears the selection on macOS",
+        "showModal" => "; `showModal(id)` opens a `dialog` and `close(id)` closes it",
+        "showPopover" | "hidePopover" | "togglePopover" => "; `showPopover(id)` and `hidePopover(id)` open and close a popover on web, iOS and macOS. On the web `togglePopover(id)` does either",
+        "openWindow" => "; `openWindow(location)` opens a route in a window. The app needs `routes`",
+        "showPane" | "hidePane" => "; `showPane(route)` and `hidePane(route)` show and hide the list of a route with `split`",
         "copyText" => "; declare `clipboard.write` in app.json. The foreground clipboard adapter writes the text after commit on iOS, macOS, Android and web",
         "requestMIDIAccess" | "sendMIDI" => "; `sendMIDI` to an output that is not connected drops the message; to `\"\"`, no output, it reaches no device and `exactMIDI().sent` lists it, with no access needed (`contract vocab exactMIDI`); MIDI answers only under the grant `device.midi purpose.midi` (a line of app.ts's `export const grants`), whose second word is a strings key: `\"purpose.midi\": \"…\"` in strings/en.json, the text the person is shown when asked",
         "motion" => "; `motion(transition=\"none\")` shows every change that this action makes at once: no `transition` or `-exact-layout-transition` plays, on any element. A transition that already runs on something else goes on, and the next action plays its transitions as usual. Web and Android",
@@ -718,7 +727,7 @@ fn command_text(name: &str) -> String {
         "setRootFontSize" => "; `setRootFontSize(px)` sets CSS's `:root { font-size }`, the size every `rem` follows (px above 0), over the host's own; `setRootFontSize(\"125%\")` sets a percentage of the host's size that keeps following it (Dynamic Type, the browser's setting); `setRootFontSize(\"medium\")` hands it back (LLP 1069.000 D3, LLP 1121 D6)",
         _ => frames::command(name).unwrap_or(""),
     };
-    format!("host command, an action statement (docs/contract-grammar.md#host-commands){what}")
+    format!("host command, an action statement (docs/site/pages/contract-grammar.md#host-commands){what}")
 }
 
 fn family(t: &Tag) -> &'static str {

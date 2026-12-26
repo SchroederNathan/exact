@@ -76,6 +76,35 @@ fn named_height_uses_the_last_position_and_returns_on_no_write() {
 }
 
 #[test]
+fn a_released_pan_returns_to_the_style_of_that_moment() {
+    // The scene reports each revision, also while a finger holds the box.
+    for edit in [None, Some(40.)] {
+        let mut s = HybridGestureSession::new(8.);
+        assert_ne!(s.register_dsl(9, "pan(x)"), 0);
+        assert!(s.observe_style(9, 0, 160., 0., 0.));
+        assert_eq!(s.sample_transform(9, 5.).0[0], 160.);
+        for (time, phase, x) in [(5., 0, 0.), (5.02, 1, 20.), (5.04, 1, 80.)] {
+            s.step_pointer(1, phase, x, 0., time, 100., 100., &[9]);
+        }
+        let held = s.sample_transform(9, 5.05).0[0];
+        assert_eq!(held, 220.);
+        if let Some(x) = edit {
+            assert!(!s.observe_style(9, 0, x, 0., 5.06), "the finger holds it");
+            assert_eq!(s.sample_transform(9, 5.07).0[0], held);
+        }
+        s.step_pointer(1, 2, 80., 0., 5.2, 100., 100., &[]);
+        let (sample, active) = s.sample_transform(9, 5.25);
+        let place = edit.unwrap_or(160.);
+        assert!(
+            active && sample[0] > place && sample[0] < held,
+            "{sample:?}"
+        );
+        let (settled, active) = s.sample_transform(9, 12.);
+        assert_eq!((settled[0], active), (place, false));
+    }
+}
+
+#[test]
 fn android_style_codes_select_transform_channels() {
     let mut s = HybridGestureSession::new(8.);
     for (code, x) in [12., 1.5, 30., 0.5].into_iter().enumerate() {

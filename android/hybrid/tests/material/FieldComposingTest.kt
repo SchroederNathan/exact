@@ -1,9 +1,13 @@
 package exact.android
 
 import android.app.Activity
+import android.os.Build
+import android.os.Looper
 import android.text.Editable
+import android.view.View
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import exact.android.images.ImageStore
 import java.nio.ByteBuffer
@@ -14,8 +18,19 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowInputMethodManager
 import org.robolectric.util.ReflectionHelpers
+
+@Implements(InputMethodManager::class)
+class Restarts : ShadowInputMethodManager() {
+    val restarted = mutableListOf<View>()
+    @Implementation override fun restartInput(view: View) { restarted += view }
+}
 
 /** A bound field while a keyboard marks the word it writes: what the app hears, and when its answer applies. */
 @RunWith(RobolectricTestRunner::class)
@@ -51,7 +66,7 @@ class FieldComposingTest {
                 settled(gen, true, false)
             }
         },
-        onDispatchEnd = { _, _, _, _, _, _ -> }, onDispatchFocus = { _, _, _, _ -> },
+        onDispatchEnd = { _, _, _, end, _, _ -> sent += "submit ${end.value}" }, onDispatchFocus = { _, _, _, _ -> },
     )
     private val edit get() = fields.bindings.getValue(field.id).view
     private val marked get() = BaseInputConnection.getComposingSpanStart(edit.text) >= 0
@@ -162,6 +177,49 @@ class FieldComposingTest {
         write("")
         assertEquals("", edit.text.toString())
         heard()
+    }
+
+    @Test @Config(shadows = [Restarts::class]) fun theKeyboardForgetsTheWordThatASubmitEnds() {
+        field.flags = field.flags or FLAG_FIELD_SUBMIT
+        val keyboard = keyboard()
+        val restarted = Shadow.extract<Restarts>(edit.context.getSystemService(InputMethodManager::class.java)).restarted
+        for (batch in listOf(false, true)) {
+            edit.selectAll()
+            keyboard.setComposingText("yes", 1)
+            restarted.clear()
+            if (batch) keyboard.beginBatchEdit()
+            keyboard.performEditorAction(EditorInfo.IME_ACTION_DONE)
+            if (batch) keyboard.endBatchEdit()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals("submit yes", sent.last())
+            assertEquals(listOf<View>(edit), restarted)
+            // Without a marked word the keyboard keeps its state.
+            keyboard.performEditorAction(EditorInfo.IME_ACTION_DONE)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(1, restarted.size)
+        }
+    }
+
+    @Test fun aLineBreakFromTheKeyboardIsReturnInAnInput() {
+        field.flags = field.flags or FLAG_FIELD_SUBMIT
+        val keyboard = keyboard("yes")
+        edit.selectAll()
+        keyboard.commitText("\n", 1)
+        shadowOf(Looper.getMainLooper()).idle()
+        heard("submit yes")
+        assertEquals("yes", edit.text.toString())
+        assertEquals(0 to 3, edit.selectionStart to edit.selectionEnd)
+        if (Build.VERSION.SDK_INT < 33) return
+        keyboard.commitText("\n", 1, null)
+        shadowOf(Looper.getMainLooper()).idle()
+        heard("submit yes")
+    }
+
+    @Test fun aLineBreakFromTheKeyboardIsTextInATextarea() {
+        field.flags = field.flags or FLAG_FIELD_MULTILINE
+        keyboard("yes").commitText("\n", 1)
+        shadowOf(Looper.getMainLooper()).idle()
+        heard("yes\n")
     }
 
     /** The keyboard need not finish the composition when the field is left. */

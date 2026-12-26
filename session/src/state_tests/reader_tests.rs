@@ -386,3 +386,33 @@ fn reopen_a_superseded_send(deferral: Op) {
     assert_eq!(restored.ticket, first.ticket);
     assert_eq!(restored.saved, Some(reply));
 }
+
+#[test]
+fn a_stream_asks_for_its_own_format_once() {
+    let (app, mut state) = clock_fixture(
+        "stream-format",
+        r#"source lines() -> string:
+  url "https://fixture.example/lines"
+  header "accept" "application/x-ndjson"
+component App:
+  state count = 0
+  resource line = lines() as shape string else empty()
+  action heard:
+    count = count + 1
+  view:
+    text line
+"#,
+    );
+    let manifest = r#"{"app":{"id":"dev.exact.lines","name":"Lines"},
+        "event_streams":{"line":{"on_event":"heard"}}}"#;
+    std::fs::write(app.0.join("app.json"), manifest).unwrap();
+    let entry = app.0.join("app.contract");
+    let (plan, map) = contract::compile_path_mapped_with_omissions(&entry, false).unwrap();
+    let faults = crate::test_faults::Faults::default();
+    faults.lock().prepare_streams(&plan, &map).unwrap();
+    state.enable_test_work(&faults.lock());
+    state.serve_fetches(&faults);
+    assert_eq!(state.streams.len(), 1);
+    let accept = ("Accept".into(), "application/x-ndjson".into());
+    assert_eq!(state.work[0].headers, [accept]);
+}

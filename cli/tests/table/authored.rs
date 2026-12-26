@@ -27,6 +27,38 @@ fn android_accepts_both_reveals_and_still_locates_an_unsupported_file_input() {
 }
 
 #[test]
+fn only_linux_admits_an_error_action_on_a_file_input() {
+    let source = br#"component App:
+  state problem = ""
+  action loaded(files: Picked[]):
+    problem = ""
+  action failedImport(message: string):
+    problem = message
+  view:
+    column:
+      input type="file" change=loaded error=failedImport aria-label="Import"
+      text problem
+"#;
+    let manifest = br#"{"app":{"id":"example.import","name":"Import"}}"#;
+    let check = |host: &str| {
+        let files: Files = &[("app.contract", source), ("app.json", manifest)];
+        run(&format!("exact check {host}"), files).0
+    };
+    let linux = check("linux");
+    assert_eq!(linux.exit_code, 0, "{:?}", linux.findings);
+    for host in ["ios", "macos", "android"] {
+        let out = check(host);
+        let found = finding(&out, "handlers.file-error").expect(host);
+        assert!(found.message.contains("Only Linux reports"), "{found:?}");
+        assert_eq!(
+            finding_sites(&out, "handlers.file-error"),
+            [("app.contract", 9)],
+            "{host}"
+        );
+    }
+}
+
+#[test]
 fn android_rotation_requires_a_leaf_after_mounting() {
     let source = br#"component App:
   state shown = true
@@ -245,12 +277,10 @@ fn check_pairs_unsupported_bindings_with_their_own_repairs() {
         };
         admitted("list.window-policy");
         admitted("prop.wakelock");
-        if host == "ios" {
+        if host != "macos" {
             admitted("prop.orientationlock");
         } else {
             refused("prop.orientationlock", "orientationlock", "orientation");
-        }
-        if host == "macos" {
             refused("value.style.resize", "resize", "textarea");
         }
         refused(

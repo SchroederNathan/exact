@@ -46,7 +46,9 @@ public class Canvas {
         return (x instanceof PorterDuffXfermode) && ((PorterDuffXfermode) x).mode == PorterDuff.Mode.CLEAR;
     }
 
-    public void drawRenderNode(RenderNode node) {}
+    /** Each node drawn, after how many of the `ops`. */
+    public final java.util.LinkedHashMap<RenderNode, Integer> drawn = new java.util.LinkedHashMap<>();
+    public void drawRenderNode(RenderNode node) { drawn.put(node, ops.size()); }
 
     public int save() {
         int id = saveCount++;
@@ -70,6 +72,8 @@ public class Canvas {
         saveCount = Math.max(1, count);
         ops.add(new DrawOp("restore", 0, 0, 0, 0, 0, count, false, false));
     }
+
+    public void restore() { restoreToCount(saveCount - 1); }
 
     public boolean clipRect(float l, float t, float r, float b) {
         ops.add(new DrawOp("clipRect", l, t, r, b, 0, 255, false, false));

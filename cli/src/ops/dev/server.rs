@@ -132,7 +132,7 @@ impl DevServer {
             run_root,
             bound,
             generation: 0,
-            session: Default::default(),
+            session: exact_static_web::DevSession::with_surfaces(crate::web_surfaces::compile),
             state,
             warnings: Vec::new(),
             unshown: None,

@@ -285,6 +285,8 @@ final class HostListener {
             }
             let retry = wasStarted && seed.hasSuffix("open-frame-retry")
             if retry { host.seedOverride = "wrong-base" }
+            // The layout above can take a frame, as when a keyboard has just left. Present it first.
+            host.settleWaitingRevision()
             host.takeOpening(attempt)
             if retry { host.seedOverride = nil }
             #if IMAGES

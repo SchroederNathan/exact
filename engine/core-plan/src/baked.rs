@@ -179,9 +179,14 @@ pub(crate) fn mount_operands(
     stateful: bool,
 ) -> Option<Box<dyn Operands>> {
     let unit = links.styles?;
-    let paint = unit
+    #[allow(unused_mut)]
+    let mut paint = unit
         .paint
         .and_then(|paint| (paint.prepare)(p, unit.parse, unit.metric, links.style_column));
+    #[cfg(exact_accent_roles)]
+    if let Some(paint) = &mut paint {
+        paint.accent = crate::theme::accent_name(&links, p);
+    }
     let values = stateful
         .then(|| unit.baked.and_then(|prepare| prepare(p, links)))
         .flatten();

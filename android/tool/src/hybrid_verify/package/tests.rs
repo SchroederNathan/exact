@@ -643,6 +643,7 @@ fn seeded_kotlin_omissions_match_the_plain_hybrid_builder() {
     assert!(plain.contains("HitSlopStubKt"));
     assert!(plain.contains("PressFeedbackStubKt"));
     assert!(plain.contains("KeyframesStubKt"));
+    assert!(plain.contains("HoverLookStubKt"));
     assert!(plain.contains("ContextPressStubKt"));
     assert!(plain.contains("ElementActionsStubKt"));
     assert!(plain.contains("AccessSetsStubKt"));

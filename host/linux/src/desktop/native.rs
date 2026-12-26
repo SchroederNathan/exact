@@ -1,5 +1,6 @@
 //! Project the scene into GTK widgets. Each activation belongs to one shown target.
 pub(super) mod aim;
+pub(super) mod hover;
 use super::*;
 use exact_scene::{state, Role};
 use gtk4::{
@@ -118,9 +119,23 @@ impl Background {
     }
 
     // Keep the provider local to the widget and its session.
-    #[allow(deprecated)]
     fn set(&mut self, w: &impl IsA<Widget>, properties: String, priority: u32) {
-        if properties.is_empty() && self.0.is_none() {
+        let sheet = if properties.is_empty() {
+            properties
+        } else {
+            format!("* {{{properties}}}")
+        };
+        self.load(w, sheet, priority);
+    }
+
+    /// Replace what `apply` gave the widget with a whole style sheet.
+    fn style(&mut self, w: &impl IsA<Widget>, sheet: String) {
+        self.load(w, sheet, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    }
+
+    #[allow(deprecated)]
+    fn load(&mut self, w: &impl IsA<Widget>, sheet: String, priority: u32) {
+        if sheet.is_empty() && self.0.is_none() {
             return;
         }
         let (css, old) = self.0.get_or_insert_with(|| {
@@ -128,14 +143,14 @@ impl Background {
             w.style_context().add_provider(&css, priority);
             (css, String::new())
         });
-        if properties != *old {
-            css.load_from_string(&format!("* {{{properties}}}"));
+        if sheet != *old {
+            css.load_from_string(&sheet);
             // Clearing the last declaration can leave a cached background
             // in the next child snapshot, even after the style is empty.
-            if properties.is_empty() {
+            if sheet.is_empty() {
                 w.queue_draw();
             }
-            *old = properties;
+            *old = sheet;
         }
     }
 }
@@ -935,7 +950,7 @@ impl Native {
             }
             push_insets(&mut properties, &p);
         }
-        self.background.apply(w, properties);
+        hover::apply(&mut self.background, w, c, properties);
         w.set_sensitive(c.enabled);
         // A group can have a descendant that restores pointer-events:auto.
         w.set_can_target(c.group || !c.meta.pointer_ignored);
@@ -956,7 +971,7 @@ impl Native {
         if let Some(view) = w.downcast_ref::<surface::View>() {
             view.apply(c);
         }
-        w.set_opacity(f64::from(c.meta.opacity.clamp(0., 1.)));
+        w.set_opacity(hover::widget_opacity(c));
         let use_title = c.name.is_empty() && c.kind != Kind::Field;
         let name = if use_title { &c.title } else { &c.name };
         let accessible = w.upcast_ref::<gtk4::Accessible>();

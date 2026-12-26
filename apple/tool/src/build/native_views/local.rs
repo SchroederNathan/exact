@@ -305,6 +305,7 @@ fn resolve_packages(
             exact_pkg_media::schema,
             exact_pkg_notifications::schema,
             exact_pkg_in_app_browser::schema,
+            exact_pkg_clipboard::schema,
             exact_pkg_contacts::schema,
             exact_pkg_device::schema,
             exact_pkg_local_auth::schema,
@@ -314,7 +315,10 @@ fn resolve_packages(
         );
         let mut provider = local::apple_provider(app, target, plan, id, &root(), schemas)?;
         let schema = provider.schema;
-        local::check_operation_modes(plan, &schema)?;
+        // A standard schema was checked as it was linked.
+        if local::app_owned(id) {
+            local::check_operation_modes(plan, &schema)?;
+        }
         if cfg!(test)
             && schema.package_id == local::media::PACKAGE_ID
             && ["ios", "record-control"]

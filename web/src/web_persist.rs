@@ -11,7 +11,7 @@ use exact_plan::{TypeKind, TypesId};
 #[path = "web_settings.rs"]
 mod settings;
 pub use settings::TestSettings;
-pub(crate) use settings::{runtime, Settings};
+pub(crate) use settings::{key, runtime, Settings};
 
 /// Root persisted slot `(reached_index, plan_slot_id)` pairs eligible for Web Storage.
 pub(crate) fn eligible_slots(plan: &Plan, census: &Census, reached: &[u32]) -> Vec<(usize, u32)> {
@@ -27,6 +27,11 @@ pub(crate) fn eligible_slots(plan: &Plan, census: &Census, reached: &[u32]) -> V
 
 fn standalone(plan: &Plan, census: &Census) -> bool {
     census.embed.is_none() && census.fragment.is_none() && plan.facts.cold_region.is_none()
+}
+
+/// Whether the page that `census` describes keeps the slot `id`.
+pub(crate) fn persisted(plan: &Plan, census: &Census, id: u32) -> bool {
+    standalone(plan, census) && persisted_root(plan, id)
 }
 
 fn persisted_root(plan: &Plan, id: u32) -> bool {

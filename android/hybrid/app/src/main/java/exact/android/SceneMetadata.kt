@@ -610,6 +610,10 @@ internal fun SceneState.rebuildGestureAncestors() {
         // A box in motion moves and clips its children, so no recording of it can be kept.
         if (nodes[it]?.children?.isNotEmpty() == true) gestureAncestors.add(it)
     }
+    if (EXIT_MOTION) exits.forEachParent {
+        markAncestors(it)
+        gestureAncestors.add(it)
+    }
     for (id in motionIds) {
         val m = nodes[id]?.motion ?: continue
         if (m.hasTransform || m.kind != 0) markAncestors(id)

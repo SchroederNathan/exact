@@ -147,6 +147,11 @@ func appContextClick(_ box: SceneBoxView) -> Bool { false }
 func appContextTextHit(_ text: SceneTextView, _ point: NSPoint) -> Bool { false }
 func isLocalDropHit(_ box: SceneBoxView) -> Bool { false }
 func macHitsEveryBox() -> Bool { false }
+enum MacWindowRegion {
+  case around
+  var hits: Bool { false }
+}
+func macMovesWindow(_ hit: NSView?, unless taker: NSView? = nil) -> Bool? { nil }
 func paintMacChoice(_ view: SceneControlView, _ layer: CALayer, _ pressed: Bool) {}
 func macButtonBezel(_ style: UInt32) -> MacButtonFaceSpec.Bezel { .push }
 func newMacButtonCell() -> NSButtonCell { NSButtonCell(textCell: "") }

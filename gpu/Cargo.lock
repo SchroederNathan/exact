@@ -356,6 +356,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-web-surface"
+version = "0.1.0"
+dependencies = [
+ "exact-gpu-device",
+ "exact-gpu-surface",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"

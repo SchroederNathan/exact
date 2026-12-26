@@ -10,7 +10,36 @@ public class Path {
 
     public enum FillType { WINDING, EVEN_ODD }
 
-    public void setFillType(FillType type) {}
+    private FillType fillType = FillType.WINDING;
+    public final java.util.List<Float> points = new java.util.ArrayList<>();
+    public float radius;
+
+    public void setFillType(FillType type) { fillType = type; }
+
+    public FillType getFillType() { return fillType; }
+
+    public void moveTo(float x, float y) { points.addAll(java.util.List.of(x, y)); }
+
+    public void lineTo(float x, float y) { points.addAll(java.util.List.of(x, y)); }
+
+    public void cubicTo(float x1, float y1, float x2, float y2, float x3, float y3) {
+        points.addAll(java.util.List.of(x1, y1, x2, y2, x3, y3));
+    }
+
+    public void close() {}
+
+    public void addCircle(float x, float y, float radius, Direction dir) {
+        points.addAll(java.util.List.of(x, y));
+        this.radius = radius;
+    }
+
+    public void computeBounds(RectF bounds, boolean exact) {
+        bounds.set(Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE);
+        for (int i = 0; i < points.size(); i += 2) {
+            float x = points.get(i), y = points.get(i + 1);
+            bounds.set(Math.min(bounds.left, x), Math.min(bounds.top, y), Math.max(bounds.right, x), Math.max(bounds.bottom, y));
+        }
+    }
 
     boolean hasRoundRect = false;
     boolean hasDifference = false;

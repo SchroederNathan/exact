@@ -196,8 +196,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 });
             } else {
                 if live {
-                    work.headers
-                        .push(("Accept".into(), "text/event-stream".into()));
+                    self.streams[&ticket].ask(&mut work.headers);
                 }
                 table.observe_fetch(&work);
             }

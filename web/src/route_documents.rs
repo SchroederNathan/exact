@@ -160,6 +160,7 @@ pub(crate) fn sheets(
     page.destructive_ink
         .append_css(&mut layout_css, button_scheme);
     sizing_titles_css(plan, &mut layout_css);
+    layout_css.push_str(crate::option_lines::css(plan));
     let insets = census.local_insets
         | pointer_local_insets
         | projection::styles::reads_local_inset(&page.grouped_style);

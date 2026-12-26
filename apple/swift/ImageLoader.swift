@@ -4,6 +4,8 @@ final class LoadedImage {
   let image: UIImage
   let natural: CGSize
   let decodedOnMain = Thread.isMainThread
+  /// For an `app:/` picture whose file nothing wrote to during the read.
+  var file: AppImageFile?
   init(_ cg: CGImage, natural: CGSize, mode: UIImage.RenderingMode, scale: CGFloat? = nil) {
     let scale = scale ?? CGFloat(cg.width) / natural.width
     image = UIImage(cgImage: cg, scale: scale, orientation: .up).withRenderingMode(mode)
@@ -70,15 +72,17 @@ final class ImageLoader {
   private var foregroundObserver: NSObjectProtocol?
   private(set) var decodedLimit: Int
   private func remember(_ image: LoadedImage, _ key: NSString) {
-    if let old = decoded.removeValue(forKey: key) {
-      decodedBytes -= old.bytes
-      decodedOrder.removeAll { $0 == key }
-    }
+    forget(key)
     guard image.bytes <= decodedLimit else { return }
     trimDecodedCache(to: decodedLimit - image.bytes)
     decoded[key] = image
     decodedOrder.append(key)
     decodedBytes += image.bytes
+  }
+  private func forget(_ key: NSString) {
+    guard let old = decoded.removeValue(forKey: key) else { return }
+    decodedBytes -= old.bytes
+    decodedOrder.removeAll { $0 == key }
   }
   func setDecodedLimit(_ bytes: Int) {
     dispatchPrecondition(condition: .onQueue(.main))
@@ -101,6 +105,14 @@ final class ImageLoader {
       decodedOrder.append(key)
     }
     return cached
+  }
+  /// The app can write to its own file or replace it, so the pixels of one count only while the
+  /// file they were read from is still there, unchanged.
+  func lookupAsset(_ key: NSString) -> LoadedImage? {
+    guard let cached = lookupDecoded(key) else { return nil }
+    if cached.file?.isCurrent != false { return cached }
+    forget(key)
+    return nil
   }
   // The cache and coalesced decodes share a key that distinguishes display scales.
   func remoteCacheKey(_ url: URL, _ pixels: CGSize, _ fit: UInt32, _ scale: CGFloat) -> NSString {
@@ -399,7 +411,7 @@ final class ImageLoader {
     dispatchPrecondition(condition: .onQueue(.main))
     let (cacheKey, maxBucket) = assetKey(name, pixels)
     let appFile = name.utf8.starts(with: "app:/".utf8)
-    if !appFile, let cached = lookupDecoded(cacheKey) {
+    if let cached = lookupAsset(cacheKey) {
       done(.success(cached))
       return nil
     }
@@ -434,7 +446,8 @@ final class ImageLoader {
       }
       DispatchQueue.main.async {
         guard let self else { return }
-        if !appFile, case .success(let loaded) = result {
+        // An older read can end after a newer one. Its file is no longer the one at the path.
+        if case .success(let loaded) = result, !appFile || loaded.file?.isCurrent == true {
           // Always cache completed bundled-asset decodes even if scrolling outpaced the waiter,
           // so subsequent rows referencing the same bundled JPEG hit cache immediately.
           self.remember(loaded, cacheKey)

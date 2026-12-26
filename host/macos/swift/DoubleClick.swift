@@ -31,7 +31,7 @@ extension SceneIdentifiedView {
       let row: ExactScenePointerTarget = snapshot.row(id, .pointertarget), row.up & 2 != 0,
       let node = snapshot.node(id),
       let hit = host.contentHit(at: event.locationInWindow, in: window?.contentView),
-      hit.isDescendant(of: self)
+      hit.isDescendant(of: self), macMovesWindow(hit, unless: self) != true
     else { return super.mouseUp(with: event) }
     host.postDoubleClick(id, generation: node.generation)
   }

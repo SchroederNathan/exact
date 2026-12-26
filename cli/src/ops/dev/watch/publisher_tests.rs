@@ -344,3 +344,37 @@ fn follows_an_edit(address: &str, file: &str) {
     fs::write(&model, "three").unwrap();
     assert_eq!(rebuild(&mut watch, &mut server, false), [true]);
 }
+
+#[test]
+fn a_surface_crate_beside_the_app_is_watched_from_a_first_build_that_failed() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let (app, source) = (root.join("app"), root.join("meter/src/lib.rs"));
+    fs::create_dir(&app).unwrap();
+    fs::create_dir_all(source.parent().unwrap()).unwrap();
+    for (file, text) in [
+        (
+            "app/app.json",
+            r#"{"app":{"id":"org.example.meter","name":"Meter"},"surfaces":{"meter":"meter::Meter"}}"#,
+        ),
+        (
+            "app/app.contract",
+            "component App:\n  view:\n    canvas surface=meter() height=8\n",
+        ),
+        (
+            "app/Cargo.toml",
+            "[dependencies]\nmeter = { path = \"../meter\" }\n",
+        ),
+        // No compiler runs for a manifest that cannot be read.
+        ("meter/Cargo.toml", "[package"),
+        ("meter/src/lib.rs", ""),
+    ] {
+        fs::write(root.join(file), text).unwrap();
+    }
+    let mut watch = InputWatch::new(&app);
+    let mut server = DevServer::bind(app, Some(0), false).unwrap();
+    rebuild(&mut watch, &mut server, true);
+    assert!(rebuild(&mut watch, &mut server, false).is_empty());
+    fs::write(source, "// Edited.").unwrap();
+    assert_eq!(rebuild(&mut watch, &mut server, false), [false]);
+}

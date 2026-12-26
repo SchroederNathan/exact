@@ -1,5 +1,7 @@
+// A virtualized list builds a row when it comes into view.
+const hostRow=row=>row._w?windowResolve(null,row):row;
 function hostFind(rows,id){
-  for(const row of rows){
+  for(const row of rows.map(hostRow)){
     if(row.attrs['data-testid']===id)return row;
     const found=hostFind(row.children||[],id);if(found)return found;
   }
@@ -8,7 +10,7 @@ function hostTexts(row,out=[]){
   if(!row)return out;
   if(row.text!==undefined)out.push(String(row.text));
   if(row.attrs.value!==undefined)out.push(String(row.attrs.value));
-  for(const child of row.children||[])hostTexts(child,out);
+  for(const child of row.children||[])hostTexts(hostRow(child),out);
   return out;
 }
 // A named text read uses current page inputs, including deferred covered bindings.

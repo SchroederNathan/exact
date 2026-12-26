@@ -117,7 +117,7 @@ pub(crate) fn sound(key: &str) -> bool {
 pub(crate) fn screen(host: crate::AdmissionHost, key: &str, mask: u32) -> Option<Lower> {
     use crate::{vocab::PropId, AdmissionHost::*};
     let (bit, prop) = match (host, key) {
-        (UIKit | Portable, "prop.orientationlock") if ORIENTATION_ROWS => {
+        (UIKit | AndroidCanvas | Portable, "prop.orientationlock") if ORIENTATION_ROWS => {
             (crate::ORIENTATIONLOCK, PropId::Orientationlock)
         }
         (UIKit | AppKit | AndroidCanvas | Portable, "prop.wakelock") if WAKE_ROWS => {

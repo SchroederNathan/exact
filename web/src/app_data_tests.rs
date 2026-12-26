@@ -345,7 +345,7 @@ fn rust_bake_keeps_the_event_reader_off_the_adjacent_page_chain() {
     let callbacks =
         crate::live_replies::stream_callbacks(&plan, &mut crate::census::Census::default());
     let mut js = String::new();
-    crate::live_replies::emit(&plan, false, &callbacks, &mut js);
+    crate::live_replies::emit(&plan, false, &callbacks, false, &mut js);
     assert!(
         js.starts_with("const eventStreams={0:"),
         "{}",

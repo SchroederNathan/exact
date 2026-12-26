@@ -20,7 +20,7 @@ private const val ALT = 4
 internal class Chord(val held: Int, val key: String)
 
 /** The buttons with `aria-keyshortcuts` and their chords. */
-open class ShortcutOwner : SharedOwner() {
+open class ShortcutOwner : ExitOwner() {
     internal val shortcuts = HashMap<SceneNode, List<Chord>>()
     /** The held keys that pressed a button. No view hears the rest of such a key, in any window. */
     internal val usedKeys = HashSet<Int>()

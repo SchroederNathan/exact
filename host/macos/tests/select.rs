@@ -668,8 +668,9 @@ fn seeded_bound_vector_shapes_select_bound_path_only_when_used() {
         assert!(links.contains("val.stroke_opacity"));
         assert!(links.contains("val.radius"));
     }
-    assert!(exact_vector::bake_android(bound_plan).is_err());
-    assert!(exact_vector::bake(bound_plan).is_ok());
+    for bake in [exact_vector::bake, exact_vector::bake_android] {
+        assert_eq!(bake(bound_plan), exact_vector::bake_appkit(bound_plan));
+    }
 
     let static_plan = contract::compile(
         r#"component App:
@@ -916,6 +917,21 @@ fn only_a_critical_alert_links_the_reader_of_its_severity() {
         for release in [false, true] {
             let (_, swift) = emit_links(&select_for_plan(&plan, &config, release));
             assert_eq!(swift.contains("critical: (snapshot"), critical, "{word}");
+        }
+    }
+}
+
+#[test]
+fn only_a_window_region_links_the_drag_of_its_window() {
+    let config = MacosAppConfig::defaults_for("Player");
+    for (word, drags) in [("", false), (r#"app-region="drag""#, true)] {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    column {word}:\n      text \"Episode one\"\n"
+        ))
+        .unwrap();
+        for release in [false, true] {
+            let (_, swift) = emit_links(&select_for_plan(&plan, &config, release));
+            assert_eq!(swift.contains("performDrag(with: event)"), drags, "{word}");
         }
     }
 }

@@ -292,7 +292,8 @@ pub enum FieldAction {
     #[cfg(feature = "contact-input")]
     Contact(Box<Contact>),
     Choose(Box<FieldChoice>),
-    /// The session's Picked metadata. Only the presenting window can resolve its handles.
+    /// The session's Picked metadata, or an empty string when the copy failed. Only the
+    /// presenting window can resolve its handles.
     Files(String),
     Dialog(Box<DialogInput>),
     /// A pointer crossing on a shown control, including a non-pressable group.

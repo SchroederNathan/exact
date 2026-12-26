@@ -9,7 +9,9 @@
 //! decides; [`metric`], and the parser of a session's links, first write it as a named
 //! column has it ([`in_column`]), and the setter then reads a value no column decides.
 use super::{paint::PaintField, Declaration, Direction, StyleValue};
-use exact_core_plan::{presentation::UIKIT_GROUPED_ROW_INSET, supports_colour_roles, BindingKey};
+use exact_core_plan::{
+    paint::AccentUse, presentation::UIKIT_GROUPED_ROW_INSET, supports_colour_roles, BindingKey,
+};
 use exact_kernel_style::style::{calc, cells, metrics::Column, roles, theme::typeface};
 use exact_kernel_style::{ColorValue, StyleId, StyleProps};
 use exact_plan::{BindingsRow, Plan, Value};
@@ -42,7 +44,7 @@ pub(crate) fn line_height_reader(p: &Plan) -> &'static str {
 /// A valid row with additional context or precision stays outside the admission domain,
 /// and so does a value a metric column decides: no column is given here.
 pub fn parse(plan: &Plan, binding: &BindingsRow, value: &Value) -> Option<Declaration> {
-    parse_with_roles(plan, binding, value, supports_colour_roles(None))
+    parse_with_roles(plan, binding, value, Roles::read(None))
 }
 
 fn safe_area(value: &Value, column: Column) -> Option<Declaration> {
@@ -72,7 +74,11 @@ pub(super) fn product_literal(
     if b.is_style(StyleId::SafeArea) {
         return safe_area(value, column);
     }
-    let allow_roles = !literal_colours && supports_colour_roles(None);
+    let allow_roles = if literal_colours {
+        Roles::pairs(matches!(column, Column::Mac))
+    } else {
+        Roles::read(None)
+    };
     if !b.written
         && matches!(
             value.as_str(),
@@ -118,7 +124,7 @@ pub(crate) fn parse_with_roles_and_themes(
     plan: &Plan,
     binding: &BindingsRow,
     value: &Value,
-    allow_roles: bool,
+    allow_roles: Roles,
 ) -> Option<(Declaration, Vec<Box<str>>)> {
     use exact_kernel_style::style::{metrics, scale, theme};
     // The setter reads a metric's name in the process's column, whoever wrote the row.
@@ -141,7 +147,7 @@ pub(crate) fn parse_with_roles(
     plan: &Plan,
     binding: &BindingsRow,
     value: &Value,
-    allow_roles: bool,
+    allow_roles: Roles,
 ) -> Option<Declaration> {
     parse_with_roles_and_themes(plan, binding, value, allow_roles).map(|(decl, _)| decl)
 }
@@ -219,7 +225,81 @@ pub(super) fn in_column(
         .map(|text| Value::str(&text))
 }
 
-/// Resolve `ColorValue::Role(id)` under literal-colour Apple links (`!allow_roles`),
+/// The colour roles that a declaration keeps. The link step gives any other role its pair.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Roles {
+    /// The scene names every role.
+    Scene,
+    /// The scene carries pairs. The engine resolves a role that follows `accent-color`, in a plan
+    /// that sets one (LLP 1172.023.000).
+    Accent { macos: bool },
+}
+
+impl Roles {
+    pub(super) const fn read(column: Option<Column>) -> Self {
+        if supports_colour_roles(column) {
+            return Self::Scene;
+        }
+        Self::pairs(matches!(column, Some(Column::Mac)))
+    }
+
+    const fn pairs(macos: bool) -> Self {
+        let macos = macos || cfg!(exact_host_appkit);
+        Self::Accent { macos }
+    }
+
+    /// Whether a colour's name stays a role, though the design has a colour for it.
+    pub(super) fn keeps_name(self, plan: &Plan, name: &str) -> bool {
+        self != Self::Scene && roles::role(name).is_some_and(|id| self.keeps(plan, id))
+    }
+
+    fn keeps(self, plan: &Plan, id: u8) -> bool {
+        match self {
+            Self::Scene => true,
+            Self::Accent { macos } => {
+                accent_use(id, macos).is_some()
+                    && !recoloured(plan, id)
+                    && plan
+                        .bindings
+                        .iter()
+                        .any(|b| b.is_style(StyleId::AccentColor))
+            }
+        }
+    }
+}
+
+/// How a role follows `accent-color` on Apple's platforms; `None` for a role that does not.
+fn accent_use(id: u8, macos: bool) -> Option<AccentUse> {
+    let role = roles::role_of(id).filter(|_| roles::takes_accent(id, macos))?;
+    Some(match role.name {
+        "AccentColor" => AccentUse::Accent,
+        "AccentColorText" => AccentUse::Ink,
+        _ => {
+            let tint = if macos { role.macos } else { role.ios };
+            let share: f32 = tint
+                .strip_prefix("@tint/")
+                .map_or(Some(1.), |s| s.parse().ok())?;
+            AccentUse::Share((share * 255.).round() as u8)
+        }
+    })
+}
+
+/// Whether the design gives a role that follows the accent a colour of its own.
+fn recoloured(plan: &Plan, id: u8) -> bool {
+    roles::role_of(id)
+        .filter(|role| role.name != "AccentColor")
+        .is_some_and(|role| fixed_role_pair(plan, role.name).is_some())
+}
+
+/// The pairs of the roles that [`Roles::Accent`] keeps.
+pub(super) fn accent_pair(plan: &Plan, role: u8) -> Option<([u32; 2], AccentUse)> {
+    let id = role.checked_sub(1)?;
+    // No role follows the tint in two ways.
+    let how = accent_use(id, false).or_else(|| accent_use(id, true))?;
+    Some((resolve_role_pair(plan, id)?, how))
+}
+
+/// Resolve `ColorValue::Role(id)` under literal-colour Apple links ([`Roles::Accent`]),
 /// checking fixed literal `plan.theme` role overrides first (e.g. `AccentColor` in `app.forma`,
 /// `LLP 1258.003` D3) before falling back to `roles::role_pair(id, Column::Apple)`.
 pub(super) fn resolve_role_pair(plan: &Plan, role_id: u8) -> Option<[u32; 2]> {
@@ -334,7 +414,7 @@ fn set(
     plan: &Plan,
     binding: &BindingsRow,
     value: &Value,
-    allow_roles: bool,
+    allow_roles: Roles,
 ) -> Option<Declaration> {
     use exact_core::style_ir::{
         literal::{value_in, Literal},
@@ -422,7 +502,9 @@ fn set(
         return Some(Declaration::Palette(colors.into()));
     }
     let platform_fallback = |colour| match colour {
-        ColorValue::Platform(id) if !allow_roles => Some(roles::platform(id)?.fallback),
+        ColorValue::Platform(id) if allow_roles != Roles::Scene => {
+            Some(roles::platform(id)?.fallback)
+        }
         c => Some(c),
     };
     if matches!(
@@ -444,7 +526,7 @@ fn set(
         }
         let colour = |colour| match colour {
             None => Some(ShadowColour::Current),
-            Some(ColorValue::Role(id)) if !allow_roles => {
+            Some(ColorValue::Role(id)) if allow_roles != Roles::Scene => {
                 Some(ShadowColour::Pair(resolve_role_pair(plan, id)?))
             }
             Some(c) => fixed_or_pair(
@@ -573,9 +655,13 @@ fn set(
     if id == K::OverflowX && !matches!(value.as_str(), Some("auto" | "scroll")) {
         return None;
     }
+    // A placeholder keeps one pair, whatever accent is around it.
     let ink = value
         .as_str()
-        .filter(|_| matches!(id, K::TextColor | K::PlaceholderColor))
+        .filter(|name| match id {
+            K::TextColor => !allow_roles.keeps_name(plan, name),
+            _ => id == K::PlaceholderColor,
+        })
         .and_then(|name| (super::THEME.colour)(plan, name))
         .map(Value::str);
     let value = ink.as_ref().unwrap_or(value);
@@ -656,7 +742,7 @@ fn set(
     }
     let typed = match id {
         K::TextColor => match patch.text_color {
-            ColorValue::Role(id) if allow_roles => StyleValue::ColorRole(id + 1),
+            ColorValue::Role(id) if allow_roles.keeps(plan, id) => StyleValue::ColorRole(id + 1),
             ColorValue::Role(id) => StyleValue::ColorPair(resolve_role_pair(plan, id)?),
             c => fixed_or_pair(
                 platform_fallback(c)?,
@@ -758,7 +844,7 @@ fn set(
 /// base length an author names, as that column has it. A product embeds only the
 /// representable answers for its own literals, one for each column that has one.
 pub fn metric(plan: &Plan, b: &BindingsRow, value: &Value, column: Column) -> Option<Declaration> {
-    metric_with_roles(plan, b, value, column, supports_colour_roles(Some(column)))
+    metric_with_roles(plan, b, value, column, Roles::read(Some(column)))
 }
 
 pub(super) fn appkit_metric(
@@ -767,8 +853,8 @@ pub(super) fn appkit_metric(
     value: &Value,
     column: Column,
 ) -> Option<Declaration> {
-    // A grouped card uses the Mac surface and the gap between rows.
-    // Its list still shares the other Apple layout metrics.
+    // A grouped card uses the Mac surface and the gap between rows, and a row keeps its value
+    // beside its title. The list still shares the other Apple layout metrics.
     let column = match (column, b.written, value.as_str()) {
         (Column::Web, false, Some(text)) if text.starts_with("-exact-grouped-row-inset") => {
             Column::Mac
@@ -786,13 +872,14 @@ pub(super) fn appkit_metric(
                 | "-exact-grouped-row-padding-end"
                 | "-exact-grouped-row-padding-block"
                 | "-exact-grouped-row-min-height"
+                | "-exact-grouped-value-wrap"
                 | "-exact-grouped-page-ground"
                 | "-exact-grouped-ground",
             ),
         ) => Column::Mac,
         _ => column,
     };
-    metric_literal_colours(plan, b, value, column)
+    metric_with_roles(plan, b, value, column, Roles::pairs(true))
 }
 
 pub(super) fn metric_literal_colours(
@@ -801,7 +888,7 @@ pub(super) fn metric_literal_colours(
     value: &Value,
     column: Column,
 ) -> Option<Declaration> {
-    metric_with_roles(plan, b, value, column, false)
+    metric_with_roles(plan, b, value, column, Roles::pairs(false))
 }
 
 pub(super) fn parse_in_column(
@@ -813,7 +900,7 @@ pub(super) fn parse_in_column(
     if b.is_style(StyleId::SafeArea) {
         return safe_area(value, column);
     }
-    let allow_roles = supports_colour_roles(Some(column));
+    let allow_roles = Roles::read(Some(column));
     let declared = match in_column(plan, b, value, column) {
         Some(written) => parse_metric(plan, b, value, &written, column, allow_roles),
         None => parse_with_roles(plan, b, value, allow_roles),
@@ -844,7 +931,7 @@ fn parse_metric(
     value: &Value,
     written: &Value,
     column: Column,
-    allow_roles: bool,
+    allow_roles: Roles,
 ) -> Option<Declaration> {
     if b.id == StyleId::TextAlign as u16 && matches!(written, Value::Option(None)) {
         return Some(Declaration::Set(StyleValue::UNSET_ALIGNMENT));
@@ -862,7 +949,12 @@ fn parse_metric(
             .theme
             .iter()
             .any(|r| plan.str(r.role).eq_ignore_ascii_case("AccentColor"));
-    let parsed = parse_with_roles(plan, b, written, allow_roles || symbol_tint)?;
+    let allow_roles = if symbol_tint {
+        Roles::Scene
+    } else {
+        allow_roles
+    };
+    let parsed = parse_with_roles(plan, b, written, allow_roles)?;
     use exact_core::style_ir::StylePropId as P;
     use exact_kernel_style::style::metrics;
     let Declaration::Set(length @ (StyleValue::Length(_) | StyleValue::Points(_))) = &parsed else {
@@ -898,7 +990,7 @@ pub(super) fn metric_with_roles(
     b: &BindingsRow,
     value: &Value,
     column: Column,
-    allow_roles: bool,
+    allow_roles: Roles,
 ) -> Option<Declaration> {
     let id = StyleId::from_bit(u32::from(b.id))?;
     let is_paint = super::paint::field(id.name()).is_some();
@@ -1125,7 +1217,7 @@ fn plan_theme_table(plan: &Plan, tuple: usize) -> exact_kernel_style::style::the
 fn height_inputs(p: &Plan, b: &BindingsRow, v: &Value) -> Option<String> {
     use exact_kernel_style::style::theme;
     // Record the names before the host column substitutes its own base lengths.
-    let (_, mut names) = theme::recorded(|| set(p, b, v, true));
+    let (_, mut names) = theme::recorded(|| set(p, b, v, Roles::Scene));
     let word = v.as_str()?.trim();
     if names.is_empty() && word.bytes().all(|c| c.is_ascii_alphabetic()) && !word.is_empty() {
         names.push(word.into());
@@ -1142,11 +1234,13 @@ fn height_inputs(p: &Plan, b: &BindingsRow, v: &Value) -> Option<String> {
 }
 
 // A token can resolve to another binding's literal. Sort aliases after all
-// authored values so the literal keeps its own declaration.
+// authored values so the literal keeps its own declaration. A token that keeps a
+// `role` never takes the colour that the design has for it, so it has no alias.
 pub(super) fn guards(
     p: &Plan,
     b: &BindingsRow,
     v: &Value,
+    role: bool,
     reads_plan: &mut bool,
 ) -> Option<impl Iterator<Item = (bool, String)>> {
     let id = StyleId::from_bit(u32::from(b.id))?;
@@ -1182,7 +1276,8 @@ pub(super) fn guards(
                     if exact_kernel_style::style::scale::is_base(text) {
                         word = text;
                     }
-                    (text != word).then(|| (true, format!("v.as_str() == Some({text:?})")))
+                    (text != word && !(role && own_colour(text)))
+                        .then(|| (true, format!("v.as_str() == Some({text:?})")))
                 }
                 None => None,
             };

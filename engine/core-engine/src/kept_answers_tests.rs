@@ -888,7 +888,9 @@ fn an_answer_from_before_a_reset_is_not_kept() {
         window.press(ENTER);
         window.answer(r#"{"admin":true,"signedIn":true,"title":"next"}"#);
         let (_, names) = window.kept(&plan).expect("a changed image");
-        assert_eq!(names, ["orders", "past"], "guards: {guards}");
+        // The guards have asked for the session themselves.
+        let asked = &["orders", "past", "session"][..if guards { 3 } else { 2 }];
+        assert_eq!(names, asked, "guards: {guards}");
     }
 }
 
@@ -952,7 +954,7 @@ fn a_reset_in_a_second_window_ends_the_kept_answers_of_the_app() {
         main.press(ENTER);
         main.answer(r#"{"admin":true,"signedIn":true,"title":"next"}"#);
         let (next, names) = main.kept(&plan).unwrap();
-        assert!(names.iter().all(|name| name != "session"), "{case}");
+        assert_eq!(names.iter().any(|name| name == "session"), guards, "{case}");
         assert_ne!(next, image, "{case}");
     }
 }

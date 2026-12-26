@@ -1054,6 +1054,7 @@ full_sources+=(
     "$java_dir/layout/LayoutMotion.kt"
     "$java_dir/motion/RouteZoom.kt"
     "$java_dir/motion/SharedElements.kt"
+    "$java_dir/motion/InView.kt"
     "$java_dir/motion/MotionTransaction.kt"
     "$java_dir/clock/DeadlineWake.kt"
     "$java_dir/media/MediaSource.kt"

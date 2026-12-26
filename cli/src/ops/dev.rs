@@ -332,12 +332,14 @@ fn run_once(app: &Path, host: Option<&str>, sim_arg: Option<&str>) -> Outcome {
     }
 
     let out_dir = dev_cache(app, "dev-web").join(format!("once-{}", run_id()));
-    let envelope = exact_static_web::build_unmeasured(&exact_static_web::Build {
+    let request = exact_static_web::Build {
         app: app.to_path_buf(),
         out: out_dir.clone(),
         development: true,
         fragment: None,
-    });
+    };
+    let mut session = exact_static_web::DevSession::with_surfaces(crate::web_surfaces::compile);
+    let envelope = exact_static_web::build_dev(&request, &mut session);
     let _ = fs::remove_dir_all(&out_dir);
     if envelope.verdict != Verdict::Pass {
         if envelope.findings.is_empty() {

@@ -575,7 +575,7 @@ fn drawing_a_shape_for_each_row_names_the_unsupported_loop() {
 }
 
 #[test]
-fn a_desktop_offers_an_overlay_for_the_independent_path_of_a_loop() {
+fn a_host_without_loops_offers_an_overlay_for_an_independent_path() {
     let chart = r#"component App:
   view:
     svg width=24 height=24:
@@ -585,7 +585,7 @@ fn a_desktop_offers_an_overlay_for_the_independent_path_of_a_loop() {
     let plan = contract::compile(chart).unwrap();
     let hint = "stable series ID";
     assert!(exact_vector::bake(&plan).unwrap_err().contains(hint));
-    assert!(!exact_vector::bake_android(&plan).unwrap_err().contains(hint));
+    assert!(exact_vector::bake_android(&plan).unwrap_err().contains(hint));
     for (before, after) in [
         ("svg ", "svg opacity=0.5 "),
         ("svg ", r#"svg clip-path="inset(2px)" "#),

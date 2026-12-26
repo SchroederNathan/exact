@@ -1,7 +1,8 @@
+use crate::links::{loader_paint, paired, IMAGE_ROWS};
 use crate::{dynamic, dynamic_images, APPKIT_LITERAL_COLOURS};
 use exact_core_plan::{
-    tabs, Links, SourceLinks, StyleColumn, StyleUnit, DYNAMIC_SOURCES, FULL_THEME, IMAGES,
-    IMAGE_ERRORS, TABS,
+    paint::PaintUnit, tabs, Links, SourceLinks, StyleColumn, StyleUnit, DYNAMIC_SOURCES,
+    FULL_THEME, IMAGES, IMAGE_ERRORS, TABS,
 };
 use exact_plan::Plan;
 
@@ -64,11 +65,12 @@ pub const fn dynamic_window(column: StyleColumn, images: bool) -> Links {
 /// A Mac development archive reads the values of the plan it opens with the readers that
 /// decide what a release links. Its session is in the web column, as a release's is.
 pub const fn appkit_development(images: bool) -> Links {
-    const fn read(base: Links) -> StyleUnit {
+    const fn read(base: Links, paint: Option<&'static PaintUnit>) -> StyleUnit {
         let release = APPKIT_LITERAL_COLOURS.styles.unwrap();
         StyleUnit {
             metric: release.metric,
             parse: release.parse,
+            paint,
             ..*base.styles.unwrap()
         }
     }
@@ -76,12 +78,19 @@ pub const fn appkit_development(images: bool) -> Links {
     const PICTURES: Links = dynamic_images(StyleColumn::Web);
     if images {
         Links {
-            styles: Some(&const { read(PICTURES) }),
+            styles: Some(
+                &const {
+                    read(
+                        PICTURES,
+                        Some(&const { paired(loader_paint::<IMAGE_ROWS, true>()) }),
+                    )
+                },
+            ),
             ..PICTURES
         }
     } else {
         Links {
-            styles: Some(&const { read(PLAIN) }),
+            styles: Some(&const { read(PLAIN, APPKIT_LITERAL_COLOURS.styles.unwrap().paint) }),
             ..PLAIN
         }
     }

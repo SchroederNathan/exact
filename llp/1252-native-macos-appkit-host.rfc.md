@@ -2693,6 +2693,22 @@ leave the empty toolbar in place.
 reopenings with and without cover, then removes the last toolbar item and
 checks all three window buttons in both toolbar styles.
 
+CSS's `app-region` on a box says whether its empty space moves the window.
+`drag` and `no-drag` are states of the box's `Authored` row, and either gives
+the box a view that takes hits. AppKit offers a press to each view from the
+one under the pointer to the window, so a control, selectable text and a
+scroll bar take theirs first. `ExactWindow` starts
+`NSWindow.performDrag(with:)` for a press that reaches it if the nearest
+region says `drag`. A focusable box or one with a pointer, swipe or
+double-click handler between the press and the region keeps the press. The
+handlers of the region itself and of the boxes around it do not, as in a
+browser. A press in the region starts the drag also when it activates the
+window, and in the title bar the same rule answers `mouseDownCanMoveWindow`.
+`isMovableByWindowBackground` would open the whole window to a drag.
+`mail::empty_space_in_a_region_moves_the_window` presses each kind of
+element on both engine paths. The web prints the CSS property and keeps
+controls out of the region. iOS has no use for it and accepts it.
+
 Set `host.macos.window.background` to a pair of `light` and `dark` colors in
 `#rrggbb` form to match the page before the first scene. The default is the
 system window background. Both choices follow changes in appearance. Select

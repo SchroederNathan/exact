@@ -1,7 +1,7 @@
 //! Who a loopback HTTP listener turns away, and what several clients at once get.
 
 use super::*;
-use exact_agent_mcp::LocalMcpHttp;
+use exact_agent_mcp::{ClientInfo, LocalMcpHttp};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -26,7 +26,17 @@ struct Local {
 
 impl Local {
     fn new(
-        open: impl FnMut(Consent<'_>) -> Option<McpSession<InMemoryHost>> + Clone + Send + 'static,
+        mut open: impl FnMut(Consent<'_>) -> Option<McpSession<InMemoryHost>> + Clone + Send + 'static,
+    ) -> Self {
+        Self::with(MAX_FRAME_BYTES, move |_, cancelled| open(cancelled))
+    }
+
+    fn with(
+        limit: usize,
+        open: impl FnMut(&ClientInfo, Consent<'_>) -> Option<McpSession<InMemoryHost>>
+            + Clone
+            + Send
+            + 'static,
     ) -> Self {
         let token = LocalMcpHttp::new_token().unwrap();
         loop {
@@ -34,7 +44,9 @@ impl Local {
             let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
             let port = free.local_addr().unwrap().port();
             drop(free);
-            match LocalMcpHttp::bind(&app_json(port), &token, open.clone()) {
+            let app = app_json(port);
+            let options = LocalMcpHttp::options(&app, &token).max_message_bytes(limit);
+            match options.bind(open.clone()) {
                 Ok(server) => {
                     let six = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).is_ok();
                     let host = if six { "localhost" } else { "127.0.0.1" };
@@ -394,6 +406,59 @@ fn seeded_http_refuses_oversized_and_ambiguous_requests() {
     // The parser's two bare line feeds must not hide the headers after them.
     let hidden = format!("{host}\r\n{bearer}\n\nOrigin: https://attacker.example");
     assert_eq!(local.raw("GET /mcp HTTP/1.1", &[&hidden], "").status, 400);
+}
+
+#[test]
+fn seeded_http_takes_larger_messages_only_as_far_as_the_app_allows() {
+    let limit = 24 << 20;
+    let local = Local::with(limit, |_, _| Some(notes()));
+    let session = local.initialize();
+    let args = json!({"operation":"checkNote","args":{"id":"x".repeat(limit - 1024)}});
+    let large = call("tools/call", json!({"name":"invoke","arguments":args}));
+    let answer = local.message(&[&session], &large).json();
+    assert_eq!(
+        answer["result"]["structuredContent"]["refusal_code"],
+        "NOT_FOUND",
+        "{:.300}",
+        answer.to_string()
+    );
+
+    let (host, bearer) = (local.host(), local.bearer());
+    let over = format!("Content-Length: {}", limit + 1);
+    let json = "Content-Type: application/json";
+    let send = |headers: &[&str]| local.raw("POST /mcp HTTP/1.1", headers, "").status;
+    assert_eq!(send(&[&host, &bearer, json, &over]), 413);
+    // Without the token, nobody makes the app hold a large message.
+    let full = format!("Content-Length: {limit}");
+    assert_eq!(send(&[&host, json, &full]), 401);
+
+    for wrong in [0, MAX_FRAME_BYTES - 1, (64 << 20) + 1, usize::MAX] {
+        let app = app_json(local.port);
+        let options = LocalMcpHttp::options(&app, &local.token).max_message_bytes(wrong);
+        let error = options.bind(|_, _| Some(notes())).err().unwrap();
+        assert_eq!(error.kind(), ErrorKind::InvalidInput, "{wrong}");
+    }
+}
+
+#[test]
+fn seeded_http_consent_names_the_client() {
+    let (asked, ask) = channel();
+    let local = Local::with(MAX_FRAME_BYTES, move |client, _| {
+        asked.send(client.clone()).unwrap();
+        Some(notes())
+    });
+    let name = format!("Ed\u{202e}itor\r\n\u{2028}\u{200b}{}", "x".repeat(200));
+    let info = json!({"clientInfo":{"name":name,"version":"1.2\u{0}"}});
+    let answer = local.message(&[], &call("initialize", info));
+    assert_eq!(answer.status, 200);
+    let client = ask.recv_timeout(LIMIT).unwrap();
+    assert_eq!(client.name, format!("Editor{}", "x".repeat(122)));
+    assert_eq!(client.version, "1.2");
+    // A client that says nothing, or something else than text, has no name.
+    for params in [json!({}), json!({"clientInfo":{"name":["Editor"]}})] {
+        assert_eq!(local.message(&[], &call("initialize", params)).status, 200);
+        assert_eq!(ask.recv_timeout(LIMIT).unwrap(), ClientInfo::default());
+    }
 }
 
 #[test]

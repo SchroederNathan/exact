@@ -489,10 +489,10 @@ fn idle_height_sampling_allocates_nothing_and_tracks_live_programs() {
     let dsl = "height-drag(min=0, max=160, detents=0 64 160)";
     let id = session.register_dsl(23, dsl).unwrap()[0];
     let height = Value::new(64., 0.);
-    assert!(session.observe_when_idle(23, Property::Height, height, 0.));
+    assert!(session.observe_authored(23, Property::Height, height, 0.));
     session.sample_transform(23, 1.);
     let ((changed, sample), count, ..) = allocations::measure(|| {
-        let changed = session.observe_when_idle(23, Property::Height, height, 2.);
+        let changed = session.observe_authored(23, Property::Height, height, 2.);
         (changed, session.sample_transform(23, 2.).0[5])
     });
     assert!(!changed);
@@ -503,7 +503,7 @@ fn idle_height_sampling_allocates_nothing_and_tracks_live_programs() {
     assert!(session.sample_transform(23, 3.).0[5].is_nan());
     session.register_dsl(23, dsl).unwrap();
     session.detach_node(23);
-    assert!(!session.observe_when_idle(23, Property::Height, height, 4.));
+    assert!(!session.observe_authored(23, Property::Height, height, 4.));
 }
 
 #[cfg(feature = "gestures")]

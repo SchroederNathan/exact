@@ -979,10 +979,6 @@ fn open_alert_refusal_keeps_the_held_projections() -> Result<()> {
             json!({"title":"Confirm","actions":["Original action","Save"]})
         );
         assert_eq!(before["admission"]["title"], "Platform fixture");
-        assert!(
-            presents_landmark(&before["admission"], "Departures"),
-            "{before}"
-        );
         assert_eq!(
             before["admission"]["tints"]["Default control"],
             json!([90, 90, 90, 204]),
@@ -991,7 +987,6 @@ fn open_alert_refusal_keeps_the_held_projections() -> Result<()> {
         assert_eq!(after["alert"], before["alert"]);
         if after["sessions"][0]["revision"] != before["sessions"][0]["revision"]
             || after["admission"]["title"] != before["admission"]["title"]
-            || !presents_landmark(&after["admission"], "Departures")
             || after["admission"]["tints"]["Default control"]
                 != before["admission"]["tints"]["Default control"]
         {

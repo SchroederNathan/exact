@@ -19,12 +19,13 @@ pub(crate) struct Reached {
 
 pub(crate) fn reached<'a>(plan: &'a Plan) -> &'a Reached {
     plan.facts.reached.get_or_init(|| {
-        // On routed pages only validators and test hooks can evaluate a derive that has no
-        // readers.
+        // On routed pages only validators, test hooks and the design's dials can evaluate a
+        // derive that has no readers.
         let unread = plan.derives.iter().enumerate().filter(|(id, d)| {
             d.owner.is_none()
                 && (plan.router.is_none()
                     || plan.facts.test_hooks
+                    || crate::dial::evaluates(plan, *id)
                     || crate::derive::validates(plan, *id as u32))
         });
         let unread: Vec<_> = unread.map(|(_, d)| d.body).collect();

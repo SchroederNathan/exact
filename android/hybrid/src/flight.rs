@@ -343,12 +343,18 @@ impl Session {
                         && !self.need_whole_delta
                         && !self.sent_nodes.is_empty()
                         && self.rev_has_pure_position_move(&rev);
+                    #[cfg(all(exact_native, any(exact_exit_motion, not(target_os = "android"))))]
+                    let leaving = crate::exit_motion::leaving(&self.snapshot, &rev);
                     if let Err(err) = self.snapshot.apply(&rev) {
                         self.error = err;
                         let _ = self.engine.refuse(ack);
                         self.invalidate_encoder_caches();
                         self.need_whole_delta = true;
                         continue;
+                    }
+                    #[cfg(all(exact_native, any(exact_exit_motion, not(target_os = "android"))))]
+                    {
+                        self.leaving = leaving;
                     }
                     #[cfg(any(exact_back_fence, not(target_os = "android")))]
                     if !self.snapshot.entries().is_empty() {

@@ -14,7 +14,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Whether a frame can scale, fade or move a node between two scenes. */
-internal const val NODE_TRANSFORMS = GESTURE_TRANSFORMS || PRESS_FEEDBACK
+internal const val NODE_TRANSFORMS = GESTURE_TRANSFORMS || PRESS_FEEDBACK || HOVER_LOOK
 
 /** Whether a frame can move an editor between two scenes. */
 internal const val FIELD_MOTION = NODE_TRANSFORMS || LAYOUT_MOTION
@@ -191,7 +191,7 @@ internal class HandoffTarget(node: SceneNode) {
 
 // Keep the stream on the common parent once the canvas takes it. Scrolling can
 // move the original editor under a footer and remove it before the finger lifts.
-internal open class FieldScrollLayout(context: Context) : NodeViewLayout(context) {
+internal open class FieldScrollLayout(context: Context) : HoverLayout(context) {
     private var fields: SparseArray<ArrayList<ExactEditText>>? = null
 
     fun assignPort(edit: ExactEditText, port: Int) {

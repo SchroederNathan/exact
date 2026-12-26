@@ -795,6 +795,14 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 if picker.is_none() {
                     return Verdict::Dropped;
                 }
+                if wire.is_empty() {
+                    let kind = EventKind::Error;
+                    if self.session.as_ref().unwrap().handler(id, kind).is_none() {
+                        return Verdict::Dropped;
+                    }
+                    let reason = Value::str(crate::forms::COPY_FAILED);
+                    return self.deliver_action(id, kind, Some(reason), writes);
+                }
                 (wire.clone(), &crate::forms::COMMITTED)
             }
             _ => return Verdict::Dropped,

@@ -41,6 +41,7 @@ fn an_update_lists_each_feature_that_its_apk_would_leave_undrawn() {
         ("button \"b\" press=go -exact-hit-slop=\"10px\"", "--has-hit-slop"),
         ("box width=40 height=40 filter=\"blur(4px)\"", "--has-image-blur"),
         ("button \"b\" press=go -exact-press-opacity=0.5", "--has-press-feedback"),
+        ("box width=40 height=40:\n        :hover:\n          opacity=0.5", "--has-hover-look"),
         ("text \"b\" text-decoration=\"underline\"", "--has-text-decoration"),
         ("text \"b\" text-box-trim=\"trim-both\"", "--has-text-box"),
         ("text \"b\" letter-spacing=3", "--has-font-typography"),

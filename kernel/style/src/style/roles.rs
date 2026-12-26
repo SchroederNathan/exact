@@ -213,6 +213,14 @@ pub fn follows_accent(id: u8, macos: bool) -> bool {
     role_of(id).is_some_and(|r| if macos { r.macos } else { r.ios } == "@tint")
 }
 
+/// Whether an `accent-color` around a role changes what it draws on Apple's platforms: the tint, a
+/// share of it, or the ink on it.
+pub fn takes_accent(id: u8, macos: bool) -> bool {
+    role_of(id).is_some_and(|r| {
+        (if macos { r.macos } else { r.ios }).starts_with("@tint") || r.name == "AccentColorText"
+    })
+}
+
 /// Whether the browser draws a role in the accent: CSS's `AccentColor`,
 /// and `LinkText` (LLP 1115.000 D3.5); and an Exact role that is the tint
 /// on iOS (`-exact-link`, and `-exact-symbol`, D3.9: the web draws a symbol

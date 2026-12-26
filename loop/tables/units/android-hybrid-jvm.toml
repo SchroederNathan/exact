@@ -1,11 +1,12 @@
 check = '''
 set -e
 unset CARGO_ENCODED_RUSTFLAGS
-export RUSTFLAGS='--cfg exact_android_canvas --cfg exact_android_open_url --cfg exact_android_haptics --cfg exact_android_share'
+export RUSTFLAGS='--cfg exact_android_canvas --cfg exact_android_open_url --cfg exact_android_haptics --cfg exact_android_share --cfg exact_orientationlock'
 cargo test -p exact-android --test jvm_regressions -- --ignored --nocapture --exact links::custom_tab_selection_and_cancellation
 cargo test -p exact-core-engine --test all multi_window_1212::
 cargo build -p exact-android --lib --target-dir target
 EXACT_ANDROID_JNI="$PWD/target/debug/libexact_android.dylib" cargo test -p exact-android --test jvm_regressions -- --ignored --nocapture --exact links::open_url_and_haptics_across_jni
+EXACT_ANDROID_JNI="$PWD/target/debug/libexact_android.dylib" cargo test -p exact-android --test jvm_regressions -- --ignored --nocapture --exact orientation::orientation_requests_reach_the_window
 cargo test -p exact-android --test jvm_regressions -- --ignored --nocapture --exact android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions
 cargo test -p exact-android --test jvm_regressions -- --ignored --nocapture --exact speech_ranges_belong_to_the_current_utterance
 cargo test -p exact-android --test jvm_regressions -- --ignored --nocapture --exact audio_mixes_before_replacement_and_retires_pending_starts
@@ -17,7 +18,7 @@ gradle --no-daemon --console=plain -p android/hybrid/tests/material --project-ca
 '''
 hourly_seconds = 190.0
 
-builds = "Build the host JNI library with the same URL, share and haptic bridges as the test harness."
+builds = "Build the host JNI library with the same URL, share, haptic and orientation bridges as the test harness."
 exclusive = ["build-directory"]
 unavailable_exit = 77
 
@@ -26,6 +27,6 @@ platform = "macos"
 
 package = "exact-android"
 
-paths = ["modules/packages/in-app-browser/android", "modules/packages/in-app-browser/tests/android", "android/hybrid", "android/shell/java", "scene/tables/scene.json", "modules/packages/clipboard/android/ClipboardText.kt", "modules/schema/src/local/install/audio/Audio.kt", "modules/schema/src/local/install/documents/Documents.kt", "modules/schema/src/local/install/midi/Midi.kt", "modules/schema/src/local/install/speech-synthesis/Speech.kt", "engine/core-engine/tests/multi_window_1212.rs"]
+paths = ["modules/packages/in-app-browser/android", "modules/packages/in-app-browser/tests/android", "android/hybrid", "android/shell/java", "scene/tables/scene.json", "modules/packages/clipboard/android/ClipboardText.kt", "modules/schema/src/local/install/audio/Audio.kt", "modules/schema/src/local/install/documents/Documents.kt", "modules/schema/src/local/install/midi/Midi.kt", "modules/schema/src/local/install/speech-synthesis/Speech.kt", "engine/core-engine/tests/multi_window_1212.rs", "vector"]
 
-reason = "Check guarded resets with the URL and share bridges linked, exercise URL, share and haptic delivery through JNI and compile the full and stub Kotlin hosts against Android 36. Check speech ranges, scheduled audio and MIDI notes with a controlled voice, track and devices, and when an app's sounds end with a stand-in output. Compile the host with the Material controls and test them on APIs 29, 36 and 37. Run the installed documents provider on APIs 29 and 36 against a document provider with a broken pipe, a renamed file and a full list of kept grants. Run each JVM probe alone so missing tools report exit 77."
+reason = "Check guarded resets with the URL and share bridges linked, exercise URL, share, haptic and orientation delivery through JNI and compile the full and stub Kotlin hosts against Android 36. Check speech ranges, scheduled audio and MIDI notes with a controlled voice, track and devices, and when an app's sounds end with a stand-in output. Compile the host with the Material controls and test them on APIs 29, 36 and 37. Run the installed documents provider on APIs 29 and 36 against a document provider with a broken pipe, a renamed file and a full list of kept grants. Run each JVM probe alone so missing tools report exit 77."

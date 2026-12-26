@@ -953,6 +953,9 @@ impl<'a> NodeContext<'a> {
         } else if let Some(markup) = crate::static_pages::live_node_markup(plan, id, census)? {
             census.layout_defaults.markdown.include(&markup);
             Some(format!("children:{}", markup.rows(id)))
+        } else if crate::option_lines::has(plan, id) && tag != "select" {
+            plan.facts.live_rows.borrow_mut().lines = true;
+            text.map(|t| format!("...{}('{id}'+k,{t})", crate::option_lines::ROW))
         } else {
             text.map(|t| crate::live_replies::content(plan, id, t))
         };
@@ -966,8 +969,12 @@ impl<'a> NodeContext<'a> {
                         crate::drawing::children(plan, &node, id, scope, census, children);
                     let blank = tag == "select" && !crate::projection::nodes::several(plan, id);
                     let children = if blank {
+                        let button = crate::control_emission::optional(
+                            crate::option_lines::has(plan, id),
+                            || crate::option_lines::button_row(id) + ",",
+                        );
                         format!(
-                            "[{{tag:'option',key:'b{id}'+k,attrs:{{'data-control-blank':'',role:'none',hidden:'',disabled:''}},text:''}},...{children}]"
+                            "[{button}{{tag:'option',key:'b{id}'+k,attrs:{{'data-control-blank':'',role:'none',hidden:'',disabled:''}},text:''}},...{children}]"
                         )
                     } else {
                         children

@@ -122,7 +122,13 @@ fn parse_spec(table: &Value) -> MotionSpec {
 
 pub(super) fn generate(table: &Value) -> (String, String) {
     let spec = parse_spec(table);
-    (generate_rust(&spec), generate_swift(&spec))
+    let mut rust = generate_rust(&spec);
+    rust += "\npub mod hover_flag {\n";
+    for (name, bits) in table["hover_flags"].as_object().unwrap() {
+        writeln!(rust, "    pub const {}: u32 = {bits};", name.to_uppercase()).unwrap();
+    }
+    rust += "}\n";
+    (rust, generate_swift(&spec))
 }
 
 fn generate_rust(s: &MotionSpec) -> String {

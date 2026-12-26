@@ -739,7 +739,7 @@ fn seeded_collection_files_preview_and_retire_with_the_account() {
         let select = |pages: &mut Pages| {
             forms::files::tests::pick(input, picker, vec![file.clone(), file.clone()], Some(pages))
         };
-        assert_eq!(select(&mut *pages).unwrap(), "2 files selected");
+        assert_eq!(select(&mut *pages).unwrap().unwrap(), "2 files selected");
         let saved = wait_for(input, pages, |f| {
             target(f, "sample.png+sample.png").is_some()
                 && f.controls

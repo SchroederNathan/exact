@@ -477,6 +477,35 @@ internal object ImageEventsTest {
             redisplay("late", "private, no-store", orange)
             redisplay("visible", "private, No-Store", orange)
 
+            // An image of the app's own file that moves or comes back shows its picture at once.
+            val own = "app:/data/own.png"
+            fun shown() = store.getOrFetch(own, 32, 32)?.getPixel(0, 0)
+            fun paint(color: Int) {
+                val image = BufferedImage(1, 1, BufferedImage.TYPE_INT_RGB).also { it.setRGB(0, 0, color) }
+                ImageIO.write(image, "png", File(data, "own.png"))
+                Thread.sleep(1_100) // A file written later than this is read again (AppImages.kt).
+            }
+            fun loaded(id: Int) {
+                drain()
+                expect("${scene.revision}/$id/1/$IMAGE_LOAD")
+            }
+            paint(blue)
+            show(1 to own)
+            loaded(1)
+            show(2 to own)
+            check(shown() == blue) { "a picture that moved was blank" }
+            loaded(2)
+            show()
+            show(1 to own)
+            check(shown() == blue) { "a picture that came back was blank" }
+            loaded(1)
+            show()
+            paint(orange)
+            show(1 to own)
+            check(shown() == null) { "a replaced file came back" }
+            loaded(1)
+            check(shown() == orange)
+
             // A scroll can retry the same missing file before the owner handles the first miss.
             show(1 to "app:/data/missing.png")
             drain()

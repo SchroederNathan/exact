@@ -494,6 +494,7 @@ pub(crate) struct LiveRows {
     pub artwork: bool,
     pub file_mask: bool,
     pub kept: bool,
+    pub lines: bool,
 }
 
 impl LiveRows {
@@ -525,6 +526,7 @@ impl LiveRows {
             artwork: self.has_artwork() && other.has_artwork(),
             file_mask: self.file_mask && other.file_mask,
             kept: false,
+            lines: self.lines && other.lines,
         }
     }
 
@@ -558,6 +560,9 @@ impl LiveRows {
         }
         if self.motion && !shared.motion {
             helpers.push_str(crate::motion::DYNAMIC_STYLE_HELPER_JS);
+        }
+        if self.lines && !shared.lines {
+            helpers.push_str(crate::option_lines::RUNTIME);
         }
         helpers
     }

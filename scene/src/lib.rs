@@ -43,7 +43,15 @@ pub mod shadow {
     include!(concat!(env!("OUT_DIR"), "/shadow.rs"));
 }
 
-#[cfg(any(not(exact_core_no_std), exact_native, feature = "native_headers", test))]
+// The second line is the condition of the `HoverFeedback` table, whose flags are here.
+#[cfg(any(
+    not(exact_core_no_std),
+    exact_native,
+    feature = "native_headers",
+    test,
+    exact_hover_look,
+    not(any(target_os = "android", target_os = "ios", exact_no_scene_colours)),
+))]
 pub mod motion {
     include!(concat!(env!("OUT_DIR"), "/motion.rs"));
 }

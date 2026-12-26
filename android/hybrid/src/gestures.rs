@@ -391,8 +391,9 @@ impl HybridGestureSession {
         self.runtime.handoff_detent_bounds(node)
     }
 
-    /// Feeds an authored style update into `Engine` when `prop_code` (`0=Translate,1=Scale,2=Rotate,3=Opacity,4=Height`)
-    /// is not currently held by a gesture; returns `true` when the target changed and spring animation should wake.
+    /// Feeds an authored style update into `Engine` for `prop_code` (`0=Translate,1=Scale,2=Rotate,3=Opacity,4=Height`).
+    /// Returns `true` when a spring to the new target should wake. A held property keeps its presentation and
+    /// goes to the new target when the gesture lets go.
     pub fn observe_style(&mut self, node: u64, prop_code: u32, x: f64, y: f64, now_s: f64) -> bool {
         if !x.is_finite() || !y.is_finite() {
             return false;
@@ -403,15 +404,13 @@ impl HybridGestureSession {
         if prop == Property::Height && !self.runtime.height_program_nodes().contains(&node) {
             return false;
         }
-        if self.engine.is_held(node, prop) {
-            return false;
-        }
         let value = Value::new(x, y);
         if self.engine.target(node, prop) == Some(value) {
             return false;
         }
         (now_s <= self.engine.now() || self.engine.advance(now_s).is_ok())
             && self.observe_value(node, prop, value)
+            && !self.engine.is_held(node, prop)
     }
 
     fn observe_value(&mut self, node: u64, property: Property, value: Value) -> bool {

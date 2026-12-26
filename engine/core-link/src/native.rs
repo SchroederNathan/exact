@@ -325,6 +325,7 @@ pub fn enable_plan_updates(links: &mut String) {
         LOCALE_CHOICE,
         FULL_DATES,
         FILE_SIZES,
+        ACCENT_ROLES,
         THEME_MODES,
     ] {
         if !links.contains(marker) {
@@ -1093,7 +1094,7 @@ fn provider_mask(host: AdmissionHost, plan: &Plan) -> u32 {
     if core::wakelock_required(plan) {
         mask |= core::WAKELOCK;
     }
-    if host == UIKit && core::orientationlock_required(plan) {
+    if host != AppKit && core::orientationlock_required(plan) {
         mask |= core::ORIENTATIONLOCK;
     }
     mask

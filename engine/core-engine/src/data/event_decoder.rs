@@ -1,4 +1,5 @@
-//! The part of the WHATWG event stream format that carries `data` (LLP 1016.000 D3).
+//! The part of the WHATWG event stream format that carries `data` (LLP 1016.000 D3), and NDJSON,
+//! where each line is a value (D10).
 //! https://html.spec.whatwg.org/multipage/server-sent-events.html#parsing-an-event-stream
 
 /// Counts line ends, comments and ignored fields too, so none of them can grow without bound.
@@ -12,9 +13,23 @@ pub(super) struct Decoder {
     total: usize,
     after_cr: bool,
     begun: bool,
+    ndjson: bool,
 }
 
 impl Decoder {
+    pub(super) fn new(ndjson: bool) -> Self {
+        Self {
+            ndjson,
+            ..Self::default()
+        }
+    }
+
+    /// Whether the bytes stop inside a line that may hold a value. An event without its blank line
+    /// is no event, so the other format has none.
+    pub(super) fn unfinished(&self) -> bool {
+        self.ndjson && !self.line.is_empty()
+    }
+
     /// Read up to the end of the next event. Return its data and the bytes after it.
     pub(super) fn next<'a>(
         &mut self,
@@ -32,7 +47,8 @@ impl Decoder {
             if pair {
                 continue;
             }
-            if byte != b'\n' && byte != b'\r' {
+            // JSON reads the CR of a CRLF as white space.
+            if byte != b'\n' && (self.ndjson || byte != b'\r') {
                 self.line.push(byte);
                 continue;
             }
@@ -43,6 +59,16 @@ impl Decoder {
                 _ => line,
             };
             self.begun = true;
+            if self.ndjson {
+                let value = (!line.trim().is_empty()).then(|| line.into());
+                self.line.clear();
+                self.total = 0;
+                match value {
+                    Some(value) => return Ok(Some((value, &bytes[at + 1..]))),
+                    // An empty line keeps the connection from being idle.
+                    None => continue,
+                }
+            }
             let ended = line.is_empty();
             let (field, value) = line.split_once(':').unwrap_or((line, ""));
             if field == "data" {

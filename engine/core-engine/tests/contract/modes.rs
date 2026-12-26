@@ -147,6 +147,12 @@ fn painted(press: &str) -> String {
       column height=10 border-top="2px solid surface.page" border-radius=4
       column height=10 box-shadow="0 1px 2px surface.bar, 0 4px 8px surface.page"
       column height=10 background-color=(chosen ? "surface.bar" : "surface.page")
+      column border="1px solid surface.bar" background-color="surface.page":
+        :hover:
+          background-color="surface.bar"
+          border-color="surface.page"
+          color="surface.page"
+        text "Under a pointer"
       svg width=20 height=20 viewBox="0 0 20 20" aria-label="Mark":
         rect width=10 height=10 fill="surface.bar" stroke="surface.page"
         circle cx=5 cy=5 r=2 fill="currentColor"

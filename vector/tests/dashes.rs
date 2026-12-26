@@ -143,7 +143,7 @@ fn what_no_apple_host_draws_is_refused_by_name() {
 fn android_says_what_it_draws() {
     let refusal = bake_android(&contract::compile(STROKES).unwrap()).unwrap_err();
     for part in [
-        "a dynamic d; Use literal geometry",
+        "dashes on a bound outline; Use a solid stroke or a literal outline",
         "pathLength on <path>; Write stroke-dasharray and stroke-dashoffset as literals in user units",
         "a dynamic stroke-dashoffset; Write a literal number",
     ] {
@@ -152,6 +152,16 @@ fn android_says_what_it_draws() {
     let refusal = bake_android(&drawing("circle r=9 stroke-dasharray=`${p} 100`")).unwrap_err();
     assert!(refusal.contains("a dynamic stroke-dasharray; Write a literal list"), "{refusal}");
     bake_android(&drawing(r#"path d="M0 0H50" stroke-dasharray="4 2" stroke-dashoffset=1"#)).unwrap();
+    // Android scales the stroke of its dashes, which stay as they are.
+    bake_android(&drawing("rect width=9 height=9 stroke-width=r stroke-dasharray=4")).unwrap();
+    bake_android(&drawing("g fill=\"red\" stroke-dasharray=4:\n        circle r=r stroke=\"none\"")).unwrap();
+    let group = bake_android(&drawing("g stroke-width=p stroke-dashoffset=p:\n        path d=d")).unwrap_err();
+    for part in [
+        "stroke-width; Write a literal number here, or bind it on each shape",
+        "stroke-dashoffset; Write a literal number",
+    ] {
+        assert!(group.contains(part), "{group}");
+    }
 }
 
 /// A desktop host cuts a dash list as it draws, so one shape keeps its fill and its dashes.

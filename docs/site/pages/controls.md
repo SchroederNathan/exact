@@ -349,7 +349,7 @@ component App:
 
 ### Explain an option under its title
 
-On iOS and macOS, a second `text` in an option stands under its title in the menu:
+On iOS, macOS and the web, a second `text` in an option stands under its title in the menu:
 
 ```contract
 component App:
@@ -368,7 +368,9 @@ component App:
 
 An option holds a string, one `text`, or two (`lower-option-text`). The menu draws both texts, so they take no attributes. An option with two needs a `value` (`lower-option-value`). The closed control shows the title only. VoiceOver reads both in the menu. macOS before 14.4 shows the second text as the option's tooltip.
 
-A browser shows both texts on one line, with a space between them, in the menu and in the closed control. `exact check` refuses a second text on Android, Linux and Windows (`select.option.subtitle`).
+On the web, such a `select` is a [customizable select](https://developer.mozilla.org/en-US/docs/Learn_web_development/Extensions/Forms/Customizable_select): the page draws the menu, in its light or dark scheme, and a phone shows it in place of the system's picker. The closed control keeps the border, padding, font and colours that you write, and it is as wide as the chosen title unless you give it a `width`. A browser without customizable selects, such as Firefox 159, and a `select multiple` show both texts on one line with a space between them.
+
+`exact check` refuses a second text on Android, Linux and Windows (`select.option.subtitle`).
 
 ### Choose several values on the web
 
@@ -691,6 +693,8 @@ These roles pass on every host: `alert`, `group`, `heading`, `list`, `listitem`,
 ## Accent colour on controls
 
 An `accent-color` on a control or on an element around it, or an `AccentColor` token in the app's [Forma design](forma.md), sets a control's accent colour. Some hosts keep the platform's accent on some controls, such as macOS on a switch or a slider. `exact check` warns `forma-unreachable` for each, but only for the hosts that the app ships: the keys under `host` in `app.json`. `exact check <host>`, such as `exact check macos`, limits this warning to that host.
+
+Text, fills, borders, symbols and SVG shapes in the system colour `AccentColor` take the nearest `accent-color` too. `AccentColorText` is then black or white, whichever has more contrast with it.
 
 ```contract
 component App:

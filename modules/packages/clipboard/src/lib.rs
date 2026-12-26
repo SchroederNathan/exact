@@ -138,7 +138,13 @@ pub fn schema() -> ModuleSchema {
             shared_rust_core: Some("exact_pkg_clipboard".into()),
             host_services: vec![],
             grants: vec![],
-            contributions: vec![],
+            // The reader. The Apple hosts link the writer themselves.
+            contributions: [Target::Ios, Target::Macos]
+                .map(|target| BundleContribution::AdapterSources {
+                    target,
+                    paths: vec!["swift/ReadText.swift".into()],
+                })
+                .into(),
             required_config_keys: vec![],
             doc: "Text, sanitized HTML, and sanitized PNG/APNG clipboard read/write.".into(),
         },
@@ -200,7 +206,8 @@ pub fn schema() -> ModuleSchema {
                 result: TypeRef::Named {
                     name: "ClipboardText".into(),
                 },
-                errors: vec!["PERMISSION_DENIED".into()],
+                // The Apple hosts answer with the first, the web with the second.
+                errors: vec!["PermissionDenied".into(), "PERMISSION_DENIED".into()],
                 resources: vec![ResourceKey::new(PACKAGE_ID, "pasteboard")],
                 coordinators: vec![],
                 contention: ContentionPolicy::Queue,

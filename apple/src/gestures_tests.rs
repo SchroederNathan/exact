@@ -4,6 +4,29 @@ use super::*;
 mod allocations;
 
 #[test]
+fn seeded_a_released_pan_returns_to_a_style_written_during_the_drag() {
+    let mut s = AppleGestureSession::new();
+    let place = |x| Value::new(x, 0.0);
+    assert!(s.observe(5, Property::Translate, place(160.0), 0.0));
+    s.register_dsl(5, "pan(x)").unwrap();
+    let sample = |phase, x, time| PointerSample::new(1, phase, x, 0.0, time);
+    s.step_pointer(sample(PointerPhase::Down, 0.0, 0.0), &[5])
+        .unwrap();
+    for (x, time) in [(20.0, 0.02), (80.0, 0.04)] {
+        s.step_pointer(sample(PointerPhase::Move, x, time), &[])
+            .unwrap();
+    }
+    assert!(!s.observe_authored(5, Property::Translate, place(40.0), 0.05));
+    assert_eq!(s.sample_transform(5, 0.06).0[0], 220.0);
+    s.step_pointer(sample(PointerPhase::Up, 80.0, 0.2), &[])
+        .unwrap();
+    let (moving, active) = s.sample_transform(5, 0.25);
+    assert!(active && moving[0] > 40.0 && moving[0] < 220.0);
+    let (settled, active) = s.sample_transform(5, 5.0);
+    assert_eq!((settled[0], active), (40.0, false));
+}
+
+#[test]
 fn a_photo_can_measure_touches_on_taps_and_holds_but_not_an_independent_drag() {
     for (dsl, photo, press_only) in [
         ("tap()", false, true),
@@ -167,8 +190,8 @@ fn seeded_apple_hybrid_scroll_arbitration_and_haptics() {
     assert!(s.take_commits().is_empty());
     // Two-way sync: writing back the same detent (600) is an idempotent no-op;
     // resetting via "Close" (0.0) wakes the spring smoothly back to 0!
-    assert!(!s.observe_when_idle(10, Property::Translate, Value::new(0.0, 600.0), 2.0));
-    assert!(s.observe_when_idle(10, Property::Translate, Value::new(0.0, 0.0), 2.0));
+    assert!(!s.observe_authored(10, Property::Translate, Value::new(0.0, 600.0), 2.0));
+    assert!(s.observe_authored(10, Property::Translate, Value::new(0.0, 0.0), 2.0));
     let (closing, active) = s.sample_transform(10, 2.05);
     assert!(active && closing[1] < 590.0 && closing[1] > 10.0);
     let (closed, still) = s.sample_transform(10, 4.0);

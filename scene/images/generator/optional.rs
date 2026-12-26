@@ -66,3 +66,8 @@ pub(super) fn optional_headers(source: &Value, out: &std::path::Path) {
 pub(super) fn named(feature: &str) -> bool {
     std::env::var_os(format!("CARGO_CFG_EXACT_{}", feature.to_uppercase())).is_some()
 }
+
+/// A build that names its features keeps the sparse tables of these without the colour roles.
+pub(super) fn keeps(row: &Value) -> bool {
+    ["text_language", "scroll_clip", "hover_look"].iter().any(|f| row["feature"] == *f && named(f))
+}

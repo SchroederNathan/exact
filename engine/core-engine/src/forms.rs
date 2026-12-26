@@ -23,6 +23,10 @@ mod desktop {
     use exact_plan::EventKind;
     use exact_scene::Snapshot;
 
+    /// What a file input's `error` action gets when the chosen files could not be copied.
+    /// It names no path and no error of the system.
+    pub(crate) const COPY_FAILED: &str = "copy-failed";
+
     /// The options for the next file dialog. As in a browser, a change leaves an open one alone.
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct FileInput {
@@ -210,6 +214,7 @@ mod desktop {
     }
     impl CoreEngine {
         /// Import metadata travels through the same Picked decoder as native control events.
+        /// An empty `value` reports a failed copy: `false` means that no action heard of it.
         pub fn pick_files(&mut self, node: u32, value: &str) -> Result<bool, String> {
             let Some(target) = self.form_target(node) else {
                 return Ok(false);
@@ -219,6 +224,17 @@ mod desktop {
                 .is_some_and(|p| !p.read_only && p.kind == Kind::File)
             {
                 return Ok(false);
+            }
+            if value.is_empty() {
+                let kind = EventKind::Error;
+                let listener = self
+                    .live_native_slot(target, true)
+                    .filter(|&id| self.session.as_ref().unwrap().handler(id, kind).is_some());
+                let Some(id) = listener else {
+                    return Ok(false);
+                };
+                self.dispatch_control(id, kind, &[Value::str(COPY_FAILED)])?;
+                return Ok(true);
             }
             if self.change_control(target, value, &COMMITTED)? {
                 return Ok(true);
@@ -262,27 +278,39 @@ mod desktop {
                 let Some((payload, record)) = self.control_value(id, value) else {
                     break;
                 };
-                let sample = self.sample_turn_clock();
-                let changed = self
-                    .session
-                    .as_mut()
-                    .unwrap()
-                    .dispatch_at_args(id, kind, &[payload, record], sample)
-                    .map_err(|e| format!("control dispatch failed: {e:?}"))?;
-                // Nothing on Android commits window requests and resets after this.
-                #[cfg(exact_native)]
-                {
-                    let windows = self.project_changes(&changed, false);
-                    self.apply_changes(windows);
-                }
-                #[cfg(not(exact_native))]
-                self.after_companion_event(&changed);
+                self.dispatch_control(id, kind, &[payload, record])?;
                 delivered = true;
             }
             Ok(delivered)
         }
+
+        fn dispatch_control(
+            &mut self,
+            id: exact_core::SlotId,
+            kind: EventKind,
+            args: &[Value],
+        ) -> Result<(), String> {
+            let sample = self.sample_turn_clock();
+            let changed = self
+                .session
+                .as_mut()
+                .unwrap()
+                .dispatch_at_args(id, kind, args, sample)
+                .map_err(|e| format!("control dispatch failed: {e:?}"))?;
+            // Nothing on Android commits window requests and resets after this.
+            #[cfg(exact_native)]
+            {
+                let windows = self.project_changes(&changed, false);
+                self.apply_changes(windows);
+            }
+            #[cfg(not(exact_native))]
+            self.after_companion_event(&changed);
+            Ok(())
+        }
     }
 }
+#[cfg(all(feature = "form-controls", exact_dynamic_host, not(exact_native)))]
+pub(crate) use desktop::COPY_FAILED;
 #[cfg(all(feature = "form-controls", not(exact_core_no_std)))]
 pub use desktop::{Choice, Choices, FileInput, Picker};
 #[derive(Clone, Copy, Debug, PartialEq)]

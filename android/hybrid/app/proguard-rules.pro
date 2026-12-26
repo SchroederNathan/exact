@@ -16,6 +16,7 @@
 -keep class exact.android.ChildOrder
 -keep class exact.android.ShareKt
 -keep class exact.android.MaterialBackdrop
+-keep class exact.android.BoundShapes
 -keep class exact.android.GestureController$StyleSlot
 -keep class exact.android.ProgressKt
 -keep class exact.android.TogglesKt
@@ -44,6 +45,9 @@
 -keep class exact.android.SettingsNative {
     public native <methods>;
     public java.lang.String setting(java.lang.String, java.lang.String, int);
+}
+-keep class exact.android.orientation.OrientationNative {
+    public static native <methods>;
 }
 -keep class exact.android.power.WakeNative {
     public static native <methods>;
@@ -77,6 +81,9 @@
     public static native <methods>;
 }
 -keep class exact.android.PlacementNative {
+    public static native <methods>;
+}
+-keep class exact.android.ExitNative {
     public static native <methods>;
 }
 -keep class exact.android.KeyframesNative {

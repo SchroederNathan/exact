@@ -1,7 +1,10 @@
 //! A design's dial that an action changes (LLP 1172.020 E3), as published for the web.
 use exact_color::dial::{Formula, Hue};
+use exact_static_web::request;
 use std::fmt::Write;
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 const DESIGN: &str = "forma appearance
 
@@ -272,6 +275,239 @@ component App:
               text "Row"
 "##;
 
+/// The design with a dial that the app keeps.
+fn kept() -> String {
+    DESIGN.replace("step=1  runtime", "step=1  runtime persist")
+}
+
+/// A page that a server renders for each request, with an action and no slider.
+const REQUEST_APP: &str = r##"routes nav:
+  shop "/" render=build:
+    product "/products/:id" render=request
+
+type Product = {
+  name: string,
+}
+
+source product(id: string) -> Product:
+  url "https://shop.example/product/{id}"
+
+component App:
+  derive route = top(nav)
+  derive open = route.name == "product"
+  resource item = product(route.params.id) when open as shape Product else empty()
+  state saved = false
+  action save:
+    saved = !saved
+  action green:
+    setDial("hue", 120)
+  view:
+    column background-color="bg.page" color="text.primary":
+      row background-color="primary.fill" testId="row":
+        text open ? item.name : "Shop" testId="text"
+      button "Green" press=green testId="green"
+      button press=save testId="save":
+        text saved ? "Saved" : "Save"
+"##;
+
+const LIMITS: request::Limits = request::Limits {
+    requests: 4,
+    waves: 4,
+    reply_bytes: 1 << 16,
+    total_bytes: 1 << 18,
+    fetch_timeout: Duration::from_secs(10),
+    render_timeout: Duration::from_secs(30),
+};
+
+fn product(_: request::Get<'_>) -> std::io::Result<request::Upstream<Cursor<&'static [u8]>>> {
+    Ok(request::Upstream {
+        status: 200,
+        headers: vec![("content-type".into(), "application/json".into())],
+        body: Cursor::new(br#"{"name":"Lamp 7"}"#),
+    })
+}
+
+/// Every published document of `site`, by its path.
+fn documents(site: &Path) -> Vec<(PathBuf, String)> {
+    let (mut found, mut folders) = (Vec::new(), vec![site.to_owned()]);
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|e| e == "html") {
+                let html = std::fs::read_to_string(&path).unwrap();
+                found.push((path, html));
+            }
+        }
+    }
+    found
+}
+
+const KEY: &str = "exact:persist:v1:dev.exact.dial:#dial.hue";
+
+/// The script of the head that names the dial's key.
+fn head_script(html: &str) -> Option<&str> {
+    let head = &html[..html.find("</head>")?];
+    let mut scripts = head.split("<script>").skip(1);
+    scripts.find_map(|s| {
+        let script = s.split("</script>").next()?;
+        script.contains(KEY).then_some(script)
+    })
+}
+
+/// Each document of an app that keeps its dial reads the value in its head, also one without
+/// a slider. A dial without `persist`, and an embedded app, keep nothing.
+#[test]
+fn a_kept_dial_is_read_in_the_head_of_every_document() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = app(&temp.path().join("kept"), &kept(), ROUTED_APP);
+    let out = temp.path().join("site");
+    publish(&source, &out, false, None);
+    let pages = documents(&out);
+    let shown: Vec<_> = pages
+        .iter()
+        .filter(|(_, html)| html.contains("--exact-dial-hue"))
+        .collect();
+    assert_eq!(shown.len(), 2, "{pages:?}");
+    for (path, html) in shown {
+        assert!(head_script(html).is_some(), "{path:?}");
+    }
+
+    let html = publish(&source, &temp.path().join("part"), false, Some("part"));
+    assert!(!html.contains("localStorage") && !html.contains(KEY));
+
+    let source = app(&temp.path().join("fixed"), DESIGN, ROUTED_APP);
+    let out = temp.path().join("fixed-site");
+    publish(&source, &out, false, None);
+    for (path, html) in documents(&out) {
+        assert!(!html.contains("localStorage"), "{path:?}");
+        assert!(!html.contains("exact:persist"), "{path:?}");
+    }
+}
+
+/// A dial that no page sets yet, in an app with a page for each document of a list.
+const UNSET_APP: &str = r##"routes nav:
+  home "/" render=build
+  doc "/docs/:slug" render=build pages=["one"]
+  notfound render=build
+
+component App:
+  state count = 0
+  action more:
+    count = count + 1
+  derive route = top(nav)
+  view:
+    column background-color="bg.page" color="text.primary":
+      row background-color="primary.fill" testId="row":
+        text route.url testId="text"
+      if route.name == "home":
+        button `More ${count}` press=more
+"##;
+
+/// The page computes each dial when it starts, also where nothing sets or shows its value.
+#[test]
+fn a_dial_that_nothing_sets_is_published() {
+    let temp = tempfile::tempdir().unwrap();
+    for (name, design, scripts) in [("fixed", DESIGN, 0), ("kept", &kept(), 3)] {
+        let source = app(&temp.path().join(name), design, UNSET_APP);
+        let out = temp.path().join(format!("{name}-site"));
+        publish(&source, &out, false, None);
+        let pages = documents(&out);
+        assert_eq!(pages.len(), 3);
+        let found = pages.iter().filter(|(_, html)| head_script(html).is_some());
+        assert_eq!(found.count(), scripts, "{name}");
+    }
+}
+
+/// An embedded app keeps no state, so its files name neither the storage nor the key.
+#[test]
+fn an_embedded_app_keeps_no_dial() {
+    let temp = tempfile::tempdir().unwrap();
+    let out = temp.path().join("embed");
+    let built = exact_static_web::build_embed(
+        &exact_static_web::Build {
+            app: app(&temp.path().join("app"), &kept(), APP),
+            out: out.clone(),
+            development: false,
+            fragment: None,
+        },
+        &Default::default(),
+    );
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    let script = std::fs::read_to_string(out.join("index.js")).unwrap();
+    assert!(script.contains("--exact-dial-hue"));
+    assert!(!script.contains("localStorage") && !script.contains(KEY));
+}
+
+/// `app.json` cannot give a dial another key: the head reads only its own.
+#[test]
+fn a_kept_dial_has_no_declared_settings_key() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = app(temp.path(), &kept(), APP);
+    let manifest = std::fs::read_to_string(source.join("app.json")).unwrap();
+    let settings = r##"{"web_settings":{"version":1,"slots":{"#dial.hue":{}}},"##;
+    std::fs::write(source.join("app.json"), manifest.replacen('{', settings, 1)).unwrap();
+    let result = exact_static_web::build(&exact_static_web::Build {
+        app: source,
+        out: temp.path().join("out"),
+        development: false,
+        fragment: None,
+    });
+    let said = format!("{:?}", result.findings);
+    assert_ne!(result.exit_code, 0);
+    assert!(said.contains("#dial.hue must name a root state"), "{said}");
+}
+
+/// The slider's app with sign-in, which keeps a value for each account.
+fn account_app(root: &Path, routes: &str) -> PathBuf {
+    let account = "component App:
+  resource account = exactAccount() as shape Account
+";
+    let contract = APP.replacen("component App:\n", account, 1);
+    let types = "type Account = { state: string, subject: string, error: string }\n\n";
+    let source = app(root, &kept(), &format!("{routes}{types}{contract}"));
+    let manifest = include_str!("auth-cookie/app.json");
+    std::fs::write(source.join("app.json"), manifest).unwrap();
+    source
+}
+
+/// An account's value is read once its sign-in is confirmed, so the head has no script. Routed
+/// pages with sign-in keep nothing.
+#[test]
+fn a_kept_dial_waits_for_the_account_or_is_refused_by_name() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = account_app(&temp.path().join("one"), "");
+    let html = publish(&source, &temp.path().join("site"), false, None);
+    let (head, page) = html.split_once("</head>").unwrap();
+    assert!(!head.contains("localStorage"), "{head}");
+    assert!(page.contains("#dial.hue") && page.contains("persistOpen("));
+
+    let routes = "routes nav:\n  home \"/\"\n  about \"/about\"\n\n";
+    let result = exact_static_web::build(&exact_static_web::Build {
+        app: account_app(&temp.path().join("routed"), routes),
+        out: temp.path().join("routed-site"),
+        development: false,
+        fragment: None,
+    });
+    let why = "routed account sign-in cannot share state between logins. Remove `persist` from the line of the dial `hue` in the design";
+    assert!(format!("{:?}", result.findings).contains(why), "{result:?}");
+}
+
+/// A page that a server renders for each request follows the rule of `state … persist`.
+#[test]
+fn a_page_rendered_for_a_request_has_the_script_only_with_its_actions() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = app(temp.path(), &kept(), REQUEST_APP);
+    let server = request::prepare(&source).unwrap_or_else(|why| panic!("{why:?}"));
+    let plain = request::render_compiled(&server, "/products/7", LIMITS, product).unwrap();
+    let why = "Serve the published shell for client state or timers";
+    assert_eq!(plain.refusal.as_deref(), Some(why));
+    let live = request::render_interactive(&server, "/products/7", LIMITS, product).unwrap();
+    assert!(live.html.contains("Lamp 7"));
+    assert!(head_script(&live.html).is_some());
+}
+
 /// The sites that `run-time-dial-browser.test.mjs` opens.
 #[test]
 #[ignore = "browser publications"]
@@ -279,6 +515,8 @@ fn run_time_dial_publications() {
     let out = PathBuf::from(std::env::var_os("EXACT_DIAL_OUT").unwrap());
     let temp = tempfile::tempdir().unwrap();
     let (forms, forms_app, expected) = forms();
+    // A publication with a remote surface writes the policy of each document.
+    let policed = format!("{APP}      remote-surface testId=\"slot\":\n        text \"Slot\"\n");
     std::fs::create_dir_all(&out).unwrap();
     std::fs::write(out.join("forms.json"), expected.to_string()).unwrap();
     for (name, design, contract) in [
@@ -290,6 +528,12 @@ fn run_time_dial_publications() {
         ("departing", DESIGN, DEPARTING_APP),
         ("forms", &forms, &forms_app),
         ("crowd", DESIGN, CROWD_APP),
+        ("kept", &kept(), APP),
+        ("kept-routed", &kept(), ROUTED_APP),
+        ("kept-unset", &kept(), UNSET_APP),
+        ("kept-parts", &kept(), PARTS_APP),
+        ("kept-request", &kept(), REQUEST_APP),
+        ("kept-policy", &kept(), &policed),
     ] {
         let source = app(&temp.path().join(name), design, contract);
         for development in [false, true] {
@@ -297,6 +541,13 @@ fn run_time_dial_publications() {
             publish(&source, &site, development, None);
         }
     }
+    let source = account_app(&temp.path().join("kept-account"), "");
+    publish(&source, &out.join("kept-account-false"), false, None);
+    let server = request::prepare(&temp.path().join("kept-request")).unwrap();
+    let live = request::render_interactive(&server, "/products/7", LIMITS, product).unwrap();
+    let page = out.join("kept-request-false/products/7");
+    std::fs::create_dir_all(&page).unwrap();
+    std::fs::write(page.join("index.html"), live.html).unwrap();
     let source = app(&temp.path().join("plain"), DESIGN, APP);
     let mut both = String::from("<!doctype html><meta charset=utf-8><link rel=icon href=data:,>");
     for root in ["left", "right"] {

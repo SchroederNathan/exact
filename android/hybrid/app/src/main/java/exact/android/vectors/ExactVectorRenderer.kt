@@ -80,7 +80,8 @@ class ExactVectorRenderer internal constructor(private val files: ReleaseFiles) 
         var children: IntArray = EMPTY_INTS,
     )
 
-    private class DynamicRow(val site: Int, val what: Int)
+    // `node` is the shape that a bound shape property belongs to, or -1 for a colour.
+    private class DynamicRow(val site: Int, val what: Int, val node: Int)
 
     private class VectorRecord(
         val hasViewBox: Boolean,
@@ -93,6 +94,7 @@ class ExactVectorRenderer internal constructor(private val files: ReleaseFiles) 
         val nodes: Array<RecNode>,
         val roots: IntArray,
         val rows: Array<DynamicRow>,
+        val bound: Map<Int, List<DynamicRow>>?,
     )
 
     private class PartOverride(
@@ -100,6 +102,7 @@ class ExactVectorRenderer internal constructor(private val files: ReleaseFiles) 
         val fillArgb: Int,
         val strokeArgb: Int,
         val currentArgb: Int,
+        val shape: BoundShapes?,
     )
 
     private class NodeVectorState(
@@ -174,7 +177,8 @@ class ExactVectorRenderer internal constructor(private val files: ReleaseFiles) 
                 val fillArgb = buf.int
                 val strokeArgb = buf.int
                 val curArgb = buf.int
-                overrides[relSite] = PartOverride(pflags, fillArgb, strokeArgb, curArgb)
+                val shape = if (BOUND_SHAPES && (pflags and 8) != 0) readBoundShapes(buf) else null
+                overrides[relSite] = PartOverride(pflags, fillArgb, strokeArgb, curArgb, shape)
             }
             parsed.add(
                 nodeId to NodeVectorState(
@@ -247,10 +251,10 @@ class ExactVectorRenderer internal constructor(private val files: ReleaseFiles) 
 
         // A viewBox fixes scale independently of density. A single live paint fits in the key
         // without retaining or copying the scratch array.
-        if (canvas.isHardwareAccelerated && record.hasViewBox && rowCount <= 1) {
+        if (canvas.isHardwareAccelerated && record.hasViewBox && rowCount <= 1 && !(BOUND_SHAPES && record.bound != null)) {
             val part = if (rowCount == 0) 0 else rowColors[0]
             val icon = icons.raster(record, wPx, hPx, dark, rootCurrent, part) {
-                paintRecord(it, record, wPx, hPx, density, dark, rootCurrent, rowColors)
+                paintRecord(it, record, state, wPx, hPx, density, dark, rootCurrent, rowColors)
             }
             if (icon != null) {
                 iconBounds.set(0, 0, icon.width, icon.height)
@@ -258,12 +262,13 @@ class ExactVectorRenderer internal constructor(private val files: ReleaseFiles) 
                 return
             }
         }
-        paintRecord(canvas, record, wPx, hPx, density, dark, rootCurrent, rowColors)
+        paintRecord(canvas, record, state, wPx, hPx, density, dark, rootCurrent, rowColors)
     }
 
     private fun paintRecord(
         canvas: Canvas,
         record: VectorRecord,
+        state: NodeVectorState,
         wPx: Float,
         hPx: Float,
         density: Float,
@@ -300,7 +305,7 @@ class ExactVectorRenderer internal constructor(private val files: ReleaseFiles) 
         } else {
             canvas.scale(density, density)
         }
-        drawRecordNodes(canvas, record, dark, rootCurrent, rowColors)
+        drawRecordNodes(canvas, record, state, dark, rootCurrent, rowColors)
         canvas.restoreToCount(save)
     }
 
@@ -315,6 +320,7 @@ class ExactVectorRenderer internal constructor(private val files: ReleaseFiles) 
     private fun drawRecordNodes(
         canvas: Canvas,
         record: VectorRecord,
+        state: NodeVectorState,
         dark: Boolean,
         rootCurrent: Int,
         rowColors: IntArray,
@@ -344,23 +350,37 @@ class ExactVectorRenderer internal constructor(private val files: ReleaseFiles) 
                 canvas.concat(node.transform)
             }
             if (shape != null) {
+                var path = shape.path
+                var width = shape.width
+                var strokeOpacity = shape.strokeOpacity
+                if (BOUND_SHAPES) {
+                    for (row in record.bound?.get(entry).orEmpty()) {
+                        val live = state.overrides[row.site]?.shape
+                        when (row.what) {
+                            ROW_PATH, ROW_RADIUS ->
+                                path = live.outline(path, row.what == ROW_RADIUS) { decodeRecord(it).nodes[0].shape!!.path }
+                            ROW_STROKE_WIDTH -> width = live.width()
+                            ROW_STROKE_OPACITY -> strokeOpacity = live.opacity()
+                        }
+                    }
+                }
                 if (shape.fill.kind != PAINT_NONE) {
                     val argb = resolvePaint(shape.fill, shape.fillOpacity * mulOpacity, dark, rootCurrent, rowColors)
                     if ((argb ushr 24) != 0) {
                         fillPaint.color = argb
-                        canvas.drawPath(shape.path, fillPaint)
+                        canvas.drawPath(path, fillPaint)
                     }
                 }
-                if (shape.stroke.kind != PAINT_NONE && shape.width.isFinite() && shape.width > 0f) {
-                    val argb = resolvePaint(shape.stroke, shape.strokeOpacity * mulOpacity, dark, rootCurrent, rowColors)
+                if (shape.stroke.kind != PAINT_NONE && width.isFinite() && width > 0f) {
+                    val argb = resolvePaint(shape.stroke, strokeOpacity * mulOpacity, dark, rootCurrent, rowColors)
                     if ((argb ushr 24) != 0) {
                         strokePaint.color = argb
-                        strokePaint.strokeWidth = shape.width
+                        strokePaint.strokeWidth = width
                         strokePaint.strokeCap = shape.cap
                         strokePaint.strokeJoin = shape.join
                         strokePaint.strokeMiter = shape.miter
                         strokePaint.pathEffect = shape.dashEffect
-                        canvas.drawPath(shape.path, strokePaint)
+                        canvas.drawPath(path, strokePaint)
                     }
                 }
                 if (saved >= 0) canvas.restoreToCount(saved)
@@ -596,8 +616,16 @@ class ExactVectorRenderer internal constructor(private val files: ReleaseFiles) 
         val rows = Array(rowCount) {
             val site = r.int
             val what = r.get().toInt() and 0xFF
-            check(what <= 2) { "unknown vectors.bin dynamic row kind: $what" }
-            DynamicRow(site, what)
+            check(what <= if (BOUND_SHAPES) ROW_STROKE_OPACITY else ROW_CURRENT) {
+                "unknown vectors.bin dynamic row kind: $what"
+            }
+            var node = -1
+            if (BOUND_SHAPES && what >= ROW_PATH) {
+                check(r.remaining() >= 2) { "truncated vectors.bin dynamic row target" }
+                node = r.short.toInt() and 0xFFFF
+                check(node < nodeCount && isShape[node]) { "invalid vectors.bin dynamic row target: $node" }
+            }
+            DynamicRow(site, what, node)
         }
         return VectorRecord(
             hasViewBox = hasViewBox,
@@ -610,6 +638,7 @@ class ExactVectorRenderer internal constructor(private val files: ReleaseFiles) 
             nodes = nodes,
             roots = IntArray(rootList.size) { rootList[it] },
             rows = rows,
+            bound = if (BOUND_SHAPES) rows.filter { it.node >= 0 }.groupBy { it.node }.ifEmpty { null } else null,
         )
     }
 
@@ -727,6 +756,11 @@ class ExactVectorRenderer internal constructor(private val files: ReleaseFiles) 
     private companion object {
         const val KAPPA = 0.5522848f
         const val MIN_DASH_PERIOD = 1e-3
+        const val ROW_CURRENT = 2
+        const val ROW_PATH = 3
+        const val ROW_RADIUS = 4
+        const val ROW_STROKE_WIDTH = 5
+        const val ROW_STROKE_OPACITY = 6
         const val PAINT_NONE = 0
         const val PAINT_CURRENT = 1
         const val PAINT_COLOR = 2

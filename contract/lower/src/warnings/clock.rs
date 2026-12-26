@@ -103,6 +103,8 @@ impl Clock<'_> {
                     // A count, a position or a truth is no time.
                     Some(f) if f.returns() == "bool" => CONST,
                     Some(Stdlib::Length | Stdlib::IndexOf) => CONST,
+                    // An index chooses what is read and is not in the answer.
+                    Some(Stdlib::At | Stdlib::Slice) => args.first().map_or(UNSEEN, k),
                     _ => args
                         .iter()
                         .map(k)
@@ -478,7 +480,7 @@ pub(super) fn performance_now(
                 id: ID,
                 message: format!(
                     "the persisted state `{}` holds a time computed from `performanceNow()`, the milliseconds since this launch, which start again at 0 on every launch, so the kept value is wrong after a relaunch. Keep the wall-clock time, `time.epochAtZero + performanceNow()` (with `resource time = exactTime() as shape T` and `epochAtZero: number` in `T`), or a duration, `performanceNow() - start` (docs/recipes/timer-that-survives-relaunch.md)",
-                    s.name
+                    contract_syntax::scope::shown_state(&s.name)
                 ),
                 span: s.span,
             });

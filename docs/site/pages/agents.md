@@ -221,7 +221,21 @@ let server = LocalMcpHttp::bind(include_str!("app.json"), &token, move |cancelle
 
 The function runs for each new client, one at a time. Return a new `McpSession`, or `None` to refuse. Call `cancelled(wait)` while you wait for an answer, and return `None` when it returns `true`. Dropping the handle closes the listener.
 
-Give the client the URL that `server.url()` returns, which can differ from the one in `app.json`, and the token, which it sends as `Authorization: Bearer <token>`. Other accounts on the Mac can reach the port, so keep the token where they cannot read it, such as the Keychain. The listener refuses requests from web pages, requests without the token and messages over 65,536 bytes.
+To name the client in your question, or to accept a file inside a message, open the listener with options:
+
+```rust
+let server = LocalMcpHttp::options(include_str!("app.json"), &token)
+    .max_message_bytes(24 * 1024 * 1024)
+    .bind(move |client, cancelled| {
+        ask_the_user_about(&client.name, cancelled).then(|| new_session())
+    })?;
+```
+
+`client.name` and `client.version` are what the client says about itself, and any program can claim any name. The limit is 65,536 bytes unless you set it, and at most 67,108,864. Set what your largest operation needs, because the app holds up to 16 messages at once.
+
+To show which object a call acts on, name the argument that identifies it with `session.set_subject("renameNote", "id")`. Its value is then the `subject` of the `ApprovalRequest` and of the entry in `audit_log()`.
+
+Give the client the URL that `server.url()` returns, which can differ from the one in `app.json`, and the token, which it sends as `Authorization: Bearer <token>`. Other accounts on the Mac can reach the port, so keep the token where they cannot read it, such as the Keychain. The listener refuses requests from web pages, requests without the token and messages over the limit.
 
 `store.rs` reaches `LocalMcpHttp` through the Rust library that `rust.module.package` names, which must depend on `exact-agent-mcp` and export it. App Sandbox blocks a listener unless the app is signed with `com.apple.security.network.server`.
 

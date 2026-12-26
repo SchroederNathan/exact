@@ -18,6 +18,14 @@ pub(super) struct Motion {
 }
 
 impl Motion {
+    pub fn scale(&self) -> [f64; 2] {
+        [self.scale.x, self.scale.y]
+    }
+
+    pub fn transitions(&self) -> &Transitions {
+        &self.transitions
+    }
+
     pub fn read(
         style: exact_core_engine::MotionStyle,
         plan: &exact_plan::Plan,
@@ -65,6 +73,9 @@ struct Moved {
     animations: Animations,
     paint: exact_scene::Paint,
     shown: [Value; 5],
+    /// The opacity and the scale at rest that the style sheet draws, because they change under
+    /// the pointer.
+    styled: [Option<Value>; 2],
     cover: native::Background,
     /// GTK last placed the widget away from its layout.
     posed: Cell<bool>,
@@ -103,27 +114,62 @@ impl Moved {
     fn show(&mut self, slot: Slot, value: Value) {
         self.shown[SLOTS.iter().position(|s| *s == slot).unwrap()] = value;
         match slot {
-            Slot::Opacity => self.widget.set_opacity(value.x.clamp(0., 1.)),
-            Slot::BackgroundColor => {
-                let fill = u32::from_be_bytes(value.to_rgba8());
-                let mut cover = String::new();
-                if fill != self.paint.background_light {
-                    write!(cover, "background: #{fill:08x}; transition: none;").unwrap();
-                    // A box at rest without a fill has no corners of its own.
-                    native::push_radii(&mut cover, &self.paint);
-                }
-                self.cover.cover(&self.widget, cover);
+            Slot::Opacity => {
+                let shown = if self.styled[0] == Some(value) {
+                    1.
+                } else {
+                    value.x
+                };
+                self.widget.set_opacity(shown.clamp(0., 1.));
+                self.recover();
             }
+            Slot::BackgroundColor => self.recover(),
             // GTK still picks a box that a zero factor leaves no area.
-            Slot::Scale => self
-                .widget
-                .set_child_visible(value.x != 0. && value.y != 0.),
+            Slot::Scale => {
+                let seen = value.x != 0. && value.y != 0.;
+                self.widget
+                    .set_child_visible(seen || self.styled[1] == Some(value));
+                self.recover();
+            }
             _ => {}
         }
     }
 
+    /// Draw over the widget's style sheet what is on the way to it.
+    fn recover(&mut self) {
+        let [opacity, _, scale, _, colour] = self.shown;
+        let fill = u32::from_be_bytes(colour.to_rgba8());
+        let mut cover = String::new();
+        if fill != self.paint.background_light {
+            write!(cover, "background: #{fill:08x};").unwrap();
+            // A box at rest without a fill has no corners of its own.
+            native::push_radii(&mut cover, &self.paint);
+        }
+        let [faded, scaled] = self.styled;
+        if faded.is_some_and(|rest| rest != opacity) {
+            cover.push_str("opacity: 1;");
+        }
+        if scaled.is_some_and(|rest| rest != scale) {
+            cover.push_str("transform: none;");
+        }
+        if !cover.is_empty() {
+            cover.push_str("transition: none;");
+        }
+        self.cover.cover(&self.widget, cover);
+    }
+
+    /// The scale that the style sheet does not draw.
+    fn scale(&self) -> Value {
+        if self.styled[1] == Some(self.shown[2]) {
+            Value::new(1., 1.)
+        } else {
+            self.shown[2]
+        }
+    }
+
     fn rests(&self) -> bool {
-        self.shown[1..4] == [Value::ZERO, Value::new(1., 1.), Value::ZERO]
+        [self.shown[1], self.scale(), self.shown[3]]
+            == [Value::ZERO, Value::new(1., 1.), Value::ZERO]
     }
 
     /// GTK draws and picks with the transform of the last allocation.
@@ -138,7 +184,8 @@ impl Moved {
         let Some(parent) = w.parent().and_downcast::<Fixed>() else {
             return;
         };
-        let [_, by, scale, turn, _] = self.shown;
+        let [_, by, _, turn, _] = self.shown;
+        let scale = self.scale();
         let (wide, high) = (self.size.0 as f32, self.size.1 as f32);
         let part = |pixels: f64, percent: f64, side: f32| {
             pixels as f32 + percent as f32 / 100. * side + side / 2.
@@ -443,6 +490,13 @@ impl Play for Rc<Player> {
         let state = &mut *state;
         let paint = c.background.unwrap_or_default();
         let size = (c.rect.w, c.rect.h);
+        let opacity = Value::scalar(c.meta.opacity.clamp(0., 1.).into());
+        let styled = c.hover.as_ref().map_or([None; 2], |h| {
+            [
+                h.fades().then_some(opacity),
+                h.scales().then_some(motion.scale),
+            ]
+        });
         let before = state.boxes.remove(&key).filter(|m| m.widget == *widget);
         state.boxes.insert(
             key,
@@ -453,6 +507,7 @@ impl Play for Rc<Player> {
                 exit: motion.exit.clone(),
                 leaving: None,
                 paint,
+                styled,
                 posed: Cell::new(before.as_ref().is_some_and(|m| m.posed.get())),
                 cover: before.map(|m| m.cover).unwrap_or_default(),
                 shown: [
@@ -472,7 +527,7 @@ impl Play for Rc<Player> {
         state.engine.set_translate_box(key, Some(sides));
         let [r, g, b, a] = paint.background_light.to_be_bytes();
         for (property, value) in SLOTS.into_iter().zip([
-            Value::scalar(c.meta.opacity.clamp(0., 1.).into()),
+            opacity,
             motion.translate,
             motion.scale,
             motion.rotate,

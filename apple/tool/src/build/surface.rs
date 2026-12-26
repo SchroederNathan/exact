@@ -1,47 +1,18 @@
-//! `surfaces` in `app.json`: canvases that an app's own Rust type draws (LLP 1009). The
-//! world table has a row for each, whose value is the type's path and so holds a `::`.
-use super::world::{crate_name, dependency, package_name};
+//! The canvases that an app's own Rust types draw (LLP 1009). The world table has a row for each.
+use super::core_archive::artifacts;
+use super::world::{dependency, package_name};
 use super::*;
+pub(super) use contract::surfaces::{crate_name, drawer};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::process::{Command, Stdio};
 
 mod linux;
+mod web;
 pub use linux::library as linux_library;
+pub use web::{crates, module as web_module, Module as WebModule};
 
 type Rows = BTreeMap<String, String>;
-
-/// The crate and the path of the type that draws a row, or None for a world's package.
-pub(super) fn drawer(row: &str) -> Option<(&str, &str)> {
-    row.split_once("::").map(|(krate, _)| (krate, row))
-}
-
-/// Adds the declared surfaces to the declared worlds.
-pub(super) fn declared(manifest: &serde_json::Value, rows: &mut Rows) -> Result<()> {
-    if let Some(name) = rows.keys().find(|name| drawer(&rows[*name]).is_some()) {
-        return Err(format!("worlds.{name} names a Rust type. Move it to surfaces.").into());
-    }
-    let_or_return!(Some(raw) = manifest.get("surfaces") => Ok(()));
-    let map = raw
-        .as_object()
-        .ok_or("surfaces must be an object mapping canvas surface names to Rust types")?;
-    for (name, path) in map {
-        let path = path
-            .as_str()
-            .filter(|path| drawer(path).is_some())
-            .filter(|path| {
-                path.split("::")
-                    .all(|part| crate_name(part).as_deref() == Some(part))
-            })
-            .ok_or_else(|| {
-                format!("surfaces.{name} must name a crate and its type, such as meter_view::Meter")
-            })?;
-        reject_if!(name.trim().is_empty() => "surfaces needs a canvas surface name for {path}");
-        reject_if!(rows.insert(name.clone(), path.into()).is_some() =>
-            "{name:?} is in \"surfaces\" and in \"worlds\". Keep one.");
-    }
-    Ok(())
-}
 
 /// Whether an app's own type draws one of the rows.
 pub fn has_drawer(rows: &Rows) -> bool {
@@ -84,9 +55,7 @@ pub fn canvas_refusals(plan: &exact_plan::Plan, rows: &Rows) -> Vec<String> {
     {
         let name = plan.str(plan.surface(id).name);
         match rows.get(name).map(|row| drawer(row)) {
-            None if any => refusals.insert(format!(
-                "surface {name:?} has no drawer. Name its Rust type under \"surfaces\" in app.json."
-            )),
+            None if any => refusals.insert(contract::surfaces::undrawn(name)),
             None | Some(None) if fails.contains(&node) => refusals.insert(format!(
                 "surface {name:?} raises no error. Remove error= from its canvas."
             )),
@@ -194,8 +163,9 @@ pub(super) fn shader_file(index: usize) -> String {
 
 /// Compiles the pipelines that each surface declares, and answers their bundles. The program
 /// that does it links the surface's crate, so the crate must build here. `target` is the
-/// name that a world's `bake_shaders` takes or [`linux::TARGET`], and `crate_dir` holds the
-/// world table, which on Apple platforms also includes the app's fonts.
+/// name that a world's `bake_shaders` takes, [`linux::TARGET`] or [`web::TARGET`], for which the
+/// program checks the shaders alone. `crate_dir` holds the world table, which on Apple platforms also
+/// includes the app's fonts.
 pub(super) fn bake(
     root: &Path,
     (rows, given): (&Rows, &Given),
@@ -209,6 +179,7 @@ pub(super) fn bake(
         "ios" => metal("Ios"),
         "ios-sim" => metal("IosSimulator"),
         linux::TARGET => linux::shaders(),
+        web::TARGET => String::new(),
         _ => metal("MacOs"),
     };
     let mut crates = BTreeMap::<&str, Vec<(usize, &str, &str)>>::new();
@@ -217,7 +188,7 @@ pub(super) fn bake(
             crates.entry(krate).or_default().push((index, name, path));
         }
     }
-    if !crates.is_empty() {
+    if !crates.is_empty() && target != web::TARGET {
         let fonts = format!("&[\n{}]\n", given.fonts);
         fs::write(crate_dir.join(FONTS), fonts)?;
     }
@@ -277,6 +248,10 @@ pub(super) fn bake(
                 .flatten()
                 .map(|call| format!("&{call:?}, "))
                 .collect();
+            if target == web::TARGET {
+                writeln!(source, "        ({file:?}, exact_gpu_bake::check_surface::<{path}>({name:?}, {krate:?}, &[{calls}]).map(|()| Vec::new())),").unwrap();
+                continue;
+            }
             writeln!(source, "        ({file:?}, exact_gpu_bake::bake_surface::<{path}>({name:?}, {krate:?}, {platform}, &[{calls}])),").unwrap();
         }
         source.push_str("    ])\n}\n");
@@ -323,6 +298,31 @@ fn cargo(root: &Path) -> Result<Command> {
         }
     }
     Ok(cargo)
+}
+
+/// The file of `package` that ends in `extension`, where Cargo's messages say it wrote it.
+fn built(messages: &[u8], package: &str, extension: &str) -> Option<PathBuf> {
+    let messages = String::from_utf8_lossy(messages);
+    artifacts(&messages, &package.replace('-', "_"))
+        .filter_map(|row| {
+            let mut files = row["filenames"]
+                .as_array()?
+                .iter()
+                .filter_map(|f| f.as_str());
+            files.find(|f| f.ends_with(extension)).map(PathBuf::from)
+        })
+        .last()
+}
+
+/// The files that Cargo's record of a build lists, where a space in a name has a backslash.
+fn sources(record: &str) -> impl Iterator<Item = PathBuf> + '_ {
+    let files = record.split_once(": ").map_or("", |(_, files)| files);
+    let files = files.trim_end().replace("\\ ", "\0");
+    let files: Vec<_> = files.split(' ').map(|f| f.replace('\0', " ")).collect();
+    files
+        .into_iter()
+        .filter(|f| !f.is_empty())
+        .map(PathBuf::from)
 }
 
 fn path_dependency(path: &Path) -> toml::Value {

@@ -73,6 +73,9 @@ pub struct Node {
     pub press: Option<(u8, [f32; 2], u32)>,
     /// The control whose press the row shows, or zero for the node itself.
     pub press_control: u32,
+    /// Flags, the elements whose hover shows the paint and the text colour, `[opacity, scale x,
+    /// scale y]`, and the background, the four border sides and the text colour in ARGB.
+    pub hover: Option<(u32, [u32; 2], [f32; 3], [u32; 6])>,
     pub backdrop: f32,
     pub solid: u32,
     pub radii: [f32; 4],
@@ -163,6 +166,8 @@ pub struct Mirror {
     pub revision: u64,
     pub roots: Vec<u32>,
     pub nodes: HashMap<u32, Node>,
+    /// The elements that the last change took out and that play an exit, each with its keyframes.
+    pub leaving: Vec<(Node, String)>,
     pub entries: Vec<Entry>,
     pub reveals: Vec<[u32; 6]>,
     pub glyph_lines: HashMap<u32, String>,
@@ -269,6 +274,12 @@ impl Mirror {
         let revision = r.u64();
         let _generation = r.u32();
         let frame_kind = r.u8();
+        self.leaving = (0..if frame_kind == 3 { r.u32() } else { 0 })
+            .map(|_| {
+                let id = r.u32();
+                (self.nodes[&id].clone(), r.string())
+            })
+            .collect();
         if frame_kind == 2 {
             assert_eq!(r.u32(), exact_android::POSN_MAGIC, "POSN frame magic");
             let count = r.u32() as usize;
@@ -298,7 +309,7 @@ impl Mirror {
                 still: false,
             };
         }
-        let whole = frame_kind != 0;
+        let whole = frame_kind == 1;
         if whole {
             self.nodes.clear();
             self.glyph_lines.clear();
@@ -472,6 +483,13 @@ impl Mirror {
                     let press = (flags, [r.f32(), r.f32()], r.u32());
                     has_hints = r.u8();
                     press
+                });
+                node.hover = (has_hints == 0x29).then(|| {
+                    let (flags, owners) = (r.u32(), [r.u32(), r.u32()]);
+                    let factors = [r.f32(), r.f32(), r.f32()];
+                    let look = (flags, owners, factors, std::array::from_fn(|_| r.u32()));
+                    has_hints = r.u8();
+                    look
                 });
                 node.actions = Vec::new();
                 if has_hints == 0x23 {
@@ -762,10 +780,14 @@ impl Mirror {
                 let ovs = r.u32() as usize;
                 for _ in 0..ovs {
                     let _rel = r.u32();
-                    let _pflags = r.u8();
+                    let pflags = r.u8();
                     let _fill = r.u32();
                     let _stroke = r.u32();
                     let _pcur = r.u32();
+                    if pflags & 8 != 0 {
+                        let _scalars = [r.f32(), r.f32(), r.f32()];
+                        let _outline = r.string();
+                    }
                 }
             }
         }

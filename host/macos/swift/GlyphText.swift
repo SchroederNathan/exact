@@ -35,6 +35,8 @@ final class MacGlyphTextView: SceneBitmapView, MacTextRaster, MacBorderSurface, 
   private var cachedGlyphBounds: (session: UnsafeMutableRawPointer, end: CGFloat, right: CGFloat)?
   var axHidden: Bool = false
   var pointerEventsNone = false
+  /// `user-select` asks for the selection that every glyph text offers.
+  var keepsPress = false
 
   /// Static text never enters the Tab key-view loop (`LLP 1252` D3.1).
   override var acceptsFirstResponder: Bool { false }
@@ -46,7 +48,7 @@ final class MacGlyphTextView: SceneBitmapView, MacTextRaster, MacBorderSurface, 
       guard let box = $0 as? SceneBoxView else { return false }
       return box.isPressable && !box.isDisabled
     }
-    return isInsidePressableControl ? nil : hit
+    return isInsidePressableControl || !keepsPress && macMovesWindow(self) == true ? nil : hit
   }
 
   func resetForRecycle(keeping wire: String? = nil) {
@@ -62,6 +64,7 @@ final class MacGlyphTextView: SceneBitmapView, MacTextRaster, MacBorderSurface, 
     }
     axHidden = false
     pointerEventsNone = false
+    keepsPress = false
     if !axIdentifier.isEmpty { setAccessibilityIdentifier("") }
     if appearance != nil { appearance = nil }
   }

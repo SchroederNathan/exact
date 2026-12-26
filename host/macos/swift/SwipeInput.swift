@@ -37,7 +37,9 @@
     let card = path.first {
       $0.pointerTarget.swipes || $0.pointerTarget.touch & 4 != 0 || grip($0.nodeId)
     }
-    guard let card, card.pointerTarget.swipes, !grip(card.nodeId) else { return known }
+    guard let card, card.pointerTarget.swipes, !grip(card.nodeId),
+      macMovesWindow(hit, unless: card) != true
+    else { return known }
     // A press can belong to a button in the card, to the card or to a button around it.
     let button = path.first(where: \.isPressable)
     let owner = known?.owner ?? (button?.isDisabled == false ? button : nil) ?? card

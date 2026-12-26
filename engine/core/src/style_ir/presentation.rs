@@ -35,6 +35,11 @@ impl TextPresentation {
     pub fn paired_ink(self) -> bool {
         self.presence & 32 != 0
     }
+    /// The same text in a light and dark colour that a host found for its role.
+    pub fn with_pair(mut self) -> Self {
+        self.presence = self.presence & !16 | 32;
+        self
+    }
     pub(crate) fn ink_flags(self) -> u8 {
         (self.presence & (16 | 32)) >> 1
     }

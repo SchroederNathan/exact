@@ -1,10 +1,10 @@
 # LLP 1009: The GPU canvas
 
 **Type:** RFC
-**Status:** Partly built: the trait, its test stage, the grid of text cells and the iOS, macOS and Linux hosts
-**Systems:** a canvas's drawer (`gpu/surface`); a grid of text cells for one (`gpu/cells`); its adapter to the frame thread (`game/surface`); the build's shader bake (`gpu/bake`); the Apple world table (`apple/world`); the Linux library (`game/surface/linux`) and the GTK window that loads it (`host/linux`)
+**Status:** Partly built: the trait, its test stage, the grid of text cells and the iOS, macOS, Linux and web hosts
+**Systems:** a canvas's drawer (`gpu/surface`); a grid of text cells for one (`gpu/cells`); its adapter to the frame thread (`game/surface`); the build's shader bake (`gpu/bake`); the Apple world table (`apple/world`); the Linux library (`game/surface/linux`) and the GTK window that loads it (`host/linux`); the browser's worker (`gpu/surface/web`)
 **Related:** LLP 1172 (P9, P11, P12); LLP 1183 D0 to D2; LLP 1187.000 A14; LLP 1221.000 D6
-**Governs:** `gpu/surface/`, `gpu/cells/`, `game/surface/`, `gpu/bake/src/surface.rs`, `apple/world/src/surface.rs`, `apple/surface/`, `apple/tool/src/build/surface.rs`, `apple/tool/src/build/surface/linux.rs`, `game/os-text/src/apple_glyphs.rs`, `game/surface/linux/`, `host/linux/api/src/surfaces.rs`, `host/linux/src/desktop/surface.rs`, `cli/src/ops/linux/surface.rs`, `apps/surface-meter/`
+**Governs:** `gpu/surface/`, `gpu/cells/`, `game/surface/`, `gpu/bake/src/surface.rs`, `apple/world/src/surface.rs`, `apple/surface/`, `apple/tool/src/build/surface.rs`, `apple/tool/src/build/surface/`, `contract/cli/src/surfaces.rs`, `cli/src/web_surfaces.rs`, `web/src/world_surface.rs`, `game/os-text/src/apple_glyphs.rs`, `game/surface/linux/`, `host/linux/api/src/surfaces.rs`, `host/linux/src/desktop/surface.rs`, `cli/src/ops/linux/surface.rs`, `apps/surface-meter/`
 
 ## Properties
 
@@ -21,6 +21,7 @@
 | `1009/cells-keep-their-glyphs` | No cell shows the glyph of another, however many characters pass (D13). | `cargo test --manifest-path gpu/Cargo.toml -p exact-gpu-cells --test grid` | holds |
 | `1009/glyphs-by-name` | A surface draws in the font that it names: the system's monospaced one, whose ASCII characters are all as wide as its metrics say, or one that the Contract declares (D11). | `cargo test --manifest-path game/Cargo.toml -p exact-game-os-text apple_glyphs` | holds |
 | `1009/linux-canvas` | On Linux a surface draws in the size and place of its canvas, hears the wheel, a press, a key and a message, and answers through `message=` and `error=`. In ten seconds at rest it draws nothing and the window gets no picture (D3, D16). | `xvfb-run -a dbus-run-session -- python3 host/linux/trials/gtk/surface_test.py "$EXACT"` | holds |
+| `1009/web-rests` | In a browser a surface at rest asks for no animation frame, and one without WebGPU tells `error=` once (D17). | `bun test gpu/surface/web/tests/surface-browser.test.mjs` | holds |
 
 ## Summary
 
@@ -120,6 +121,9 @@ baked bundle gives each pipeline's shader key by the pipeline's place in `PIPELI
 therefore be the same for every target. A bundle baked for a list of another length is refused, and so
 is a shader that `draw` makes from WGSL.
 
+On the web the browser compiles the WGSL, so the module keeps it, and the build checks each shader
+without baking it.
+
 **D10. Render pipelines only.** Compute waits for a user.
 
 ## 4. Text
@@ -143,6 +147,10 @@ On Apple platforms `game/os-text` implements it with Core Text:
   is not imitated, as in the app's text.
 - A character that the font lacks comes from Core Text's fallback fonts. One that no font has gives no
   bitmap, and the grid leaves its cell blank.
+
+In a browser a 2D canvas in the surface's worker draws the text. The worker does not see the page's
+fonts, so it loads the Contract's faces itself before `new`. A browser imitates a style that a family
+lacks, so the worker picks the nearest face by the rule above and asks for that face's own style.
 
 The host hands the source over at run time, so every app with a surface links it, which is 12 KB of code.
 
@@ -174,7 +182,8 @@ no gap between them.
 |---|---|
 | iOS, macOS | Built. A view in the canvas's node, arguments, fingers, mouse, wheel, pinch, keys, focus, `postMessage`, `message=`, `error=`, `exactSurface`, the described text and glyphs. iOS gives no momentum after a scroll with a trackpad. |
 | Linux | Built for the GTK window (D16). As iOS and macOS, except that glyphs come from installed fonts alone. |
-| Android, web, Windows | `exact check` refuses `surfaces` by name |
+| Web | Built. A worker for each canvas, with all of the above. The browser gives no phase and no momentum of a scroll, and no pinch of a trackpad in Safari. |
+| Android, Windows | `exact check` refuses `surfaces` by name |
 
 **D16. On Linux the surfaces are a library beside the app.** The window's program comes from the
 toolchain and cannot link the app's crate. `exact build linux` therefore compiles the crate and its
@@ -182,6 +191,22 @@ SPIR-V to `surface.so` and writes the digest of that file into the app, which th
 it loads the file. The window and the library meet at a versioned C interface, as for a game (LLP
 1231.000 D11). The surface draws on a Vulkan device of its own, on its own thread, and hands the window
 a copy of the pixels in the canvas's physical size. A surface at rest hands over nothing.
+
+**D17. A browser runs a surface in a worker, over `gpu/ring`.** `gpu/surface/web` is a WebAssembly host
+for any `Surface`. It drives `Runner` itself, because the mount of D2 paces a native frame thread and
+would bring the games' session with it.
+
+- `exact build web` links the surfaces of one app into one module, in the order of their names, and a
+  canvas's options say which one it is. The files are published under the digest of their contents.
+- The worker and the module load when the canvas first meets the screen. The worker presents to the
+  canvas through an `OffscreenCanvas`, and asks for no frame while the canvas is off the screen or has
+  no size, or while its page is hidden.
+- `session_new` only allocates. `open` then mounts the surface, because the glue of wasm-bindgen takes
+  the module's exports after it is instantiated, and `new` may call it.
+- The publisher runs no compiler, so the CLI hands it a function that runs Cargo, on a crate that it
+  writes under the app's `target`.
+- A crate that uses wasm-bindgen gets that tool's glue beside the module. Another crate needs no tool.
+- An app that mounts no surface publishes the bytes that it had.
 
 Each mounted surface has its own device and thread; sharing a device is deferred (LLP 1221.000 D6). One
 at a time is supported, since two have not been measured.

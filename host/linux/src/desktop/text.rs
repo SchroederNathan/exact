@@ -24,6 +24,7 @@ pub(super) fn runs(
     node: u32,
     title: &mut String,
 ) -> Vec<Run> {
+    let hover = native::hover::ink_owner(scene, node);
     let mut runs = Vec::new();
     let mut first = Some((node, palette));
     let mut stack = Vec::new();
@@ -45,10 +46,12 @@ pub(super) fn runs(
             runs.reserve_exact(1);
         }
         exact_core_plan::presentation::append_caption(title, raw, m.white_space);
+        // A run that changes with the whole text takes its colour from the widget.
+        let follows = hover.is_some() && native::hover::ink_owner(scene, id) == hover;
         runs.push(from_meta(
             m,
             title.len() as u32,
-            palette.text_ink(scene, id),
+            palette.text_ink(scene, id).filter(|_| !follows),
             language(scene, id),
         ));
     }
@@ -67,7 +70,10 @@ pub(super) fn attrs(c: &Control) -> pango::AttrList {
         start = run.end;
     }
     if c.runs.is_empty() {
-        let mut run = from_meta(&c.meta, u32::MAX, c.ink, c.language);
+        let ink = c
+            .ink
+            .filter(|_| !c.hover.as_ref().is_some_and(|h| h.inks()));
+        let mut run = from_meta(&c.meta, u32::MAX, ink, c.language);
         run.face.size = c.font.unwrap_or_default();
         if let Some(style) = c.style {
             run.face.weight = style.weight as u16;

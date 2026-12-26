@@ -1,7 +1,7 @@
 use super::{finding, finding_sites, run, Files};
 
-/// One named style serves every target. The web draws the hover and focus looks, and the
-/// other hosts show the resting style.
+/// One named style serves every target. A host shows the resting style for the rows that it does
+/// not draw.
 const SHARED: &[u8] = br##"style Tool:
   padding=8  background-color="light-dark(#f1f3f5, #1c1f24)"
   :hover:

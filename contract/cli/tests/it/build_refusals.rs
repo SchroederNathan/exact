@@ -118,6 +118,42 @@ component App:
 }
 
 #[test]
+fn the_accept_header_of_a_stream_selects_ndjson_and_nothing_else() {
+    let app = App::new("event-stream-accept");
+    app.write(
+        "app.json",
+        r#"{"app":{"id":"dev.exact.test","name":"Test"},
+          "event_streams":{"value":{"on_event":"record"}}}"#,
+    );
+    let rows = |header: &str| {
+        let source = format!(
+            r#"source updates(kind: string) -> string:
+  url "https://example.test/updates"
+{header}component App:
+  resource value = updates("application/x-ndjson") as shape string else empty()
+  state count = 0
+  action record:
+    count = count + 1
+  view:
+    text `${{count}} ${{value}}`
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        contract::Manifest::read(&app.0)
+            .unwrap()
+            .native_streams(&plan, true)
+    };
+    assert_eq!(rows("").unwrap(), "value record - - 60000 0 0");
+    let ndjson = rows("  header \"accept\" \"Application/X-NDJSON\"\n");
+    assert_eq!(ndjson.unwrap(), "value record - - 60000 0 1");
+    // The build chooses the reader, so an argument cannot name the format.
+    for value in ["application/json", "{kind}"] {
+        let refusal = rows(&format!("  header \"Accept\" \"{value}\"\n")).unwrap_err();
+        assert!(refusal.contains("`application/x-ndjson`"), "{refusal}");
+    }
+}
+
+#[test]
 fn typescript_requires_tools_and_names_the_entry_that_refuses_the_module() {
     let app = App::new("typescript-unsupported");
     app.write(

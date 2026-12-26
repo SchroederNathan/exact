@@ -3,6 +3,7 @@ package exact.android
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.os.Looper
 import android.text.InputType
 import android.view.KeyEvent
 import android.view.View
@@ -17,6 +18,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -181,9 +183,11 @@ class VerticalInputTest {
         heard("input かな")
         keyboard.commitText("仮名", 1)
         heard("input 仮名")
-        keyboard.commitText("\n", 1)
-        heard()
         keyboard.performEditorAction(EditorInfo.IME_ACTION_DONE)
+        heard("submit 仮名")
+        // Gboard sends this for Enter on a number pad.
+        keyboard.commitText("\n", 1)
+        shadowOf(Looper.getMainLooper()).idle()
         heard("submit 仮名")
     }
 

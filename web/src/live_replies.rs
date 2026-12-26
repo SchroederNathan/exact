@@ -166,6 +166,10 @@ impl Replies {
     pub fn has_streams(&self) -> bool {
         !self.streams.is_empty()
     }
+    /// Whether a stream reads a value from each line.
+    fn reads_ndjson(&self) -> bool {
+        self.streams.values().any(|s| s.ndjson)
+    }
     /// The first resource that follows a stream.
     pub fn stream(&self) -> Option<StrId> {
         self.streams.keys().next().copied()
@@ -374,6 +378,7 @@ pub fn stream_callbacks(plan: &Plan, census: &mut Census) -> String {
     let mut js = String::new();
     let replies = &plan.facts.replies;
     if !replies.streams.is_empty() {
+        let ndjson = replies.reads_ndjson();
         js.push_str("const eventStreams={");
         for (index, row) in plan.resources.iter().enumerate() {
             let Some(stream) = replies.streams.get(&row.name) else {
@@ -393,9 +398,15 @@ pub fn stream_callbacks(plan: &Plan, census: &mut Census) -> String {
                 })
             });
             js.push_str(&format!(
-                "{index}:{{{}{}idle:{},event:{event},open:{open},end:{end}}},",
+                "{index}:{{{}{}{}idle:{},event:{event},open:{open},end:{end}}},",
                 crate::control_emission::pick(stream.socket_url.is_some(), "socket:true,"),
                 crate::control_emission::pick(stream.reconnect, "reconnect:true,"),
+                if ndjson && stream.socket_url.is_none() {
+                    let lines = crate::control_emission::pick(stream.ndjson, "ndjson:true,");
+                    format!("{lines}media:{},", quote(stream.media()))
+                } else {
+                    String::new()
+                },
                 stream.idle
             ));
         }
@@ -470,7 +481,7 @@ fn theme_colors(plan: &Plan) -> String {
     out
 }
 
-pub fn emit(plan: &Plan, picks: bool, callbacks: &str, js: &mut String) {
+pub fn emit(plan: &Plan, picks: bool, callbacks: &str, development: bool, js: &mut String) {
     let replies = &plan.facts.replies;
     if !callbacks.is_empty() {
         js.push_str(callbacks);
@@ -498,6 +509,9 @@ pub fn emit(plan: &Plan, picks: bool, callbacks: &str, js: &mut String) {
         }
         let events = select(include_str!("event_stream.js"));
         let events = select_template(&events, "socket", sockets);
+        let events = select_template(&events, "ndjson", replies.reads_ndjson());
+        // `exact test web` holds requests, and only this mark tells it which ones stay open.
+        let events = select_template(&events, "development", development);
         js.push_str(&select_template(
             &events,
             "sse",

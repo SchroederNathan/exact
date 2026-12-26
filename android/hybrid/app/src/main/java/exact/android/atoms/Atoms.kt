@@ -320,8 +320,9 @@ internal fun CanvasPrimitives.textLeading(node: SceneNode, layout: StaticLayout)
 internal fun ExactCanvasView.layAtoms(node: SceneNode, width: Float) {
     val atoms = node.atoms ?: return
     val wide = ceil(width).toInt().coerceAtLeast(1)
-    if (node.cachedLayout != null && node.cachedLayoutWidthPx == wide) return
     val ink = if (node.hasTextColor) node.textColor else ink()
+    val laid = node.cachedLayout
+    if (laid != null && node.cachedLayoutWidthPx == wide && (!HOVER_LOOK || laid.showsInk(ink))) return
     val measurer = primitives.measurer
     val icons = AtomIcons(images, symbols)
     val limit = if (node.cutsLine) Int.MAX_VALUE else wide

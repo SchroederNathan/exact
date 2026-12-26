@@ -200,14 +200,14 @@ fn binding_in<const SELECT: u32>(
         }
         (Lower::PlaceholderColour, Value::Str(s)) if SELECT & STYLE_MASK != 0 => {
             let raw = exact_plan::Value::str(plan.str(s));
-            let value = resolve_theme_literal(plan, binding, links.theme, raw);
+            let value = resolve_theme_literal(plan, binding, &links, raw);
             let decl = styles?(plan, binding, &value)?;
             matches!(decl.in_modes()[0], Declaration::PlaceholderColour(_))
                 .then_some(Binding::NoLayout)
         }
         (Lower::Paint(_), _) if SELECT & STYLE_MASK != 0 => {
             let value = crate::literal_value(plan, binding)?;
-            let value = resolve_theme_literal(plan, binding, links.theme, value);
+            let value = resolve_theme_literal(plan, binding, &links, value);
             let decl = links
                 .styles
                 .and_then(|s| s.metric?(plan, binding, &value, links.style_column?))
@@ -239,7 +239,9 @@ fn binding_in<const SELECT: u32>(
                 Value::Str(s) => {
                     let raw = plan.str(s);
                     let named = theme.and_then(|t| {
-                        if id == StylePropId::FIELD_SIZING {
+                        if id == StylePropId::FIELD_SIZING
+                            || crate::theme::follows_accent(&links, plan, raw)
+                        {
                             None
                         } else if t.contextual {
                             crate::theme::token(plan, raw, true)
@@ -282,8 +284,10 @@ fn binding_in<const SELECT: u32>(
                     _ => {}
                 }
             }
-            let original =
-                resolve_theme_literal(plan, binding, theme, crate::literal_value(plan, binding)?);
+            let mut original = crate::literal_value(plan, binding)?;
+            if theme.is_some() {
+                original = resolve_theme_literal(plan, binding, &links, original);
+            }
             // The controller supplies outer margins separately. Inside a card
             // the cell and its separator share the platform's text inset.
             let grouped = !binding.written
@@ -514,12 +518,15 @@ pub(super) fn scene<'a, const SELECT: u32>(
 fn resolve_theme_literal(
     plan: &Plan,
     binding: &BindingsRow,
-    theme: Option<crate::ThemeLink>,
+    links: &Links,
     value: exact_plan::Value,
 ) -> exact_plan::Value {
-    match theme {
-        Some(t) => (t.themed)(plan, &[], Field::HostStyle(binding.id), value),
-        None => value,
+    let kept = |name| crate::theme::follows_accent(links, plan, name);
+    match links.theme {
+        Some(t) if !value.as_str().is_some_and(kept) => {
+            (t.themed)(plan, &[], Field::HostStyle(binding.id), value)
+        }
+        _ => value,
     }
 }
 

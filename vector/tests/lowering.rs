@@ -360,7 +360,7 @@ fn baking_keeps_the_fixture_and_names_the_bound_path_target() {
 }
 
 #[test]
-fn only_android_refuses_each_bound_shape_property() {
+fn a_bound_shape_draws_on_each_host() {
     for (shape, property) in [
         ("path d=outline", "d"),
         ("polyline points=outline", "points"),
@@ -374,7 +374,6 @@ fn only_android_refuses_each_bound_shape_property() {
         ("rect width=value height=10 rx=3", "width"),
         ("circle r=2 stroke=\"red\" stroke-width=value", "stroke-width"),
         ("circle r=2 stroke=\"red\" stroke-opacity=value", "stroke-opacity"),
-        ("path d=\"M0 0h9\" stroke=\"red\" stroke-dasharray=2 stroke-dashoffset=value", "stroke-dashoffset"),
     ] {
         let p = contract::compile(&format!(
             r#"component App:
@@ -386,13 +385,25 @@ fn only_android_refuses_each_bound_shape_property() {
 "#
         ))
         .unwrap();
-        exact_vector::bake_uikit(&p).expect(shape);
-        exact_vector::bake(&p).expect(shape);
-        let refusal = exact_vector::bake_android(&p).expect_err(shape);
-        assert!(
-            refusal.contains(&format!("a dynamic {property};")) && refusal.contains("literal"),
-            "{shape}: {refusal}"
-        );
+        let android = exact_vector::bake_android(&p).expect(shape);
+        for bake in [exact_vector::bake, exact_vector::bake_appkit, exact_vector::bake_uikit] {
+            assert_eq!(android, bake(&p).expect(shape), "{shape}");
+        }
+        assert!(exact_vector::lower::binds_shapes(&p), "{shape}");
+        let outline = !["r", "stroke-width", "stroke-opacity"].contains(&property);
+        assert_eq!(exact_vector::lower::binds_outlines(&p), outline, "{shape}");
+    }
+}
+
+#[test]
+fn a_stroke_outside_a_drawing_binds_no_shape() {
+    for element in ["box stroke-width=n stroke-opacity=n", "text \"hi\" stroke-width=n"] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state n = 1\n  view:\n    column:\n      {element}\n      svg width=9 height=9:\n        circle r=2 stroke-width=1 fill=\"red\"\n"
+        ))
+        .unwrap();
+        assert!(plan.bindings.iter().any(|b| b.id == exact_svg_parse::StyleId::StrokeWidth as u16), "{element}");
+        assert!(!exact_vector::lower::binds_shapes(&plan), "{element}");
     }
 }
 

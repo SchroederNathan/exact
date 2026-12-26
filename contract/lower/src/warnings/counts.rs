@@ -98,7 +98,8 @@ fn plural_after(text: &str) -> Option<(String, String)> {
     let plural = lower.len() >= 3
         && lower.ends_with('s')
         && !["ss", "us", "is"].iter().any(|end| lower.ends_with(end))
-        && !NOT_PLURAL.contains(&lower.as_str());
+        && !NOT_PLURAL.contains(&lower.as_str())
+        && !acronym(&word, text);
     if !plural {
         return None;
     }
@@ -113,6 +114,14 @@ fn plural_after(text: &str) -> Option<(String, String)> {
         word[..word.len() - 1].to_string()
     };
     Some((word, one))
+}
+
+/// Whether `word` is an acronym, as in `3 GPS points`: capitals beside words that are not, or
+/// that no vowel makes a word. In `3 CARDS LEFT` the whole text is in capitals.
+fn acronym(word: &str, text: &str) -> bool {
+    word.bytes().all(|b| b.is_ascii_uppercase())
+        && (text.bytes().any(|b| b.is_ascii_lowercase())
+            || !word.contains(['A', 'E', 'I', 'O', 'U', 'Y']))
 }
 
 /// `index + 1` after a capitalised word, `Frame ${index + 1} digits`, is a position.
@@ -143,34 +152,56 @@ fn on_one(cond: &Expr) -> bool {
     }
 }
 
-/// The counts that are more than one where `cond` holds: `n` for `n > 12` and `12 <= n`.
-fn past_one(cond: &Expr) -> Vec<Expr> {
-    let (count, least, limit) = match cond {
-        Expr::Binary(BinOp::And, a, b, _) => return [past_one(a), past_one(b)].concat(),
-        Expr::Binary(BinOp::Gt, n, k, _) | Expr::Binary(BinOp::Lt, k, n, _) => (n, k, 1.0),
-        Expr::Binary(BinOp::Ge, n, k, _) | Expr::Binary(BinOp::Le, k, n, _) => (n, k, 2.0),
+/// The counts that are never one where `cond` is `holds`: `n` for `n > 12` and `12 <= n`, and
+/// `-n` and `0 - n` for `n < -1` and `n != -1`.
+fn never_one(cond: &Expr, holds: bool) -> Vec<Expr> {
+    let (low, high, limit) = match (cond, holds) {
+        (Expr::Binary(BinOp::And, a, b, _), true) => {
+            return [never_one(a, true), never_one(b, true)].concat()
+        }
+        (Expr::Binary(BinOp::Eq, a, b, _), false) | (Expr::Binary(BinOp::Ne, a, b, _), true) => {
+            let minus = b.numeric_literal() == Some(-1.0);
+            return if minus { negated(a) } else { Vec::new() };
+        }
+        (Expr::Binary(BinOp::Gt, a, b, _), true) => (b, a, 1.0),
+        (Expr::Binary(BinOp::Lt, a, b, _), true) => (a, b, 1.0),
+        (Expr::Binary(BinOp::Ge, a, b, _), true) => (b, a, 2.0),
+        (Expr::Binary(BinOp::Le, a, b, _), true) => (a, b, 2.0),
         _ => return Vec::new(),
     };
-    match &**least {
-        Expr::Number(least, _) if *least >= limit => vec![(**count).clone()],
-        _ => Vec::new(),
+    if low.numeric_literal().is_some_and(|n| n >= limit) {
+        vec![(**high).clone()]
+    } else if high.numeric_literal().is_some_and(|n| n <= -limit) {
+        negated(low)
+    } else {
+        Vec::new()
     }
+}
+
+/// `-n` and `0 - n`, as [`same`] compares them.
+fn negated(n: &Expr) -> Vec<Expr> {
+    let (at, n) = (n.span(), Box::new(n.clone()));
+    let zero = Box::new(Expr::Number(0.0, at));
+    vec![
+        Expr::Unary(UnOp::Neg, n.clone(), at),
+        Expr::Binary(BinOp::Sub, zero, n, at),
+    ]
 }
 
 struct Counts<'a> {
     shapes: &'a Shapes,
     /// A component used twice is inlined twice: one line for its source.
     seen: BTreeSet<(u32, u32, u32, u32)>,
-    /// The counts that the conditions around this place hold above one.
+    /// The counts that the conditions around this place keep from being one.
     past: Vec<Expr>,
     out: Vec<LowerError>,
 }
 
 impl Counts<'_> {
-    /// Visit what `cond` holds for.
-    fn under(&mut self, cond: &Expr, visit: impl FnOnce(&mut Self)) {
+    /// Visit the branch in which `cond` is `holds`.
+    fn under(&mut self, cond: &Expr, holds: bool, visit: impl FnOnce(&mut Self)) {
         let outside = self.past.len();
-        self.past.extend(past_one(cond));
+        self.past.extend(never_one(cond, holds));
         visit(self);
         self.past.truncate(outside);
     }
@@ -234,8 +265,8 @@ impl Counts<'_> {
             Expr::Ternary(cond, yes, no, _) => {
                 self.expr(cond, scope, chosen);
                 let chosen = chosen || on_one(cond);
-                self.under(cond, |counts| counts.expr(yes, scope, chosen));
-                self.expr(no, scope, chosen);
+                self.under(cond, true, |counts| counts.expr(yes, scope, chosen));
+                self.under(cond, false, |counts| counts.expr(no, scope, chosen));
             }
             Expr::Match {
                 subject,
@@ -303,8 +334,8 @@ impl Counts<'_> {
                 } => {
                     self.expr(cond, scope, chosen);
                     let chosen = chosen || on_one(cond);
-                    self.under(cond, |counts| counts.nodes(then, scope, chosen));
-                    self.nodes(otherwise, scope, chosen);
+                    self.under(cond, true, |counts| counts.nodes(then, scope, chosen));
+                    self.under(cond, false, |counts| counts.nodes(otherwise, scope, chosen));
                 }
                 Node::Each {
                     var,
@@ -429,8 +460,10 @@ impl Counts<'_> {
                 } => {
                     self.expr(cond, &scope, chosen);
                     let chosen = chosen || on_one(cond);
-                    self.under(cond, |counts| counts.stmts(then, &scope, chosen));
-                    self.stmts(otherwise, &scope, chosen);
+                    self.under(cond, true, |counts| counts.stmts(then, &scope, chosen));
+                    self.under(cond, false, |counts| {
+                        counts.stmts(otherwise, &scope, chosen)
+                    });
                 }
                 Stmt::Match {
                     subject,

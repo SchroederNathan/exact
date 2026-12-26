@@ -1420,6 +1420,31 @@ fn only_a_shared_element_ships_its_flight_on_android() {
     }
 }
 
+#[test]
+fn only_an_exit_ships_its_player_on_android() {
+    let path = std::env::temp_dir().join(format!("exact-exit-{}.plan", std::process::id()));
+    for (style, flag) in [
+        (r#"animation="leave 1s""#, "0"),
+        (r#"-exact-exit-animation="none""#, "0"),
+        (r#"-exact-exit-animation="leave 1s""#, "1"),
+    ] {
+        let source = format!("keyframes leave:\n  to opacity=0\n\ncomponent App:\n  view:\n    main:\n      box height=20 {style}\n");
+        std::fs::write(&path, contract::compile(&source).unwrap().encode()).unwrap();
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_exact-core-link"))
+            .arg("--has-exit-motion")
+            .arg(&path)
+            .output()
+            .unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap().trim(),
+            flag,
+            "{style}"
+        );
+    }
+}
+
 /// A product measures a line only if a length asks for one. A line of a terminal is one row of
 /// 16 px, so its products link no calculation for it.
 #[test]

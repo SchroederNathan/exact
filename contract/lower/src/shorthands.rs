@@ -775,6 +775,14 @@ fn may_clamp(value: &Expr) -> bool {
     })
 }
 
+/// Whether a text is cut after some lines and does not say how the last one ends.
+pub(crate) fn clamped(tag: &str, attrs: &[Attr]) -> bool {
+    let clamp = attrs.iter().rfind(|a| a.name == "line-clamp");
+    crate::tags::paragraph(tag)
+        && clamp.is_some_and(|a| may_clamp(&a.value))
+        && !attrs.iter().any(|a| a.name == "text-overflow")
+}
+
 fn mode_conflict<T>(a: &Attr) -> Result<T, LowerError> {
     err(
         "lower-attr-value",

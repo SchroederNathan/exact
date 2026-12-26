@@ -402,6 +402,20 @@ fn plan_grants_include_storage_for_a_chosen_language() {
     }
 }
 
+#[test]
+fn plan_grants_include_storage_for_a_kept_dial() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app.contract");
+    let source = "component App:\n  view:\n    row background-color=\"accent.wash\":\n      text `${dial(\"hue\")}`\n";
+    for (words, stored) in [("runtime persist", true), ("runtime", false)] {
+        let design = format!("forma t\n\ndials\n  hue: number = 295  in 0..360  step=1  {words}\n\ntheme\n  accent.wash = oklch(0.5 0.1 hue)  scheme=fixed\n");
+        std::fs::write(temp.path().join("app.forma"), design).unwrap();
+        let plan = contract::compile_path_source(&app, source).unwrap();
+        let grants = exact_apple_stamp::plist::derive_plan_grants(&plan);
+        assert_eq!(grants.contains("storage.persist"), stored);
+    }
+}
+
 fn classify_template(
     app_dir: &Path,
     sdk: SdkTarget,

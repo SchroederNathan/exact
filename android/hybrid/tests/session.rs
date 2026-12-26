@@ -1155,6 +1155,66 @@ fn a_named_childs_press_arrives_with_its_control() {
     }
 }
 
+/// The canvas shows a look without asking the app, so the row names the elements that it belongs to.
+#[test]
+#[cfg(all(exact_native, exact_scene_admission))]
+fn a_hover_look_arrives_with_the_elements_that_the_pointer_is_over() {
+    if !cfg!(any(exact_hover_look, not(exact_no_scene_colours))) {
+        return;
+    }
+    let plan = compile_plan(
+        r##"component App:
+  state dark = false
+  state open = true
+  action toggle:
+    dark = !dark
+  action close:
+    open = false
+  view:
+    column color-scheme=(dark ? "dark" : "light"):
+      button press=toggle testId="box" color="#000000" border-width=1:
+        :hover:
+          color="light-dark(#112233, #445566)"
+          background-color="AccentColor"
+          border-top-color="#abcdef"
+          opacity=0.6
+          #dot:
+            scale=1
+        view:
+          view#dot testId="dot" scale=0
+          text "Go" testId="go"
+          text "Own" testId="own" color="#010203"
+      if open:
+        button press=close testId="close":
+          text "Close"
+"##,
+    );
+    let viewport = exact_engine_api::DEFAULT_VIEWPORT;
+    let mut session =
+        Session::boot(&plan, 1, viewport, SafeAreaInsets::default(), FixedMeasure).unwrap();
+    let mut scene = wire::Mirror::default();
+    for step in 0..3 {
+        scene.apply(&session.take_and_acknowledge_delta().unwrap());
+        let id = |name| scene.by_test_id(name).unwrap();
+        let hover = |name| scene.nodes[&id(name)].hover;
+        let ink = if step == 1 { 0xff445566 } else { 0xff112233 };
+        let (flags, owners, factors, colours) = hover("box").unwrap();
+        // Opacity, background, text colour and the top side of its own. The other sides follow the text.
+        assert_eq!(flags, 0b1110_0001_1101);
+        assert_eq!((owners, factors), ([id("box"); 2], [0.6, 1., 1.]));
+        assert_eq!((colours[1], colours[5]), (0xffabcdef, ink));
+        assert_eq!(colours[0] >> 24, 0xff, "the accent colour of this system");
+        let (flags, owners, factors, _) = hover("dot").unwrap();
+        assert_eq!((flags & 0xff, owners[0]), (0b1010, id("box")));
+        assert_eq!(factors, [1.; 3]);
+        let (flags, owners, _, colours) = hover("go").unwrap();
+        assert_eq!((flags & 0xff, owners[1], colours[5]), (8, id("box"), ink));
+        assert_eq!(hover("own"), None);
+        let id = id("box");
+        assert!(session.press(scene.revision, id, scene.nodes[&id].generation, step));
+    }
+}
+
 #[test]
 #[cfg(all(exact_native, exact_scene_admission))]
 fn local_scheme_updates_auto_icons_and_shadow_ink() {

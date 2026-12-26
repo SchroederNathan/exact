@@ -50,7 +50,8 @@ fn every_generated_event_has_one_disposition() {
             ),
         }
     }
-    assert_eq!(kinds.len(), 95);
+    assert_eq!(kinds.len(), 96);
+    assert_eq!(admit(E::Scrollsnapchange).unwrap().dom, "scrollsnapchange");
     assert_eq!(admit(E::Compositionend).unwrap().dom, "compositionend");
     assert_eq!(admit(E::Compositionstart).unwrap().dom, "compositionstart");
     assert_eq!(admit(E::Pointercancel).unwrap().dom, "pointercancel");

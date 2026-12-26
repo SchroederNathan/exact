@@ -581,7 +581,7 @@ const PRESS_FIXTURES: &[(&str, &str, &str)] = &[
     (
         "rowsmore",
         include_str!("fixtures/rowsmore.contract"),
-        "cf02e3c41b94fc0a26cac635068755cccdcfcef123bd535d14e3a20cc9bd6270",
+        "943ff28c62444fec22c73a85fae4d157d58eb83a6ed03bb85bbf30f1016f39be",
     ),
     (
         "motion-feel",

@@ -3,6 +3,8 @@
 //! `BackEvent`).
 
 #[cfg(exact_native)]
+mod exit;
+#[cfg(exact_native)]
 mod flight;
 mod incoming;
 mod jvm;

@@ -482,14 +482,7 @@ impl Lowerer<'_> {
         let row = self.b.derive(&name, type_id, body);
         let idx = self.derives.len() as u32;
         self.derives.push(row);
-        if let Some(sites) = &mut self.sites {
-            sites.derives.push(crate::sites::Declared {
-                name,
-                span,
-                instance: self.sharing.instance,
-                component: None,
-            });
-        }
+        self.derive_site(name, span, self.sharing.instance);
         Ok((idx, row))
     }
 

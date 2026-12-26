@@ -125,6 +125,8 @@ fn run() -> Result<()> {
             flag("image_data", contract::uses_image_data(&plan));
             flag("material_backdrop", host::needs_material_backdrop(&plan));
             flag("gestures", host::needs_gestures(&plan));
+            flag("bound_shapes", exact_vector::lower::binds_shapes(&plan));
+            flag("bound_outlines", exact_vector::lower::binds_outlines(&plan));
             flag(
                 "tap_positions",
                 plan.uses_tap_positions()

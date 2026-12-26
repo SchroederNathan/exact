@@ -40,6 +40,8 @@ mod run_time_dial;
 mod signing;
 #[path = "table/states.rs"]
 mod states;
+#[path = "table/streams.rs"]
+mod streams;
 mod support;
 #[path = "table/undescribed.rs"]
 mod undescribed;

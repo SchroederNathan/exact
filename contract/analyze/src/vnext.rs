@@ -218,10 +218,16 @@ pub(crate) fn check_capabilities(
                 push_once(
                     "storage",
                     p.span,
-                    format!(
-                        "`state {} ... persist` requires `storage` in `app {} uses [...]`",
-                        p.name, app.root
-                    ),
+                    match p.name.strip_prefix(contract_syntax::scope::DIAL_SLOT) {
+                        Some(dial) => format!(
+                            "`persist` on the dial `{dial}` requires `storage` in `app {} uses [...]`",
+                            app.root
+                        ),
+                        None => format!(
+                            "`state {} ... persist` requires `storage` in `app {} uses [...]`",
+                            p.name, app.root
+                        ),
+                    },
                 );
             }
         }

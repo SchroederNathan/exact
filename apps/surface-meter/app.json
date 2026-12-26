@@ -6,7 +6,8 @@
   "host": {
     "ios": {},
     "linux": {},
-    "macos": {}
+    "macos": {},
+    "web": {}
   },
   "surfaces": {
     "meter": "meter_view::Meter"

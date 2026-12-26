@@ -22,6 +22,8 @@ use std::process::Command;
 
 use own_simulator::{acquire_simulator, SimulatorLease};
 
+#[path = "appearance/accent.rs"]
+mod accent;
 #[path = "navigation/bar_title_arrangement.rs"]
 mod bar_title_arrangement;
 #[path = "appearance/native_appearance.rs"]

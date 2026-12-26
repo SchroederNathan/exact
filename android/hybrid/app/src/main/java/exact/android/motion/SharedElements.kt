@@ -5,8 +5,6 @@ import android.graphics.Canvas
 import java.lang.ref.WeakReference
 import java.nio.ByteBuffer
 import kotlin.math.abs
-import kotlin.math.max
-import kotlin.math.min
 
 internal const val SHARED_ELEMENTS = true
 
@@ -229,15 +227,6 @@ private fun mix(from: Int, to: Int, part: Float): Int {
     return (Math.round(a + b) shl 24) or channel(16) or channel(8) or channel(0)
 }
 
-private inline fun SceneState.anyAbove(node: SceneNode, test: (SceneNode) -> Boolean): Boolean {
-    var at: SceneNode? = node
-    while (at != null) {
-        if (test(at)) return true
-        at = nodeById(at.parentId)
-    }
-    return false
-}
-
 /** Whether the element belongs to a page in view. A dialog has a window of its own. */
 private fun SceneState.isPresented(node: SceneNode) = !anyAbove(node) { it.isCovered || it.isDialogRoot }
 
@@ -245,39 +234,4 @@ private fun SceneState.isPresented(node: SceneNode) = !anyAbove(node) { it.isCov
 private fun SceneState.isCanvasOnly(node: SceneNode): Boolean = when (node.kind) {
     KIND_FIELD, KIND_VIDEO, KIND_FRAME, KIND_NATIVE_VIEW -> false
     else -> !(NATIVE_CONTROLS && node.nativeControl) && node.children.all { id -> nodeById(id)?.let(::isCanvasOnly) != false }
-}
-
-/** The top left corner of the element in the window, in dp. */
-private fun SceneState.origin(node: SceneNode): FloatArray {
-    var x = 0f
-    var y = 0f
-    anyAbove(node) {
-        if (it !== node && it.isScrollable) {
-            x -= it.scrollX
-            y -= shownScrollY(it)
-        }
-        x += it.shownX + transforms.dx(it) + (columnOf(it.id)?.colX ?: 0f)
-        y += it.shownY + transforms.dy(it)
-        false
-    }
-    return floatArrayOf(x, y)
-}
-
-/** Whether the boxes that clip the element leave any of it in view. */
-private fun SceneState.isInView(node: SceneNode, x: Float, y: Float): Boolean {
-    var left = x
-    var top = y
-    var right = x + node.shownWidth
-    var bottom = y + node.shownHeight
-    anyAbove(node) {
-        if (it !== node && (it.isScrollable || it.clipEnabled || it.parentId == 0)) {
-            val (boxX, boxY) = origin(it)
-            left = max(left, boxX)
-            top = max(top, boxY)
-            right = min(right, boxX + it.shownWidth)
-            bottom = min(bottom, boxY + it.shownHeight)
-        }
-        false
-    }
-    return right - left >= 1f && bottom - top >= 1f
 }

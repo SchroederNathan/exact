@@ -101,6 +101,31 @@ fn installed(check: impl Fn(&str, &Packages)) {
 
     let (_app, pkg) = dictionary_app();
     check("ios", &pkg);
+
+    let capture = tempfile::tempdir().unwrap();
+    let app = capture.path();
+    for (file, content) in local::install::files("window-capture").unwrap() {
+        let path = app.join("modules/window-capture").join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+    let entry = app.join("app.contract");
+    fs::copy(
+        root().join("modules/schema/src/local/install/window-capture/example.contract"),
+        &entry,
+    )
+    .unwrap();
+    fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"dev.exact.capture","name":"Capture"},"packages":["local/window-capture"],"grants":["device.window-capture"]}"#,
+    )
+    .unwrap();
+    let contract::PortCompiled::Ordinary(plan, _) =
+        contract::compile_path_ported_for_target(&entry, "macos").unwrap()
+    else {
+        panic!()
+    };
+    check("macos", &macos(&plan, app).unwrap());
 }
 
 fn dictionary_app() -> (tempfile::TempDir, Packages) {
@@ -449,6 +474,19 @@ fn speech_stop_waits_for_the_last_words() {
 #[test]
 fn midi_notes_keep_the_time_of_their_virtual_source() {
     run_installed("midi", include_str!("../../../tests/MidiTest.swift"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn seeded_window_capture_keeps_only_the_newest_waiting_frame() {
+    let (_, frame) = local::install::files("window-capture")
+        .unwrap()
+        .into_iter()
+        .find(|(name, _)| name == "macos/Frame.swift")
+        .unwrap();
+    let fixture = include_str!("../../../tests/WindowCaptureTest.swift");
+    let provider = provider_source("window-capture");
+    run_provider(fixture, &format!("{frame}\n{provider}"));
 }
 
 #[cfg(target_os = "macos")]

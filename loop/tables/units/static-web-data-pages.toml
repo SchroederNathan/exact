@@ -31,6 +31,7 @@ paths = [
   "engine/stdlib/src/language_tags.tsv",
   "gpu/bake",
   "gpu/ring",
+  "gpu/surface/web",
   "gpu/web/shared/replies.mjs",
   "kernel/tables/schema.json",
   "layout/corpus/data/flow-square.ttf",

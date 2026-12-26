@@ -445,7 +445,7 @@ internal fun testNowrapInk() {
 
     // The runs of a paragraph are laid out on a device only.
     label.children = intArrayOf(2)
-    label.cachedLayout = StaticLayout.Builder.obtain("", 0, 0, TextPaint(), 1).build()
+    label.cachedLayout = StaticLayout.Builder.obtain("", 0, 0, TextPaint().apply { color = -1 }, 1).build()
     label.cachedLayoutWidthPx = 40
     label.singleLineWidthPx = 41f
     check(cuts()) { "a paragraph wider than its box" }

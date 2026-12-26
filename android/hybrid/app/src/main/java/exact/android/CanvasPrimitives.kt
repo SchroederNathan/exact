@@ -650,7 +650,7 @@ internal class CanvasPrimitives(
     ): StaticLayout {
         val widthInt = ceil(wPx).toInt().coerceAtLeast(1)
         val cached = node.cachedLayout
-        if (cached != null && node.cachedLayoutWidthPx == widthInt) {
+        if (cached != null && node.cachedLayoutWidthPx == widthInt && (!HOVER_LOOK || cached.showsInk(color))) {
             return cached
         }
         val drawPaint = (if (INLINE_ATOMS) node.atomPaint(measurer, color) else null) ?: measurer.drawPaintFor(node, color)

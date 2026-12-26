@@ -128,7 +128,9 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
         hit, { ($0.pointerTarget.listens || grip($0.nodeId)) && !snapshot.inert($0.nodeId) }),
       let node = snapshot.node(box.nodeId)
     else { return nil }
-    guard event.type == .mouseMoved else { return Contact(box, node, event) }
+    guard event.type == .mouseMoved else {
+      return macMovesWindow(hit, unless: box) == true ? nil : Contact(box, node, event)
+    }
     guard box.pointerTarget.motion else { return nil }
     let c = pending ?? hoverSpare ?? Contact(box, node, event)
     hoverSpare = nil

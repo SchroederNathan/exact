@@ -133,9 +133,14 @@ pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
             ));
             files
         }
+        "window-capture" => vec![
+            ("module.contract".into(), include_str!("install/window-capture/module.contract").into()),
+            ("macos/Provider.swift".into(), include_str!("install/window-capture/Provider.swift").into()),
+            ("macos/Frame.swift".into(), include_str!("install/window-capture/Frame.swift").into()),
+        ],
         _ => {
             return Err(
-                "Choose audio, camera, contacts, desktop-window, documents, global-shortcuts, maps, midi, reading-text, reminders, scanner, screen-capture, speech, speech-synthesis or storage."
+                "Choose audio, camera, contacts, desktop-window, documents, global-shortcuts, maps, midi, reading-text, reminders, scanner, screen-capture, speech, speech-synthesis, storage or window-capture."
                     .into(),
             )
         }

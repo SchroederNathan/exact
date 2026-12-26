@@ -424,13 +424,27 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let size = row.layout.map_or([0.; 2], |l| {
                 [l.rect.width as f32 / 64., l.rect.height as f32 / 64.]
             });
-            let paint = styles.paint(site.declaration, &row, size);
+            #[cfg_attr(not(exact_accent_roles), allow(unused_mut))]
+            let mut paint = styles.paint(site.declaration, &row, size);
+            #[cfg(exact_accent_roles)]
+            let accented = sites.accent(styles, &row, paint.as_mut());
+            #[cfg(exact_accent_roles)]
+            let row = accented.map_or(row, |accented| accented.row);
             let paint = paint.as_ref();
             if site.node_type != NodeType::Image as u8 {
-                let data =
-                    crate::border::resolve_vector_paint(kind, site, &row, paint, styles, |p| {
-                        sites.site(styles, p).map(|(_, s)| s)
-                    })?;
+                let data = crate::border::resolve_vector_paint(
+                    kind,
+                    site,
+                    &row,
+                    paint,
+                    styles,
+                    |p| sites.site(styles, p).map(|(_, s)| s),
+                    |colour| {
+                        #[cfg(exact_accent_roles)]
+                        let colour = sites.drawn_accent(styles, row.id, colour);
+                        colour
+                    },
+                )?;
                 vectors.push(VectorNodeRow {
                     node,
                     site: data.site,

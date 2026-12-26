@@ -12,8 +12,8 @@ pub enum Catalogue {
 }
 
 impl Catalogue {
-    /// Whether the host gives a drawn shape new geometry and stroke values while the app runs.
-    fn binds_shapes(self) -> bool {
+    /// Whether the host also measures an outline, so that dashes can follow state.
+    fn measures_outlines(self) -> bool {
         self != Self::Android
     }
 
@@ -33,7 +33,7 @@ pub fn bake(plan: &exact_plan::Plan) -> Result<Vec<u8>, String> {
     bake_catalogue(plan, Catalogue::Desktop)
 }
 
-/// Android reads the name from the scene and draws fixed geometry.
+/// Android reads the name and AppKit's bound shapes from the scene.
 pub fn bake_android(plan: &exact_plan::Plan) -> Result<Vec<u8>, String> {
     bake_catalogue(plan, Catalogue::Android)
 }

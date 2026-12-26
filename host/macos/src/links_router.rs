@@ -136,13 +136,14 @@ extension SessionView {
     // Like a native button, a control takes the click that also activates its window. A box, a
     // scroll area or the space around a switch inside a control can take the hit and pass it on.
     swift_sources!(swift; selected.first_click => [r#"@MainActor func macAcceptsFirstClick(_ hit: NSView) -> Bool {
+  if macMovesWindow(hit) == true { return true }
   for view in sequence(first: hit, next: \.superview) {
     guard let box = view as? SceneBoxView, box.isPressable else { continue }
     return !box.isDisabled && !box.pointerEventsNone
   }
   return false
 }
-extension SceneBoxView {
+extension SceneIdentifiedView {
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { macAcceptsFirstClick(self) }
 }
 "#,

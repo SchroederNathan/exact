@@ -331,6 +331,17 @@ fn uses_role(snap: &Snapshot, id: u32, matches: fn(ColourRole) -> bool) -> bool 
 
 #[cfg(all(exact_native, exact_scene_admission, exact_dynamic_colours))]
 pub(crate) fn node_follows_accent(snap: &Snapshot, id: u32) -> bool {
+    #[cfg(any(
+        exact_hover_look,
+        not(any(target_os = "android", exact_no_scene_colours))
+    ))]
+    if let Some((look, _)) = snap.row::<exact_scene::HoverFeedback>(id) {
+        let roles = look.border_roles.to_le_bytes().into_iter();
+        let roles = roles.chain(look.roles.to_le_bytes()).map(u32::from);
+        if roles.filter_map(ColourRole::of).any(role_follows_accent) {
+            return true;
+        }
+    }
     uses_role(snap, id, role_follows_accent)
 }
 
@@ -824,6 +835,27 @@ pub(crate) fn apply_text_roles(
     if let Some(c) = resolve_ink(snap, node, active_role, dark, host_dark, palette) {
         *text_color_argb = Some(c);
     }
+}
+
+/// A role that a node shows under a pointer. `AccentColorText` then lies on the accent colour.
+#[cfg(all(
+    exact_dynamic_colours,
+    exact_native,
+    any(
+        exact_hover_look,
+        not(any(target_os = "android", exact_no_scene_colours))
+    )
+))]
+pub(crate) fn resolve_look(
+    snap: &Snapshot,
+    node: u32,
+    role: ColourRole,
+    dark: bool,
+    palette: Option<&DynamicPalette>,
+) -> Option<u32> {
+    let accent = role_follows_accent(role).then(|| effective_accent_argb(snap, node, dark));
+    let unbacked = AccentTextSurface::Unbacked;
+    resolve_role_argb(role, dark, palette, accent.flatten(), unbacked)
 }
 
 #[cfg(exact_dynamic_colours)]

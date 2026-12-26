@@ -185,6 +185,7 @@ pub(crate) fn prepare_for(
         };
         census.check_only = previous.check_only;
         census.offline = previous.offline;
+        census.surfaces = previous.surfaces;
         census.outer_fit = previous.outer_fit;
         census.prepare_requests = previous.prepare_requests;
         census.asset_cache = previous.asset_cache;

@@ -73,6 +73,7 @@ pub(in crate::desktop) fn solid(c: &Control) -> Option<u32> {
         .filter(|p| {
             c.material.is_none()
                 && c.motion.is_none()
+                && c.hover.is_none()
                 && c.sticky.is_none()
                 && [p.top, p.right, p.bottom, p.left] == [0.; 4]
                 && [

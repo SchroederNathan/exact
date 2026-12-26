@@ -9,6 +9,8 @@ use crate::state_looks::StateLooks;
 /// [`ElementStep::rows`] of a grouped list: its sections stand between it and its rows.
 const GROUPED: u8 = 3;
 
+const NO_CHILDREN: &Vec<Node> = &Vec::new();
+
 pub(super) struct ElementStep<'n> {
     pub(super) id: NodesId,
     pub(super) group: Option<Box<fieldset::Group>>,
@@ -68,6 +70,18 @@ impl Lowerer<'_> {
                 *span,
             );
         }
+        let one_file = media::sources(
+            (tag, parent_tag),
+            !positional.is_empty() || attrs.iter().any(|a| a.name == "src"),
+            attrs,
+            children,
+            self.cx.shortcut_platform,
+            *span,
+        )?;
+        let (attrs, children) = match &one_file {
+            Some(attrs) => (attrs, NO_CHILDREN),
+            None => (attrs, children),
+        };
         let capture_omissions = self
             .sites
             .as_ref()
@@ -504,14 +518,6 @@ impl Lowerer<'_> {
         // As written: the refusal of a `class` names it, not the rows it expands to.
         options::check_optgroup(tag, attrs, *span)?;
         controls::multiple::check_options(tag, expanded, children)?;
-        media::check_sources(
-            (tag, parent_tag),
-            !positional.is_empty() || attrs.iter().any(|a| a.name == "src"),
-            attrs,
-            children,
-            self.cx.shortcut_platform,
-            *span,
-        )?;
         let option_text = options::held_text(tag, positional, attrs, children, *span)?;
         let (positional, children) = match &option_text {
             Some((text, _)) => (std::slice::from_ref(text), &[][..]),
@@ -851,6 +857,16 @@ impl Lowerer<'_> {
             &mut bindings,
         );
         self.heading_style(tag, expanded, scope, locals, &mut bindings)?;
+        // CSS Overflow 4 §5.1.1: a clamped text ends in an ellipsis. A browser draws it, and a
+        // native host reads it from this row.
+        if self.cx.native_scene && crate::shorthands::clamped(tag, expanded) {
+            let end = self.fixed(true, "ellipsis");
+            bindings.push(style_row(
+                exact_kernel_style::StyleId::TextOverflow,
+                end,
+                IMPLIED,
+            ));
+        }
         if tag == "time" && expanded.iter().any(|a| a.name == "format" && matches!(&a.value, Expr::Str(v, _) if matches!(v.as_str(), "relative" | "timer" | "countdown"))) {
             bindings.push(style_row(exact_kernel_style::StyleId::FontVariantNumeric, self.fixed(true, "tabular-nums"), IMPLIED));
         }

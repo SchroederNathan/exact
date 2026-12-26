@@ -653,7 +653,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
     let headers = crate::baked::sheet_headers::<SELECT>(session.styles.as_deref());
     let refused_style = crate::field::RefusedStyle::default();
     let paint = session.styles.as_ref().and_then(|s| s.paint());
-    let theme = crate::theme::SessionTheme::of(links.theme, p);
+    let theme = crate::theme::SessionTheme::of(&links, p);
     let publish_row = crate::field::repeated::<SELECT>(
         p,
         links.selected_columns::<SELECT>(),

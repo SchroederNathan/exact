@@ -614,9 +614,8 @@ fn name(
         Site::Derive(id) => (
             called(plan, id),
             mapped
-                .and_then(|m| m.derives.get(id.0 as usize).map(|d| d.span))
-                .filter(|span| span.line > 0)
-                .or_else(|| mapped.and_then(|m| first_use(plan, m, id)))
+                .and_then(|m| first_use(plan, m, id))
+                .or_else(|| mapped.and_then(|m| m.derives.get(id.0 as usize).map(|d| d.span)))
                 .or_else(|| {
                     root.and_then(|r| r.derives.get(id.0 as usize))
                         .map(|d| d.span)

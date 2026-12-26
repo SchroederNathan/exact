@@ -925,6 +925,9 @@ fn a_count_before_a_plural_noun_is_named_with_its_repair() {
         ("text (total > 12 ? \"Many\" : `${total} cards`)", ""),
         ("if total < 12\n  text `${total} cards`", ""),
         ("if total > 12\n  text `${known} cards`", ""),
+        ("text (total < 0 ? `${0 - total} days late` : \"\")", ""),
+        // `-1` stands for "none" in another number.
+        ("text (known == -1 ? \"\" : `${total} cards`)", ""),
         (
             "text daysText(total)",
             "fn daysText(d: number) -> string = `${d} days`",
@@ -940,6 +943,8 @@ fn a_count_before_a_plural_noun_is_named_with_its_repair() {
         ("movies", "movie"),
         ("Movies", "Movie"),
         ("MOVIES", "MOVIE"),
+        ("CARDS", "CARD"),
+        ("PDFs", "PDF"),
         ("cookies", "cookie"),
         ("calories", "calorie"),
         ("lives", "life"),
@@ -996,6 +1001,14 @@ fn a_chosen_noun_a_string_a_unit_or_a_total_is_not_named() {
         ),
         ("text (12 <= total ? `${total} cards` : \"A few\")", ""),
         ("if total > 12 && known < 3\n  text `${total} cards`", ""),
+        (
+            "text (total < -1 ? `${0 - total} days late` : total == -1 ? \"1 day late\" : \"\")",
+            "",
+        ),
+        (
+            "text (total == -1 ? \"1 day late\" : `${-total} days late`)",
+            "",
+        ),
         // The noun counts the product.
         ("text `${known} × ${total} patches`", ""),
         ("text `${known} by ${total} squares`", ""),
@@ -1009,6 +1022,7 @@ fn a_chosen_noun_a_string_a_unit_or_a_total_is_not_named() {
         ("text `${total} lbs · ${total} ms · ${total} kg`", ""),
         ("text `${total}% done`", ""),
         ("text `${total} plus tax, ${total} was`", ""),
+        ("text `${total} GPS points · ${total} GPS`", ""),
         // A label makes the number a name.
         ("text `Up next: Ch. ${known} begins Week ${total}`", ""),
         ("text `Order # ${known} ships, Round ${total} starts`", ""),

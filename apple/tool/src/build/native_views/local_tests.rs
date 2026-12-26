@@ -1,5 +1,7 @@
 #[path = "local_cache_tests.rs"]
 mod cache;
+#[path = "clipboard_tests.rs"]
+mod clipboard;
 #[path = "device_provider_tests.rs"]
 mod device;
 #[path = "grant_tests.rs"]

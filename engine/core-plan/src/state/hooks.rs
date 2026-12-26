@@ -623,7 +623,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let mut dynamic = Vec::new();
         let mut prepared = BTreeMap::new();
         let mut rows = Vec::new();
-        let theme = crate::theme::SessionTheme::of(links.theme, p);
+        let theme = crate::theme::SessionTheme::of(&links, p);
         let datasets = core::cell::OnceCell::new();
         let mut labels = Vec::new();
         #[cfg(exact_positions)]

@@ -1,5 +1,5 @@
 use super::*;
-
+use crate::gestures::HybridGestureSession;
 use exact_scene::motion::{encode_base64_motion, encode_base64_wire};
 
 const BOX: u64 = 1 << 32 | 3;
@@ -230,7 +230,10 @@ component App:
             assert_eq!(flags & !128, 16 | 32 | 256);
             let wire = (flags & 128 != 0).then(|| {
                 let len = word(take(4)) as usize;
-                let motion = decode_base64_wire(std::str::from_utf8(take(len)).unwrap()).unwrap();
+                let motion = exact_scene::motion::decode_base64_wire(
+                    std::str::from_utf8(take(len)).unwrap(),
+                )
+                .unwrap();
                 (motion.enter[0].duration_ms, motion.enter[0].stops.len())
             });
             (tx, wire)
@@ -371,7 +374,7 @@ component App:
             let len = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
             let text = std::str::from_utf8(bytes.get(at + 4..(at + 4).checked_add(len)?)?).ok()?;
             text.starts_with("RVhLQ")
-                .then(|| decode_base64_wire(text).ok())?
+                .then(|| exact_scene::motion::decode_base64_wire(text).ok())?
         });
         let timeline = texts.last().expect("no keyframes").timeline.unwrap();
         assert_eq!((timeline.range, timeline.scope.len()), ([0., -64.], 0));

@@ -2,6 +2,7 @@ import AppKit
 
 final class MacControlLabel: SceneBoxView {
   private var pressed = false
+  override var keepsPress: Bool { true }
 
   override func hitTest(_ point: NSPoint) -> NSView? {
     if let hit = super.hitTest(point) { return hit }

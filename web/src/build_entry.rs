@@ -66,9 +66,17 @@ pub struct DevSession {
 struct DevCache {
     assets: std::sync::Arc<crate::assets::Cache>,
     app_bundle: exact_js_ts_build::AppBundleCache,
+    surfaces: Option<crate::world::Compile>,
 }
 
 impl DevSession {
+    /// A session whose builds compile the types under `surfaces` in `app.json`.
+    pub fn with_surfaces(compile: crate::world::Compile) -> Self {
+        let mut session = Self::default();
+        session.cache.surfaces = Some(compile);
+        session
+    }
+
     #[cfg(test)]
     pub(crate) fn bundle_builds(&self) -> usize {
         self.cache.app_bundle.builds()
@@ -111,6 +119,7 @@ fn build_cached(
     if let Some(cache) = &mut cache {
         census.asset_cache = Some(std::mem::take(&mut cache.assets));
         census.app_bundle = Some(std::mem::take(&mut cache.app_bundle));
+        census.surfaces = crate::world::Compiler::new(cache.surfaces);
     }
     let start = Instant::now();
     let prepared = prepare_for(
@@ -188,6 +197,7 @@ pub(crate) fn build_for(
 ) -> Envelope {
     let start = Instant::now();
     census.offline = true;
+    census.surfaces = crate::world::Compiler::new(recording.and_then(|r| r.surfaces));
     let prepared = prepare_for(
         options,
         census,

@@ -138,6 +138,14 @@ impl Subscription {
         })
     }
 
+    /// Name the format of an HTTP stream, as each host does.
+    pub(super) fn ask(&self, headers: &mut Vec<(String, String)>) {
+        if let Provider::Http(spec) = &self.fixture.provider {
+            headers.retain(|(name, _)| !name.eq_ignore_ascii_case("accept"));
+            headers.push(("Accept".into(), spec.media().into()));
+        }
+    }
+
     fn reconnects(&self) -> bool {
         matches!(&self.fixture.provider, Provider::Http(spec) if spec.reconnect)
     }
@@ -363,8 +371,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         if stream.lost {
             let mut work = self.books.held[&ticket].1.clone();
             stream.reopen(&table.streams[&work.target], now);
-            let accept = ("Accept".into(), "text/event-stream".into());
-            work.headers.push(accept);
+            stream.ask(&mut work.headers);
             table.observe_fetch(&work);
             return true;
         }

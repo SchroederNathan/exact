@@ -733,6 +733,7 @@ grow = [
   [6, "Find text in a local document and keep its place on macOS."],
   [14, "Turn a pan off with a condition on the web."],
   [3, "Serve a folder from the record of `exact build web`."],
+  [2, "Read the rows of a virtualized list in a browser test."],
 ]
 
 [[piece]]
@@ -2508,6 +2509,7 @@ grow = [
   [20, "Tell an iOS app what its server needs to start a Live Activity by push."],
   [3, "Send plain HTTP from app.ts to devices on the local network."],
   [5, "Follow declared event streams on iOS and macOS."],
+  [21, "Choose an option of a `select` in a browser test."],
 ]
 
 [[piece]]
@@ -3710,6 +3712,8 @@ grow = [
   [50, "Find text in a local document and keep its place on macOS."],
   [35, "Turn a pan off with a condition on the web."],
   [6, "Keep a pager on its page when its size changes, and flick on every host."],
+  [39, "after a `reset` the guards ask for their answers again, once no mutation runs, and keep the readings of the host"],
+  [14, "Refuse in a check a module stream declared for each row or screen."],
 ]
 
 [[piece]]
@@ -5752,6 +5756,7 @@ grow = [
   [5, "Change an app's colours by mode on the native hosts."],
   [6, "Show option groups and second lines in the menus of iOS and macOS."],
   [4, "Tell an app when a person starts and ends a drag of a range."],
+  [3, "Give the place of each construct that a Windows check refuses."],
 ]
 
 [[piece]]

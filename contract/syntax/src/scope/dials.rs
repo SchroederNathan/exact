@@ -27,6 +27,8 @@ pub struct RuntimeDial {
     pub high: f64,
     /// The distance between two values.
     pub step: f64,
+    /// The app keeps the value and opens with it.
+    pub persist: bool,
     /// The dial's name in the design.
     pub span: Span,
 }
@@ -56,6 +58,12 @@ pub const DIAL_SLOT: &str = "#dial.";
 /// The root's slot of dial `name`.
 pub fn dial_slot(name: &str) -> String {
     format!("{DIAL_SLOT}{name}")
+}
+
+/// The state `name` in a message: a dial's slot is shown as an author reads it.
+pub fn shown_state(name: &str) -> String {
+    let dial = name.strip_prefix(DIAL_SLOT);
+    dial.map_or_else(|| name.to_owned(), dial_read)
 }
 
 /// The root's derive of dial `name`, spelled as an author reads it.
@@ -155,6 +163,7 @@ impl Words {
                 low: 0.,
                 high: 1.,
                 step: 1.,
+                persist: false,
                 span,
             });
             return Some(self.dials.runtime.len() - 1);
@@ -404,6 +413,12 @@ impl RuntimeDial {
         let slot = dial_slot(&self.name);
         let read = self.rounded(Expr::Ident(slot.clone(), self.span), self.span);
         let initial = number(self.initial, self.span);
+        if self.persist {
+            root.persist.push(Persist {
+                name: slot.clone(),
+                span: self.span,
+            });
+        }
         root.states.push(self.binding(slot, initial));
         root.derives.push(self.binding(dial_read(&self.name), read));
     }

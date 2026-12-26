@@ -112,6 +112,14 @@ pub(super) struct Settled {
     pub(super) clean: Option<BTreeSet<String>>,
 }
 
+impl Settled {
+    /// After a `reset` only the host's own readings still count.
+    pub(super) fn end_answers(&mut self, plan: &Plan) {
+        self.resources
+            .retain(|&r| exact_plan::host_owned_source(plan.str(plan.resources[r].source)));
+    }
+}
+
 /// 3-valued result of validating all retained tabs on a restored [`exact_route::Router`]
 /// (`LLP 1212.001` D2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

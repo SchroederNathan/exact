@@ -1210,7 +1210,7 @@ extension SessionView {
   }
 
   // An invalid observer means that its acknowledgement is running. Do not enter it again.
-  private func settleWaitingRevision() -> Bool {
+  @discardableResult func settleWaitingRevision() -> Bool {
     if let held = acknowledgement, CFRunLoopObserverIsValid(held) {
       UIView.performWithoutAnimation { acknowledgeViewport?(held, .beforeWaiting) }
     }

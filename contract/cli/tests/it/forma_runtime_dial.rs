@@ -295,13 +295,21 @@ fn a_wrong_use_of_the_two_words_is_refused_by_name() {
             "{error}\nwanted: {message}"
         );
     }
+}
 
-    let kept = App::new("kept", &DESIGN.replace("runtime", "runtime persist"), APP);
-    let error = kept.compile().unwrap_err();
-    let why =
-        "`persist` on `hue` is not built yet. Remove it to change the value while the app runs";
-    assert_eq!((error.id.as_str(), error.span.line), (runtime, 4));
-    assert_eq!(error.message, why);
+#[test]
+fn persist_keeps_the_dials_slot_and_no_other() {
+    let design = DESIGN.replace("runtime", "runtime persist");
+    let app = APP.replace("  action pick", "  state seen = 0\n  action pick");
+    for (design, kept) in [(design.as_str(), vec!["#dial.hue"]), (DESIGN, vec![])] {
+        let plan = App::new("kept", design, &app).compile().unwrap();
+        let slots = plan.slots.iter().filter(|s| s.persist);
+        assert_eq!(slots.map(|s| plan.str(s.name)).collect::<Vec<_>>(), kept);
+    }
+    let closed = app.replace("component App:", "app App uses []\n\ncomponent App:");
+    let error = App::new("closed", &design, &closed).compile().unwrap_err();
+    let why = "`persist` on the dial `hue` requires `storage` in `app App uses [...]`";
+    assert_eq!((error.message.as_str(), error.span.line), (why, 4));
 }
 
 /// An editor and `why` list what the author wrote, not what the two words declare.

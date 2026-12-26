@@ -325,6 +325,9 @@ pub(crate) fn on_node(
     if kind == EventKind::Toggle && exact_core_plan::presentation::has_swipe(plan, &node) {
         return Err("the web has no swipe actions, so it reports no `toggle` for them. Remove `toggle` here and use explicit buttons".into());
     }
+    if kind == EventKind::Error && exact_core_plan::file_input(plan, &node) {
+        return Err("the web copies no files for a file input, so it reports no `error` for one. Remove `error` here, and report a failed read where the app's web module reads the files".into());
+    }
     if kind == EventKind::Load && node.node_type == exact_kernel_style::NodeType::Image as u8 {
         row.carried = Carried::Fixed(IMAGE_LOAD_ARGS);
     }

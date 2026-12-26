@@ -35,6 +35,7 @@ struct Stream {
     host: Host,
     id: u64,
     now: f64,
+    media: &'static str,
 }
 
 impl Stream {
@@ -43,13 +44,28 @@ impl Stream {
     }
 
     fn of(app: &str, reconnect: bool) -> Self {
+        Self::reading(app, reconnect, false)
+    }
+
+    fn ndjson(reconnect: bool) -> Self {
+        let source = "edits\"\n  header \"accept\" \"application/x-ndjson\"\n";
+        Self::reading(&APP.replace("edits\"\n", source), reconnect, true)
+    }
+
+    fn reading(app: &str, reconnect: bool, ndjson: bool) -> Self {
         let mut host = booted(&contract::compile(app).unwrap());
-        let rows = format!("event record opened closed 60000 {}", u8::from(reconnect));
+        let [reconnect, lines] = [reconnect, ndjson].map(u8::from);
+        let rows = format!("event record opened closed 60000 {reconnect} {lines}");
         host.engine.declare_event_streams(&rows);
         let mut stream = Self {
             host,
             id: 0,
             now: 0.,
+            media: if ndjson {
+                "application/x-ndjson"
+            } else {
+                "text/event-stream"
+            },
         };
         stream.press("again");
         assert_eq!(stream.started(), Some(0));
@@ -84,10 +100,11 @@ impl Stream {
                     headers,
                     ..
                 } => {
-                    let accept = headers.iter().filter(|(name, _)| name == "Accept");
+                    let accept =
+                        (headers.iter()).filter(|(name, _)| name.eq_ignore_ascii_case("accept"));
                     assert_eq!(
                         accept.map(|(_, value)| value).collect::<Vec<_>>(),
-                        ["text/event-stream"]
+                        [self.media]
                     );
                     self.id = id;
                     Some(wait_ms)
@@ -101,7 +118,8 @@ impl Stream {
     }
 
     fn open(&mut self) {
-        self.input(StreamInput::Open(200, "Text/Event-Stream; charset=utf-8"));
+        let media = format!("{}; charset=utf-8", self.media.to_uppercase());
+        self.input(StreamInput::Open(200, &media));
     }
 
     fn slot(&self, name: &str) -> Value {
@@ -152,6 +170,62 @@ fn two_events_in_one_read_are_two_turns_and_any_cut_gives_the_same() {
         &TWO.as_bytes()[..TWO.len() - rest.len()],
     ));
     assert_ne!(lossy.slot("log"), Value::str("open|é1|two|"));
+}
+
+const LINES: &str = "\u{feff}{\"text\":\"é1\"}\r\n\r\n{\"text\":\r\"two\"}\n \n{\"text\":\"3\"}\n";
+
+#[test]
+fn each_line_of_ndjson_is_a_turn_and_any_cut_gives_the_same() {
+    let bytes = LINES.as_bytes();
+    for cut in 0..=bytes.len() {
+        let mut stream = Stream::ndjson(false);
+        stream.open();
+        let turns = stream.host.engine.next_turn_index();
+        stream.input(StreamInput::Bytes(&bytes[..cut]));
+        stream.input(StreamInput::Bytes(&bytes[cut..]));
+        assert_eq!(stream.host.engine.next_turn_index(), turns + 3);
+        stream.input(StreamInput::Closed);
+        stream.holds("open|é1|two|3|", 1., "none");
+    }
+}
+
+#[test]
+fn ndjson_refuses_what_is_no_line_and_the_next_connection_starts_a_new_one() {
+    let long = format!("{{\"text\":\"{}\"}}\n", "x".repeat(65_536));
+    for (input, why) in [
+        (
+            StreamInput::Bytes(b"data: {\"text\":\"a\"}\n"),
+            "error Invalid stream event",
+        ),
+        (
+            StreamInput::Bytes(long.as_bytes()),
+            "error Event exceeds 64 KiB",
+        ),
+        (
+            StreamInput::Open(200, "text/event-stream"),
+            "error Expected HTTP 200 application/x-ndjson",
+        ),
+    ] {
+        let mut stream = Stream::ndjson(true);
+        stream.open();
+        stream.input(input);
+        stream.holds("open|", 1., why);
+    }
+    // A cut line is a value that the app would otherwise miss without a word.
+    for reconnect in [false, true] {
+        let mut stream = Stream::ndjson(reconnect);
+        stream.open();
+        stream.input(StreamInput::Bytes(b"{\"text\":\"a\"}\n{\"text\":\"b"));
+        stream.input(StreamInput::Closed);
+        if !reconnect {
+            stream.holds("open|a|", 1., "error The last line is not complete");
+            continue;
+        }
+        assert_eq!(stream.started(), Some(1000));
+        stream.open();
+        stream.input(StreamInput::Bytes(b"{\"text\":\"b\"}\n"));
+        stream.holds("open|a|open|b|", 0., "none");
+    }
 }
 
 #[test]

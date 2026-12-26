@@ -156,6 +156,8 @@ row_hooks! {
     hold: String = String::new(),
     attrs: String = String::new(),
     artwork: &'static str = "",
+    /// The page has an element that the browser fills, which its empty row must not empty.
+    filled: bool = false,
     record: String = String::new(),
     binding: String = String::new(),
     rebind: Option<String> = None,
@@ -281,6 +283,10 @@ impl RowHooks {
                 ("hold", &self.hold),
                 ("attrs", &self.attrs),
                 ("artwork", self.artwork),
+                (
+                    "filled",
+                    pick(self.filled, "else if(row.tag==='selectedcontent'){}"),
+                ),
                 ("record", &self.record),
                 (
                     "native-view",

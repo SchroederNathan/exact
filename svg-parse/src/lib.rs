@@ -10,7 +10,7 @@ pub mod view_box;
 pub use color::{
     color_role, parse_color_value, parse_hex, parse_srgb, top_level_comma, ParsedColor, SvgPaint,
 };
-pub use ids::{NodeType, PropId, StyleId, COLOR_ROLES, UIKIT_COLORS};
+pub use ids::{NodeType, PropId, StyleId, ACCENT_ROLES, COLOR_ROLES, UIKIT_COLORS};
 pub use path::{
     parse_d, parse_d_authored, parse_d_commands, parse_d_whole, parse_points, AuthoredCommand,
     Path, Seg,

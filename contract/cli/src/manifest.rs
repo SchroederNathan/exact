@@ -118,6 +118,22 @@ pub struct ResolvedStream {
     pub idle: u64,
     /// Whether a dropped connection opens again.
     pub reconnect: bool,
+    /// Whether each line is a value, as the source's `Accept` header asks.
+    pub ndjson: bool,
+}
+
+/// The `Accept` header that makes a stream read a value from each line (LLP 1016.000 D10).
+const NDJSON: &str = "application/x-ndjson";
+
+impl ResolvedStream {
+    /// The media type that the request accepts and the answer must have.
+    pub fn media(&self) -> &'static str {
+        if self.ndjson {
+            NDJSON
+        } else {
+            "text/event-stream"
+        }
+    }
 }
 
 impl EventStream {
@@ -149,14 +165,17 @@ impl EventStream {
         let fetch = plan
             .fetch_named(plan.str(row.source))
             .ok_or_else(|| format!("{name} needs a declared source with a URL"))?;
-        if plan.str(fetch.method) != "GET"
-            || !plan.str(fetch.body).is_empty()
-            || plan
-                .fetch_parts(fetch.headers)
-                .any(|(n, _)| n.eq_ignore_ascii_case("accept"))
-        {
+        let origin = plan.str(fetch.origin);
+        let socket = origin.starts_with("wss://") || origin.starts_with("ws://");
+        let accept = (plan.fetch_parts(fetch.headers))
+            .find_map(|(n, value)| n.eq_ignore_ascii_case("accept").then_some(value));
+        let ndjson = accept.is_some_and(|value| value.trim().eq_ignore_ascii_case(NDJSON));
+        if plan.str(fetch.method) != "GET" || !plan.str(fetch.body).is_empty() {
+            return Err(format!("{name} needs a GET without a body"));
+        }
+        if accept.is_some() && (!ndjson || socket) {
             return Err(format!(
-                "{name} needs a GET without a body or an Accept override"
+                "Remove the Accept header from the source of {name} to read server-sent events, or set it to `{NDJSON}` over HTTP to read a JSON value from each line"
             ));
         }
         let callback = |name: &str| -> Result<ActionsId, String> {
@@ -181,16 +200,15 @@ impl EventStream {
         if !(100..=3600000).contains(&idle) {
             return Err(format!("{name} idle_ms must be between 100 and 3600000"));
         }
-        let origin = plan.str(fetch.origin);
         Ok(ResolvedStream {
             resource: row.name,
-            socket_url: (origin.starts_with("wss://") || origin.starts_with("ws://"))
-                .then_some(fetch.url),
+            socket_url: socket.then_some(fetch.url),
             on_event: callback(&self.on_event)?,
             on_open: self.on_open.as_deref().map(callback).transpose()?,
             on_end: self.on_end.as_deref().map(callback).transpose()?,
             idle,
             reconnect: self.reconnect,
+            ndjson,
         })
     }
 }
@@ -307,8 +325,8 @@ impl Manifest {
     }
 
     /// The declared streams as a native build gives them to its engine. One row for each:
-    /// the resource, `on_event`, `on_open`, `on_end`, `idle_ms` and `reconnect`, with `-` for
-    /// an action it does not name.
+    /// the resource, `on_event`, `on_open`, `on_end`, `idle_ms`, `reconnect` and whether it reads
+    /// NDJSON, with `-` for an action it does not name.
     pub fn native_streams(
         &self,
         plan: &exact_plan::Plan,
@@ -325,12 +343,13 @@ impl Manifest {
                 .map_err(|error| format!("event_streams.{name}: {error}"))?;
             let bound = stream.resolve(plan, name)?;
             Ok(format!(
-                "{name} {} {} {} {} {}",
+                "{name} {} {} {} {} {} {}",
                 stream.on_event,
                 stream.on_open.as_deref().unwrap_or("-"),
                 stream.on_end.as_deref().unwrap_or("-"),
                 bound.idle,
                 u8::from(bound.reconnect),
+                u8::from(bound.ndjson),
             ))
         });
         rows.collect::<Result<Vec<_>, String>>()

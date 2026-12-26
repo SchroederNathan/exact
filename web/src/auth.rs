@@ -6,7 +6,9 @@ use crate::control_emission::choose;
 use crate::events::Template;
 use crate::plan::Plan;
 use crate::resource::{quote, sources};
+use contract_syntax::scope::DIAL_SLOT;
 use exact_plan::{FetchPartsRange, FetchPartsRow, FetchesRow, StrId};
+use std::borrow::Cow;
 
 /// The account sources, each with its method and the `auth.web` endpoint it asks.
 const SOURCES: [(&str, &str); 3] = [
@@ -93,27 +95,39 @@ pub(crate) fn refusal(
     plan: &Plan,
     census: &crate::census::Census,
     live: bool,
-) -> Option<&'static str> {
+) -> Option<Cow<'static, str>> {
     if !declared(plan) {
         return None;
     }
     if census.split_regions || census.tx_split {
-        return Some("account sign-in requires a whole document. Publish without split regions");
+        return Some(
+            "account sign-in requires a whole document. Publish without split regions".into(),
+        );
     }
     if census.fragment.is_some() || census.embed.is_some() {
         return Some(
-            "account sign-in requires a whole document. Build without a fragment or embedding",
+            "account sign-in requires a whole document. Build without a fragment or embedding"
+                .into(),
         );
     }
     if plan.resources.iter().any(|r| r.keep) {
-        return Some("account sign-in cannot keep answers across launches. Remove `keep`");
+        return Some("account sign-in cannot keep answers across launches. Remove `keep`".into());
     }
     if plan.router.is_some() && crate::web_persist::has_persisted_slots(plan) {
-        return Some("routed account sign-in cannot share state between logins. Remove `persist`");
+        let mut why = String::from(
+            "routed account sign-in cannot share state between logins. Remove `persist`",
+        );
+        // An app's own states come before its dials.
+        let first = plan.slots.iter().find(|s| s.persist);
+        let dial = first.and_then(|s| plan.str(s.name).strip_prefix(DIAL_SLOT));
+        if let Some(dial) = dial {
+            why += &format!(" from the line of the dial `{dial}` in the design");
+        }
+        return Some(why.into());
     }
     if !live {
         return Some(
-            "account sign-in on the web requires a live document. Publish without snapshots",
+            "account sign-in on the web requires a live document. Publish without snapshots".into(),
         );
     }
     None

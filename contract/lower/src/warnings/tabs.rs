@@ -32,7 +32,7 @@ pub(super) fn single_tab(tablist: &Node, out: &mut Vec<LowerError>) {
         out.push(LowerError {
             id: "lower-single-tab",
             message: format!(
-                "this tab bar has {} tab{}: a tab bar is for moving between two or more sections, and one tab is a bar that does nothing. For a single screen, drop the `role=\"tablist\"` and the `tabpanel` around the routes, so the routes are the navigation root's children (one stack); add the other tabs if the app has them (docs/contract-for-agents.md, \"Tabs and stacks\")",
+                "this tab bar has {} tab{}: a tab bar is for moving between two or more sections, and one tab is a bar that does nothing. For a single screen, drop the `role=\"tablist\"` and the `tabpanel` around the routes, so the routes are the navigation root's children (one stack); add the other tabs if the app has them (docs/site/pages/navigation.md)",
                 tabs,
                 if tabs == 1 { "" } else { "s" }
             ),

@@ -18,7 +18,8 @@ mod view_targets;
 pub(crate) use calls::fill_shape_field_defaults;
 pub use calls::{qualify_data, record_call};
 pub use dials::{
-    dial_name, dial_read, dial_slot, dial_word, expand_dials, Dials, RuntimeDial, DIAL_SLOT,
+    dial_name, dial_read, dial_slot, dial_word, expand_dials, shown_state, Dials, RuntimeDial,
+    DIAL_SLOT,
 };
 pub use summary::{
     component_sources, component_sources_with_commands, sources, summary, FileRefSummary,

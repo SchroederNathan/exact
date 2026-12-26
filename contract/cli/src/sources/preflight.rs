@@ -403,14 +403,13 @@ impl Loader<'_, '_> {
         if surfaces.is_some_and(|rows| !rows.is_empty()) {
             for (host, name) in [
                 ("android", "Android"),
-                ("web", "The web"),
                 ("windows", "Windows"),
             ] {
                 if crate::preflight::selected_targets(&manifest.json, target).contains(&host) {
                     issues.add(
                         "contract-module-target-unsupported",
                         "/surfaces",
-                        format!("{name} does not draw app surfaces yet. Build this app for iOS, macOS or Linux, or leave the canvas out."),
+                        format!("{name} does not draw app surfaces yet. Build this app for iOS, macOS, Linux or the web, or leave the canvas out."),
                     );
                 }
             }

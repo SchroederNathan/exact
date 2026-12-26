@@ -71,6 +71,19 @@ function select(host,watch,target){
   node.focus();
   node.select();
 }
+// The browser draws the list of a `select` outside the page, so the choice is made in the page.
+// Returns why it cannot be made, or `false` for another element.
+function choose(host,watch,{target,text}){
+  const node=host.node(target);
+  if(node.localName!=='select')return false;
+  const at=[...node.options].findIndex(option=>option.value===text&&!option.matches(':disabled'));
+  if(at<0)return 'a `select` takes the value of an enabled `option`';
+  node.focus();
+  if(node.selectedIndex!==at){
+    node.selectedIndex=at;
+    for(const type of ['input','change'])node.dispatchEvent(new Event(type,{bubbles:true}));
+  }
+}
 // `true` once the row is mounted and in view.
 function reveal(host,watch,{target,key}){
   const node=host.node(target);
@@ -272,14 +285,16 @@ export function gestures({cdp,call,evaluate,surface,observe,traverse,inputBox,re
     }
     if(!('x' in point))fail(point.disabled??point.reason,point.missing);
     if(!step.offer&&step.mouse!==false)await mouse('mouseMoved',point);
-    await perform(point,{...step,fail});
+    const chosen=form==='type'?await page(choose,step):false;
+    if(chosen)fail(chosen);
+    if(chosen===false)await perform(point,{...step,fail});
     await observe('gesture');
     const {received,refusal}=await evaluate('exactGesture()');
     if(form==='drop'&&refused){
       if(received)fail('the element took the offer');
       return;
     }
-    if(!received)fail(form==='drop'?'the element does not take this offer':'the browser sent no `'+type+'` to the element');
+    if(!received&&chosen===false)fail(form==='drop'?'the element does not take this offer':'the browser sent no `'+type+'` to the element');
     if(refused&&!refusal)fail('the app accepted the input');
     if(refusal&&!refused)fail('the app refused the input: '+refusal);
   };

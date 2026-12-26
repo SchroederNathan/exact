@@ -22,9 +22,10 @@ Where this page excludes `worlds`, leave out
 - Standalone iOS, macOS and Android apps without collections can record
   audio and read the level with [`@exact/media`](#exactmedia).
   On iOS this requires an app without Canvas drawers or `worlds`.
-- Standalone Android apps without collections, and Linux apps without
-  collections or `app.ts`, can read the clipboard's text with
-  [`readText`](#exactclipboard). Those Linux apps can also copy HTML and
+- Standalone iOS, macOS and Android apps without collections, and Linux
+  apps without collections or `app.ts`, can read the clipboard's text with
+  [`readText`](#exactclipboard). On iOS, the app must also omit Canvas
+  drawers and `worlds`. Those Linux apps can also copy HTML and
   addresses with `writeHtml` and `writeUrl`, and follow what the clipboard
   holds with `clipboardKinds`.
 - Standalone iOS and Android apps without collections can read the device's
@@ -469,9 +470,9 @@ The web, iOS, Android, macOS and Linux accept `writeText` as a statement.
 Windows refuses it. Use the [`copyText` built-in](BUILTINS.md#copy-text)
 with the `clipboard.write` grant on Windows.
 
-Android, Linux and the web support `readText`. On iOS and macOS, use the
-[`paste` event](BUILTINS.md#read-the-html-of-a-paste) of a text field to receive the text that a
-person pastes. On Windows, let a person paste into a text field.
+Every host except Windows supports `readText`. On Windows, let a person
+paste into a text field. To receive what a person pastes into a field, use its
+[`paste` event](BUILTINS.md#read-the-html-of-a-paste), which needs no grant.
 
 Linux and the web support `writeHtml` and `writeUrl`. Only Linux supports
 `clipboardKinds`. On the other hosts, `exact check` refuses each of these
@@ -507,12 +508,32 @@ component App:
       text (failed(pasted) ? "Could not read the clipboard" : address)
 ```
 
+A menu command is a press too. On macOS this one works while no field has
+the focus:
+
+```contract
+button "Open URL from Clipboard" press=paste -exact-menu="file" aria-keyshortcuts="Meta+Shift+V"
+```
+
 A timer or a task at launch cannot read the clipboard: the call fails, and
-the system shows the person nothing. On Android and Linux the call also
-fails for more than 1 MiB of text. From Android 12, the system can tell
-the person that the app pasted from the clipboard. On Linux, a read fails
-after five seconds when the app that copied the text does not answer, and
-the app can open a dialog, copy or read again meanwhile.
+the system shows the person nothing. Except on the web, the call also fails
+for more than 1 MiB of text.
+
+| Host | What the person can see |
+|---|---|
+| iOS | A question before the app reads text from another app, unless the person has set Paste from Other Apps for the app in Settings |
+| macOS | A question, if the person has set Paste from Other Apps to Ask for the app in System Settings |
+| Android 12 and later | A notice that the app pasted from the clipboard |
+| Web | A question or a paste button, as the browser decides |
+
+If the person does not allow it, the call fails and `failure(pasted)?.code` is
+`PermissionDenied` on iOS and macOS, and `PERMISSION_DENIED` on the web. On
+Linux, a read fails after five seconds when the app that copied the text does
+not answer, and the app can open a dialog, copy or read again meanwhile.
+
+On some Macs the iOS simulator cannot show the question, and the call fails
+at once. After the first try, open Settings in the simulator, choose Apps,
+your app and Paste from Other Apps, and select Allow.
 
 All six targets refuse a Contract import of `writePng` with
 `contract-module-bytes` because Contract cannot pass its `bytes` argument.

@@ -19,6 +19,8 @@ pub struct Recording<'a> {
     pub previous: Option<&'a Path>,
     /// include private typescript maps in the build result only, outside the publication.
     pub app_source_maps: bool,
+    /// Compiles the types under `surfaces` in `app.json`.
+    pub surfaces: Option<crate::world::Compile>,
 }
 
 fn digest(bytes: &[u8]) -> String {

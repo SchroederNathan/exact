@@ -16,7 +16,7 @@ type Files = BTreeMap<String, Vec<u8>>;
 pub(super) const STYLE: &str =
     "position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none;z-index:-1;";
 
-const RUNTIME: [(&str, &str); 7] = [
+const RUNTIME: [(&str, &str); 2] = [
     (
         "embed.mjs",
         include_str!("../../modules/packages/shader/web/shader-canvas.mjs"),
@@ -25,6 +25,10 @@ const RUNTIME: [(&str, &str); 7] = [
         "timeline.mjs",
         include_str!("../../modules/packages/shader/web/shader-timeline.mjs"),
     ),
+];
+
+/// The WebGPU executor.
+pub(super) const RING: [(&str, &str); 5] = [
     ("ring.mjs", include_str!("../../gpu/ring/ring.mjs")),
     (
         "command-reader.mjs",
@@ -88,7 +92,12 @@ pub(super) fn init(
         worlds.names.insert(name.to_owned());
         let delivery = worlds.bundles.entry(name.to_owned());
         delivery.or_insert_with(|| Delivery {
-            url: publish(&RUNTIME.map(|(name, text)| (name, text.as_bytes())), assets),
+            url: {
+                let runtime = RUNTIME.iter().chain(&RING);
+                let runtime =
+                    runtime.map(|(name, text)| ((*name).to_owned(), text.as_bytes().to_vec()));
+                publish("embed.mjs", runtime.collect(), assets)
+            },
             messages: BTreeMap::new(),
         });
     }
@@ -97,7 +106,7 @@ pub(super) fn init(
 }
 
 /// Whether a resource reads the state of more than one mounted canvas under `name`.
-fn read_from_two_places(plan: &Plan, site: usize, name: &str) -> bool {
+pub(super) fn read_from_two_places(plan: &Plan, site: usize, name: &str) -> bool {
     let named = |node: &exact_plan::NodesRow| {
         (node.surface).is_some_and(|id| plan.str(plan.surface(id).name) == name)
     };
@@ -108,13 +117,8 @@ fn read_from_two_places(plan: &Plan, site: usize, name: &str) -> bool {
             || plan.nodes.iter().filter(|node| named(node)).count() > 1)
 }
 
-/// The first file's address, in a directory named by the contents of them all.
-fn publish(files: &[(&str, &[u8])], assets: &mut Files) -> String {
-    let first = files[0].0;
-    let files: Files = files
-        .iter()
-        .map(|(name, bytes)| ((*name).to_owned(), bytes.to_vec()))
-        .collect();
+/// The address of the file `first`, in a directory named by the contents of them all.
+pub(super) fn publish(first: &str, files: Files, assets: &mut Files) -> String {
     let digest = crate::witness::canonical_artifact_digest(&files);
     for (name, bytes) in files {
         assets.insert(format!("worlds/{digest}/{name}"), bytes);
@@ -161,7 +165,7 @@ fn options(
         .map(|m| json!([m.name, [m.kind, m.offset]]))
         .collect();
     let options = json!({
-        "wgsl": publish(&[("shader.wgsl", &wgsl)], assets), "entry": shader.entry,
+        "wgsl": publish("shader.wgsl", [("shader.wgsl".into(), wgsl.clone())].into(), assets), "entry": shader.entry,
         "size": shader.size, "members": members, "values": values, "alphaMode": alpha,
         "live": live.iter().map(|(name, _)| name).collect::<Vec<_>>(),
     });

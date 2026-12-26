@@ -222,7 +222,8 @@ fn copy(
 }
 
 enum Step {
-    Read(Vec<PathBuf>),
+    /// What the dialog answered.
+    Read(Result<Vec<PathBuf>>),
     Done(Result<Batch>, Arc<Reader>),
 }
 
@@ -231,7 +232,22 @@ pub(in crate::desktop) struct Request {
     pub field: Arc<Picker>,
     cancel: gio::Cancellable,
     step: Step,
-    reply: futures_channel::oneshot::Sender<Result<String>>,
+    reply: Reply,
+}
+
+/// The caption for the new selection, or `None` to keep the earlier one.
+type Reply = futures_channel::oneshot::Sender<Result<Option<String>>>;
+
+/// The app's `error` action hears of a failed import. Without one the window shows `why`.
+fn fail(
+    host: &mut impl backend::Backend,
+    target: Target,
+    reply: Reply,
+    why: &'static str,
+) -> std::result::Result<bool, String> {
+    let heard = host.pick_files(target, "")?;
+    let _ = reply.send(if heard { Ok(None) } else { Err(why) });
+    Ok(heard)
 }
 
 #[derive(Default)]
@@ -271,7 +287,11 @@ impl Store {
             return Ok(false);
         }
         match step {
-            Step::Read(paths) => {
+            Step::Read(chosen) => {
+                let paths = match chosen {
+                    Ok(paths) => paths,
+                    Err(why) => return fail(host, target, reply, why),
+                };
                 if self.reading.upgrade().is_some() {
                     let _ = reply.send(Err("Wait for the previous import to finish."));
                     return Ok(false);
@@ -309,10 +329,7 @@ impl Store {
                 }
                 let batch = match result {
                     Ok(batch) => batch,
-                    Err(error) => {
-                        let _ = reply.send(Err(error));
-                        return Ok(false);
-                    }
+                    Err(why) => return fail(host, target, reply, why),
                 };
                 // The action that gets the names can already send the files.
                 #[cfg(feature = "script-http")]
@@ -329,7 +346,7 @@ impl Store {
                     self.used.bytes += preview.size;
                     self.previews.insert(id, preview);
                 }
-                let _ = reply.send(Ok(batch.summary));
+                let _ = reply.send(Ok(Some(batch.summary)));
                 return Ok(true);
             }
         }
@@ -450,23 +467,22 @@ impl Chooser {
             if token.is_cancelled() {
                 return;
             }
-            let paths = match selection {
+            let chosen = match selection {
                 Err(e)
                     if e.matches(gtk4::DialogError::Dismissed)
                         || e.matches(gtk4::DialogError::Cancelled) =>
                 {
                     return owner.finish(&token, Ok(None))
                 }
-                Err(_) => return owner.finish(&token, Err(UNREADABLE)),
-                Ok(Err(message)) => return owner.finish(&token, Err(message)),
-                Ok(Ok(paths)) => paths,
+                Err(_) => Err(UNREADABLE),
+                Ok(chosen) => chosen,
             };
             let (reply, rx) = futures_channel::oneshot::channel();
             let job = Request {
                 target,
                 field,
                 cancel: token.clone(),
-                step: Step::Read(paths),
+                step: Step::Read(chosen),
                 reply,
             };
             let _ = tx.send(Action::Files(Box::new(job)));
@@ -474,7 +490,7 @@ impl Chooser {
                 let result = rx
                     .await
                     .unwrap_or(Err("The selection is no longer available."));
-                owner.finish(&token, result.map(Some));
+                owner.finish(&token, result);
             });
         };
         let stop = gio::Cancellable::new();

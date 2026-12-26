@@ -331,3 +331,13 @@ component App:
     ];
     assert_eq!(given(plan, map).fonts, expected.concat());
 }
+
+#[test]
+fn a_record_keeps_a_name_with_a_space_whole() {
+    let record = "/out/lib.so: /app/src/lib.rs /my\\ app/bar.wgsl\n";
+    let files: Vec<_> = super::sources(record).collect();
+    assert_eq!(
+        files,
+        ["/app/src/lib.rs", "/my app/bar.wgsl"].map(Into::<PathBuf>::into)
+    );
+}
