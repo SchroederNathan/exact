@@ -252,6 +252,12 @@ impl<'i> DeclarationParser<'i> for Declarations {
             }
             "position" => value.eq_ignore_ascii_case("-webkit-sticky"),
             "writing-mode" => invalid_writing_mode(value),
+            // Chrome 156 rejects the experimental grid-lanes display values.
+            // Drop them before the cascade so the fallback display wins.
+            "display" => {
+                value.eq_ignore_ascii_case("grid-lanes")
+                    || value.eq_ignore_ascii_case("inline-grid-lanes")
+            }
             _ => false,
         };
         let expanded = if invalid {

@@ -8,6 +8,13 @@ use crate::{
     Outcome,
 };
 
+#[test]
+fn seeded_grid_lanes_display_follows_pinned_browser_fallback() {
+    let page = r#"<style>html,body{margin:0}</style>
+        <div id="t" style="display:grid-lanes" data-offset-x="0"></div>"#;
+    admit(page, CHECK);
+}
+
 mod sticky;
 
 #[test]

@@ -494,6 +494,10 @@ css/css-grid/grid-items/grid-item-min-max-width-contribution-001.html	pass	2	1
 css/css-grid/grid-items/grid-item-minimum-size-single-axis-scroll-container.html	pass	4	1
 css/css-grid/grid-items/grid-items-percentage-paddings-015.html	pass	1	1
 css/css-grid/grid-items/grid-items-percentage-paddings-margins-track-change-001.html	pass	1	1
+css/css-grid/grid-lanes/grid-lanes-container-minimum-size-single-axis-scroll-container.html	pass	6	1
+css/css-grid/grid-lanes/intrinsic-sizing/grid-lanes-contain-intrinsic-size-009.html	pass	7	1
+css/css-grid/grid-lanes/track-sizing/auto-repeat/column-auto-repeat-012.html	fails	4	1
+css/css-grid/grid-lanes/track-sizing/auto-repeat/row-auto-repeat-011.html	fails	4	1
 css/css-grid/grid-model/compute-intrinsic-widths-scrollbar-001.html	pass	2	1
 css/css-grid/grid-model/fixed-width-intrinsic-width-should-exclude-scrollbar-001.html	pass	2	1
 css/css-grid/grid-model/grid-button-001.html	pass	2	1
