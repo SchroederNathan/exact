@@ -1042,6 +1042,13 @@ fn parse_mutation_body(
     let mut has_done_call = false;
 
     while !body.is_empty() {
+        if let Some(rest) = body
+            .strip_prefix("\"use strict\";")
+            .or_else(|| body.strip_prefix("'use strict';"))
+        {
+            body = skip_comments(rest)?;
+            continue;
+        }
         if actions.len() >= MAX_ACTIONS {
             return Err("script".into());
         }
@@ -1074,8 +1081,19 @@ fn parse_mutation_body(
                 continue;
             }
             let (target, tail) = parse_target_expr(after_eq, &vars).ok_or("script")?;
-            vars.insert(var_name.to_owned(), target);
             let tail = skip_comments(tail)?;
+            if let Some(rest) = tail.strip_prefix(".offsetLeft") {
+                let rest = skip_comments(rest)?;
+                if rest.is_empty() || rest.starts_with(';') {
+                    actions.push(ScriptAction::ForceLayout);
+                    body = skip_comments(rest.strip_prefix(';').unwrap_or(rest))?;
+                    vars.insert(var_name.to_owned(), target);
+                    continue;
+                } else {
+                    return Err("script".into());
+                }
+            }
+            vars.insert(var_name.to_owned(), target);
             body = skip_comments(tail.strip_prefix(';').unwrap_or(tail))?;
             continue;
         }
@@ -1229,8 +1247,19 @@ fn parse_mutation_body(
             {
                 let rhs = skip_comments(&after_lhs[1..])?;
                 let (target, tail) = parse_target_expr(rhs, &vars).ok_or("script")?;
-                vars.insert(lhs.to_owned(), target);
                 let tail = skip_comments(tail)?;
+                if let Some(rest) = tail.strip_prefix(".offsetLeft") {
+                    let rest = skip_comments(rest)?;
+                    if rest.is_empty() || rest.starts_with(';') {
+                        actions.push(ScriptAction::ForceLayout);
+                        body = skip_comments(rest.strip_prefix(';').unwrap_or(rest))?;
+                        vars.insert(lhs.to_owned(), target);
+                        continue;
+                    } else {
+                        return Err("script".into());
+                    }
+                }
+                vars.insert(lhs.to_owned(), target);
                 body = skip_comments(tail.strip_prefix(';').unwrap_or(tail))?;
                 continue;
             }

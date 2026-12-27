@@ -1,4 +1,5 @@
 use super::*;
+use crate::mutations::ScriptAction;
 use exact_layout_grid::{project_subgrid_axis, GridPlacement};
 use grid_tracks::named;
 
@@ -46,6 +47,7 @@ struct Area {
     edges: [LayoutUnit; 4],
     gap: [LayoutUnit; 2],
     writing: Writing,
+    allow_flexible_tracks: bool,
 }
 
 impl Area {
@@ -54,6 +56,7 @@ impl Area {
         style: &BoxStyle,
         shared: SharedTracks,
         parent_gap: [LayoutUnit; 2],
+        allow_flexible_tracks: bool,
     ) -> Result<Self, String> {
         let mut gap = parent_gap;
         for axis in 0..2 {
@@ -71,6 +74,7 @@ impl Area {
             edges,
             gap,
             writing: style.writing,
+            allow_flexible_tracks,
         })
     }
 
@@ -84,6 +88,12 @@ impl Area {
             .chain(std::iter::repeat(&GridTrackSize::Auto))
             .skip(first as usize)
             .take((last - first) as usize);
+        if span.clone().any(|t| matches!(t, GridTrackSize::Fr(_))) {
+            if self.allow_flexible_tracks {
+                return Ok(false);
+            }
+            return Err("subgrid tracks".into());
+        }
         let delta = self.gap[axis] - pixels(outer.gap[axis])?;
         if span.clone().all(|t| *t == GridTrackSize::Auto) {
             // Negative gutter adjustments can change a track's minimum.
@@ -236,6 +246,7 @@ struct Projection<'a> {
     elements: BTreeMap<NodeKey, &'a Resolved>,
     shared: BTreeMap<NodeKey, SharedTracks>,
     budget: Budget,
+    allow_dynamic: bool,
 }
 
 impl Projection<'_> {
@@ -248,7 +259,7 @@ impl Projection<'_> {
     ) -> Result<GridPlacement, String> {
         for child in tree.children(node) {
             let element = self.elements.get(child).ok_or("subgrid child")?;
-            if local && element.grid_placement_raw.iter().any(named) {
+            if local && !self.allow_dynamic && element.grid_placement_raw.iter().any(named) {
                 return Err("subgrid line name".into());
             }
         }
@@ -348,7 +359,7 @@ impl Projection<'_> {
                         return Err("subgrid container".into());
                     }
                     let inherited = parent.as_ref().map_or(root_gap, |p| p.gap);
-                    let area = Area::new(lines, &style, axes, inherited)?;
+                    let area = Area::new(lines, &style, axes, inherited, self.allow_dynamic)?;
                     let counts = lines.map(|[start, end]| (end - start) as usize);
                     // Outside the grid, a baseline can depend on the order
                     // of whole subgrid areas, even where their cells are empty.
@@ -381,7 +392,14 @@ pub(super) fn apply(
     }
     // The additional margins below belong only to track sizing and placement.
     // A CSSOM margin read must see the author's original value.
-    if !doc.actions.is_empty()
+    let dynamic_track_update = doc.actions.iter().any(|action| {
+        matches!(action, ScriptAction::SetStyle { prop, .. } if prop == "grid-template-columns")
+    }) && doc.actions.iter().all(|action| match action {
+        ScriptAction::ForceLayout | ScriptAction::Check { .. } => true,
+        ScriptAction::SetStyle { prop, .. } => prop == "grid-template-columns",
+        _ => false,
+    });
+    if (!doc.actions.is_empty() && !dynamic_track_update)
         || !doc.stable_when_logging()
         || !crate::compare::only_subtree_geometry(doc, |_, _| true, |_| true)
     {
@@ -414,17 +432,21 @@ pub(super) fn apply(
         elements,
         shared,
         budget: Budget::new(65_536),
+        allow_dynamic: dynamic_track_update,
     };
     for (root, standalone) in roots {
         let body_child = doc.elements[root]
             .parent
             .is_some_and(|i| doc.elements[i].name == "body");
-        if standalone {
-            if !body_child || styles[root].display != Display::InlineGrid {
+        if standalone && styles[root].display == Display::InlineGrid {
+            if !body_child {
                 return Err("subgrid axes".into());
             }
             projection.standalone(tree, nodes[root])?;
             continue;
+        }
+        if standalone && !dynamic_track_update {
+            return Err("subgrid axes".into());
         }
         let exports = !body_child || styles[root].display == Display::InlineGrid;
         projection.project_grid(tree, nodes[root], exports)?;

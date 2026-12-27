@@ -1,6 +1,33 @@
 use super::*;
 
 #[test]
+fn dynamic_named_columns_reproject_after_a_track_change() {
+    let page = r#"<style>
+      html, body { margin:0; padding:0 }
+      #grid { width:200px; display:grid; grid-template-columns:[start] auto [end] 1fr;
+              grid-template-rows:100px }
+      #subgrid { display:grid; grid-column:1 / -1; grid-template-columns:subgrid }
+      #item { width:50px; border:5px solid gray; grid-column:start / end }
+    </style>
+    <div id="grid"><div id="subgrid"><div id="item" data-offset-x="140"></div></div></div>"#;
+    let script = r##"<script>
+      "use strict";
+      let grid = document.getElementById("grid");
+      let item = document.getElementById("item");
+      let item_offset = item.offsetLeft;
+      grid.style.gridTemplateColumns = "1fr [start] auto [end]";
+      item_offset = item.offsetLeft;
+      checkLayout("#item");
+    </script>"##;
+    admit(page, script);
+    refuse(
+        page,
+        &script.replace("gridTemplateColumns", "gridTemplateRows"),
+        "subgrid checks",
+    );
+}
+
+#[test]
 fn shared_columns_keep_the_standalone_rows_baseline() {
     let page = format!(
         r#"{AHEM}<style>
