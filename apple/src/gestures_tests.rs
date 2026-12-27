@@ -343,6 +343,7 @@ fn seeded_apple_reorder_c_abi_drag_commit_and_a11y() {
                     })
                     .collect(),
                 several: false,
+                ..Default::default()
             }];
             let handles = (101..=116)
                 .map(|row_node| ReorderHandleDesc {

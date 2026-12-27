@@ -100,7 +100,11 @@ fn scene(s: &Session) -> Vec<String> {
 }
 
 /// Run `turn` in both sessions, compare them, and answer what each rendered.
-fn step(sessions: &mut [Session; 2], what: &str, turn: impl Fn(&mut Session)) -> [usize; 2] {
+pub(super) fn step(
+    sessions: &mut [Session; 2],
+    what: &str,
+    turn: impl Fn(&mut Session),
+) -> [usize; 2] {
     let worked = sessions.each_mut().map(|s| {
         s.state.as_mut().unwrap().evaluations = 0;
         turn(s);
@@ -123,7 +127,7 @@ fn step(sessions: &mut [Session; 2], what: &str, turn: impl Fn(&mut Session)) ->
     worked
 }
 
-fn sessions(p: &Plan) -> [Session; 2] {
+pub(super) fn sessions(p: &Plan) -> [Session; 2] {
     let mut sessions = core::array::from_fn(|_| {
         boot_selected(p, 1, Default::default(), "/", 0., crate::DYNAMIC).unwrap()
     });

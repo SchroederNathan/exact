@@ -47,6 +47,20 @@ fn request(server: &DevServer, method: &str, path: &str, headers: &str) -> (u16,
 }
 
 #[test]
+fn a_page_waits_while_silent_connections_take_every_place() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("index.html"), "<body>Milk</body>").unwrap();
+    let server = serve_files(dir.path());
+    let silent: Vec<_> = (0..MAX_CONNECTIONS)
+        .map(|_| TcpStream::connect(server.bound).unwrap())
+        .collect();
+    let (status, _, page) = request(&server, "GET", "/", "");
+    assert_eq!(status, 200, "{page}");
+    assert!(page.contains("Milk"), "{page}");
+    drop(silent);
+}
+
+#[test]
 fn dev_server_serves_single_byte_ranges() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("film.mp4"), b"0123456789").unwrap();

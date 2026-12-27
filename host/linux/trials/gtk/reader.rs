@@ -39,6 +39,7 @@ fn main() -> Result<(), String> {
         world: None,
         surfaces: None,
         streams: String::new(),
+        drag_reads: String::new(),
         images: Default::default(),
         vectors: Default::default(),
         hint_delays: Default::default(),

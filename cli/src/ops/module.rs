@@ -64,16 +64,16 @@ fn inspect(app: &Path, name: &str, request: &Request) -> Result<Outcome, String>
         _ => return Err(format!("No app-owned provider host for {name:?}")),
     };
     let entry = app.join("app.contract");
+    // A build leaves out what only its other targets use, and so does its receipt.
+    let plan = match contract::compile_path_ported_for_target(&entry, name)
+        .map_err(|e| e[0].to_string())?
+    {
+        contract::PortCompiled::Ordinary(plan, _) => plan,
+        contract::PortCompiled::Collection(c) => c.plan.into_plan(),
+    };
     let release = if target.is_apple() {
-        let plan = match contract::compile_path_ported_for_target(&entry, name)
-            .map_err(|e| e[0].to_string())?
-        {
-            contract::PortCompiled::Ordinary(plan, _) => plan,
-            contract::PortCompiled::Collection(c) => c.plan.into_plan(),
-        };
         exact_apple_tool::build::native_views::local::inspect(app, &plan, target)?
     } else {
-        let plan = contract::compile_path(&entry).map_err(|e| e.message)?;
         local::inspect(app, &plan, target)?
     };
     let manifest = contract::Manifest::read(app)?;

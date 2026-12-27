@@ -82,6 +82,16 @@ internal fun testSelectMenus(emptyScene: () -> ByteArray) {
     requireHybridEquals(null, tap(), "nothing to choose")
     requireHybridEquals("Size", node.label, "no selection to read")
     scene.applyDelta(delta(renamed, 1))
+    val rows = listOf(
+        Choice(-1, "Common", "", false), sizes[0], Choice(-1, "Rare", "", false), Choice(11, "Huge\t\nTwice as wide", "h", true),
+    )
+    scene.applyDelta(delta(rows, 1))
+    requireHybridEquals(Choices(rows, 1), scene.selects[7], "rows of a menu with groups")
+    requireHybridEquals(listOf(true, false, true, false), rows.map { it.isHeading }, "headings")
+    checkNotNull(tap())
+    scene.applyDelta(delta(rows.map { it.copy(enabled = false) }, 1))
+    requireHybridEquals(null, tap(), "headings leave nothing to choose")
+    scene.applyDelta(delta(renamed, 1))
     val removed = checkNotNull(tap())
     scene.applyDelta(emptyScene())
     check(scene.selects.isEmpty() && !removed.live()) { "a removed select closes its menu and drops its options" }

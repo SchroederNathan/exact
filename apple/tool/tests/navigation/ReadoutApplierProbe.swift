@@ -176,6 +176,7 @@ final class SceneRevision {
   var children: [UInt32] = []
   var entries: [ExactSceneEntry] = []
   var roles: [ExactSceneAuthored] = []
+  var labels: [ExactSceneAuthored] = []
   var presented: [UInt32] = []
   var removals: [ExactSceneRemoval] = []
   var chrome: [ExactSceneChrome] = []
@@ -507,6 +508,7 @@ final class SessionView: UIView {
   func glyphTextFace(_ id: UInt32) {}
   func frameView(_ view: UIView, _ frame: CGRect) { view.frame = frame }
   func locateScrollInset(_ id: UInt32, under target: UIView) {}
+  func isStructure(_ id: UInt32) -> Bool { false }
   @objc func press(_ sender: UIControl) {}
 }
 

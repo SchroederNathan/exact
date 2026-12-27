@@ -60,14 +60,13 @@ component App:
     let (present, dir) = run("exact check linux", &files);
     assert_eq!(present.exit_code, 0, "{:?}", present.findings);
     assert!(!dir.0.join("target").exists());
-    files[2].1 =
-        b"module:\n  async read(value: string) -> string\n  stream events: string lossless(4)\n";
-    let (stream, _) = run("exact check linux", &files);
-    assert_ne!(stream.exit_code, 0);
+    files[2].1 = b"module:\n  async read(value: string) -> string\n  value ready: bool\n";
+    let (value, _) = run("exact check linux", &files);
+    assert_ne!(value.exit_code, 0);
     assert!(
-        stream.findings[0].message.contains("Linux has no streams"),
+        value.findings[0].message.contains("refuses `value ready`"),
         "{:?}",
-        stream.findings
+        value.findings
     );
 }
 

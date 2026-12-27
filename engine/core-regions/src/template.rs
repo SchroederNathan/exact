@@ -6,7 +6,7 @@ use core::cell::{Cell, OnceCell, RefCell};
 use exact_core::keyed::{
     instances::{Context, Instances, LocalWrites},
     schedule::{Group, Place, Site, Topology},
-    tree::{Declarations, Node, Paged, Sparse},
+    tree::{Declarations, Node, Paged, Sparse, REFRESHES},
 };
 use exact_core::{layout_seam::LayoutKind, scene_delta::Field};
 use exact_core_eval::{ReadSite, Scope, Step, Trap};
@@ -52,7 +52,7 @@ pub struct Forest {
     unread: Option<fn(&exact_plan::BindingsRow) -> bool>,
 }
 
-// Three bits per arm. A small forest keeps every set in the first word.
+// Four bits per arm. A small forest keeps every set in the first word.
 struct ArmFlags {
     first: Cell<u64>,
     rest: Box<[Cell<u64>]>,
@@ -62,7 +62,8 @@ impl ArmFlags {
     const SCOPED: u64 = 1;
     const CHECKED: u64 = 2;
     const FORWARDS: u64 = 4;
-    const BITS: usize = 3;
+    const LEAVES: u64 = 8;
+    const BITS: usize = 4;
     const PER_WORD: usize = 64 / Self::BITS;
 
     fn word(&self, arm: usize) -> &Cell<u64> {
@@ -762,7 +763,44 @@ fn arm_flags(
             arms.mark(arm, ArmFlags::FORWARDS);
         }
     }
+    for (id, region) in p.regions.iter().enumerate() {
+        if REFRESHES && plain_leaves(tree, p, id as u32) {
+            arms.mark(region.arms.start as usize, ArmFlags::LEAVES);
+        }
+    }
     arms
+}
+
+/// A list whose rows are each one childless node without handlers, keyed by the item or
+/// one of its fields. Only conditions stand between the list and its container.
+fn plain_leaves(tree: &Topology, p: &Plan, id: u32) -> bool {
+    let region = &p.regions[id as usize];
+    if region.kind != RegionKind::Each || !p.theme.is_empty() {
+        return false;
+    }
+    let Some(Site::Node(node)) = only_site(tree, Group::Arm(region.arms.start)) else {
+        return false;
+    };
+    let row = p.node(NodesId(node));
+    if !tree.children(Group::Node(node)).is_empty()
+        || !row.handlers.is_empty()
+        || row.surface.is_some()
+    {
+        return false;
+    }
+    let mut at = id;
+    loop {
+        let region = &p.regions[at as usize];
+        let fills =
+            |group| only_site(tree, group).is_some_and(|s| matches!(s, Site::Branch(i) if i == at));
+        match region.arm.filter(|arm| fills(Group::Arm(arm.0))) {
+            Some(arm) => at = p.arm(arm).region.0,
+            None => return region.parent.is_some(),
+        }
+        if p.regions[at as usize].kind != RegionKind::When {
+            return false;
+        }
+    }
 }
 
 /// An arm with a single root can pass its span through a condition or
@@ -826,6 +864,11 @@ impl Forest {
 
     pub(super) fn forwards(&self, arm: ArmsId) -> bool {
         self.arms.has(arm.0 as usize, ArmFlags::FORWARDS)
+    }
+
+    pub(super) fn plain_leaves(&self, region: &exact_plan::RegionsRow) -> bool {
+        let arm = region.arms.start as usize;
+        self.arms.has(arm, ArmFlags::LEAVES) && !self.scoped(arm)
     }
 
     fn checked(&self, id: u32) -> bool {

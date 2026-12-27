@@ -9,6 +9,7 @@ pub(super) fn check_extensions(
     plan: &exact_plan::Plan,
     standalone: bool,
 ) -> Result<()> {
+    widgets::own::check(app_dir, manifest)?;
     widgets::declared::entries(app_dir, manifest)?;
     share_target::check(&manifest.json, plan, standalone).map_err(Failure::check)
 }
@@ -55,7 +56,7 @@ pub(super) fn manifest_id(
     options: Options,
 ) -> Result<Option<String>> {
     let bundle = exact_apple_stamp::plist::bundle_id_override(manifest);
-    let declared = bundle.or(manifest.json["app"]["id"].as_str());
+    let declared = exact_apple_stamp::plist::declared_bundle_id(manifest);
     let id = match (action, declared) {
         (BuildAction::LinkPath { .. } | BuildAction::LinkSimulatorApp, Some(id)) => id,
         (BuildAction::LinkSimulatorApp, None) => {
@@ -711,7 +712,7 @@ pub(super) fn verify_executable_markers(
         ),
         (
             "sceneDidBecomeActive",
-            index.has_root("sceneDidBecomeActive"),
+            expect.development && index.has_root("sceneDidBecomeActive"),
             expect.development,
         ),
         ("org.exact.skeleton", has_skeleton, expect.observed),

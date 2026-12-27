@@ -212,7 +212,7 @@ Only colours can follow the dial, through the hue and the chroma of `oklch()`:
 
 A token, together with its `pair`, can follow one such dial. A token that replaces a colour role, such as `AccentColor`, cannot follow one yet. `contract forma check` checks the contrast of each `pair` at every value of the dial.
 
-A run-time dial runs on the web only. `exact check` refuses it on iOS, Android, macOS, Linux and Windows.
+A run-time dial runs on the web and on Linux. `exact check` refuses it on iOS, Android, macOS and Windows. A Linux app saves a kept value in a file of its own, and its first frame has the saved colours.
 
 ## Component parameters
 

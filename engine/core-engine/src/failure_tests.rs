@@ -680,6 +680,63 @@ fn open_samples_live_clock_lent_before_open() {
     assert_eq!(host.engine.deadline().map(|d| d.at_ms), Some(1_100.));
 }
 
+/// A recorded clock turn shows what it wrote then, whatever later turns wrote.
+#[test]
+fn a_clock_turns_record_keeps_the_values_it_wrote() {
+    let plan = contract::compile(
+        r#"component App
+  state ticks = 0
+  state seen: number[8] = []
+  action tick
+    let next = ticks + 1
+    ticks = next
+    seen = seen.concat([next])
+  task pulse mount
+    every(100, tick)
+  view
+    text `${ticks}`
+"#,
+    )
+    .unwrap();
+    let mut host = Host::new(&plan);
+    host.apply(&Op::Open("/"));
+    // The third advance fires twice.
+    for by in [100., 100., 200.] {
+        host.apply(&Op::Clock(by));
+    }
+    let written = |host: &Host| -> Vec<Vec<(String, String)>> {
+        let turns = host.engine.turns(0).into_iter();
+        let turns = turns.filter(|t| matches!(t.cause, Cause::Event(Event::Clock { .. })));
+        let writes = turns.map(|t| t.writes.into_iter().map(|w| (w.slot.to_string(), w.value)));
+        writes.map(Iterator::collect).collect()
+    };
+    let turn = |ticks: u32, seen: &str| {
+        let rows = [("ticks", ticks.to_string()), ("seen", seen.into())];
+        rows.map(|(slot, value)| (slot.to_string(), value)).to_vec()
+    };
+    let all = [
+        turn(1, "[1]"),
+        turn(2, "[1,2]"),
+        turn(3, "[1,2,3]"),
+        turn(4, "[1,2,3,4]"),
+    ];
+    assert_eq!(written(&host), all);
+    let holds = usize::from(!cfg!(exact_engine_development));
+    let held = |host: &Host| {
+        host.engine
+            .log
+            .frames
+            .as_ref()
+            .map_or(0, |frames| frames.held.len())
+    };
+    assert_eq!(held(&host), 4 * holds);
+
+    let third = host.engine.turns(0).iter().rev().nth(1).unwrap().index;
+    host.engine.forget_turns(third);
+    assert_eq!(written(&host), all[2..]);
+    assert_eq!(held(&host), 2 * holds);
+}
+
 /// A publication the scroll selector refuses must not consume host node numbers.
 #[cfg(exact_native)]
 #[test]

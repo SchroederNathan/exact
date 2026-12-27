@@ -126,8 +126,9 @@ internal fun resolveNativeBackdropPlan(
     rootOverride: Int = 0,
     selfAlphaOverride: Float? = null,
     hiddenReorderRowId: Int = 0,
+    density: Float = 0f,
     cache: OcclusionSyncCache? = null,
-    isVideoUnderlay: (Int) -> Boolean = { true },
+    isUnderlay: (Int) -> Boolean = { true },
     transformFor: (Int) -> GestureController.TransformState? = { null },
 ): NativeViewProjection.BackdropPlan {
     val node = scene.nodes[nodeId] ?: return NativeViewProjection.BackdropPlan()
@@ -190,7 +191,7 @@ internal fun resolveNativeBackdropPlan(
         }
         ancMatrices[i] = m.copy()
         if (p.isScrollable) {
-            m.preTranslate(-p.scrollX, -scene.shownScrollY(p))
+            m.preScroll(scene, p, density)
         }
     }
     val selfCol = scene.columnOf(node.id)
@@ -245,8 +246,9 @@ internal fun resolveNativeBackdropPlan(
                 nodeH = nodeH,
                 opaqueOnly = opaqueOnly,
                 videoUnderlaysEnabled = rootOverride == 0,
-                isVideoUnderlay = isVideoUnderlay,
+                isUnderlay = isUnderlay,
                 hiddenReorderRowId = hiddenReorderRowId,
+                density = density,
                 transformFor = transformFor,
                 depth = 0,
                 clipped = false,
@@ -453,7 +455,7 @@ internal fun resolveNativeBackdropPlan(
             if (mAnc != null && anc.children.size > 1) {
                 val pathChildId = if (i == 0) node.id else chain[i - 1]
                 val childBase = mAnc.copy()
-                if (anc.isScrollable) childBase.preTranslate(-anc.scrollX, -scene.shownScrollY(anc))
+                if (anc.isScrollable) childBase.preScroll(scene, anc, density)
                 scanSiblingsAt(
                     parentKey = anc.id,
                     siblings = anc.children,
@@ -496,7 +498,7 @@ internal fun resolveNativeBackdropPlan(
             if (anc.children.size <= 1) continue
             val pathChildId = if (i == 0) node.id else chain[i - 1]
             val childBase = ancMat.copy()
-            if (anc.isScrollable) childBase.preTranslate(-anc.scrollX, -scene.shownScrollY(anc))
+            if (anc.isScrollable) childBase.preScroll(scene, anc, density)
             val cuts = finalCutouts ?: ArrayList<NativeViewProjection.BackdropLayer>(2)
             val canvasExcl = canvasPunchExclusions ?: ArrayList<NativeViewProjection.BackdropLayer>(2)
             val beforeCuts = cuts.size
@@ -712,8 +714,9 @@ private fun collectSubtreeBackdropShapes(
     nodeH: Float,
     opaqueOnly: Boolean,
     videoUnderlaysEnabled: Boolean,
-    isVideoUnderlay: (Int) -> Boolean,
+    isUnderlay: (Int) -> Boolean,
     hiddenReorderRowId: Int,
+    density: Float,
     transformFor: (Int) -> GestureController.TransformState?,
     depth: Int,
     clipped: Boolean,
@@ -753,8 +756,7 @@ private fun collectSubtreeBackdropShapes(
     val axisAlignedPos = abs(rel.b) <= 1e-4f && abs(rel.c) <= 1e-4f && rel.a > 0f && rel.d > 0f
     val background = if (MATERIAL_BACKDROPS) n.paintedBackground else n.bgColor
     val isVideoSurface = videoUnderlaysEnabled && n.kind == KIND_VIDEO
-    val isLiveVideo = isVideoSurface && isVideoUnderlay(id)
-    val emitClear = !opaqueOnly && (n.kind == KIND_NATIVE_VIEW || isLiveVideo)
+    val emitClear = !opaqueOnly && (n.kind == KIND_NATIVE_VIEW || isVideoSurface) && isUnderlay(id)
     val gradient = if (EXACT_GRADIENTS_ENABLED && !opaqueOnly && n.kind != KIND_NATIVE_VIEW && !isVideoSurface) {
         scene.gradients.backdrop(id)
     } else null
@@ -858,7 +860,7 @@ private fun collectSubtreeBackdropShapes(
             }
         }
         if (canDescend) {
-            if (n.isScrollable) mBox.preTranslate(-n.scrollX, -scene.shownScrollY(n))
+            if (n.isScrollable) mBox.preScroll(scene, n, density)
             for (cid in n.children) {
                 collectSubtreeBackdropShapes(
                     scene = scene,
@@ -869,8 +871,9 @@ private fun collectSubtreeBackdropShapes(
                     nodeH = nodeH,
                     opaqueOnly = opaqueOnly,
                     videoUnderlaysEnabled = videoUnderlaysEnabled,
-                    isVideoUnderlay = isVideoUnderlay,
+                    isUnderlay = isUnderlay,
                     hiddenReorderRowId = hiddenReorderRowId,
+                    density = density,
                     transformFor = transformFor,
                     depth = depth + 1,
                     clipped = nextClipped,

@@ -398,6 +398,9 @@ pub enum Answer {
     TestName(Result<String, String>),
     TestFocus(Result<bool, String>),
     TestPointerMount(Option<u32>),
+    TestScrollPort {
+        horizontal: bool,
+    },
     TestViewMount(Result<u32, String>),
     DragOffer(Result<Vec<DragFormat>, String>),
     Shown(Result<Option<(Vec<String>, selection::Selection)>, String>),

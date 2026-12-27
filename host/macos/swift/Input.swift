@@ -280,7 +280,7 @@ extension SessionView {
 
   /// The listener for a key, and whether the press goes to the scene. An element that hears only
   /// the release leaves the press to the elements around it.
-  private func keyListener(
+  func keyListener(
     in snapshot: Snapshot, modalOpen: Bool
   ) -> (node: ExactSceneNode, hearsPress: Bool)? {
     guard !keyListeners.order.isEmpty else { return nil }
@@ -425,12 +425,19 @@ func macMouseModifiers(_ event: NSEvent) -> Int {
 }
 
 // Keep the four keyboard fields in the same order as apple/keyboard/FieldKeys.swift.
-func macKeyboardPayload(_ event: NSEvent, composing: Bool, up: Bool = false) -> String {
-  let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+// `held` are the modifiers after a release that has no event of its own.
+func macKeyboardPayload(
+  _ event: NSEvent, composing: Bool, up: Bool = false, held: NSEvent.ModifierFlags? = nil
+) -> String {
+  let mods = held ?? event.modifierFlags
   let (specialName, code) = macKeyCodeToW3C(event.keyCode)
-  let c = mods.intersection([.command, .control]).isEmpty ? event.characters : nil
-  let typed = (c?.isEmpty == false ? c : event.charactersIgnoringModifiers) ?? ""
-  let name = specialName ?? (typed.isEmpty ? "Unidentified" : typed)
+  // AppKit raises when a modifier key is asked for its characters or repeat.
+  func typed() -> String {
+    let c = event.modifierFlags.isDisjoint(with: [.command, .control]) ? event.characters : nil
+    let typed = (c?.isEmpty == false ? c : event.charactersIgnoringModifiers) ?? ""
+    return typed.isEmpty ? "Unidentified" : typed
+  }
+  let name = specialName ?? typed()
   var out = String()
   out.reserveCapacity(48)
   if mods.contains(.shift) { out.append("Shift+") }
@@ -440,7 +447,8 @@ func macKeyboardPayload(_ event: NSEvent, composing: Bool, up: Bool = false) -> 
   out.append(name)
   out.append("\n")
   out.append(code)
-  out.append(event.isARepeat && !up ? "\ntrue\n" : "\nfalse\n")
+  let repeats = !up && event.type != .flagsChanged && event.isARepeat
+  out.append(repeats ? "\ntrue\n" : "\nfalse\n")
   out.append(composing ? "true" : "false")
   if up { out.append("\nup") }
   return out
@@ -486,6 +494,32 @@ private let macKeyCodeTable: [(String?, String)] = {
 
 func macKeyCodeToW3C(_ keyCode: UInt16) -> (String?, String) {
   keyCode < 127 ? macKeyCodeTable[Int(keyCode)] : (nil, "")
+}
+
+/// The modifier of a key and the device-dependent bit of its side (IOKit `NX_DEVICE*KEYMASK`),
+/// which Caps Lock lacks.
+func macModifier(_ keyCode: UInt16) -> (flag: NSEvent.ModifierFlags, side: UInt)? {
+  switch keyCode {
+  case 54: (.command, 0x10)
+  case 55: (.command, 0x8)
+  case 56: (.shift, 0x2)
+  case 57: (.capsLock, 0)
+  case 58: (.option, 0x20)
+  case 59: (.control, 0x1)
+  case 60: (.shift, 0x4)
+  case 61: (.option, 0x40)
+  case 62: (.control, 0x2000)
+  default: nil
+  }
+}
+
+/// AppKit reports a modifier key only through `flagsChanged(with:)`. Caps Lock is down while it
+/// is on. An event that a program made can lack the bits of the sides.
+func macModifierIsDown(_ event: NSEvent) -> Bool? {
+  guard let (flag, side) = macModifier(event.keyCode) else { return nil }
+  let flags = event.modifierFlags
+  return side == 0 || flags.rawValue & 0x207F == 0
+    ? flags.contains(flag) : flags.rawValue & side != 0
 }
 
 @MainActor private func selectionTabOrigin(_ view: NSView) -> SceneTextView? {

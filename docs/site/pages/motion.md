@@ -47,10 +47,10 @@ component Card:
 - macOS animates `scale` when the box keeps its size, or when the same list names `rotate` or `height`. It hides the box at once when a factor becomes 0. `exact check macos` refuses a literal pair with opposite signs, such as `scale="-1 1"`, because AppKit cannot mirror a view.
 - macOS turns a box about its center, also while the box moves, scales or changes size. Each property keeps its own timing, and any of them can be a spring.
 - During a `height` transition on macOS, the boxes and texts around the box move with it, and a box around it grows with it. On iOS only the box itself changes over time, and what stands below takes its new place at once.
-- Android plays `opacity`, `rotate`, `scale` and `translate` transitions. A property such as `color` or an easing such as `steps()` prevents the whole list from playing. A box with a `gesture`, or a photo moved by `transformDragFor`, moves on the gesture's spring instead.
+- Android plays `opacity`, `rotate`, `scale` and `translate` transitions. A property such as `color` or an easing such as `steps()` prevents the whole list from playing. On a box with a `gesture`, `translate`, `scale` and `rotate` take the timing that their `transition` gives, both when the app writes a value and when the finger lets go. So do `translate` and `scale` of a photo moved by `transformDragFor`. A property that the list does not name moves on the gesture's spring, and a bound `"none"` moves all three at once if another choice times one of them.
 - Android moves native text fields with a sliding or scaling panel. You can keep typing during the transition.
 - On Android, a box fading to zero stops accepting new touches at once. Video and native views take their final opacity immediately, even inside a fading box. They appear or disappear as soon as the value changes, including during a delay. A separate panel fading in over a video hides it only when the panel becomes opaque.
-- `exact check android` refuses a transition that names `opacity`, `rotate` or `translate` but cannot play (`host.android.transition.<property>`). The last entry that matches each property wins, including `all`. For example, `transition="opacity 1s, opacity 0s"` passes on a box with a `gesture` because the change is immediate.
+- `exact check android` refuses a transition that names `opacity`, `rotate` or `translate` but cannot play (`host.android.transition.<property>`). The last entry that matches each property wins, including `all`. On a box with a `gesture` it refuses `opacity`, and on a photo moved by `transformDragFor` also `rotate`. For example, `transition="opacity 1s, opacity 0s"` passes there because the change is immediate. On both it also refuses `translate` when the value has a percentage.
 - Linux draws a moving box where it is, and a press lands on it there. `exact check linux` refuses a transition of any other property by name, and a `rotate` about another axis than z. It also refuses motion on a `dialog`, a popover, a sticky box, a row that a drag reorders, an `svg` and its shapes, text inside a paragraph and a box with a `gesture`: put it on a box inside or around that one.
 - On Linux, an app with a collection, an account, Rust packages or queries, live activities or a game cannot move its boxes yet.
 
@@ -87,6 +87,41 @@ The web and Android run it. For the other hosts `exact check` refuses it (`comma
 - On Android, updates that come before the screen has shown the last one are shown together. If one of them skips its transitions, all of them do.
 - `keyframes`, `-exact-exit-animation`, the change from one page to another and the switch of a `checkbox` still play.
 
+### Run an action when a motion ends
+
+`motion("card", then=advance)` in an action runs `advance` once the element with `id="card"` has finished the motion that the action starts. Here the next card takes the focus after the graded one has slid away:
+
+```contract
+component Deck:
+  state graded = false
+  action advance:
+    focus("next")
+  action grade:
+    graded = true
+    motion("card", then=advance)
+  action undo:
+    graded = false
+  view:
+    column gap=12:
+      box id="card" width=200 height=80 background-color="AccentColor"
+        opacity=(graded ? 0 : 1)
+        translate=(graded ? "240px 0px" : "0px 0px")
+        transition="opacity 200ms ease, translate -exact-spring(200, 20, 1)"
+      button "Good" press=grade
+      button "Undo" press=undo
+      button "Next card" id="next" press=grade
+```
+
+The web runs it. For the other hosts `exact check` refuses it (`command.motion.then`). There, run the action from a [timer](contract.md#timers) of the length that the motion declares.
+
+- It waits for every `transition`, finite `animation`, layout change and exit animation that the action starts or redirects on that element, and for a spring until it rests.
+- It does not wait for an animation without an end, for a motion that was already under way, or for another element.
+- If nothing plays, `advance` runs right after the action. That is so when no value changes, when no element or more than one has the `id`, after `motion(transition="none")`, and for a motion that Reduce Motion leaves out.
+- If a later action turns the motion around or replaces it, `advance` never runs. Above, that is a press of Undo before the card is gone.
+- If the action opens a page that has an element with the `id`, it waits for that one and not for the one on the page it came from.
+- `then=` can give the action values, as in `then=advance(card.id)`. They are the values at the time of the call.
+- An action cannot name itself. To repeat a motion, use `keyframes` with `infinite`.
+
 ### Animate a drawing
 
 A `transition` on an SVG element animates the values that the same element binds. This ring for iOS follows `done`, and a change during the 400 ms goes on from what the ring shows.
@@ -106,7 +141,7 @@ component Ring:
           transition="stroke-dashoffset 400ms ease-out"
 ```
 
-- iOS, macOS, Linux and Windows draw a computed `stroke-dashoffset`, and iOS alone moves it with a transition. They also draw a computed `stroke-dasharray`, which changes at once. The web takes a choice between literals for both, such as `stroke-dashoffset=(done ? 0 : 251.3)`.
+- iOS, macOS, Android, Linux and Windows draw a computed `stroke-dashoffset`, and iOS alone moves it with a transition. They also draw a computed `stroke-dasharray`, which changes at once. The web takes a choice between literals for both, such as `stroke-dashoffset=(done ? 0 : 251.3)`.
 - On other hosts `exact check` names the property and the element, as in `a transition of r on <circle>`. Android accepts these names in the list of the `svg` itself and shows the change at once. Linux refuses every `transition` on an `svg`.
 - A `fill` or `stroke` that several shapes inherit moves as the nearest element says that has a transition for it, up to the element that binds it.
 - On iOS a list on an SVG element is one literal that names its properties. `all` and `color` are refused, and a change of `currentColor` or of the theme shows at once. Reduce Motion shows every change at once.
@@ -114,7 +149,7 @@ component Ring:
 - On iOS `d` moves between two paths with the same kinds of segments in the same order. Any other change shows at once. The handles of a curve turn on their way instead of moving in a line.
 - On iOS a shape with both dashes and `pathLength` changes its geometry at once. `exact check ios` refuses a transition of it, because the length of a dash would change in every frame.
 
-`pathLength` states how long the outline is in the unit of its dashes. With a length of 1, one dash of 1 covers any outline, also one that comes from data, and the offset says how much of it is still missing. This line is drawn up to `progress` on iOS, macOS, Linux and Windows:
+`pathLength` states how long the outline is in the unit of its dashes. With a length of 1, one dash of 1 covers any outline, also one that comes from data, and the offset says how much of it is still missing. This line is drawn up to `progress` on iOS, macOS, Android, Linux and Windows:
 
 ```contract
 component Line:
@@ -842,6 +877,7 @@ A pattern is `Version` 1.0 with at least one event. Event types are `HapticTrans
 | `value.style.animation_timeline` | iOS, Android | `animation-timeline` with `scroll()` or `view()`. |
 | `value.style.transition` | iOS, macOS | A transition property or easing the host does not animate. |
 | `command.motion` | All but the web and Android | `motion(transition="none")`. |
+| `command.motion.then` | All but the web | `motion("card", then=advance)`. |
 | `value.style.layout_transition` | Android | A layout transition on a `scroll`, a box whose `overflow` scrolls, a field, a video, a native view, a `dialog`, a popover or a `button` with children. |
 | `host.android.animation` | Android | An animation needs a literal or a choice between complete literal strings. |
 | `host.android.transition.<property>` | Android | A transition names `opacity`, `rotate` or `translate` but cannot play. |

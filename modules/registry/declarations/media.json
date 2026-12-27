@@ -240,25 +240,6 @@
       "name": "audioLevel",
       "slice": "audio"
     },
-    "pcmTap": {
-      "contract": {
-        "capacity": 32,
-        "kind": "loss-tolerant"
-      },
-      "doc": "Zero-blocking raw PCM ring tap with explicit Gap records on overrun.",
-      "grants": [
-        {
-          "kind": "capability",
-          "name": "media.microphone"
-        }
-      ],
-      "item": {
-        "kind": "bytes",
-        "max_bytes": 65536
-      },
-      "name": "pcmTap",
-      "slice": "audio"
-    },
     "playbackLevel": {
       "args": [
         {

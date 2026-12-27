@@ -874,3 +874,41 @@ fn toolchain_receipts_written_by_the_updater_pass_and_malformed_ones_are_refused
         }
     }
 }
+
+#[cfg(test)]
+#[test]
+fn a_permission_in_the_wrong_shape_names_the_other_key() {
+    let name = "android.permission.CAMERA";
+    let texts = serde_json::json!({ (name): "Scan a code." });
+    let named = serde_json::json!([name]);
+    let errors = |manifest: Value| {
+        let mut errors = Vec::new();
+        let path = std::path::Path::new("app.json");
+        check(&manifest, &mut Issues::new(path, &mut errors));
+        let found = errors.into_iter().map(|e| (e.pointer, e.remedy));
+        found.collect::<Vec<_>>()
+    };
+    let manifest = |permissions: &Value, android: &Value| {
+        serde_json::json!({
+            "app": {"id": "org.sample", "name": "Sample"},
+            "permissions": permissions,
+            "android": {"permissions": android}
+        })
+    };
+    assert_eq!(errors(manifest(&texts, &named)), []);
+    let [(android, says_top), (top, says_android)] = &errors(manifest(&named, &texts))[..] else {
+        panic!("each key has the other's shape");
+    };
+    assert_eq!(
+        (&**top, &**android),
+        ("/permissions", "/android/permissions")
+    );
+    assert!(
+        says_android.contains("`android.permissions`"),
+        "{says_android}"
+    );
+    assert!(says_top.contains("top-level `permissions`"), "{says_top}");
+    // The usage text is still required.
+    let blank = serde_json::json!({ (name): " " });
+    assert_eq!(errors(manifest(&blank, &named)).len(), 1);
+}

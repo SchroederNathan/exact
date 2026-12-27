@@ -36,6 +36,8 @@ pub(crate) struct Mounted {
 pub(crate) trait Operands {
     fn sheet_headers(&self) -> Option<&SheetHeaders>;
     fn paint(&self) -> Option<&crate::paint::PaintRows>;
+    #[cfg(exact_dials)]
+    fn paint_mut(&mut self) -> Option<&mut crate::paint::PaintRows>;
     fn values(&self) -> Option<&dyn Baked>;
 }
 pub(crate) fn sheet_headers<const SELECT: u32>(
@@ -53,6 +55,10 @@ impl Operands for Mounted {
     }
     fn paint(&self) -> Option<&crate::paint::PaintRows> {
         self.paint.as_ref()
+    }
+    #[cfg(exact_dials)]
+    fn paint_mut(&mut self) -> Option<&mut crate::paint::PaintRows> {
+        self.paint.as_mut()
     }
     fn values(&self) -> Option<&dyn Baked> {
         (self.values.is_some()

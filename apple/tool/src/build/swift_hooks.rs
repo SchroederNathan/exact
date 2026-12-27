@@ -324,6 +324,7 @@ pub(super) struct SwiftHooks {
     pub textarea: bool,
     pub field_selection: bool,
     pub smart_typing: bool,
+    pub writing_suggestions: bool,
     /// Buttons join the menu of selected text.
     pub selection_actions: bool,
     pub field_decorations: bool,
@@ -445,6 +446,7 @@ pub(super) struct SwiftHooks {
     pub alert_default: bool,
     pub captured_shown: bool,
     pub captured_clock: bool,
+    pub frame_timers: bool,
     pub canvas: bool,
     pub worlds: bool,
     pub world_selector: String,
@@ -654,7 +656,7 @@ impl SwiftHooks {
             scroll = swift(row_reveal, "RowRevealScroll", "EndRevealScroll");
         }
         if !self.row_recycle {
-            if end_reveal {
+            if self.scroll && self.owner.element_scroll {
                 out.push_str(include_str!("../../../swift/ScrollInterruption.swift"));
             } else if self.snap {
                 *out += "extension SessionView: UIScrollViewDelegate {\n";
@@ -919,7 +921,11 @@ struct HistoryPop {
                 }
             }
             if self.native_hints {
-                out.push_str(&text_input_hints(self.field_selection, self.smart_typing));
+                out.push_str(&text_input_hints(
+                    self.field_selection,
+                    self.smart_typing,
+                    self.writing_suggestions,
+                ));
             }
             out.when(self.text_styles, TEXT_INPUT_ALIGNMENT);
             out.when(self.typography, TEXT_INPUT_DIRECTION);

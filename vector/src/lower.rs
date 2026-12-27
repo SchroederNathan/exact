@@ -603,12 +603,11 @@ impl<'a, const META: bool> Lowering<'a, META> {
                     .map(|i| b.styles.remove(i))
                     .is_some()
         };
-        let measures = metrics && self.catalogue.measures_outlines();
-        let dash_list = measures && take_metric(StyleId::StrokeDasharray);
+        let dash_list = take_metric(StyleId::StrokeDasharray);
         let radius = ty == NodeType::SvgCircle && take_metric(StyleId::R);
         let width = take_metric(StyleId::StrokeWidth);
         let alpha = take_metric(StyleId::StrokeOpacity);
-        let dash_offset = measures && take_metric(StyleId::StrokeDashoffset);
+        let dash_offset = take_metric(StyleId::StrokeDashoffset);
         let (mut test_id, mut live_path, mut text) = (None, false, [None; 6]);
         let mut path_length = None;
         for &(id, v) in &b.props {
@@ -646,7 +645,7 @@ impl<'a, const META: bool> Lowering<'a, META> {
                     Value::Num(_) | Value::Str(_) => text[PROPS.iter().position(|&k| k == p).unwrap()] = Some(v),
                     Value::Bool(_) => self.refuse(site, format!("a boolean {}", attribute_name(p)), "Write a number"),
                 },
-                Some(PropId::PathLength) if measures => match length(v) {
+                Some(PropId::PathLength) if metrics => match length(v) {
                     Some(n) if n > 0.0 => path_length = Some(n),
                     _ => self.refuse_binding(
                         site,
@@ -795,9 +794,6 @@ impl<'a, const META: bool> Lowering<'a, META> {
         };
         // The host measures an outline whose dashes move.
         let live = live_path || radius || dash_offset || dash_list;
-        if live && !measures && paint.strokes() && !paint.shape.dashes.is_empty() {
-            return self.refuse(site, "dashes on a bound outline", "Use a solid stroke or a literal outline");
-        }
         let measured = path_length.filter(|_| live);
         if let (false, Some(units), Some(outline)) = (live, path_length, &geometry) {
             dashes::to_user_units(&mut paint.shape, outline, units, 0.0);
@@ -1101,13 +1097,7 @@ impl<'a, const META: bool> Lowering<'a, META> {
         }
         let number = |s: StyleId, slot: &mut f32, min: f32, this: &mut Self| match get(s) {
             None => {}
-            Some(Value::Bound)
-                if match s {
-                    StyleId::StrokeMiterlimit => false,
-                    StyleId::StrokeDashoffset => this.catalogue.measures_outlines(),
-                    _ => true,
-                } =>
-            {
+            Some(Value::Bound) if s != StyleId::StrokeMiterlimit => {
                 this.dynamic_style(site, s, "Write a literal number here, or bind it on each shape")
             }
             Some(Value::Bound) => this.dynamic_style(site, s, "Write a literal number"),
@@ -1165,12 +1155,11 @@ impl<'a, const META: bool> Lowering<'a, META> {
                 None => self.refuse(site, format!("stroke-dasharray {s:?}"), "Write none or non-negative numbers"),
             },
             Some(Value::Num(n)) if n > 0.0 => p.shape.dashes = vec![n as f32, n as f32],
-            Some(Value::Bound) if self.catalogue.measures_outlines() => self.dynamic_style(
+            Some(Value::Bound) => self.dynamic_style(
                 site,
                 StyleId::StrokeDasharray,
                 "Write a literal list here, or bind it on each shape",
             ),
-            Some(Value::Bound) => self.dynamic_style(site, StyleId::StrokeDasharray, "Write a literal list"),
             Some(v) => self.refuse(site, format!("stroke-dasharray {v:?}"), "Write it as a literal"),
         }
         p
@@ -1337,7 +1326,6 @@ pub const REFUSED: &[&str] = &[
     "nested svg",
     "foreignObject",
     "animations",
-    "pathLength on Android",
     "percentage lengths",
     "paint-order",
     "vector-effect",

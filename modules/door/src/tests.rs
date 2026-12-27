@@ -1180,3 +1180,30 @@ fn nested_argument_errors_keep_the_full_field_path() {
         ));
     }
 }
+
+#[test]
+fn a_call_starts_only_a_program_that_the_grant_names() {
+    let grants = SessionGrants {
+        capabilities: [PROCESS_RUN.to_owned()].into(),
+        programs: ["git".to_owned()].into(),
+        ..Default::default()
+    };
+    let starts = |grants: &SessionGrants, program: &str| {
+        let requires = GrantSpec::Capability {
+            name: PROCESS_RUN.into(),
+        };
+        let args = [(PROGRAM.to_owned(), Json::from(program))].into();
+        grants.check_spec(&requires, &args)
+    };
+    assert_eq!(starts(&grants, "git"), Ok(()));
+    for program in ["node", "/usr/bin/git", "git status", ""] {
+        assert!(matches!(
+            starts(&grants, program),
+            Err(DoorError::ProgramDenied { .. })
+        ));
+    }
+    assert!(matches!(
+        starts(&SessionGrants::default(), "git"),
+        Err(DoorError::GrantDenied { .. })
+    ));
+}

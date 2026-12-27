@@ -694,7 +694,7 @@ fn held_producer_timings_follow_the_two_draw_ranges_in_drifts_color_pass() {
     assert_eq!(unsupported.frames, plain.frames);
     let json = held::json(&unsupported);
     assert!(
-        json.contains(r#""producer":"meshes","producer_id":1,"nanos":null,"status":"unsupported""#)
+        json.contains(r#""producer":"meshes","producer_id":1,"nanos":null,"status":"unsupported","reason":"timestamp_queries","samples":1"#)
     );
     assert!(!json.contains(r#""producer":"sprites","producer_id""#));
     std::fs::remove_file(&script).unwrap();

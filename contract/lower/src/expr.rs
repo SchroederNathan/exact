@@ -45,6 +45,11 @@ pub fn command_args<'e>(name: &str, args: &'e [Expr]) -> Vec<Option<&'e Expr>> {
         let positional = |a: &&Expr| !matches!(a, Expr::NamedArg(..));
         return args.iter().filter(positional).map(Some).collect();
     }
+    if let ("motion", [id, Expr::NamedArg(then, ..)]) = (name, args) {
+        if then == "then" {
+            return vec![Some(id)];
+        }
+    }
     // @ref LLP 1070.000 §1: the list, the key, then the options in a fixed
     // order, `none` where the author left the web's default: six, the
     // runner's own. An element's  is four, the id and the

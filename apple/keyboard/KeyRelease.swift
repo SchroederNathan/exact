@@ -19,7 +19,11 @@ extension SessionView {
         for host in (window?.rootViewController as? ScreenController)?.sessions ?? [] {
           let keys = host.heldKeys.values
           host.heldKeys = [:]
-          for held in keys { host.releaseKey(held, held.key) }
+          for held in keys {
+            host.releaseKey(
+              held.node, held.generation,
+              keyboardPayload(held.key, repeated: false, composing: false, held: []))
+          }
         }
       }
     }

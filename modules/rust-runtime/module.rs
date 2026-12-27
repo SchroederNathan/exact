@@ -142,6 +142,17 @@ impl Json {
             _ => None,
         }
     }
+
+    pub fn as_array(&self) -> Option<&[Json]> {
+        match self {
+            Json::List(items) => Some(items),
+            _ => None,
+        }
+    }
+
+    pub fn is_null(&self) -> bool {
+        matches!(self, Json::Null)
+    }
 }
 
 impl From<()> for Json {

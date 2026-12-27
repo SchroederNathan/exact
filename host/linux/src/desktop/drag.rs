@@ -9,6 +9,7 @@ use exact_core_engine::{
 };
 use futures_channel::oneshot;
 use gtk4::{gdk::DragAction, graphene::Point};
+pub(super) use provider::Store;
 use std::sync::{
     atomic::{AtomicU8, Ordering},
     Arc,
@@ -218,7 +219,7 @@ struct Held {
     source: DragSource,
 }
 struct Display {
-    photos: api::photos::Photos,
+    store: Store,
     frame: Cell<u64>,
     serial: Cell<u64>,
     sites: RefCell<Vec<Hit>>,
@@ -398,7 +399,11 @@ impl Display {
                 return None;
             }
             let (source, lift) = hit.site.source.clone()?;
-            let public = provider::prepare(source.public(), &ui.photos)?;
+            let Some(public) = provider::prepare(source.public(), &ui.store) else {
+                // GTK would ask again at each motion of this press.
+                controller.set_state(gtk4::EventSequenceState::Denied);
+                return None;
+            };
             let icon = preview::capture(&root, &widget, point, lift, hit.palette);
             preparing.replace(Some((ui.frame.get(), hit.target, source, icon)));
             Some(public)
@@ -550,9 +555,9 @@ impl Display {
 }
 
 impl Controller {
-    pub fn new(root: &gtk4::Overlay, tx: Sender<Action>, photos: api::photos::Photos) -> Self {
+    pub fn new(root: &gtk4::Overlay, tx: Sender<Action>, store: Store) -> Self {
         let ui = Rc::new(Display {
-            photos,
+            store,
             frame: Cell::new(0),
             serial: Cell::new(0),
             sites: RefCell::default(),

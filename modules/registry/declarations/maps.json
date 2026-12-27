@@ -287,6 +287,10 @@
   "slices": {
     "core": {
       "adapterSources": {
+        "android": [
+          "android/MapProvider.kt",
+          "android/MapLayers.kt"
+        ],
         "ios": [
           "swift/MapProvider.swift",
           "swift/MapLayers.swift"
@@ -302,12 +306,16 @@
   },
   "streams": {},
   "targetRefusals": {
-    "android": "MapLibre requires native libraries in Android packages. Use the map on iOS, macOS or web.",
-    "linux": "This host cannot embed a MapLibre Native surface. Use the map on iOS, macOS or web.",
-    "tvos": "The MapKit camera has no tvOS focus and remote binding. Use the map on iOS, macOS or web.",
-    "windows": "This host cannot embed a MapLibre Native surface. Use the map on iOS, macOS or web."
+    "linux": "This host cannot embed a MapLibre Native surface. Use the map on iOS, Android, macOS or web.",
+    "tvos": "The MapKit camera has no tvOS focus and remote binding. Use the map on iOS, Android, macOS or web.",
+    "windows": "This host cannot embed a MapLibre Native surface. Use the map on iOS, Android, macOS or web."
   },
   "targetRequirements": {
+    "android": {
+      "requiredConfigKeys": [
+        "styleUrl"
+      ]
+    },
     "web": {
       "requiredConfigKeys": [
         "styleUrl"

@@ -514,6 +514,17 @@ fn seeded_only_a_plan_with_aria_expanded_links_the_state_of_a_disclosure() {
             assert_eq!(bindings.required_sources.contains(&path), linked, "{file}");
         }
     }
+    // A box that hears keys keeps them as a field does.
+    let button = "column:\n      button \"More\" aria-expanded=open press=go";
+    let keys =
+        format!("{button}\n      view tabindex=0 keydown=edit role=\"group\" aria-label=\"Keys\"");
+    for (body, linked) in [(button, false), (&keys, true)] {
+        let host = Host::default().appearance().text_styles().button();
+        let host = host.native_hints().accessibility().heading();
+        let bindings = host.field_keys().command_drain().emit(&plan(body)).unwrap();
+        let path = crate::root().join("apple/swift/HiddenEditor.swift");
+        assert_eq!(bindings.required_sources.contains(&path), linked, "{body}");
+    }
 }
 
 #[test]

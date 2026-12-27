@@ -72,6 +72,9 @@ pub struct App {
     /// replaces it with the row that the engine reads (LLP 1016.000 D11).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub streams: String,
+    /// The `fs.read` lines of app.ts, for the app files that a link drags out.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub drag_reads: String,
     /// Restored only by the linked registry after matching the package schema.
     #[serde(skip)]
     pub regions: Option<regions::Profile>,
@@ -311,6 +314,7 @@ fn describe_inner(
         world: world::binding(&json)?,
         surfaces: surfaces::Surfaces::declared(&json, plan),
         streams: streams::names(&json),
+        drag_reads: String::new(),
         regions: regions::request(&json)?,
         images: Images::collect(root, plan)?,
         vectors,
@@ -556,7 +560,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
         #[cfg(feature = "transfers")]
         {
             if !presenter.transfers() {
-                return Err("Linux transfers need a compatible window without gestures, transitions, animations or transforms".into());
+                return Err("Linux transfers need a window without gestures, transitions, animations or transforms. An app with app.ts can have them only if app.ts uses `exact:http`".into());
             }
             transfers::validate(p)?;
         }
@@ -881,6 +885,13 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                 .then_some(id.0)
             }));
         }
+        if control == Some("range") {
+            let list = |id: &exact_plan::BindingsId| {
+                let b = p.binding(*id);
+                b.kind == BindingKind::Prop && b.id == PropId::List as u16
+            };
+            checked_bindings.extend(n.bindings.iter().filter(list).map(|id| id.0));
+        }
         let ignored = |id: &exact_plan::BindingsId| surfaces::ignores(app, kind, &p.binding(*id));
         checked_bindings.extend(n.bindings.iter().filter(ignored).map(|id| id.0));
         if kind == NodeType::Control
@@ -940,6 +951,13 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
     if roots != app.vectors.len() {
         return Err("unexpected Linux vector record".into());
     }
+    // The compiler marks an option with two texts by its rows. A `textarea` is refused them.
+    checked_bindings.extend(
+        exact_core_plan::option_lines(p)
+            .flat_map(|id| p.node(id).bindings.iter())
+            .filter(|&id| exact_core_plan::BindingKey::is_prop(&p.binding(id), PropId::Rows))
+            .map(|id| id.0),
+    );
     for (index, b) in p.bindings.iter().enumerate() {
         if checked_bindings.contains(&(index as u32)) {
             continue;

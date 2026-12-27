@@ -37,6 +37,7 @@
     "clears-departing-image",
     "closed-dialog-reachable",
     "coasting-pager-keeps-touch",
+    "composes-in-read-only",
     "container-swallows",
     "css-alpha",
     "css-alpha-hit",
@@ -108,12 +109,14 @@
     "field-writes-own-echo",
     "flattens-corners",
     "forces-back-title",
+    "forgets-composed-draft",
     "head-drops-title",
     "head-mounts-view",
     "heading-weight-bold",
     "hidden-reachable",
     "hidden-rewalks-mounted",
     "hidden-visits-retained",
+    "hides-end-from-disabled",
     "hit-ignores-clip",
     "holds-dialog-ack",
     "href-lost",
@@ -194,6 +197,8 @@
     "reports-only-at-end",
     "reports-reset-offset",
     "resets-tab-stack",
+    "restarts-composition",
+    "reveal-ignores-progress",
     "root-paint-clears-nonfill",
     "root-paint-dropped",
     "root-paint-excess-work",
@@ -2349,6 +2354,15 @@
       "replace": "    if let view, var from = origin, !seeded(\"snap-ignores-flick\") {\n"
     },
     {
+      "file": "Reveal.swift",
+      "seeds": [
+        "reveal-ignores-progress"
+      ],
+      "infrastructure": false,
+      "find": "distance * edge / left",
+      "replace": "distance * (seeded(\"reveal-ignores-progress\") ? 1 : edge / left)"
+    },
+    {
       "file": "Style.swift",
       "seeds": [
         "hit-ignores-clip"
@@ -2383,8 +2397,8 @@
         "moves-scroll-clip"
       ],
       "infrastructure": false,
-      "find": "        if border > 0 || full,\n",
-      "replace": "        if border > 0 || full, !seeded(\"moves-scroll-clip\"), !seeded(\"always-masks-paint\"),\n"
+      "find": "      if border > 0 || full,\n",
+      "replace": "      if border > 0 || full, !seeded(\"moves-scroll-clip\"), !seeded(\"always-masks-paint\"),\n"
     },
     {
       "file": "Style.swift",
@@ -2511,6 +2525,42 @@
       "infrastructure": false,
       "find": "      Self.clear(element)\n",
       "replace": "      if !host.seeded(\"keeps-first-spoken\") { Self.clear(element) }\n"
+    },
+    {
+      "file": "CompositionEnd.swift",
+      "seeds": [
+        "restarts-composition"
+      ],
+      "infrastructure": false,
+      "find": "      if let previous, previous.observer != nil { return previous.update(input, range) }\n",
+      "replace": "      if let previous, previous.observer != nil {\n        previous.update(input, range)\n        if seeded(\"restarts-composition\") {\n          _ = beginComposition(input, previous.prefix, previous.suffix, 10)\n        }\n        return\n      }\n"
+    },
+    {
+      "file": "CompositionStart.swift",
+      "seeds": [
+        "forgets-composed-draft"
+      ],
+      "infrastructure": false,
+      "find": "    CompositionStart.of(input).draft = ComposedDraft(\n",
+      "replace": "    if seeded(\"forgets-composed-draft\") { return }\n    CompositionStart.of(input).draft = ComposedDraft(\n"
+    },
+    {
+      "file": "CompositionEnd.swift",
+      "seeds": [
+        "hides-end-from-disabled"
+      ],
+      "infrastructure": false,
+      "find": "        mark.heard || current.flags & SceneFlag.disabled == 0",
+      "replace": "        mark.heard && !self.seeded(\"hides-end-from-disabled\") || current.flags & SceneFlag.disabled == 0"
+    },
+    {
+      "file": "CompositionStart.swift",
+      "seeds": [
+        "composes-in-read-only"
+      ],
+      "infrastructure": false,
+      "find": "flags & (SceneFlag.disabled | SceneFlag.fieldReadonly) != 0",
+      "replace": "flags & (SceneFlag.disabled | (seeded(\"composes-in-read-only\") ? 0 : SceneFlag.fieldReadonly)) != 0"
     },
     {
       "file": "LabelLanguage.swift",

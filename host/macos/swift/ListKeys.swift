@@ -14,8 +14,10 @@ import AppKit
 
 /// Rows start or stop offering selection, so their list joins the Tab stops or leaves them.
 @MainActor func macListStopsChanged(_ revision: Revision, _ before: Snapshot) -> Bool {
+  // On the list itself the bit says that its Delete has a row.
   revision.roles.contains {
-    (($0.state ^ selectionState(before, $0.node)) & macBoundRowMask) != 0
+    $0.state & macBoundListMask == 0
+      && (($0.state ^ selectionState(before, $0.node)) & macBoundRowMask) != 0
   }
     || revision.removals.contains {
       $0.table == SceneTable.authored.rawValue
@@ -60,17 +62,32 @@ extension FlippedDocumentView {
 
   override var acceptsFirstResponder: Bool { selects }
 
-  // Edit > Select All looks for the first responder that has the method.
+  /// The list has `delete=` and a selection.
+  private var deletes: Bool {
+    guard selects, let scroll = scrollOwner, let scene = scroll.host?.snapshot else { return false }
+    return selectionState(scene, scroll.nodeId) & macBoundRowMask != 0
+  }
+
+  // Edit > Select All and Edit > Delete look for the first responder that has the method.
   override func responds(to selector: Selector!) -> Bool {
-    selector == #selector(selectAll(_:)) ? selects : super.responds(to: selector)
+    switch selector {
+    case #selector(selectAll(_:)): return selects
+    case #selector(NSText.delete(_:)): return deletes
+    default: return super.responds(to: selector)
+    }
   }
 
   override func selectAll(_ sender: Any?) { move(8) }
+  @objc func delete(_ sender: Any?) { move(16) }
 
   override func keyDown(with event: NSEvent) {
     let keys: [NSEvent.SpecialKey] = [.upArrow, .downArrow, .home, .end, .pageUp, .pageDown]
-    guard selects, let scroll = scrollOwner, let host = scroll.host, let key = event.specialKey,
-      keys.contains(key)
+    let key = event.specialKey
+    let erases =
+      (key == .delete || key == .deleteForward) && deletes
+      && event.modifierFlags.isDisjoint(with: [.command, .control, .option])
+    guard selects, let scroll = scrollOwner, let host = scroll.host, let key,
+      erases || keys.contains(key)
     else { return super.keyDown(with: event) }
     // An app's `keydown` hears the key first and can prevent what the list does with it.
     if host.editorData.delivered !== event, host.dispatchMacKeyEvent(event, defaultOf: self) {
@@ -81,6 +98,8 @@ extension FlippedDocumentView {
     let page = max(1, clip.bounds.height - scroll.verticalPageScroll)
     func show(_ y: CGFloat) { scroll.revealPosition(CGPoint(x: at.x, y: min(end, max(0, y)))) }
     switch key {
+    // A key that stays down deletes once.
+    case .delete, .deleteForward: if !event.isARepeat { delete(nil) }
     case .home: show(0)
     case .end: show(end)
     case .pageUp: show(at.y - page)

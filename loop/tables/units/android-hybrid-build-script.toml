@@ -14,6 +14,7 @@ paths = [
     "android/hybrid/play-input.sh",
     "android/hybrid/package-apk.sh",
     "android/hybrid/tests/build_script.rs",
+    "android/hybrid/tests/build_script/host_products.rs",
 ]
 
 reason = "Runs the build script's shell functions with stand-in tools and files: linking, tool checks, flags and product selection."

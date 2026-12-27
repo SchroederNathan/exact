@@ -11,6 +11,7 @@ mod names;
 mod rust;
 #[cfg(unix)]
 mod rust_build;
+mod window_capture;
 
 struct App(PathBuf);
 impl App {
@@ -496,7 +497,7 @@ fn seeded_a_refused_operation_says_what_would_work() {
 }
 
 #[test]
-fn seeded_streams_take_arguments_except_on_linux_and_tvos() {
+fn seeded_streams_take_arguments_except_on_tvos() {
     let app = App::new();
     app.file("app.json", r#"{"packages":["local/board"]}"#);
     app.file("modules/board/windows/lib.rs", "");
@@ -509,15 +510,20 @@ fn seeded_streams_take_arguments_except_on_linux_and_tvos() {
     let api = crate::codegen::generate_windows(&board).unwrap();
     let opens = "fn presses(&mut self, context: &Context, args: PressesArgs, sender: Sender<f64>) -> Result<(), String>;";
     assert!(api.contains(opens), "{api}");
-    let error = crate::codegen::generate_linux(&board).unwrap_err();
-    assert!(error.contains("refuses `stream presses` of local/board"));
-    let error = crate::codegen::generate_windows(&declare("  value ready: bool\n").unwrap());
-    assert!(error.unwrap_err().contains("`latest-value` stream"));
+    let linux = crate::codegen::generate_linux(&board).unwrap();
+    assert!(linux.contains(opens) && linux.contains("providers::Sender;"));
+    let value = declare("  value ready: bool\n").unwrap();
+    for api in [
+        crate::codegen::generate_windows(&value),
+        crate::codegen::generate_linux(&value),
+    ] {
+        assert!(api.unwrap_err().contains("`latest-value` stream"));
+    }
     let error =
         crate::codegen::generate_windows(&declare("  stream rows: bytes latest-value\n").unwrap());
     assert!(error.unwrap_err().contains("Return a scalar"));
 
-    // The adapters of Linux and tvOS read no arguments. The build says so.
+    // The adapter of tvOS reads no arguments. The build says so.
     declare("  stream presses(keys: string): number lossless(4)\n").unwrap();
     for target in [
         Target::Android,
@@ -530,7 +536,7 @@ fn seeded_streams_take_arguments_except_on_linux_and_tvos() {
         let (path, reads) = match target {
             Target::Web => ("web/index.js", true),
             Target::Android => ("android/Board.kt", true),
-            Target::Linux => ("linux/lib.rs", false),
+            Target::Linux => ("linux/lib.rs", true),
             Target::Tvos => ("tvos/Board.swift", false),
             _ => ("apple/Board.swift", true),
         };
@@ -652,6 +658,7 @@ fn installed_web_players_follow_the_active_take_or_utterance() {
             "./src/local/install/speech-synthesis/range.test.mjs",
             "./src/local/install/audio/transport.test.mjs",
             "./src/local/install/midi/input.test.mjs",
+            "./src/local/install/microphone/tap.test.mjs",
         ])
         .output()
         .unwrap();

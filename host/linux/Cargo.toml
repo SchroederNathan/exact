@@ -291,6 +291,12 @@ required-features = ["script-http"]
 test = false
 
 [[bin]]
+name = "exact-linux-script-http-transfer"
+path = "src/script_http_transfer_main.rs"
+required-features = ["script-http", "transfers"]
+test = false
+
+[[bin]]
 name = "exact-linux-script-http-motion"
 path = "src/script_http_motion_main.rs"
 required-features = ["script-http"]

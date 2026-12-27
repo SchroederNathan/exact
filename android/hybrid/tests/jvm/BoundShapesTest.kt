@@ -9,7 +9,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Base64
 
-/** Draws the records of `write_bound_shapes` with values that the scene could carry. */
+/** Draws the records of `bound_shapes.rs` with values that the scene could carry. */
 object BoundShapesTest {
     private class Part(
         val site: Int,
@@ -17,6 +17,7 @@ object BoundShapesTest {
         val width: Float = 0f,
         val opacity: Float = 0f,
         val outline: ByteArray = ByteArray(0),
+        val dashes: FloatArray? = null,
     )
 
     private class Drawn(val points: List<Float>, val radius: Float, val rule: Path.FillType, val paint: Paint.Style, val width: Float, val alpha: Int)
@@ -40,9 +41,13 @@ object BoundShapesTest {
         out.putInt(0x45585643).put(0).putInt(0).putInt(1)
         out.putInt(NODE).putInt(root).put(0).putInt(0).putInt(parts.size)
         for (part in parts) {
-            out.putInt(part.site).put(8).putInt(0).putInt(0).putInt(0)
+            out.putInt(part.site).put(if (part.dashes == null) 8 else 24).putInt(0).putInt(0).putInt(0)
             out.putFloat(part.radius).putFloat(part.width).putFloat(part.opacity)
             out.putInt(part.outline.size).put(part.outline)
+            part.dashes?.let { dashes ->
+                out.putFloat(0f).putInt(dashes.size)
+                dashes.forEach(out::putFloat)
+            }
         }
         out.flip()
         return out
@@ -100,8 +105,9 @@ object BoundShapesTest {
         }
 
         val whole = tail(first, listOf(Part(1, outline = wire)))
-        for (end in listOf(whole.limit() - 1, whole.limit() - wire.size - 2)) {
-            val cut = whole.duplicate().order(ByteOrder.LITTLE_ENDIAN).apply { limit(end) }
+        val dashed = tail(first, listOf(Part(1, outline = wire, dashes = floatArrayOf(4f, 2f))))
+        for ((table, end) in listOf(whole to 1, whole to wire.size + 2, dashed to 1, dashed to 10).map { (t, n) -> t to t.limit() - n }) {
+            val cut = table.duplicate().order(ByteOrder.LITTLE_ENDIAN).apply { limit(end) }
             val refused = runCatching { renderer.applyTail(cut) {} }.exceptionOrNull()
             same(IllegalStateException::class.java, refused?.javaClass, "a cut table of $end bytes")
         }

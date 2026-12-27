@@ -74,7 +74,10 @@ component App:
   Put the row id in the name: a name that two visible elements share does not fly.
 - **Expand/collapse:** keep content mounted in a clipped wrapper; toggle `height` between `"0px"` and `"auto"`. An `if` row appears at full size; siblings slide over it.
 - **JS target:** bound exit/layout values must be binding literals.
-- **Stagger:** use delays. After motion, use gated `after(ms, action)`.
+- **Stagger:** use delays. 
+- **After a motion:** `motion("card", then=advance)` in the action that starts it runs `advance`
+  once, also when nothing plays, and never after another action turns the motion around. Web only.
+  On another host use gated `after(ms, action)`.
 - **Reduced motion:** gate on `exactViewport()`; drive `prefer prefers-reduced-motion reduce`.
 - **Check:** `clock settle` ends it; `screenshot .exact/m.png over 600 every 50` films it.
 

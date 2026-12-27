@@ -304,13 +304,13 @@ internal object NativeViewCoverTest {
         }
         s.roots = intArrayOf(1)
 
-        val livePlan = resolveNativeBackdropPlan(s, 3, isVideoUnderlay = { it == 2 })
+        val livePlan = resolveNativeBackdropPlan(s, 3, isUnderlay = { it == 2 })
         requireTrue(livePlan.layers.any { it.isClear }) {
             "live video underlay emits CLEAR cutout behind translucent native view"
         }
         val cache = OcclusionSyncCache()
-        val retiredUncached = resolveNativeBackdropPlan(s, 3, cache = null, isVideoUnderlay = { false })
-        val retiredCached = resolveNativeBackdropPlan(s, 3, cache = cache, isVideoUnderlay = { false })
+        val retiredUncached = resolveNativeBackdropPlan(s, 3, cache = null, isUnderlay = { false })
+        val retiredCached = resolveNativeBackdropPlan(s, 3, cache = cache, isUnderlay = { false })
         requireTrue(retiredUncached.layers.none { it.isClear }) {
             "retired video media omits CLEAR cutout"
         }

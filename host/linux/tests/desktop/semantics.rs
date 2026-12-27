@@ -118,6 +118,19 @@ fn mount_with(cache: &native::Mounts, c: &Control) -> Native {
     native
 }
 
+/// Waits for a frame with the keyboard focus. Wayland can map a window before it gives it the focus.
+pub(super) fn wait_for_focus(window: &Window) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    composition::wait_for_editor_frame(window);
+    while !window.is_active() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "window did not activate"
+        );
+        composition::wait_for_editor_frame(window);
+    }
+}
+
 #[gtk4::test]
 #[ignore = "requires a GTK display"]
 fn seeded_desktop_roles_keep_native_control_semantics() {
@@ -300,15 +313,7 @@ fn seeded_keyboard_focus_clears_pinned_controls_without_pulling_pointer_focus() 
         .build();
     let _editors = native::Editors::watch(&window, tx);
     window.present();
-    // Wayland can map the window before granting keyboard focus.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !window.is_active() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "window did not activate"
-        );
-        composition::wait_for_editor_frame(&window);
-    }
+    wait_for_focus(&window);
     let axis = scroll.window.vadjustment();
     let settle = || {
         while glib::MainContext::default().iteration(false) {}

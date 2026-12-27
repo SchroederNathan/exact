@@ -700,7 +700,7 @@ fn compile_module(
         .then(|| -> Result<_, String> {
             Ok(crate::cli::ReservedSecrets {
                 auth: contract::Manifest::read(app)?.auth()?.map(|a| a.secret),
-                headers: header_secrets(plan),
+                headers: exact_core_plan::secret_header_names(plan),
             })
         })
         .transpose()?;
@@ -725,21 +725,6 @@ fn compile_module(
 fn actor(map: &contract::SourceMap) -> Vec<String> {
     map.admitted_manifest()
         .map_or_else(Vec::new, |(manifest, _)| manifest.data_actor())
-}
-
-/// Every name a `{secret:name}` header of the plan's requests uses.
-fn header_secrets(plan: &exact_plan::Plan) -> std::collections::BTreeSet<String> {
-    let mut names = std::collections::BTreeSet::new();
-    for row in &plan.fetches {
-        for (_, value) in plan.fetch_parts(row.headers) {
-            for rest in value.split("{secret:").skip(1) {
-                if let Some((name, _)) = rest.split_once('}') {
-                    names.insert(name.to_owned());
-                }
-            }
-        }
-    }
-    names
 }
 
 /// Answers a call, or gives nothing where the reply to its HTTP request is withheld.

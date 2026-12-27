@@ -17,6 +17,9 @@ pub use admit::{admit_bundle_with_origins, BundleSource, ExportClause};
 pub use collected::check_collected;
 pub use define::{define_args, PublicEnv};
 use exact_js_admit::secrets;
+/// The names the account door keeps, which `exact:secrets` cannot take, and the refusal of a
+/// presence policy on a host that applies none.
+pub use exact_js_admit::secrets::{unapplied_policy, Reservations};
 pub use exact_js_admit::{app_grant_export, check_app_grants, GrantExport, GrantedCapabilities};
 pub use local::bundle_local_esm;
 pub use snapshot::watch_hoisted_inputs;

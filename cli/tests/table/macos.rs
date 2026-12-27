@@ -380,20 +380,22 @@ fn focus_within_requires_a_host_that_knows_both_elements() {
     column focusout=left
       input aria-label="Search"
 "#;
-    let web = check_focus("web", source);
-    assert_eq!(web.verdict, Verdict::Pass, "{:?}", web.findings);
     let compare = source
         .replace("state open = true", "state last: FocusEvent? = none")
         .replace("!e.within", "last != some(e)")
         .replace("open = false", "last = some(e)");
-    for host in ["ios", "macos", "android", "linux", "windows"] {
+    for host in ["web", "android", "linux"] {
+        for source in [source, &compare] {
+            let out = check_focus(host, source);
+            assert_eq!(out.verdict, Verdict::Pass, "{host} {:?}", out.findings);
+        }
+    }
+    for host in ["ios", "macos", "windows"] {
         let out = check_focus(host, source);
         let error = finding(&out, "[focus-within-target]").unwrap();
         let range = error.range.as_ref().unwrap();
         assert_eq!(&source[range.start..range.end], "within");
-        assert!(
-            error.message.contains("FocusEvent.within") && error.message.contains("target web")
-        );
+        assert!(error.message.contains("Target web, Android or Linux"));
         if host != "windows" {
             let out = check_focus(host, &compare);
             assert!(finding(&out, "[focus-within-target]").is_some());

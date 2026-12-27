@@ -602,14 +602,23 @@ pub(super) fn check_command(
         return err("type-arity", "`copyText(value)` takes one argument", span);
     }
     if name == "motion" {
-        let fits = matches!(args, [Expr::NamedArg(option, value, _)]
-            if option == "transition" && matches!(&**value, Expr::Str(s, _) if s == "none"));
+        let fits = match args {
+            [Expr::NamedArg(option, value, _)] => {
+                option == "transition" && matches!(&**value, Expr::Str(s, _) if s == "none")
+            }
+            [Expr::NamedArg(..), _] => false,
+            [id, Expr::NamedArg(option, action, at)] if option == "then" => {
+                commands::then_option("type-motion", action, *at, scope, shapes)?;
+                infer(id, scope, shapes)?.is_string()
+            }
+            _ => false,
+        };
         if fits {
             return Ok(());
         }
         return err(
             "type-motion",
-            "`motion(transition=\"none\")` is the one form: the changes that this action makes show at once, and the next action plays each element's own `transition` again",
+            "`motion` has two forms: `motion(transition=\"none\")` shows the changes of this action at once, and `motion(\"card\", then=advance)` runs `action advance` when the element with that `id` has finished the motion that this action starts",
             span,
         );
     }

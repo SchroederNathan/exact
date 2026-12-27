@@ -25,6 +25,10 @@ final class FieldChecks {
       Task { @MainActor in await checkRanges(host) }
       return
     }
+    if let host, CommandLine.arguments.contains("--composition-start") {
+      Task { @MainActor in await checkStarts(host) }
+      return
+    }
     if let host, CommandLine.arguments.contains("--composition") {
       return checkWord(host, step: 0)
     }
@@ -608,7 +612,7 @@ final class FieldChecks {
       await expect(name) { shows("\(asked) \(answer)") }
     }
     await expect("mount") { host.window?.isKeyWindow == true && shows("none") }
-    guard let note = host.views.values.compactMap({ $0 as? SceneTextArea }).first,
+    guard let note = host.views.values.compactMap({ $0 as? UITextView & TextInputView }).first,
       note.becomeFirstResponder()
     else { return failures.append("missing note") }
     let second = NSRange(location: 2, length: 1)
@@ -713,7 +717,7 @@ final class FieldChecks {
     }
     let gone = "unavailable -1 -1"
     await expect("mount") { host.window?.isKeyWindow == true && shows("none") }
-    guard let note = host.views.values.compactMap({ $0 as? SceneTextArea }).first,
+    guard let note = host.views.values.compactMap({ $0 as? UITextView & TextInputView }).first,
       note.becomeFirstResponder()
     else { return failures.append("missing note") }
     await ask("Word", "selected 1 2", "the word")
@@ -767,6 +771,64 @@ final class FieldChecks {
     select(note, kept)
     await ask("Word", gone, "a note under the open dialog")
     check(note.selectedRange == kept, "moved \(note.selectedRange) under a dialog")
+  }
+
+  @MainActor private func checkStarts(_ host: SessionView) async {
+    defer { finish() }
+    var log = "Log:"
+    func hear(_ events: String, _ name: String) async {
+      log += events
+      if failures.isEmpty { await expect("\(name) hears \(events)") { shows(log) } }
+    }
+    await expect("mount") { host.window?.isKeyWindow == true && shows(log) }
+    for name in ["Word", "Notes"] {
+      let editor = host.views.values.compactMap { $0 as? TextInputView }.first {
+        $0.accessibilityLabel == name
+      }
+      guard let editor, editor.becomeFirstResponder() else {
+        return failures.append("missing \(name)")
+      }
+      func mark(_ kana: String) {
+        editor.setMarkedText(kana, selectedRange: NSRange(location: kana.utf16.count, length: 0))
+      }
+      editor.selectedTextRange = editor.textInputRange(
+        NSRange(location: 0, length: editor.textInputText.utf16.count))
+      editor.insertText("one two")
+      await hear("input one two;", name)
+      editor.selectedTextRange = editor.textInputRange(NSRange(location: 4, length: 3))
+      mark("か")
+      await hear("start one two|two;input one か;", "\(name) over a selection")
+      mark("かな")
+      await hear("input one かな;", "\(name) in the same composition")
+      editor.unmarkText()
+      await hear("end one かな|かな;", name)
+      mark("x")
+      await hear("start one かな|;input one かなx;", "\(name) in the next composition")
+      mark("")
+      editor.unmarkText()
+      await hear("input one かな;end one かな|;", "\(name) after a cancel")
+      // The start makes the field disabled, then another time read-only.
+      for word in ["Lock", "Hold"] {
+        press(word)
+        await expect("\(name) has \(word)") { editor.textInputText == word }
+        editor.becomeFirstResponder()
+        editor.selectedTextRange = editor.textInputRange(NSRange(location: 4, length: 0))
+        mark("か")
+        await hear("start \(word)|;end \(word)か|か;", "\(name) in \(word)")
+        if editor.markedTextRange != nil { failures.append("\(name) still composes in \(word)") }
+        log = "Log:"
+        press("Unlock")
+        await expect("unlocked") { shows(log) && editor.textInputIsEnabled }
+      }
+      if #available(iOS 18.0, *) {
+        let (typing, tools) = (editor.inlinePredictionType, editor.writingToolsBehavior)
+        let off = name == "Word"
+        if (typing == .no) != off || (tools == UIWritingToolsBehavior.none) != off {
+          failures.append(
+            "\(name) has \(typing?.rawValue ?? -9) and \(tools?.rawValue ?? -9)")
+        }
+      }
+    }
   }
 
   private func finish() {

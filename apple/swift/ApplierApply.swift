@@ -840,7 +840,7 @@ extension SessionView {
       }
     #endif
     #if APPEARANCE
-      groupedLines.apply(self, snapshot, touched, ancestors)
+      groupedLines.apply(self, snapshot, touched, ancestors, revision.sites)
       let rootChanged =
         newRoots.first.map { touched.contains($0) || frameSet.contains($0) } ?? false
       if rootsChanged || rootChanged { updateViewportGround() }

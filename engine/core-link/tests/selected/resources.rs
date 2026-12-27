@@ -217,6 +217,43 @@ fn a_keyed_send_alone_selects_the_code_that_tracks_keys() {
 }
 
 #[test]
+fn a_product_links_the_code_for_moving_rows_only_if_its_plan_can_use_it() {
+    use exact_plan::code_links::{LIST_REFRESH, MOVED_ROWS};
+    let app = |view: &str, task: &str| {
+        format!("component App:\n  state x = 0\n  action move:\n    x = x + 1\n{task}  view:\n    column:\n      button \"Move\" press=move\n      {view}\n")
+    };
+    let timer = "  task pulse mount:\n    every(frame, move)\n";
+    let row = |attrs: &str| format!("for n in range(3) key=n:\n        view height=4 {attrs}");
+    for (view, refreshes, moves) in [
+        (row("opacity=(n > x ? 1 : 0.5)"), true, false),
+        (row("translate=`${n + x}px 0px`"), true, true),
+        ("view height=4 translate=`${x}px 0px`".into(), false, true),
+        (row("translate=\"4px 0px\""), false, false),
+        (
+            row("width=8").replace(
+                "view height",
+                "button \"Go\" press=move opacity=(n > x ? 1 : 0.5) height",
+            ),
+            false,
+            false,
+        ),
+        (
+            row("opacity=(n > x ? 1 : 0.5):\n          text n"),
+            false,
+            false,
+        ),
+        ("text x".into(), false, false),
+    ] {
+        for (task, wanted) in [(timer, [refreshes, moves]), ("", [false; 2])] {
+            let plan = contract::compile(&app(&view, task)).unwrap();
+            let links = exact_core_link::emit(&plan).unwrap();
+            let linked = [LIST_REFRESH, MOVED_ROWS].map(|marker| links.contains(marker));
+            assert_eq!(linked, wanted, "{view}{task}");
+        }
+    }
+}
+
+#[test]
 fn padding_of_an_inline_element_alone_selects_the_room_beside_its_text() {
     let marker = exact_plan::code_links::RUN_ROOM;
     for (paragraph, run, selected) in [

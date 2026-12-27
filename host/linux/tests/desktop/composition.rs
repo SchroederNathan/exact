@@ -929,7 +929,9 @@ fn seeded_text_commands_follow_the_live_selection_once() {
         let editors = native::Editors::watch(&window, tx);
         editors.register(&native);
         window.present();
-        wait_for_editor_frame(&window);
+        // Without the focus a window on Wayland loses the primary selection, and GTK then
+        // collapses the selection of a text view.
+        semantics::wait_for_focus(&window);
         let body = native::editor(&native.widget);
         let line = native
             .widget

@@ -105,6 +105,21 @@ component App:
 
 The `text` needs a literal `white-space="nowrap"` and no elements inside it. Screen readers and copied text have the whole line. The web, Windows and the terminal refuse the value: give the file name a `text` of its own there.
 
+### Break a long word
+
+A name or a link can be one word that is wider than its box. Give the `text` a `max-width` and `overflow-wrap="break-word"`:
+
+```contract
+component App:
+  view:
+    column width="12rem" align-items="flex-start":
+      text "LongUnbrokenNameContinuesPastTheEdgeOfTheCard" max-width="100%" overflow-wrap="break-word"
+```
+
+- Without `max-width`, a text in a box with `align-items="flex-start"` is as wide as its longest word. A text that its box stretches, as a `column` does by default, needs no `max-width`. In a `row`, give the text `min-width=0`.
+- Without `overflow-wrap`, the word runs past the edge of the text on the web. iOS and macOS break it there.
+- `overflow-wrap="anywhere"` needs neither `max-width` nor `min-width`. `exact dev macos` compiles another host for it, which takes a few minutes the first time.
+
 ### Change a style with the width of the window
 
 Give a style other values in a narrow or a wide window with `@media (max-width: …)` and `@media (min-width: …)`. The width is in pixels, and a window of exactly that width matches.
@@ -124,7 +139,7 @@ component App:
       text "Milk" testId="milk"
 ```
 
-This app passes `exact check` on the web, iOS, Android, macOS, Linux and Windows. In a window that does not match, a row in `@media` changes nothing: a `column` with `flex-direction="row"` for wide windows is a column in a narrow one. An element's own attributes win over the rows in `@media`, as they win over the rest of the style. An element also takes `@media` directly, among its attributes. To show other elements in a narrow window, read `width` from [`exactViewport()`](../../@main/modules/BUILTINS.md#viewport-fields) and branch on it.
+This app passes `exact check` on the web, iOS, Android, macOS, Linux and Windows. In a window that does not match, a row in `@media` changes nothing: a `column` with `flex-direction="row"` for wide windows is a column in a narrow one. An element's own attributes win over the rows in `@media`, as they win over the rest of the style. An element also takes `@media` directly, among its attributes. iOS, Android, macOS, Linux and Windows refuse a `grid-template-columns` or `grid-template-rows` in `@media` (`style-binding.computed`). Write one list that fits its columns to the width, such as `repeat(auto-fill, minmax(160px, 1fr))`, or put a grid for each width under an `if`, as below. To show other elements in a narrow window, read `width` from [`exactViewport()`](../../@main/modules/BUILTINS.md#viewport-fields) and branch on it with `if`.
 
 ### Choose a style from state
 
@@ -673,7 +688,7 @@ The button is as wide as the longest of these titles and its own, in its current
 - `symbol:sf/<name>` names an SF Symbol. If the name matches a Forma icon or a role, the compiler uses that icon or role and warns with `lower-symbol-alias`. For example, `symbol:sf/gearshape` becomes `symbol:settings`. For other SF Symbols, `exact check` warns with `lower-symbol-platform` about hosts listed under `host` in `app.json` that leave the image blank. `exact check <host>`, such as `exact check web`, limits this warning to that host.
 - `symbol:icon.<name>` is an icon token from the `icons` block of `app.forma` (see [Design tokens with Forma](forma.md)), such as `icon.split = icon(sf "rectangle.split.2x1", svg "icons/split.svg")`. `sf` names an SF Symbol, and `svg` names a file under `assets/` by its path there.
 
-On iOS and macOS, a symbol that points along the line, such as `symbol:forward-chevron`, points left under `direction="rtl"`, in a native button too. On Linux, `symbol:back` and `symbol:forward` turn around there too.
+On iOS and macOS, a symbol that points along the line, such as `symbol:forward-chevron`, points left under `direction="rtl"`, in a native button and in a pill too. On Linux, `symbol:back` and `symbol:forward` turn around there too.
 
 To change a symbol, write each one in the image's source, as in `image (liked ? "symbol:heart-fill" : "symbol:heart") alt=""`. On the web, the name can also come from [a state, a record](../../@main/web/ELEMENTS-AND-STYLES.md#text-dates-images-and-lists) or a function call. To choose between a symbol and a file, use two images and an `if`, because the web can refuse a source that lists both.
 

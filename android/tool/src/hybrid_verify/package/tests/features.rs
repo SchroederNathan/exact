@@ -74,6 +74,29 @@ fn only_a_drag_listener_selects_the_drag_reports() {
 }
 
 #[test]
+fn only_a_grid_of_tiles_selects_the_tile_reorder() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = crate::workspace().unwrap().join(android::KOTLIN);
+    for (layout, grid) in [
+        ("display=\"flex\" flex-wrap=\"wrap\"", true),
+        ("virtualized=true height=300", false),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state last = \"\"\n  action move(item: string, before: string?):\n    last = item\n  view:\n    list id=\"tiles\" {layout} reorderdrop=move:\n      for tile in [\"a\", \"b\"] key=tile:\n        column width=100 height=100 reorderFor=\"tiles\"\n"
+        ))
+        .unwrap();
+        let features = Features::for_plan(&plan);
+        let sources = features.kotlin_sources(&root, dir.path()).unwrap();
+        let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
+        assert_eq!(has("gestures/TileReorder.kt"), grid, "{layout}");
+        assert_eq!(has("TileReorderStub.kt"), !grid, "{layout}");
+        assert!(has("GestureController.kt"), "{layout}");
+        let flag = "--cfg=exact_tile_reorder";
+        assert_eq!(features.link_flags.contains(&flag), grid, "{layout}");
+    }
+}
+
+#[test]
 fn only_a_listening_scroller_that_snaps_selects_the_snap_changes() {
     let dir = tempfile::tempdir().unwrap();
     let root = crate::workspace().unwrap().join(android::KOTLIN);
@@ -788,13 +811,31 @@ fn only_a_select_ships_its_menu() {
     let root = crate::workspace().unwrap().join(android::KOTLIN);
     let select = r#"select aria-label="Size":
       option "Small" value="s""#;
-    for (body, opens) in [(r#"text "Hello""#, false), (select, true)] {
+    let group = r#"select aria-label="Size":
+      optgroup label="Common":
+        option "Small" value="s""#;
+    let lines = r#"select aria-label="Size":
+      option value="s":
+        text "Small"
+        text "Fits a pocket""#;
+    let hello = r#"text "Hello""#;
+    let bodies = [
+        (hello, [false; 3]),
+        (select, [true, false, false]),
+        (group, [true, true, false]),
+        (lines, [true, false, true]),
+    ];
+    for (body, [opens, grouped, lined]) in bodies {
         let sources = Features::for_plan(&hello_plan(dir.path(), body))
             .kotlin_sources(&root, dir.path())
             .unwrap();
         let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
         assert_eq!(has("SelectMenuStub.kt"), !opens);
         assert_eq!(has("pickers/SelectMenu.kt"), opens);
+        for (name, linked) in [("OptionGroups", grouped), ("OptionLines", lined)] {
+            assert_eq!(has(&format!("pickers/{name}.kt")), linked, "{body}");
+            assert_eq!(has(&format!("pickers/{name}Stub.kt")), opens && !linked);
+        }
     }
 }
 

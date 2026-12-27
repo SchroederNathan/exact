@@ -80,6 +80,8 @@ pub(crate) struct Selection {
     haptic: bool,
     /// `motion(transition="none")`, which ends the transitions that its update starts.
     pub(crate) still: bool,
+    /// `motion("id", then=action)`, which waits for the motions that its update starts.
+    pub(crate) motion_end: bool,
     sounds: bool,
     /// A sound that repeats until it is stopped or its page is left.
     sound_loops: bool,
@@ -422,6 +424,7 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
                     seen.element_command |=
                         matches!(name, "scrollBy" | "setSelectionRange" | "showPicker");
                     seen.selection_result |= name.starts_with(exact_plan::SELECTION_THEN);
+                    seen.motion_end |= name.starts_with(exact_plan::MOTION_THEN);
                     seen.picture |=
                         matches!(name, "requestPictureInPicture" | "exitPictureInPicture");
                     seen.media_seek |= name == "fastSeek";
@@ -464,6 +467,7 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
             || seen.point != (false, false)
             || seen.popover
             || seen.element_command
+            || seen.motion_end
             || seen.fields;
         seen.browser |= seen.focus;
         if plan.router.is_some() && seen.dialog {
@@ -478,19 +482,46 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
         seen
     })
 }
-/// The command after a `setSelectionRange` with `then=`: `run` is the body of the action, whose
-/// first parameters are the values that the call holds for it.
-pub(crate) fn selection_then(plan: &Plan, action: ActionsId, held: &[String], run: &str) -> String {
+/// The key of the row that runs a command. Timer and mutation continuations can run outside any
+/// mounted row.
+fn row_key(handled: bool) -> &'static str {
+    choose(handled, "k", "typeof k==='string'?k:null")
+}
+
+/// The action that a command names with `then=`, as a function of the command's result. `run` is
+/// its body, and its first parameters are the values that the call holds for it.
+fn result_action(plan: &Plan, action: ActionsId, held: &[String], run: &str) -> String {
     let names =
         |range: std::ops::Range<usize>| crate::resource::comma(range.map(|i| format!("p{i}")));
     let count = plan.action(action).params.len as usize;
     let mode = crate::window_mode::argument(plan);
     let after = format!("({})=>({mode})=>{{{run}}}", names(held.len()..count));
     if held.is_empty() {
-        return format!("selectionThen({after});");
+        return after;
     }
     let bound = names(0..held.len());
-    format!("selectionThen((({bound})=>{after})({}));", held.join(","))
+    format!("(({bound})=>{after})({})", held.join(","))
+}
+
+/// The command `name`, which holds `args` for the action that it names with `then=`.
+pub(crate) fn lower_result(
+    plan: &Plan,
+    (name, action): (&str, ActionsId),
+    args: &[String],
+    site: Option<&HandlerSite>,
+    run: &str,
+) -> Result<String, String> {
+    if !name.starts_with(exact_plan::MOTION_THEN) {
+        let after = result_action(plan, action, args, run);
+        return Ok(format!("selectionThen({after});"));
+    }
+    let (id, held) = args.split_first().ok_or("the element of `motion`")?;
+    if let Ok(target) = serde_json::from_str::<String>(id) {
+        crate::focus::validate(plan, site.map(|site| site.node), &target, "motion")?;
+    }
+    let after = result_action(plan, action, held, run);
+    let key = row_key(site.is_some());
+    Ok(format!("beginMotion({id},{key},{after});"))
 }
 
 /// Whether the browser can refuse this command outside a press.
@@ -509,6 +540,7 @@ pub(crate) fn needs_activation(plan: &Plan, name: &str) -> bool {
             | "blur"
             | "scrollIntoView"
     ) && !name.starts_with(exact_plan::SELECTION_THEN)
+        && !name.starts_with(exact_plan::MOTION_THEN)
         && !(plan.sounds.is_empty() && exact_plan::SOUND_COMMANDS.contains(&name))
 }
 /// Whether the browser can refuse this command, or this `share` for a mutation, outside a press.
@@ -696,8 +728,7 @@ pub(crate) fn lower(
     if let Some(call) = plan.facts.modules.command(plan, name, args)? {
         return Ok(format!("browserCommands.push([moduleCommand,[{call}]]);"));
     }
-    // Timer and mutation continuations can run outside any mounted row.
-    let key = choose(handler.is_some(), "k", "typeof k==='string'?k:null");
+    let key = row_key(handler.is_some());
     let target_command = |apply: &str| {
         format!(
             "browserCommands.push([{apply},['{name}',{}],{key}]);",
@@ -1165,7 +1196,8 @@ pub(crate) fn wire(
         script.push_if(selection.range, include_str!("range-frame.js"));
         if selection.metrics {
             let metrics = include_str!("scroll-metrics.js");
-            script.push_str(&crate::page_scroll::select(plan, "page", metrics));
+            let metrics = crate::page_scroll::select(plan, "page", metrics);
+            script.push_str(&crate::events::compact_script(&metrics));
         }
         if selection.lang {
             script.push_str(&crate::focus::language(covers));
@@ -1255,6 +1287,11 @@ pub(crate) fn wire(
             "still-update.js"
         )));
     }
+    if selection.motion_end {
+        let targets = crate::focus::targets(covers);
+        let source = include_str!("motion-end.js").replace("/*motion.targets*/", targets);
+        script.push_str(&crate::events::compact_script(&source));
+    }
     if selection.blur {
         script.push_str(&idref::field::read_authored(
             plan,
@@ -1278,6 +1315,7 @@ pub(crate) fn wire(
         let glides = selection.scrolls && plan.strings.iter().any(|s| s == "smooth");
         let turn = select_template(&turn, "glides", glides);
         let turn = select_template(&turn, "commit-blur", plan.facts.route_blur.get());
+        let turn = select_template(&turn, "ends", selection.motion_end);
         // The transitions that an update started end before a command measures the page. What a
         // blur changed shows in the patch of the outer turn, which ends them.
         script.push_str(&select_template(&turn, "still", selection.still));

@@ -675,7 +675,7 @@ struct ExactScenePaint {
   var background_light: UInt32 = 0
   var background_dark: UInt32 = 0
 }
-enum SceneKind: UInt32 { case box = 1, text = 2, button = 3, field = 4 }
+enum SceneKind: UInt32 { case box = 1, text = 2, button = 3, field = 4, scroll = 5 }
 enum SceneFlag { static let disabled: UInt32 = 1 << 4, editable: UInt32 = 1 << 1 }
 enum SceneNativeEvent: UInt32 { case activate = 1, close = 2, requestclose = 3 }
 struct ExactSceneHeader { var session: UInt64 = 1; var revision: UInt64 = 1; var generation: UInt64 = 1 }

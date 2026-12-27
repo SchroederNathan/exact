@@ -91,8 +91,16 @@ import QuartzCore
       previous = nil
       guard site.grouped_edges & 4 == 0, !snapshot.hiddenByAuthor(id) else { continue }
       let frame = row.frame
-      let x = grid.snap(origin.x + frame.minX + macGroupedLineInset) - grid.snap(origin.x)
-      let end = grid.snap(origin.x + frame.maxX - macGroupedLineInset) - grid.snap(origin.x)
+      var (left, right) = (macGroupedLineInset, macGroupedLineInset)
+      if let title = groupedTitle(snapshot, id, width: frame.width) {
+        if title.node.flags & SceneFlag.layoutRtl != 0 {
+          right = frame.width - title.maxX
+        } else {
+          left = title.minX
+        }
+      }
+      let x = grid.snap(origin.x + frame.minX + left) - grid.snap(origin.x)
+      let end = grid.snap(origin.x + frame.maxX - right) - grid.snap(origin.x)
       if end > x {
         let y = grid.snap(origin.y + frame.maxY) - grid.snap(origin.y)
         previous = CGRect(x: x, y: y, width: end - x, height: 1)
@@ -112,18 +120,28 @@ import QuartzCore
   }
 }
 
+/// Artwork that changes its width moves the title in its row and leaves the row alone. A border
+/// that only hides a line changes no box and no paint, so its row is in `sites` alone.
 @MainActor func applyMacGroupedLines(
-  _ host: SessionView, _ snapshot: Snapshot, _ ids: [UInt32]
+  _ host: SessionView, _ snapshot: Snapshot, _ ids: [UInt32],
+  _ sites: some Sequence<ExactSceneSite>
 ) {
   func marked(_ id: UInt32) -> Bool {
     let site: ExactSceneSite? = snapshot.row(id, .site)
     return (site?.grouped_edges ?? 0) & 1 != 0
   }
   var cards = Set<UInt32>()
-  for id in ids {
-    if marked(id), let parent = UInt32(exactly: snapshot.parent(id)) {
-      cards.insert(parent)
+  var seen = Set<UInt32>()
+  func changed(_ id: UInt32) {
+    var at = id
+    while seen.insert(at).inserted, let parent = UInt32(exactly: snapshot.parent(at)) {
+      if marked(at) { cards.insert(parent) }
+      at = parent
     }
+  }
+  for site in sites { changed(site.node) }
+  for id in ids {
+    changed(id)
     if let box = host.views[id] as? SceneBoxView,
       box.groupedLines.bound || snapshot.firstChild(id).map(marked) == true
     {

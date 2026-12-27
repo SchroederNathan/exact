@@ -793,7 +793,7 @@ impl<'p> Plan<'p> {
             .iter()
             .filter_map(|m| m.then)
             .chain(self.mutation_failures.iter().map(|row| row.action))
-            .chain(self.selection_actions())
+            .chain(self.result_actions())
             .chain(crate::webmcp::actions(self))
     }
 

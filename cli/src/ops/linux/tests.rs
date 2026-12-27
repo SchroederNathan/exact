@@ -120,7 +120,7 @@ fn seeded_release_pngs_shrink_a_balanced_gradient() {
 
 #[test]
 fn presenter_verification_and_handoff_keep_their_scopes() {
-    use exact_linux_api::{MotionWindow as Window, Provider::*, World as Scene};
+    use exact_linux_api::{DataWindow, MotionWindow as Window, Provider::*, World as Scene};
     let handoff = [
         DrawingActivities,
         World(Scene::ChronoBounce),
@@ -131,6 +131,7 @@ fn presenter_verification_and_handoff_keep_their_scopes() {
         MotionWindow(Window::Script),
         ScriptHttp,
         MotionWindow(Window::ScriptHttp),
+        DataTransfer(DataWindow::ScriptHttp),
         Facts,
         TimedFacts,
         TimedCommands,
@@ -237,6 +238,83 @@ fn seeded_a_package_that_sends_from_typescript_needs_certificates() {
         assert_eq!(app.provider(&plan).app_http(), sends);
         let depends = super::debian_dependencies(&app, &plan, false);
         assert_eq!(depends.contains("ca-certificates"), sends, "{depends}");
+    }
+}
+
+#[test]
+fn a_link_drags_only_the_app_files_that_app_ts_can_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+    let build = || super::compile(dir.path(), false, None);
+    write(
+        "app.json",
+        r#"{"app":{"id":"org.example.mail","name":"Mail"}}"#,
+    );
+    let source = r#"component App:
+  state saved = "a.pdf"
+  mutation reply as shape string
+  action go:
+    send reply = save()
+  view:
+    column:
+      button "Save" press=go
+      link href="/" draggable=true dataTransfer=DataTransfer(files=["app:/data/mail/a.pdf"], names=["Report.pdf"]):
+        text "Report"
+"#;
+    let bare = source
+        .replace("  mutation reply as shape string\n", "")
+        .replace("    send reply = save()", "    saved = \"b.pdf\"");
+    write("app.contract", &bare);
+    let error = build().err().unwrap();
+    assert!(
+        error.contains("app:/data/mail/a.pdf") && error.contains("exact:http"),
+        "{error}"
+    );
+    if exact_js_ts_build::Tools::resolve().is_err() {
+        return;
+    }
+    let script = |grant: &str| {
+        write(
+            "app.ts",
+            &format!(
+                r#"import {{ fetch }} from "exact:http";
+export const grants = `net.fetch https://a.test{grant}`;
+export const save = (): string => String(fetch("https://a.test/", {{}}).status);"#
+            ),
+        );
+    };
+    let computed = source.replace(r#""app:/data/mail/a.pdf""#, "`app:/data/mail/${saved}`");
+    let anywhere = source.replace(r#""app:/data/mail/a.pdf""#, "`app:${saved}`");
+    let unknown = source.replace(r#""app:/data/mail/a.pdf""#, "saved");
+    for (source, grant, granted) in [
+        (source, "", false),
+        (source, "\nfs.read app:/data/other", false),
+        (source, "\nfs.read app:/data/mail", true),
+        (&computed, "", false),
+        (&computed, "\nfs.read app:/data/other", false),
+        (&computed, "\nfs.read app:/data/mail", true),
+        (&computed, "\nfs.read app:/data/mail/2026", true),
+        (&anywhere, "\nfs.read app:/tmp", false),
+        (&anywhere, "\nfs.read app:/data/mail", true),
+        // The window names the path when a drag starts without its grant.
+        (&unknown, "", true),
+    ] {
+        write("app.contract", source);
+        script(grant);
+        match build() {
+            Ok((app, plan, _)) => {
+                assert!(granted, "{grant}");
+                assert_eq!(
+                    app.provider(&plan).runner(),
+                    "exact-linux-script-http-transfer"
+                );
+                assert_eq!(app.drag_reads, grant.trim());
+            }
+            Err(error) => {
+                assert!(!granted, "{grant}: {error}");
+                assert!(error.contains("`fs.read app:/data`"), "{error}");
+            }
+        }
     }
 }
 
@@ -408,7 +486,7 @@ fn with(source: &str, extra: &str) -> String {
 
 /// Open a package as the program of its presenter does.
 fn open(app: &super::api::App, plan: &exact_plan::Plan, worker: &Path) -> Result<(), String> {
-    use super::api::{self, MotionWindow as Window, Provider::*};
+    use super::api::{self, DataWindow, MotionWindow as Window, Provider::*};
     use sha2::{Digest, Sha256};
     let bytes = api::encode(app, plan)?;
     let provider = app.provider(plan);
@@ -417,6 +495,9 @@ fn open(app: &super::api::App, plan: &exact_plan::Plan, worker: &Path) -> Result
         Plain | Commands | Transfer => api::decode_desktop::<false, false>(&bytes).map(drop),
         Motion | MotionWindow(Window::Commands) => {
             api::decode_desktop::<true, false>(&bytes).map(drop)
+        }
+        ScriptHttp | DataTransfer(DataWindow::ScriptHttp) => {
+            api::script::decode_sending::<false>(&bytes, provider).map(drop)
         }
         Local | Reads | Sends | LocalCommands | ReadsCommands | SendsCommands | DataTransfer(_) => {
             api::decode_desktop::<false, true>(&bytes).map(drop)
@@ -428,7 +509,6 @@ fn open(app: &super::api::App, plan: &exact_plan::Plan, worker: &Path) -> Result
         MotionWindow(Window::Script | Window::Documents) => {
             api::script::decode_window::<true>(&bytes, provider).map(drop)
         }
-        ScriptHttp => api::script::decode_sending::<false>(&bytes, provider).map(drop),
         MotionWindow(Window::ScriptHttp) => {
             api::script::decode_sending::<true>(&bytes, provider).map(drop)
         }
@@ -710,6 +790,7 @@ fn seeded_every_presenter_opens_what_the_packager_accepts() {
         ("exact-linux-script", "text command"),
         ("exact-linux-script-http", "context menu"),
         ("exact-linux-script-http", "text command"),
+        ("exact-linux-script-http-transfer", "drag"),
         ("exact-linux-script-motion", "swipe and a text command"),
     ] {
         assert!(opened.contains(&wanted) || !runs(wanted.0), "{wanted:?}");
@@ -1048,6 +1129,7 @@ fn seeded_the_debian_package_has_the_rust_providers() {
         world: None,
         surfaces: None,
         streams: String::new(),
+        drag_reads: String::new(),
         regions: None,
         workspace: None,
         binding: None,

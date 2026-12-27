@@ -38,6 +38,46 @@ fn status_items_follow_the_primary_window() {
     );
 }
 
+/// Presses the alert's own buttons on a window.
+#[test]
+#[ignore = "opens alerts with and without a picture on an AppKit window"]
+fn an_alert_shows_its_picture_and_the_next_one_the_app_icon() {
+    let ws = workspace_root();
+    for (name, worker) in [("Icons", true), ("IconsDirect", false)] {
+        let app = tempfile::tempdir().unwrap();
+        let assets = app.path().join("assets");
+        std::fs::create_dir(&assets).unwrap();
+        std::fs::write(
+            app.path().join("app.contract"),
+            include_str!("alert-icon.contract"),
+        )
+        .unwrap();
+        let picture = ws.join("apple/tool/tests/list/measurement/card.png");
+        std::fs::copy(picture, assets.join("cover.png")).unwrap();
+        let back = ws.join("apple/tool/tests/list/row_recycle/assets/alternate.png");
+        std::fs::copy(back, assets.join("back.png")).unwrap();
+        std::fs::write(
+            app.path().join("app.json"),
+            serde_json::json!({
+                "app": {"name": name, "id": format!("org.example.{}", name.to_lowercase())},
+                "host": {"macos": {"workerEngine": worker}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        exercise_window(
+            app.path(),
+            &ws.join(format!("target/macos-{}", name.to_lowercase())),
+            name,
+            &format!(
+                "private let expectsWorker = {worker}\n{}",
+                include_str!("AlertIconWindow.swift")
+            ),
+            false,
+        );
+    }
+}
+
 #[test]
 #[ignore = "launches an accessory with its first window kept by an off-main status menu"]
 fn accessory_status_window_on_worker() {

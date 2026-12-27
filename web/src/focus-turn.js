@@ -8,7 +8,8 @@ addEventListener('scrollend',event=>gliding.delete(scroller(event)),true);
   const args=arguments;
 /*}else{*/const commitBrowserTurn=turn;
 turn=(...args)=>{
-/*}module*/  const previous=browserCommands, commands=[];
+/*}module*/  /*ends{*/startMotions();
+  /*}else{*//*}ends*/const previous=browserCommands, commands=[];
   /*covered{*/const visit=routeTop()[0];
   commandVisit=null;
   /*}else{*//*}covered*/browserCommands=commands;

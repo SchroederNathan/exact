@@ -31,6 +31,7 @@ component ProbeApp:
       row:
         button "Glyphs" press=say("glyphs") testId="glyphs"
         button "Timer" press=say("timer") testId="timer"
+        button "Tell" press=say("tell") testId="tell"
         button "Busy" press=say("busy") testId="busy"
         button "Still" press=say("still") testId="still"
         button "Broken" press=break testId="broken"

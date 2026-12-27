@@ -1,5 +1,6 @@
 use super::*;
 use crate::api::Unmeasured;
+use exact_scene::Snapshot;
 
 impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
     pub(super) fn configure_test(&mut self, op: Op) -> Answer {
@@ -57,31 +58,15 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         nodes: Vec<u32>,
         measures: &[(String, String)],
     ) -> Result<Vec<f64>, String> {
-        let tables = self
-            .engine
-            .resolved()?
-            .ok_or("open the app before reading layout")?;
-        let selected = self.engine.read_engine().selected_tab_orders();
-        let scene = exact_scene::Snapshot::for_reading(tables, selected)?;
-        let scrolled = self.engine.scroll_offsets();
+        let (scene, scrolled) = self.scrolled_scene()?;
         nodes
             .into_iter()
             .zip(measures)
             .map(|(node, (target, dimension))| {
-                let (x, y, w, h) = scene
-                    .window_frame(node)
+                let [x, y, w, h] = scrolled_frame(&scene, &scrolled, node)
                     .ok_or_else(|| format!("{target:?} has no layout box"))?;
                 if scene.navigation_covered(node) {
                     return Err(format!("{target:?} is covered by another route"));
-                }
-                let [mut x, mut y, w, h] = [x, y, w, h].map(f64::from);
-                // A scroller's content travels with its offset; its own box stays in place.
-                let mut at = node;
-                while let Some(parent) = scene.parent(at) {
-                    if let Some((_, [across, down])) = scrolled.iter().find(|s| s.0 == parent) {
-                        (x, y) = (x - across, y - down);
-                    }
-                    at = parent;
                 }
                 Ok(match dimension.as_str() {
                     "width" => w,
@@ -104,4 +89,65 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             })
             .collect()
     }
+
+    fn scrolled_scene(&mut self) -> Result<(Snapshot, Offsets), String> {
+        let tables = self
+            .engine
+            .resolved()?
+            .ok_or("open the app before reading layout")?;
+        let selected = self.engine.read_engine().selected_tab_orders();
+        let scene = Snapshot::for_reading(tables, selected)?;
+        Ok((scene, self.engine.scroll_offsets()))
+    }
+
+    /// The axis along which a finger in the middle of this box scrolls it. `None` if the finger
+    /// lands on something else, or if a node that it touches answers the drag itself.
+    pub(super) fn drag_axis(&mut self, node: u32) -> Option<bool> {
+        let horizontal = self.engine.read_engine().test_scroll_horizontal(node)?;
+        let (scene, scrolled) = self.scrolled_scene().ok()?;
+        let engine = self.engine.read_engine();
+        let frame = |at| scrolled_frame(&scene, &scrolled, at);
+        let up = |at| std::iter::successors(Some(at), |&at| scene.parent(at));
+        let [x, y, w, h] = frame(node)?;
+        let finger = [x + w / 2., y + h / 2.];
+        let holds = |[x, y, w, h]: [f64; 4]| {
+            (x..x + w).contains(&finger[0]) && (y..y + h).contains(&finger[1])
+        };
+        let clipped = |at| {
+            let clip = scene.row::<exact_scene::ClipRect>(at);
+            clip.zip(frame(at)).is_some_and(|((clip, _), [x, y, ..])| {
+                let [left, top, w, h] = [clip.x, clip.y, clip.width, clip.height].map(f64::from);
+                !holds([x + left, y + top, w, h])
+            })
+        };
+        let touched = scene.paint_order().into_iter().rev().find(|&at| {
+            frame(at).is_some_and(holds)
+                && !up(at).skip(1).any(clipped)
+                && engine.test_takes_finger(at)
+        })?;
+        let path: Vec<_> = up(touched).collect();
+        let port = path.iter().position(|&at| at == node)?;
+        let answered = path
+            .iter()
+            .enumerate()
+            .any(|(i, &at)| engine.test_answers_drag(at, horizontal, port.cmp(&i)));
+        (!answered).then_some(horizontal)
+    }
+}
+
+/// How far the content of each scroller has travelled.
+type Offsets = Vec<(u32, [f64; 2])>;
+
+/// A scroller's content travels with its offset; its own box stays in place.
+fn scrolled_frame(scene: &Snapshot, scrolled: &Offsets, node: u32) -> Option<[f64; 4]> {
+    let (x, y, w, h) = scene.window_frame(node)?;
+    let [mut x, mut y, w, h] = [x, y, w, h].map(f64::from);
+    let mut at = node;
+    while let Some(parent) = scene.parent(at) {
+        if let Some((_, [across, down])) = scrolled.iter().find(|s| s.0 == parent) {
+            (x, y) = (x - across, y - down);
+        }
+        at = parent;
+    }
+    Some([x, y, w, h])
 }

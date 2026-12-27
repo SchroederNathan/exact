@@ -97,6 +97,7 @@ class MacAlertPresentation {
   final weak var alert: NSAlert?
   final var window: NSWindow? { alert?.window }
   final var suppression = MacAlertSuppression()
+  final var icon = MacAlertIcon()
   init(target: ExactSceneTarget, actions: [MacDialogActionSpec]) {
     (self.target, self.actions) = (target, actions)
   }
@@ -350,7 +351,10 @@ final class MacDialogHost {
         dismissDialog(id, notifyClose: false)
         continue
       }
-      openAlerts[id]?.syncButtons(in: snapshot)
+      if let alert = openAlerts[id] {
+        alert.syncButtons(in: snapshot)
+        alert.icon.sync(alert.alert, id, snapshot, host)
+      }
       if opening.kind == 3 {
         // The scene applier skips externally hosted views.
         nativePopovers.resize(id, to: node.frame.size)
@@ -510,6 +514,7 @@ final class MacDialogHost {
       guard !background, let window = presenter else { return }
       let alert = spec.makeAlert()
       presentation.suppression.mount(alert, dialogId, snapshot)
+      presentation.icon.sync(alert, dialogId, snapshot, host)
       mountPrompt(alert, opening, host)
       presentation.alert = alert
       _ = MacPresentedKeys(host, alert.window)

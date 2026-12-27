@@ -217,6 +217,8 @@ component App:
 
 ### Use another file on one platform
 
+For a few lines, a condition is enough. In a view or an action, a build for another platform leaves out what stands under `if page.platform == "ios":`, with `page` from [`exactPage()`](../../@main/modules/BUILTINS.md).
+
 End a `use` line with `by platform` to give one platform its own version of a component or another declaration:
 
 ```text
@@ -484,7 +486,21 @@ component App:
 
 One evaluation, such as one action or the update of one derive, may take at most 65,536 list steps. Past that, iOS, macOS, Android, Linux and Windows refuse the update and the page keeps what it showed, or a text that needed the value is left empty. If the update came from a reply, `failed(x)` becomes true for that resource, although the network worked, and `exact test` warns with the derive or list and its line. A development page on the web refuses it too and prints `IterationLimit` in the browser console. A published web page usually finishes the work and only gets slow.
 
-Steps multiply when a list is read for each item of another. `items.filter(i => items.some(j => j.id == i.id))` passes the limit at 181 items. A component's derive that is read inside such a function is charged again for each item:
+Steps multiply when a list is read for each item of another. `items.filter(i => items.some(j => j.id == i.id))` passes the limit at 181 items, and so does a lookup in a list of ids, `items.filter(i => !gone.includes(i.id))`, at 256 items and as many ids when none is found. A search in a text takes no list steps, so look the ids up in one text, with a mark around each:
+
+```contract
+type Item = { id: string, replaces: string }
+
+fn without(items: Item[], gone: string) -> Item[] = items.filter(i => !gone.includes(`|${i.id}|`))
+
+component Changes:
+  state items: Item[2000] = []
+  derive current = without(items, `|${items.map(i => i.replaces).join("|")}|`)
+  view:
+    text `${current.length}`
+```
+
+A component's derive that is read inside such a function is charged again for each item:
 
 ```contract
 fn among(terms: string[], text: string) -> string[] = terms.filter(t => text.includes(t))
@@ -606,13 +622,13 @@ component App:
 
 - `style B = A with:` starts from `A` and adds or replaces properties.
 - A style with parameters, such as `tone(urgent: bool)`, computes its values.
-- `-exact-label`, `-exact-secondary-background` and `-exact-system-red` are color roles: each host draws its own color for the role, in light and dark mode. A fixed hex color stays the same in dark mode, so the compiler warns about it (`lower-colour-one-scheme`).
+- `-exact-label`, `-exact-secondary-background` and `-exact-system-red` are color roles: each host draws its own color for the role, in light and dark mode. A fixed hex color stays the same in dark mode, so the compiler warns about it (`lower-colour-one-scheme`), also as `light-dark(white, white)`. To keep one color on purpose, [mark a token `scheme=fixed`](forma.md#tokens) in `app.forma` and write its name.
 
 [Styles, fonts and icons](styles.md) covers style states, parts, fonts and symbols on each host. [Elements and styles](../../@main/web/ELEMENTS-AND-STYLES.md) lists the tags, attributes and styles that the web compiler accepts.
 
 ### Long lists
 
-`list virtualized=true` creates rows in and around the visible area. Limit its height with `height`, `max-height` or `flex` (`lower-collection-unbounded`). `height="auto"` and `height="max-content"` follow the content and don't count as a limit, so give the list one such as `height=400`. It holds exactly one `for` and nothing beside it (`lower-collection-template`), so a header or a loading row is an item of the list. `estimated-item-height` tells the list how tall a row is before it is drawn.
+`list virtualized=true` creates rows in and around the visible area. Limit its height with `height`, `max-height` or `flex` (`lower-collection-unbounded`). `height="auto"` and `height="max-content"` follow the content and don't count as a limit, so give the list one such as `height=400`. It holds exactly one `for` and nothing beside it (`lower-collection-template`), so a header or a loading row is an item of the list. Before a row is drawn, the list takes its height from the numeric `height`, `min-height` and `max-height` of the element under the `for`. When the content decides the height, write a typical one as `estimated-item-height`, which the list uses instead. A list that reads a declared collection always needs it written.
 
 Start with one page of rows so there is a last row to scroll to. Here `range(24)` gives the numbers 0 through 23. As you scroll near the end, `reachend=more` calls `more` to append the next 24 numbers, up to 1,000 rows.
 
@@ -622,7 +638,7 @@ component App:
   action more:
     rows = rows.concat(range(24).map(i => rows.length + i)).slice(0, 1000)
   view:
-    list(virtualized=true, height=400, estimated-item-height=48, reachend=more):
+    list(virtualized=true, height=400, reachend=more):
       for r in rows key=r:
         row(height=48):
           text(`Row ${r}`)
@@ -796,7 +812,7 @@ component Recipe(name: string):
 - `when signedIn else redirect login` under a route shows it, and the routes indented under it, [only to signed-in people](sign-in.md#show-screens-only-to-signed-in-people).
 - Tab and a screen reader still reach a screen that you cover, for example with a lock drawn over the `outlet`. Neither an `if` nor an element with `inert` can hold the `outlet`, so [each screen turns itself off](sign-in.md#cover-the-screens-until-someone-signs-in).
 - Keep what a person types in the state of its screen, so that [a reload keeps it and the next person does not see it](forms.md).
-- A screen can own `state`, a `mutation` and a `resource` that reads its parameters, its own state or the root's. To handle a save after the visit ends, declare the mutation in the root and [`provide` the action](#provide-and-inject) for the screen to `inject`. Keep tasks and resources that read another resource in the root (`syntax-child-request-place`, `syntax-child-request-state`).
+- A screen can own `state`, a `mutation` and a `resource` that reads its parameters, its own state or the root's. To handle a save after the visit ends, declare the mutation in the root and [`provide` the action](#provide-and-inject) for the screen to `inject`. Keep [tasks](#timers) and resources that read another resource in the root (`syntax-child-request-place`, `syntax-child-request-state`).
 - `redirect "/old" -> route` sends an old path to a route. It is a `302` unless it says `status = 301`.
 - `notfound` is the screen for a path that no route matches (`notfound render=build MyNotFound` uses a custom component; without `notfound`, the compiler adds a "Page not found" screen). On the web, a `notfound` line needs `render=build`.
 - `render=build` on a route prerenders it as a static HTML page on the web (see [Resources and mutations](#resources-and-mutations) for `pages=`).
@@ -1449,6 +1465,49 @@ Both forms pass `exact check` without a host. The host checks differ.
 
 Declare a timer with `task`. Each use of a child component gets its own timer. In an `if` or view `match` arm, hiding an unkeyed child stops the timer and preserves the child's state. The task and state initializers can only use values available at the root.
 
+A route's screen, a tab panel and an optional `match` arm cannot own a task (`syntax-child-request-place`). The timer runs in the root, which cannot read the state of one screen in the stack. Declare the task and the state that it uses in the root. Pass them to a tab panel or an arm as props, and to a screen with [`provide` and `inject`](#provide-and-inject). Here the root saves a note half a second after the last edit on its screen:
+
+```contract
+routes nav:
+  notes "/" Notes:
+    note "/note" Note
+
+component App:
+  state draft = ""
+  state saved = ""
+  provide:
+    draft = draft
+    saved = saved
+    edit = edit
+  task autosave when draft != saved key=draft:
+    after(500, save)
+  action edit(text: string):
+    draft = text
+  action save:
+    saved = draft
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    main(navigationKey=`${top(nav).id}`, navigate=follow, width="100%", height="100%"):
+      outlet
+
+component Notes:
+  view:
+    column(position="absolute", inset=0, padding=16):
+      link(href="/note"):
+        text("Open the note")
+
+component Note:
+  inject:
+    draft: string
+    saved: string
+    edit: action(string)
+  view:
+    column(position="absolute", inset=0, gap=8, padding=16):
+      input(value=draft, aria-label="Note", input=edit)
+      text(draft == saved ? "Saved" : "Not saved yet", role="status")
+```
+
 A keyed child owns its state and timers until its key changes or it leaves the view. A child with local state can use `after`, `every`, `every(frame)` or `change`, without scheduling options. It cannot also own a mutation or a data resource. If the compiler refuses the component frame, keep the task in the parent with `key=selected` and put the display inside `for id in [selected] key=id:`.
 
 A keyed `for` row can call a timed child directly in a `column` or a virtualized list. For a non-virtualized list, set `listStyle="none"` and wrap the call in a `column`, `row` or `view` so the child can keep its own frame. Windows refuses that list style. Use a `column` or a virtualized list when targeting all six hosts.
@@ -1458,8 +1517,6 @@ Moving a row or editing a prop preserves a `mount` deadline. Removing the row ca
 A row can follow a value from its parent. In `task follow key=selected:` with the body `change(sync)`, each row runs `sync` when it mounts and after `selected` changes. Moving a row does not run it.
 
 A `change` task does not run in the same step as the action that changed its key. The app runs it right after. In a test, write `clock settle` after the `tap`, because [`clock data`](testing.md) lands replies and runs no timers.
-
-For an optional `match` arm, a tab panel or a route screen, declare the task in the root and pass values and actions as props.
 
 `every(ms, action)` calls the action again and again, and `after(ms, action)` calls it once. A `mount` task starts at launch or when its arm appears. `when cond` runs the task only while the condition is true, so you start and stop it with a state.
 

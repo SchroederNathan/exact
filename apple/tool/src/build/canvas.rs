@@ -25,6 +25,7 @@ pub(super) struct Configuration {
     pub(super) app_http: bool,
     pub(super) app_upload: bool,
     pub(super) app_download: bool,
+    pub(super) app_secrets: bool,
     pub(super) button_hints: bool,
     pub(super) access_options: bool,
     pub(super) press_detail: bool,
@@ -52,7 +53,9 @@ impl Configuration {
             *header += "bool exact_canvas_deadline(void *, double, double *, double *, ExactArmedDeadline **);\n";
             *header +=
                 "bool exact_canvas_wake(void *, const ExactArmedDeadline *, double, bool *);\n";
-            *swift += "let exact_session_deadline = exact_canvas_deadline\nlet exact_session_wake = exact_canvas_wake\n";
+            *header += "bool exact_canvas_present_frames(void *, double);\n";
+            *swift += "let exact_session_deadline = exact_canvas_deadline\nlet exact_session_wake = exact_canvas_wake\n\
+                       let exact_session_present_frames = exact_canvas_present_frames\n";
         }
     }
 
@@ -98,7 +101,7 @@ impl Configuration {
             || image_load
             || crate::selection::field_selection(plan)
             || crate::selection::marked_input(plan)
-            || crate::selection::composition_end(plan)
+            || crate::selection::composition(plan)
             || field_handles(Blur)
             || field_handles(Focus);
         Self {
@@ -129,6 +132,7 @@ impl Configuration {
             app_http: false,
             app_upload: false,
             app_download: false,
+            app_secrets: false,
             button_hints: crate::selection::control_hints(plan),
             access_options: exact_core_plan::access_options(plan),
         }
@@ -139,11 +143,12 @@ impl Configuration {
             app_http,
             app_upload,
             app_download,
+            app_secrets,
             ..
         } = host
         {
             (self.app_http, self.app_upload) = (app_http, app_upload);
-            self.app_download = app_download;
+            (self.app_download, self.app_secrets) = (app_download, app_secrets);
         }
         if matches!(host, Host::Resident(_)) {
             self.markdown = true;
@@ -162,6 +167,7 @@ pub(super) enum Host {
         app_http: bool,
         app_upload: bool,
         app_download: bool,
+        app_secrets: bool,
     },
     Resident(ResidentKind),
 }

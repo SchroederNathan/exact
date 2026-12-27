@@ -852,6 +852,7 @@ fn native_view_callbacks_keep_field_submit_and_refused_revisions_separate() {
         for kind in callbacks.into_iter().chain([
             NativeEvent::Activate,
             NativeEvent::Focus,
+            NativeEvent::Blur,
             NativeEvent::ControlChange,
         ]) {
             assert_eq!(
@@ -990,6 +991,9 @@ fn native_view_uses_reported_size_only_on_the_current_mount_and_auto_axes() {
       native-toggle testId="fixed" width=82 height=38
       native-toggle testId="wide" inert=true width=122
       text "Other" testId="label"
+      row align-items="baseline":
+        native-toggle testId="word"
+        text "suffix" testId="suffix"
 "#,
     ).unwrap();
     let mut engine = CoreEngine::new(
@@ -1017,6 +1021,7 @@ fn native_view_uses_reported_size_only_on_the_current_mount_and_auto_axes() {
     let fixed = find("fixed");
     let wide = find("wide");
     let label = find("label");
+    let (word, suffix) = (find("word"), find("suffix"));
     let target = |scene: &Snapshot, node| {
         Target::new(
             scene.header.revision,
@@ -1062,7 +1067,12 @@ fn native_view_uses_reported_size_only_on_the_current_mount_and_auto_axes() {
     for malformed in [
         "",
         "61",
-        "61,28,1",
+        "61,28,",
+        "61,28,NaN",
+        "61,28,-0.5",
+        "61,28,28.5",
+        "61,28,1,1",
+        "0,0,0",
         "NaN,28",
         "61,inf",
         "-1,2",
@@ -1094,6 +1104,16 @@ fn native_view_uses_reported_size_only_on_the_current_mount_and_auto_axes() {
         );
         apply_next(&mut engine, &mut scene);
         assert_eq!(size(&scene, node), expected);
+    }
+    // The text's own baseline is 15 below its top. A size alone clears the view's baseline.
+    for (value, top) in [("64,48,25.5", 10.5), ("64,48,30.25", 15.25), ("64,48", 33.)] {
+        assert_eq!(
+            send(&mut engine, target(&scene, word), 0, value),
+            Verdict::Accepted
+        );
+        apply_next(&mut engine, &mut scene);
+        assert_eq!(size(&scene, word), (64., 48.));
+        assert_eq!(scene.item(suffix).unwrap().node.y, top, "{value}");
     }
 }
 
@@ -1409,11 +1429,12 @@ fn markdown_return_mode_tracks_the_live_editor() {
       textarea bind=body testId="body" aria-label="Body" markup=(step == 2 ? "none" : "markdown") data-markdown-paragraphs=(step == 0 ? none : some(step == 3 ? "false" : "true"))
       textarea bind=body testId="blocks" aria-label="Blocks" markup="markdown" -exact-block-handles=true data-markdown-paragraphs=(step == 1 ? some("true") : none)
       textarea bind=body testId="smart" aria-label="Smart" markup="markdown" -exact-smart-dashes=true
+      textarea bind=body testId="own" aria-label="Own words" writingsuggestions=(step == 1)
       button "Next" testId="next" press=advance
 "#;
-    let names = ["body", "blocks", "smart", "next"];
+    let names = ["body", "blocks", "smart", "own", "next"];
     let (mut engine, mut snapshot, nodes) = mount(compile_app(manifest, source).unwrap(), &names);
-    let [body, blocks, smart, next] = nodes[..] else {
+    let [body, blocks, smart, own, next] = nodes[..] else {
         unreachable!()
     };
     for (step, expected) in [1, 2, 0, 1, 2].into_iter().enumerate() {
@@ -1427,6 +1448,12 @@ fn markdown_return_mode_tracks_the_live_editor() {
         // The system replaces neither quotes nor dashes in Markdown source.
         let off = if expected == 0 { 0 } else { 3 };
         assert_eq!(row.substitutions_off, off, "step {step}");
+        let (row, _) = snapshot.row::<exact_scene::FieldHints>(own).unwrap();
+        assert_eq!(
+            row.substitutions_off,
+            if step == 1 { 0 } else { 8 },
+            "step {step}"
+        );
         let (row, _) = snapshot.row::<exact_scene::FieldHints>(blocks).unwrap();
         assert_eq!(row.markdown, if step == 1 { 6 } else { 5 }, "step {step}");
     }

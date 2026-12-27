@@ -268,6 +268,12 @@ test('a timer of the browser wakes a surface that rests',using('probe','',async 
   await page.shows([0.5],['128,255,0']);
 }));
 
+test('a message from a timer of the browser arrives while the surface rests',using('probe','',async page=>{
+  await page.shows([0.5],['128,0,0']);
+  await page.press('tell');
+  await page.says('heard','from a timer');
+}));
+
 test.each([['fail','The probe failed.'],['panic','The probe panicked.']])('%s ends the surface and tells error= once',(id,why)=>
   using('probe','',async page=>{
     await page.shows([0.5],['128,0,0']);

@@ -21,6 +21,7 @@ paths = [
     "engine/api/tests/completions/bound-dialogs.contract",
     "engine/core-engine/tests/fixtures/nested-reveal.contract",
     "engine/core-engine/tests/scroll_placement/shown.rs",
+    "vector/tests/dashes",
 ]
 
 reason = "The Android hybrid host crate checks session lifecycle, layout, scene deltas, and scroll feedback on the host."

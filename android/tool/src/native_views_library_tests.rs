@@ -13,6 +13,9 @@ use crate::{
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, fs, path::Path, process::Command};
 
+#[path = "../../../modules/registry/tests/betapkg_s1/artifact.rs"]
+mod artifact;
+
 const LIBRARY: &str = "lib/arm64-v8a/libexact_module_my_notes.so";
 
 /// An app with one module, whose provider is in Rust.
@@ -41,6 +44,18 @@ pub(crate) fn build_for_java(plan: &exact_plan::Plan, app: &Path, dir: &Path) {
     let host = rustc.args(["--print", "host-tuple"]).output().unwrap();
     let host = String::from_utf8(host.stdout).unwrap();
     build_modules(plan, app, &dir.join("cache"), host.trim(), &libraries).unwrap();
+    if exact_module_schema::local::writes_clipboard_html(plan) {
+        let library = artifact::reported_artifact(
+            Command::new(env!("CARGO"))
+                .args(["rustc", "--locked", "--lib", "-p", "exact-pkg-clipboard"])
+                .args(["--features", "jni", "--crate-type", "cdylib"])
+                .arg("--message-format=json-render-diagnostics"),
+            "exact_pkg_clipboard",
+            std::env::consts::DLL_EXTENSION,
+        )
+        .unwrap();
+        fs::copy(&library, libraries.join(library.file_name().unwrap())).unwrap();
+    }
 }
 
 #[test]

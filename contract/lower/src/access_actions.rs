@@ -1,6 +1,7 @@
 //! `aria-actions` names the buttons whose presses assistive technology offers on an element, and
 //! `aria-details` the description lists that it offers there (LLP 1114.008). A host has no name for
-//! an element that is not mounted, so every id is checked here.
+//! an element that is not mounted, so every id is checked here. HTML's `list` names the `datalist`
+//! of an `input` in the same way.
 
 use crate::menu_rows::{literal, HintIds};
 use crate::{err, LowerError};
@@ -15,6 +16,8 @@ struct Names {
     targets: &'static str,
     target: &'static str,
     example: &'static str,
+    /// Whether it takes a single id.
+    one: bool,
 }
 
 const ACTIONS: Names = Names {
@@ -22,12 +25,21 @@ const ACTIONS: Names = Names {
     targets: "button",
     target: "`button` with `press`",
     example: "play share",
+    one: false,
 };
 const DETAILS: Names = Names {
     attr: "aria-details",
     targets: "list",
     target: "`dl`",
     example: "history",
+    one: false,
+};
+const SUGGESTIONS: Names = Names {
+    attr: "list",
+    targets: "datalist",
+    target: "`datalist`",
+    example: "goals",
+    one: true,
 };
 
 /// The conditions and loops around an element, outermost first.
@@ -56,15 +68,20 @@ struct Owner<'a> {
 pub(crate) struct Uses {
     pub actions: Option<Span>,
     pub details: Option<Span>,
+    /// `list` on a range, whose host marks the suggestions along the track.
+    pub marks: Option<Span>,
+    /// `list` on a text field.
+    pub suggestions: Option<Span>,
 }
 
-/// Check every `aria-actions` and `aria-details` in the expanded view. An id that several
+/// Check every `aria-actions`, `aria-details` and `list` in the expanded view. An id that several
 /// component instances use is qualified by its instance.
 pub(crate) fn check(view: &[Node], ids: &mut HintIds) -> Result<Uses, LowerError> {
     let mut uses = Uses::default();
     let written = |n: &Node| {
-        matches!(n, Node::Element { attrs, .. }
-            if attrs.iter().any(|a| a.name == ACTIONS.attr || a.name == DETAILS.attr))
+        matches!(n, Node::Element { tag, attrs, .. } if attrs.iter().any(|a| {
+            a.name == ACTIONS.attr || a.name == DETAILS.attr || suggests(tag, a)
+        }))
     };
     if !Node::walk(view).any(written) {
         return Ok(uses);
@@ -90,6 +107,7 @@ pub(crate) fn check(view: &[Node], ids: &mut HintIds) -> Result<Uses, LowerError
                     path: path.clone(),
                     of: match tag.as_str() {
                         "dl" => Some(DETAILS.attr),
+                        "datalist" => Some(SUGGESTIONS.attr),
                         _ => presses.then_some(ACTIONS.attr),
                     },
                 });
@@ -123,6 +141,23 @@ pub(crate) fn check(view: &[Node], ids: &mut HintIds) -> Result<Uses, LowerError
                     attr,
                 });
             }
+            if let Some(attr) = attrs.iter().find(|a| suggests(tag, a)) {
+                let control = contract_syntax::input_control(tag, attrs);
+                let stepper = contract_syntax::stepper(attrs).map(|_| "stepper");
+                // Before the id: a wrong kind of input needs no `datalist`.
+                crate::controls::check_suggestions(tag, stepper.or(control), attrs)?;
+                let first = match control {
+                    Some(_) => &mut uses.marks,
+                    None => &mut uses.suggestions,
+                };
+                *first = Some(first.map_or(attr.span, |span| span.min(attr.span)));
+                owners.push(Owner {
+                    names: &SUGGESTIONS,
+                    path: path.clone(),
+                    instance: *instance,
+                    attr,
+                });
+            }
             spoken |= text || matches!(tag.as_str(), "button" | "link");
         }
         let branch = match node {
@@ -150,15 +185,21 @@ pub(crate) fn check(view: &[Node], ids: &mut HintIds) -> Result<Uses, LowerError
             targets: kind,
             target: wanted,
             example,
+            one,
         } = names;
         let words = match &attr.value {
             Expr::Str(value, _) => value.as_str(),
             _ => "",
         };
-        if words.trim().is_empty() {
+        if words.trim().is_empty() || *one && words.split_ascii_whitespace().count() > 1 {
+            let takes = if *one {
+                format!("the literal id of one `{kind}`")
+            } else {
+                format!("one or more literal {kind} ids, separated by spaces")
+            };
             return err(
                 "lower-attr-value",
-                format!("`{written}` takes one or more literal {kind} ids, separated by spaces, as in `{written}=\"{example}\"`."),
+                format!("`{written}` takes {takes}, as in `{written}=\"{example}\"`."),
                 attr.span,
             );
         }
@@ -196,14 +237,19 @@ pub(crate) fn check(view: &[Node], ids: &mut HintIds) -> Result<Uses, LowerError
                 }
             }
         }
-        let first = if *written == ACTIONS.attr {
-            &mut uses.actions
-        } else {
-            &mut uses.details
+        let first = match *written {
+            "aria-actions" => &mut uses.actions,
+            "aria-details" => &mut uses.details,
+            _ => continue,
         };
         *first = Some(first.map_or(attr.span, |span| span.min(attr.span)));
     }
     Ok(uses)
+}
+
+/// Whether the attribute names the suggestions of an `input`. A module's `list` is its own.
+fn suggests(tag: &str, a: &Attr) -> bool {
+    tag == "input" && a.name == SUGGESTIONS.attr
 }
 
 /// Two arms of one condition never show together.

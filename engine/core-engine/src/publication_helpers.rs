@@ -65,7 +65,7 @@ pub(super) fn mount_view_reader(
 
 impl<const SELECT: u32> Sites<SELECT> {
     #[cfg(all(exact_native, exact_list_selection))]
-    fn list_selection(&self, declaration: u32) -> Option<exact_plan::ActionsId> {
+    pub(super) fn list_selection(&self, declaration: u32) -> Option<exact_plan::ActionsId> {
         let apple = self.uikit || cfg!(exact_host_appkit);
         if !apple || declaration == exact_core_plan::lists::VIEW {
             return None;
@@ -166,7 +166,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         let cache = {
             let enabled = SELECT & exact_core_plan::WINDOWS != 0;
             #[cfg(exact_native)]
-            let enabled = enabled || self.scene_wide();
+            let enabled = enabled || !self.plan.regions.is_empty();
             enabled.then_some(&self.repeated)
         };
         #[cfg(all(exact_native, not(any(exact_host_appkit, target_os = "linux"))))]
@@ -379,7 +379,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         Some(changed)
     }
 
-    /// Keep ranks when updated inputs agree, no edited parent held a stacking
+    /// Once the updated inputs agree, keep ranks when no edited parent held a stacking
     /// descendant and all new inputs are neutral. Retain new dynamic inputs.
     pub(crate) fn structure_keeps_stacking(
         &self,
@@ -391,7 +391,6 @@ impl<const SELECT: u32> Sites<SELECT> {
         if !(const { SELECT & exact_core_plan::PAINT_ORDER != 0 } && self.stacking) {
             return Some(Vec::new());
         }
-        self.check_stacking_updates(core, None, last, &change.updated)?;
         // A positioned descendant can isolate a later sibling of its wrapper.
         // Each such source has a paint row even if its wrapper has none. The old
         // subtree includes any removed or moved child. New children are checked below.
@@ -675,4 +674,29 @@ pub(super) fn fixed_label(host: &HostRow, sides: &mut exact_scene::Sides, text: 
         let size = layout.text.size(layout.font_size);
         side(sides, Font::new(host.node, size));
     }
+}
+
+/// The policy of a mounted row. An edge with a computed border is the author's only while the
+/// border has a value: with `none` the separator is back.
+#[cfg(all(exact_native, any(exact_host_appkit, target_os = "ios")))]
+pub(super) fn grouped_edges(
+    policy: u32,
+    style: Option<&exact_core::style_ir::ComputedStyle>,
+) -> u32 {
+    use exact_core::style_ir::StylePropId as P;
+    use exact_core_plan::presentation::GROUPED_ASKED;
+    let mut edges = policy;
+    for (edge, borders) in [
+        (2, [P::BORDER_WIDTH_TOP, P::BORDER_STYLE_TOP]),
+        (4, [P::BORDER_WIDTH_BOTTOM, P::BORDER_STYLE_BOTTOM]),
+    ] {
+        let asked = edge << GROUPED_ASKED;
+        if policy & asked != 0 {
+            edges &= !asked;
+            if style.is_some_and(|s| !borders.iter().any(|&b| s.written(b))) {
+                edges &= !edge;
+            }
+        }
+    }
+    edges
 }

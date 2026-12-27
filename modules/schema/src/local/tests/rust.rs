@@ -383,7 +383,7 @@ fn a_rust_provider_answers_async_and_read_operations_only() {
         ),
         (
             "  stream codes: string latest-value\n",
-            "sends streams on Android and Windows alone, so ios refuses `stream codes`",
+            "sends streams on Android, Linux and Windows alone, so ios refuses `stream codes`",
         ),
         ("  value ready: boolean\n", "ios refuses `value ready`"),
         (
@@ -424,7 +424,7 @@ fn a_rust_provider_answers_async_and_read_operations_only() {
     assert!(error.unwrap_err().contains(expected));
 
     let codes = "  stream codes(from: string): Codes lossless(3)\n";
-    for target in [Target::Android, Target::Windows] {
+    for target in [Target::Android, Target::Linux, Target::Windows] {
         let api = generate(codes, target).unwrap();
         for part in [
             "fn codes(&mut self, context: &Context, args: CodesArgs, sender: Sender<Codes>) -> Result<(), String>;",
@@ -434,11 +434,22 @@ fn a_rust_provider_answers_async_and_read_operations_only() {
             assert!(api.contains(part), "{api}");
         }
     }
+    let lists = "  async decode(texts: string[], at: number?) -> string\n";
+    for target in [Target::Linux, Target::Windows] {
+        let api = generate(lists, target).unwrap();
+        assert!(api.contains("pub texts: Vec<String>,") && api.contains("pub at: Option<f64>,"));
+    }
+    for target in [Target::Ios, Target::Android] {
+        let error = generate(lists, target).unwrap_err();
+        assert!(error.contains("argument decode.texts"), "{error}");
+    }
+
     let sender = "type Sender = { id: string }\nmodule:\n  stream codes: Sender lossless(3)\n";
     let sender = meter_schema(sender);
     for api in [
         crate::codegen::generate_rust_provider(&sender, Target::Android),
         crate::codegen::generate_windows(&sender),
+        crate::codegen::generate_linux(&sender),
     ] {
         assert!(api.unwrap_err().contains("Rename the type `Sender`"));
     }

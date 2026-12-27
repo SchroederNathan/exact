@@ -70,7 +70,7 @@ pub(super) fn select(
     let device = grid.rect(mark.mirror(bounds, rtl));
     bend(frame, device, inside, faded(ink, alpha), CHEVRON);
     let choices = exact_core_engine::forms::Choices::read(view.snapshot, id);
-    let shown = choices.and_then(|c| Some(c.options.get(c.selected?)?.title.clone()));
+    let shown = choices.and_then(|c| Some(c.options.get(c.selected?)?.lines().0.to_owned()));
     let text = shown.unwrap_or_default();
     let place = Rect::new(bounds.x + 9, bounds.y, bounds.w - MARK - 24, bounds.h);
     let place = place.mirror(bounds, rtl);

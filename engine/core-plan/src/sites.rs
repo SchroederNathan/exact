@@ -543,6 +543,13 @@ pub fn handles(p: &Plan, node: &NodesRow, event: EventKind) -> bool {
     node.handlers.iter().any(|id| p.handler(id).event == event)
 }
 
+/// Whether code computes the `translate` of a box.
+pub fn computes_translate(p: &Plan) -> bool {
+    let mut bindings = p.bindings.iter();
+    bindings
+        .any(|b| b.style_id() == Some(StyleId::Translate) && crate::literal_value(p, &b).is_none())
+}
+
 /// Whether layout has to place the boxes of a column by what they are. A plan holds the word
 /// only for a gap: the compiler writes the system's padding as a number.
 pub fn needs_system_spacing(p: &Plan) -> bool {
@@ -806,12 +813,25 @@ pub fn needs_toggle(p: &Plan) -> bool {
 
 /// Shared by saved-plan admission and the AppKit suppression button link.
 pub fn alert_checkboxes(p: &Plan) -> bool {
-    let mut cache = crate::ComponentCache::default();
-    let mounts = crate::Mounts::new(p, &mut cache);
-    p.nodes.iter().any(|n| {
+    in_alert(p, |n| {
         n.node_type == NodeType::Control as u8
-            && literal_text(p, &n, PropId::Type) == Some("checkbox")
-            && mounts.ancestors(&n).into_iter().any(|id| {
+            && literal_text(p, n, PropId::Type) == Some("checkbox")
+    })
+}
+
+/// Whether an alert has a picture of its own.
+pub fn alert_icon(p: &Plan) -> bool {
+    in_alert(p, |n| n.node_type == NodeType::Image as u8)
+}
+
+fn in_alert(p: &Plan, asks: impl Fn(&NodesRow) -> bool) -> bool {
+    let mut cache = crate::ComponentCache::default();
+    let mounts: crate::Mounts<'_> = crate::Mounts::new(p, &mut cache);
+    p.nodes.iter().any(|n| {
+        // A button of the alert has rows of its own, so only a direct row counts.
+        let parents = || mounts.ancestors_until(n.parent, n.arm, None, |_, _, _| true);
+        asks(&n)
+            && parents().into_iter().any(|id| {
                 let owner = p.node(id);
                 dialog_block(p, &owner)
                     && literal_text(p, &owner, PropId::AccessibilityRole) == Some("alertdialog")

@@ -337,16 +337,16 @@ fn seeded_canvas_field_events_follow_the_current_edit() {
         ..field
     };
     for action in [
-        Action::Editor(stale, 1, true),
+        Action::Editor(stale, 1, true, None),
         Action::FieldKey(field, "wrong".into()),
-        Action::Editor(field, 2, true),
-        Action::Editor(field, 2, true),
-        Action::Editor(field, 1, true),
-        Action::Editor(field, 1, false),
+        Action::Editor(field, 2, true, None),
+        Action::Editor(field, 2, true, None),
+        Action::Editor(field, 1, true, None),
+        Action::Editor(field, 1, false, None),
         Action::FieldKey(field, "A".into()),
         Action::Hover(button, true),
         Action::Hover(button, false),
-        Action::Editor(field, 2, false),
+        Action::Editor(field, 2, false, None),
         Action::FieldKey(field, "late".into()),
     ] {
         edit.apply(&mut engine, &display, action).unwrap();

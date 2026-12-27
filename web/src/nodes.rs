@@ -158,7 +158,7 @@ pub(crate) fn keep_style(tag: &str, id: u16, written: bool) -> bool {
     }
     match (tag, written) {
         (_, true) => true,
-        ("option" | "optgroup" | "source", false) => {
+        ("option" | "optgroup" | "datalist" | "source", false) => {
             id != exact_kernel_style::StyleId::Display as u16
         }
         // The browser fixes an open modal dialog to the viewport.
@@ -237,10 +237,10 @@ pub(crate) fn inline_run(tag: &str, href: bool) -> &str {
 
 /// The semantic tags that name their own HTML element.
 const SEMANTIC: &[&str] = &[
-    "a", "option", "optgroup", "time", "hr", "main", "label", "section", "article", "aside", "nav",
-    "source", "header", "footer", "dialog", "progress", "ul", "ol", "li", "span", "strong", "em",
-    "table", "caption", "form", "fieldset", "legend", "details", "summary", "thead", "tbody",
-    "tfoot", "tr", "th", "td", "dl", "dt", "dd",
+    "a", "option", "optgroup", "datalist", "time", "hr", "main", "label", "section", "article",
+    "aside", "nav", "source", "header", "footer", "dialog", "progress", "ul", "ol", "li", "span",
+    "strong", "em", "table", "caption", "form", "fieldset", "legend", "details", "summary",
+    "thead", "tbody", "tfoot", "tr", "th", "td", "dl", "dt", "dd",
 ];
 
 pub(crate) fn element(kind: NodeType, props: &PropList) -> Result<(&str, &'static str), String> {

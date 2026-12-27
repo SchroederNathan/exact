@@ -118,10 +118,7 @@ fn build_macos_notarization_requires_an_explicit_direct_release_identity() {
 fn a_development_build_refuses_what_check_refuses() {
     for (key, element) in [
         ("node.Audio", r#"audio "https://example.com/a.mp3""#),
-        (
-            "prop.writingSuggestions",
-            r#"input aria-label="Name" writingsuggestions=false"#,
-        ),
+        ("prop.orientationlock", r#"view orientationlock="current""#),
         ("style.filter", r#"view filter="hue-rotate(20deg)""#),
         (
             "value.style.user_select",

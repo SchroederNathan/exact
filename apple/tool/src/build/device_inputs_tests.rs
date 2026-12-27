@@ -1080,6 +1080,7 @@ fn core_and_origin_archives_run_the_wrapper_snapshot() {
             false,
             crate::selection::OriginArchive {
                 list_selection: false,
+                geometry: false,
                 collection: crate::selection::OriginCollection::Flat,
                 localized: false,
                 bundle_version: false,

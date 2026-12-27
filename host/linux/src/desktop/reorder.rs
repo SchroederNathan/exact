@@ -102,6 +102,7 @@ impl Board {
                         first_y: (*first_y).into(),
                         slots: Vec::new(),
                         several: false,
+                        ..Default::default()
                     });
                 }
                 Part::Handle {

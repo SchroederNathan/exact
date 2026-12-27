@@ -408,7 +408,8 @@ fn resolve_simulator(
             }
             Selection::Ambiguous(list) if term.is_some() => list,
             Selection::Ambiguous(list) => return Err(format_ambiguous(&list)),
-            Selection::NotFound(msg) => return Err(msg),
+            // The list is empty if no Simulator is available, and then the message says so.
+            Selection::NotFound(msg) => return Err(msg + &simulator_list(&candidates)),
         }
     };
     let chosen = pick_simulator_interactive(&choices, remembered, term.unwrap_or(&mut None))?;
@@ -970,11 +971,15 @@ fn simulator_label(sim: &HumanSimulator) -> String {
 }
 
 fn format_ambiguous(list: &[HumanSimulator]) -> String {
-    let choices: Vec<_> = list.iter().map(simulator_label).collect();
     format!(
-        "Multiple iOS Simulators match. Pass `--sim <udid|name>` or use `--pick` on a TTY.\n  - {}",
-        choices.join("\n  - ")
+        "Multiple iOS Simulators match. Pass `--sim <udid|name>` or use `--pick` on a TTY.{}",
+        simulator_list(list)
     )
+}
+
+fn simulator_list(list: &[HumanSimulator]) -> String {
+    let line = |sim| format!("\n  - {}", simulator_label(sim));
+    list.iter().map(line).collect()
 }
 
 fn prune_stale_runs(root: &Path) {

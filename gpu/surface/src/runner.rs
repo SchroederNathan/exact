@@ -49,7 +49,7 @@ impl<S: Surface> Runner<S> {
         glyphs: impl Fn() -> Box<dyn Glyphs> + Send + 'static,
     ) -> Result<Self, Refusal> {
         let mut cx = Cx {
-            waker: Waker::new(signal),
+            waker: Waker::new(signal, link.clone()),
             record: None,
             link,
             glyphs: Box::new(glyphs),

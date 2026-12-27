@@ -914,7 +914,7 @@ pub(crate) fn script(
                 let guard = crate::tx_patch::repeated_key_guard(plan);
                 (guard, crate::tx_patch::frame_step(plan))
             }),
-            plan.facts.tx_split && plan.facts.live_rows.borrow().has_artwork(),
+            plan.facts.live_rows.borrow().has_artwork(),
             plan.facts.fixed_buttons.get(),
             row_hooks.mount,
             row_hooks.placement(),

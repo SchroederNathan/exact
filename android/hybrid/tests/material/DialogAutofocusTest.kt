@@ -2,6 +2,7 @@ package exact.android
 
 import android.app.AlertDialog
 import android.content.DialogInterface
+import android.graphics.drawable.GradientDrawable
 import android.os.IBinder
 import android.os.Looper
 import android.view.MotionEvent
@@ -17,6 +18,8 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -171,6 +174,20 @@ class DialogAutofocusTest {
         show(0, open = 1, dark = true)
         assertNotSame(first, dialogs.topFields())
         assertEquals(13, focused())
+    }
+
+    /** The next scene can open another sheet, whose field then takes the focus. */
+    @Test fun aThemeChangeRepaintsASheetAndLeavesItsFieldsToTheNextScene() {
+        show(1, open = 1)
+        val request = arrayListOf(13)
+        scene.autofocusRequests = request
+        dialogs.onThemeChanged(true, syncingDialogs = false)
+        val sheet = dialogs.presented.getValue(10)
+        assertTrue(sheet.sheetCanvas!!.isDarkMode)
+        assertEquals(theme.sheetSurfaceArgb(true), (sheet.sheetCard!!.background as GradientDrawable).color!!.defaultColor)
+        assertSame(request, scene.autofocusRequests)
+        show(1, open = 1, dark = true)
+        assertNull(scene.autofocusRequests)
     }
 
     /** Its buttons are Android's own, so no canvas hears the press. */

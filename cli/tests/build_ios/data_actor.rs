@@ -554,6 +554,7 @@ fn seeded_data_actor_product_admission() {
         host_target: Target::parse(TARGET).unwrap(),
         host_env: Default::default(),
         development_host: None,
+        keeps_secrets: false,
     })
     .unwrap_err();
     assert!(stamp.message.contains("dataActor"), "{stamp:?}");

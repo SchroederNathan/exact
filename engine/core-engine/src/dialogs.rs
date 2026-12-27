@@ -499,10 +499,14 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 .any(|&(id, modal)| self.dialog_can_open(id, false, modal))
     }
 
+    /// Whether an item opens the dialog (LLP 1259.003).
     fn is_bound(&self, node: Node) -> bool {
         #[cfg(test)]
         self.view.dialogs.bind_checks.update(|count| count + 1);
-        self.binds_dialog(node)
+        let close = self
+            .mounted_node(node)
+            .and_then(|(session, id)| session.handler_row(id, EventKind::Close));
+        close.is_some_and(|row| exact_core_plan::closes_bound_dialog(&self.plan, &row))
     }
 
     /// Whether a `close` event ends an opening whose item the state no longer holds.

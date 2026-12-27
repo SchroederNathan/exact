@@ -626,6 +626,8 @@ const ORDERS: &str = r##"component App
     pending = some("B34")
   action follow
     follows = true
+  action leave
+    close("remove")
   action finish
     closes = `${closes}${target};`
     orders = orders.filter(id => id != target)
@@ -644,6 +646,8 @@ const ORDERS: &str = r##"component App
           text "Other"
         button press=follow appearance="none" testId="follow"
           text "Follow"
+        button press=leave appearance="none" testId="leave"
+          text "Leave"
 "##;
 
 #[test]
@@ -678,4 +682,8 @@ fn seeded_an_item_opens_its_dialog_and_the_next_one_stays_open() {
     told(&host, true, "B34", "B34;A12;", "0");
     key(&mut host, Key::Back);
     told(&host, false, "", "B34;A12;B34;", "0");
+    // The app's own `close("remove")` ends the opening too.
+    press(&mut host, "ask");
+    press(&mut host, "leave");
+    told(&host, false, "", "B34;A12;B34;A12;", "0");
 }

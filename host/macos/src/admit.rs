@@ -279,12 +279,6 @@ pub(super) fn plan_refusals(
             "Page zoom requires a standalone AppKit session with window commands",
         ));
     }
-    if is_origin && exact_core_plan::uses_scroll_metrics(plan) {
-        out.push(keyed(
-            "stdlib.scrollMetrics",
-            "scrollMetrics requires a standalone Mac app without a collection",
-        ));
-    }
     if is_origin && !plan.selection_actions().is_empty() {
         out.push(keyed(
             "command.setSelectionRange.then",

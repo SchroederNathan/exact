@@ -604,7 +604,9 @@ impl Program {
         }
         let mut command = None;
         exact_core_plan::any_command(&plan, |name, arity| match (name, arity) {
-            ("focus" | "setLocale", 1) | ("preventDefault", 0) | ("scrollIntoView", 4) => false,
+            ("focus" | "setLocale", 1)
+            | ("preventDefault" | "stopPropagation", 0)
+            | ("scrollIntoView", 4) => false,
             #[cfg(feature = "before-unload")]
             ("close", 0) => false,
             #[cfg(feature = "resident")]
@@ -706,6 +708,9 @@ pub enum Input {
     Cancel,
     Wheel(i32, i32, f32),
     Stroke(&'static str, Held, bool),
+    /// A key that types a character, outside a field.
+    #[cfg(feature = "tray")]
+    Typed(char, Held, bool),
     #[cfg(feature = "fields")]
     FieldFocus(bool),
     #[cfg(feature = "fields")]

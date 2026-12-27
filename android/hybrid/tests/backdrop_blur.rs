@@ -52,7 +52,8 @@ fn a_plain_app_omits_the_backdrop_pass() {
     assert!(!stub.contains("RenderNode") && !stub.contains("RenderEffect"));
     let build_sh = concat!(
         include_str!("../build.sh"),
-        include_str!("../plan-features.sh")
+        include_str!("../plan-features.sh"),
+        include_str!("../compile/compile-only.txt")
     );
     assert!(build_sh.contains("--has-backdrop-blur"));
     assert!(build_sh.contains("--cfg exact_backdrop_blur"));

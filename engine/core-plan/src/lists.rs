@@ -414,6 +414,20 @@ pub fn uses_section_reorder(plan: &Plan) -> bool {
         .any(|(id, _)| is_grouped(plan, &plan.node(id)))
 }
 
+/// Whether a build links the lists that drag their mounted tiles.
+pub const TILE_REORDER: bool = cfg!(any(not(exact_core_product), exact_tile_reorder));
+
+/// A list that takes a drop, keeps every row mounted and has no sections is a grid of tiles.
+pub(crate) fn is_tile_grid(plan: &Plan, id: NodesId) -> bool {
+    crate::handles(plan, &plan.node(id), EventKind::Reorderdrop)
+        && !enabled(plan, id)
+        && !is_grouped(plan, &plan.node(id))
+}
+
+pub fn uses_tile_reorder(plan: &Plan) -> bool {
+    (0..plan.nodes.len() as u32).any(|id| is_tile_grid(plan, NodesId(id)))
+}
+
 pub fn is_grouped(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
     matches!(
         crate::sites::literal_text(plan, node, PropId::ListStyle),
@@ -448,6 +462,28 @@ pub(crate) fn windows_section(p: &Plan, region: u32) -> bool {
 /// Whether a list of the plan windows the rows inside its sections.
 pub fn windows_sections(p: &Plan) -> bool {
     (0..p.regions.len() as u32).any(|region| windows_section(p, region))
+}
+
+/// Whether each row of a list is one box with a computed style, which a render can refresh in
+/// place while the keys stand.
+pub fn refreshes_rows(p: &Plan) -> bool {
+    let node = |id| p.node(NodesId(id));
+    let lists = p.regions.iter().filter(|r| r.kind == RegionKind::Each);
+    lists.map(|list| list.arms.start).any(|arm| {
+        let mut roots = (0..p.nodes.len() as u32).filter(|&id| {
+            let row = node(id);
+            row.parent.is_none() && row.arm.is_some_and(|a| a.0 == arm)
+        });
+        let (Some(root), None) = (roots.next(), roots.next()) else {
+            return false;
+        };
+        let within = |parent: Option<NodesId>| parent.is_some_and(|id| id.0 == root);
+        node(root).handlers.is_empty()
+            && !(0..p.nodes.len() as u32).any(|id| within(node(id).parent))
+            && !p.regions.iter().any(|r| within(r.parent))
+            && bindings(p, NodesId(root))
+                .any(|b| b.kind == BindingKind::Style && crate::literal_value(p, &b).is_none())
+    })
 }
 
 /// Whether a page of the plan has a scroller that builds every row of a loop.
@@ -702,7 +738,9 @@ pub(super) fn inspect<const SELECT: u32>(
         let web =
             host == AdmissionHost::Portable && links.style_column == Some(crate::StyleColumn::Web);
         let section = || host.uikit_viewport(links.style_column) && is_grouped(p, &n);
-        if crate::handles(p, &n, EventKind::Reorderdrop) && !(SECTION_REORDER && (web || section()))
+        let tiles = || host.presenter() == AdmissionHost::AndroidCanvas && is_tile_grid(p, id);
+        if crate::handles(p, &n, EventKind::Reorderdrop)
+            && !(SECTION_REORDER && (web || section()) || TILE_REORDER && tiles())
         {
             count("list.section-reorder".into(), AdmissionSite::Node(id));
         }
@@ -787,7 +825,7 @@ fn repairs() -> impl Iterator<Item = (&'static str, &'static str)> {
         #[cfg(not(exact_core_product))]
         ("prop.typeSelect", "Remove `-exact-type-select` and use visible search text outside macOS workspace tables"),
         #[cfg(not(exact_core_product))]
-        ("prop.writingSuggestions", "Only the web reads `writingsuggestions` so far. Omit it from this entry. `spellcheck` and `autocorrect` work here."),
+        ("prop.writingSuggestions", "Only the web, iOS and macOS read `writingsuggestions`. Omit it from this entry. `spellcheck` and `autocorrect` work here."),
         #[cfg(not(exact_core_product))]
         ("handlers.file-error", "Remove `error` from the `input type=\"file\"`. Only Linux reports a failed import to the app so far. iOS and macOS tell the person that the files could not be copied"),
         #[cfg(not(exact_core_product))]

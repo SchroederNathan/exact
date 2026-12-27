@@ -72,8 +72,13 @@ pub const DEVICE_FACTS: &[&str] = &["exactViewport", "exactPage"];
 pub fn device_fact(r: &ResourceDecl) -> bool {
     // A literal element id names the same mounted box in every use.
     let shared = (DEVICE_FACTS.contains(&r.source.as_str()) && r.args.is_empty())
-        || (matches!(r.source.as_str(), "exactGeometry" | "exactNativeChain")
-            && matches!(r.args.as_slice(), [Expr::Str(..)]));
+        || match r.args.as_slice() {
+            [Expr::Str(..)] => matches!(r.source.as_str(), "exactGeometry" | "exactNativeChain"),
+            [Expr::Str(..), Expr::NamedArg(_, value, _)] => {
+                r.source == "exactGeometry" && matches!(**value, Expr::Number(..))
+            }
+            _ => false,
+        };
     shared && r.placeholder.is_none() && r.each.is_none() && r.pages.is_none()
 }
 

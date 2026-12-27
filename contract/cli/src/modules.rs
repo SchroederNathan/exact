@@ -15,7 +15,7 @@ use crate::CompileError;
 use contract_syntax::scope::{Kind, Scope};
 use contract_syntax::{Expr, Field, File, ModuleDecl, ModuleKind, ShapeDecl, Span, Stmt, TypeExpr};
 use exact_module_schema::local;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// What a call's literals are checked against: the canvases' surface names
 /// the file places, and its shapes, by name.
@@ -24,6 +24,8 @@ struct Known<'a> {
     surfaces: Vec<String>,
     shapes: HashMap<String, ShapeDecl>,
     field_defaults: contract_syntax::FieldDefaults,
+    /// Calls that type-check all options but send only text to the host.
+    text_only: HashSet<String>,
 }
 
 impl Known<'_> {
@@ -43,22 +45,53 @@ impl Known<'_> {
 }
 
 /// Rewrite every call of a module name in `file`, and declare the records
-/// the calls build. Every refusal in one run.
-pub(crate) fn desugar(file: &mut File, scopes: &[Scope]) -> Result<(), Vec<CompileError>> {
+/// the calls build. Every refusal in one run. `provider` says that the target
+/// links a provider for a clipboard write that passes an option.
+pub(crate) fn desugar(
+    file: &mut File,
+    scopes: &[Scope],
+    provider: bool,
+) -> Result<(), Vec<CompileError>> {
     if file.modules.is_empty() {
         return Ok(());
     }
-    let modules: HashMap<String, ModuleDecl> = file
+    let mut modules: HashMap<String, ModuleDecl> = file
         .modules
         .iter()
         .map(|m| (m.name.clone(), m.clone()))
         .collect();
-    for m in &file.modules {
-        file.shapes.extend(records(m));
-    }
     let mut errors = Vec::new();
     crate::shader::name_surfaces(file, &mut errors);
     declare(file, &modules, &mut errors);
+    let mut text_only = HashSet::new();
+    for m in &mut file.modules {
+        let writes = (m.package.as_str(), m.declared.as_str())
+            == (local::clipboard::PACKAGE_ID, local::clipboard::WRITE_TEXT);
+        if writes {
+            let passed = local::CLIPBOARD_OPTIONS
+                .into_iter()
+                .any(|option| local::passes(&m.substitute, option));
+            if !provider || !passed {
+                // Keep the host command's one-field record. When the author supplied an option,
+                // type-check the full input before projecting its text, even on hosts that ignore it.
+                if passed {
+                    file.shapes.push(ShapeDecl {
+                        name: clipboard_input(m),
+                        fields: m.options.clone(),
+                        span: m.span,
+                    });
+                    text_only.insert(m.name.clone());
+                }
+                m.options
+                    .retain(|f| !local::CLIPBOARD_OPTIONS.contains(&f.name.as_str()));
+                m.substitute = local::without_clipboard_options(&m.substitute);
+                if !passed {
+                    modules.insert(m.name.clone(), m.clone());
+                }
+            }
+        }
+        file.shapes.extend(records(m));
+    }
     let surfaces = Known {
         scopes,
         surfaces: surfaces(file),
@@ -72,6 +105,7 @@ pub(crate) fn desugar(file: &mut File, scopes: &[Scope]) -> Result<(), Vec<Compi
             .vnext()
             .map(|vn| vn.field_defaults.clone())
             .unwrap_or_default(),
+        text_only,
     };
     crate::shape_schema::tool_inputs(file, &surfaces.shapes, &surfaces.field_defaults);
     for c in &mut file.components {
@@ -299,6 +333,10 @@ fn takes_nothing(m: &ModuleDecl) -> bool {
     m.options.is_empty() && m.words.is_empty()
 }
 
+fn clipboard_input(m: &ModuleDecl) -> String {
+    format!("{}__input", m.name)
+}
+
 fn options_record(m: &ModuleDecl) -> String {
     format!("{}__options", m.name)
 }
@@ -490,6 +528,11 @@ fn call(
             }
         };
         fields.push(Expr::NamedArg(w.platform.clone(), Box::new(value), span));
+    }
+    if known.text_only.contains(&m.name) {
+        let input = Expr::Call(clipboard_input(m), fields, span);
+        let text = Expr::Member(Box::new(input), "text".into(), span);
+        fields = vec![Expr::NamedArg("text".into(), Box::new(text), span)];
     }
     Ok(vec![Expr::Call(options_record(m), fields, span)])
 }
@@ -724,6 +767,58 @@ pub(crate) fn service_types(
     }
 }
 
+/// The app grants each program that a call names as text. The host refuses any other one when the
+/// call runs. The calls of `file` hold their options as one record.
+pub(crate) fn programs(
+    file: &File,
+    manifest: Option<&serde_json::Value>,
+) -> Result<(), Vec<CompileError>> {
+    let granted: Vec<_> = manifest.into_iter().flat_map(local::programs).collect();
+    if granted.is_empty() {
+        // The check of the package's grants says so.
+        return Ok(());
+    }
+    let mut errors = Vec::new();
+    let mut check = |name: &str, args: &[Expr]| {
+        let starts = |m: &ModuleDecl| m.name == name && m.package == local::PROCESS;
+        let Some(Expr::Call(_, options, _)) = args.first() else {
+            return;
+        };
+        if !file.modules.iter().any(starts) {
+            return;
+        }
+        let program = options.iter().find_map(|option| match option {
+            Expr::NamedArg(name, value, _) if name == local::PROGRAM => match &**value {
+                Expr::Str(program, at) => Some((program, *at)),
+                _ => None,
+            },
+            _ => None,
+        });
+        let Some((program, at)) = program.filter(|(name, _)| !granted.contains(&name.as_str()))
+        else {
+            return;
+        };
+        errors.push(error(
+            "manifest-grant-missing",
+            format!(
+                "Add `{program}` to `{} {}` in grants of app.json.",
+                local::PROCESS_RUN,
+                granted.join(" ")
+            ),
+            at,
+        ));
+    };
+    calls(file, &mut check);
+    for resource in file.components.iter().flat_map(|c| &c.resources) {
+        check(&resource.source, &resource.args);
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
 /// A value written out as JSON: a literal, `some` of one or `none`, a
 /// record of them (`Shape(field=…)`), or a list of these; `None` for one
 /// that computes anything.
@@ -804,11 +899,14 @@ fn declare(file: &mut File, modules: &HashMap<String, ModuleDecl>, errors: &mut 
             let Expr::NamedArg(option, value, at) = arg else {
                 continue;
             };
-            // Target admission needs the presence of a destination or a time even when
-            // the application computes it at run time.
-            if m.package == local::NOTIFICATIONS
-                && (option == local::REMINDER_PATH
-                    || local::REMINDER_TIMES.contains(&option.as_str()))
+            // Target admission needs the presence of a destination, a time or a clipboard
+            // option even when the application computes it at run time.
+            let clipboard = m.package == local::clipboard::PACKAGE_ID
+                && local::CLIPBOARD_OPTIONS.contains(&option.as_str());
+            if clipboard
+                || m.package == local::NOTIFICATIONS
+                    && (option == local::REMINDER_PATH
+                        || local::REMINDER_TIMES.contains(&option.as_str()))
             {
                 found
                     .entry(m.name.clone())
@@ -1238,7 +1336,7 @@ mod tests {
                 call_stmt("alpha", "one"),
                 call_stmt("alpha", "two"),
             ];
-            let errors = desugar(&mut file, &[]).unwrap_err();
+            let errors = desugar(&mut file, &[], false).unwrap_err();
             let declared: Vec<&str> = errors
                 .iter()
                 .filter(|e| e.id == "contract-module-declared")

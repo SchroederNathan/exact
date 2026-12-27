@@ -28,13 +28,15 @@ Write a control in Contract with its HTML name, such as `button`, `select` or `i
 - **Web:** `<button>`, `<input>`, `<textarea>`, `<input role="switch">`, `<select>`, and `<progress>`.
 - **iOS:** `UIButton`, `UITextField`, `UITextView`, `UISwitch`, `UIButton` with `UIMenu` (picker), `UISlider`, `UIStepper`, `UIDatePicker`, `UIColorWell` with `UIColorPickerViewController`, `UIDocumentPickerViewController`, `UIProgressView`, and `UIActivityIndicatorView`.
 - **macOS:** `NSButtonCell`, `NSTextField`, `NSTextView`, `NSSwitch`, `NSButton` checkbox, `NSPopUpButton`, `NSSlider`, `NSStepper`, `NSDatePicker` (date, time or both), `NSColorWell`, `NSOpenPanel` behind an `NSButton` (file), a drawn bar (progress), and `NSProgressIndicator` (spinner).
-- **Android:** `EditText` for text fields and text areas, a `PopupMenu` for a picker, a `DatePickerDialog` for a date, a `TimePickerDialog` for a time, both in turn for a date with a time, and a canvas for buttons, switches, checkboxes, sliders, progress bars and spinners. [What Android shows](platforms/android.md#what-android-shows) covers the controls marked "Not yet".
+- **Android:** `EditText` for text fields and text areas, a `PopupMenu` for a picker (a `ListPopupWindow` when an option has a second line), a `DatePickerDialog` for a date, a `TimePickerDialog` for a time, both in turn for a date with a time, and a canvas for buttons, switches, checkboxes, sliders, progress bars and spinners. [What Android shows](platforms/android.md#what-android-shows) covers the controls marked "Not yet".
 - **Linux:** `GtkButton`, `GtkEntry`, `GtkTextView`, `GtkSwitch`, `GtkCheckButton`, `GtkDropDown`, `GtkScale`, `GtkProgressBar`, and `GtkSpinner`. A date or time button opens an editable field with a calendar or hour and minute lists. A file button opens a `GtkFileDialog`.
 - **Windows:** drawn by Exact, with a system menu for a `select` and a native text editor over the focused field. A spinner is a still ring.
 
 ## Buttons
 
 A `button` uses the host's default appearance. Styles such as `width`, `margin`, `opacity` or `flex-grow` keep that appearance. A `background-color`, a border or a corner radius turns it into a plain box that draws your styles. `appearance="none"` asks for the plain box even without those styles. `appearance="auto"` asks for the default appearance, and `exact check` refuses it with a background (`lower-button-style-attr`).
+
+A default button that is wider than its caption centers it. On the web, iOS, macOS and Android, `text-align` on the button moves the caption to a side: `button "Continue" press=next width="100%" text-align="start"`. A symbol beside the caption moves with it, except on macOS, where it stays at the button's edge.
 
 A plain box lays out its children as a CSS block does, on every host. Its text is centered on a line of its own, so an `svg` or `image` before it stands above it, at the left edge on the native hosts. To put an icon beside a label, make the button a flex container:
 
@@ -122,6 +124,16 @@ component App:
 - In a navigation bar or a toolbar, the spinner stands alone, as a symbol does there, and the title names the button.
 - Android, Linux and Windows refuse it. Put the `progress` beside the button there.
 
+A native button without a width is as wide as its title. In a narrower one, the title takes more lines or ends with an ellipsis:
+
+| Host | A title that is wider than the button |
+| --- | --- |
+| Web, iOS | It wraps, and the button grows to hold every line, at every text size. |
+| macOS | It keeps one line, as an [AppKit push button](https://developer.apple.com/documentation/appkit/nsbutton/bezelstyle-swift.enum/push) does, and ends with an ellipsis. With `white-space="normal"` on the button, it wraps and the button grows. |
+| Android, Linux, Windows | It keeps one line. Android and Linux end it with an ellipsis. |
+
+A translation or a larger text size can make a title wider, so give a button a `width` only where a second line has room, and none on macOS, Android, Linux and Windows. For one line on iOS too, write `line-clamp=1` or `white-space="nowrap"`. A `height` of your own stays as it is and can cut the title off. For a title that wraps on every host, use `appearance="none"`.
+
 A button whose title changes can keep one width: see [Keep a button as wide as its longest title](styles.md#keep-a-button-as-wide-as-its-longest-title).
 
 Linux refuses `buttonStyle`. A `buttonStyle` with a `background-color` is refused on every host (`lower-button-style`).
@@ -152,7 +164,7 @@ Put a form in a `scroll`. When the keyboard opens on iOS, the page ends at its t
 
 iOS and macOS can turn a typed straight quote into a curly one and two hyphens into a dash. Where the text must stay as typed, as in a tag, a code or a search, write `-exact-smart-quotes=false` or `-exact-smart-dashes=false` on the `input` or `textarea`. With `markup="markdown"` both are off unless you write `true`. On macOS, `-exact-text-replacement=false` also keeps the person's own text replacements out of the field. iOS cannot turn these off for one field and ignores that attribute. On the web, the browser decides.
 
-A browser can offer to finish a sentence as a person types. Where the words must be their own, as in an answer to a question, write HTML's [`writingsuggestions=false`](https://html.spec.whatwg.org/multipage/interaction.html#writing-suggestions) on the `input` or `textarea`. It changes that field only and leaves spelling, correction and smart punctuation as they are. A field without it follows the page around it, and then the browser. Only the web takes it so far: `exact check` refuses it for iOS, macOS, Android, Linux and Windows.
+A browser, iOS and macOS can offer to finish a sentence as a person types. Where the words must be their own, as in an answer to a question, write HTML's [`writingsuggestions=false`](https://html.spec.whatwg.org/multipage/interaction.html#writing-suggestions) on the `input` or `textarea`. It changes that field only and leaves spelling, correction and smart punctuation as they are. On the web, a field without it follows the page around it, and then the browser. On iOS and macOS it turns off inline predictions and Writing Tools, and the words above the iOS keyboard stay. `exact check` refuses it for Android, Linux and Windows.
 
 ### Show a long value on several lines
 
@@ -254,6 +266,25 @@ test "an amount is read as one sum or refused":
 - Change the text only when the person leaves the field, if at all. A change while they type moves the caret.
 - For a budget that can be 0, write `n >= 0`. For a currency without cents, such as the yen, do not multiply by 100, and refuse a fraction.
 
+### Offer suggestions under a field
+
+On the web, a text field can offer suggestions while a person types. The field takes any other text too:
+
+```contract
+component App:
+  state fruit = ""
+  view:
+    column gap=12 padding=16:
+      input list="fruits" bind=fruit placeholder="Fruit" aria-label="Fruit" testId="fruit"
+      datalist id="fruits":
+        option "Apple"
+        option "Pear"
+        option "Plum"
+      text `You chose ${fruit}`
+```
+
+The options can come from state or a `resource` through a `for`. Give an `option` a `value` when the field should hold something else than its text. A field with `type="password"` takes no `list`. The other hosts refuse `list` on a text field. Show a `button` for each suggestion below the field there.
+
 ## Edit a record field
 
 Use `bind=draft.front` on an input to edit one field of a record in the current component's state. For a reusable control, declare which prop supplies its value and which action accepts an edit. Both inputs below update the same draft.
@@ -301,7 +332,7 @@ component App:
       text `Plan: ${plan}`
 ```
 
-This app passes `exact check` on the web, iOS, Android, macOS, Linux and Windows. A `select` holds only `option` and `optgroup` elements, and each `option` belongs in one of them (`lower-option-parent`).
+This app passes `exact check` on the web, iOS, Android, macOS, Linux and Windows. A `select` holds only `option` and `optgroup` elements, and each `option` belongs in one of them or in a `datalist` (`lower-option-parent`).
 
 On the web, iOS, macOS and Android, use `for`, `if` or `match` to change the list of options. Give each option a stable value so a choice survives a change in order. On these four hosts, the picker stays blank until an option matches the bound value.
 
@@ -323,7 +354,7 @@ On Linux and Windows, use fixed options and bind a value that matches one of the
 
 ### Group options under headings
 
-On the web, iOS and macOS, put options in an `optgroup` to show them under a heading in the menu:
+Put options in an `optgroup` to show them under a heading in the menu:
 
 ```contract
 component App:
@@ -343,13 +374,13 @@ component App:
       button "Go offline" press=goOffline
 ```
 
-`label` is required, and it can change while the app runs. `disabled` disables every option in the group. A group holds options, directly or through `for`, `if` and `match`, and no other group. Options can also stand before, between and after the groups. The bound value finds its option in any group, so the choice stays when an option moves to another one. The platform draws the heading, which nobody can choose. The menus of iOS and macOS leave out the heading of a group without options.
+`label` is required, and it can change while the app runs. `disabled` disables every option in the group. A group holds options, directly or through `for`, `if` and `match`, and no other group. Options can also stand before, between and after the groups. The bound value finds its option in any group, so the choice stays when an option moves to another one. The platform draws the heading, which nobody can choose. A native menu leaves out the heading of a group without options.
 
-`exact check` refuses a group on Android, Linux and Windows (`select.optgroup`). For those hosts, put the options directly in the `select`.
+This app passes `exact check` on the web, iOS, macOS and Android. Linux and Windows show the same headings and take no `for`, `if` or `match` among the options (`select.options`), so write each option out there.
 
 ### Explain an option under its title
 
-On iOS, macOS and the web, a second `text` in an option stands under its title in the menu:
+A second `text` in an option explains it in the menu:
 
 ```contract
 component App:
@@ -366,11 +397,11 @@ component App:
           text "Transcript on front, audio on back"
 ```
 
-An option holds a string, one `text`, or two (`lower-option-text`). The menu draws both texts, so they take no attributes. An option with two needs a `value` (`lower-option-value`). The closed control shows the title only. VoiceOver reads both in the menu. macOS before 14.4 shows the second text as the option's tooltip.
+An option holds a string, one `text`, or two (`lower-option-text`). The menu draws both texts, so they take no attributes. An option with two needs a `value` (`lower-option-value`). The closed control shows the title only. A screen reader reads both in the menu.
+
+The explanation stands under the title. Windows shows it in a column beside the titles, and macOS before 14.4 as the option's tooltip.
 
 On the web, such a `select` is a [customizable select](https://developer.mozilla.org/en-US/docs/Learn_web_development/Extensions/Forms/Customizable_select): the page draws the menu, in its light or dark scheme, and a phone shows it in place of the system's picker. The closed control keeps the border, padding, font and colours that you write, and it is as wide as the chosen title unless you give it a `width`. A browser without customizable selects, such as Firefox 159, and a `select multiple` show both texts on one line with a space between them.
-
-`exact check` refuses a second text on Android, Linux and Windows (`select.option.subtitle`).
 
 ### Choose several values on the web
 
@@ -615,6 +646,25 @@ component App:
       input type="range" min=0.5 max=2 step=0.25 bind=speed -exact-neutral-value=1 aria-label="Playback speed" flex-grow=1
       text `${speed}×`
 ```
+
+On the web and in a GTK window on Linux, a slider can mark suggested values along its track. Put them in a `datalist` in the same component and name it with `list`:
+
+```contract
+component App:
+  state goal = 15
+  view:
+    column gap=12 padding=16:
+      input type="range" min=5 max=25 step=5 list="goals" bind=goal height=40 aria-label="Minutes" testId="goal"
+      datalist id="goals":
+        option "5" value="5"
+        option "10" value="10"
+        option "15" value="15"
+        option "20" value="20"
+        option "25" value="25"
+      text `Daily goal: ${goal} min`
+```
+
+A mark changes no value: `min`, `max` and `step` decide what the slider can hold. An `option` that is `disabled`, is outside `min` and `max` or falls between two steps has no mark. Linux shows no marks while two of them would be closer than 8 pixels. A browser decides for itself what to draw, and draws none on a slider with your own track or thumb. iOS, macOS, Android and Windows refuse `list`. The slider moves by `step` there without it.
 
 On the web, on Windows and in a GTK window on Linux, a drag sends `input` for each new value, and `change` once if it ends at another value. To show a preview only while the person holds the slider, use the pointer events of the range. They also run when the drag ends at the value it began from, which sends no `change`:
 

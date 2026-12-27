@@ -738,7 +738,7 @@ pub(crate) fn check_button_role(
 impl Lowerer<'_> {
     /// `hr` is void; a popover or `dialog` whose role is `alertdialog` is a
     /// confirmation, which an Apple host presents as the platform's sheet.
-    /// Its rows are text, an optional prompt field and suppression checkbox,
+    /// Its rows are text, an optional picture, prompt field and suppression checkbox,
     /// actions (a `button` with `press` that hides it) and at most one
     /// cancel (a `button` without `press` that hides it), with at least one
     /// action unless it is an alert with no field: text and its one
@@ -892,6 +892,21 @@ impl Lowerer<'_> {
                 sites.alert_checkboxes.insert(row.span);
             }
         }
+        let mut icons: Vec<&Row> = Vec::new();
+        let pictures = rows.iter().filter(|r| r.tag == "image");
+        for row in pictures.filter(|_| alert && dialog) {
+            if row.repeats || icons.iter().any(|earlier| !earlier.exclusive(row)) {
+                return err(
+                    "lower-alertdialog",
+                    "An alert has room for one `image`, outside `for`. Remove this one, or use a plain `dialog`.",
+                    row.span,
+                );
+            }
+            icons.push(row);
+            if let Some(sites) = &mut self.sites {
+                sites.alert_icon.get_or_insert(row.span);
+            }
+        }
         let mut defaults: Vec<&Row> = Vec::new();
         for row in rows
             .iter()
@@ -988,7 +1003,7 @@ impl Lowerer<'_> {
         let refuse = |row: &Row, why: String| {
             err(
                 "lower-alertdialog",
-                format!("alertdialog `{id}` cannot be presented as a native confirmation: {why}. Its rows are text, text fields (`input`), actions (a `button` with `press` and {how}) and at most one cancel (a `button` without `press`, with {how})"),
+                format!("alertdialog `{id}` cannot be presented as a native confirmation: {why}. Its rows are text, one `image` (in a `dialog`), text fields (`input`), actions (a `button` with `press` and {how}) and at most one cancel (a `button` without `press`, with {how})"),
                 row.span,
             )
         };
@@ -997,6 +1012,7 @@ impl Lowerer<'_> {
         for row in &rows {
             match row.tag {
                 "text" => {}
+                "image" if alert && dialog => {}
                 // A prompt (a rename's): the alert with a text field, whose
                 // edits are the field's `input` as typing in place is.
                 "input" if text_field(row) || row.checkbox() => {}

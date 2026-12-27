@@ -106,7 +106,7 @@ fn every_actor_source_reaches_the_worker() {
 }
 
 #[test]
-fn seeded_intersection_follows_the_standalone_uikit_plan() {
+fn seeded_intersection_follows_the_uikit_plan() {
     let source = r#"component App:
   state last = -1
   action seen(i: number, e: IntersectionObserverEntry):
@@ -121,27 +121,23 @@ fn seeded_intersection_follows_the_standalone_uikit_plan() {
           text `Row ${i}`
 "#;
     let dir = tempfile::tempdir().unwrap();
-    for (binding, key) in [
-        (" intersect=seen(i)", Some("handlers.event.intersect")),
-        (" resize=sized", Some("handlers.event.resize")),
-        ("", None),
+    for (binding, listens) in [
+        (" intersect=seen(i)", true),
+        (" resize=sized", true),
+        ("", false),
     ] {
-        let listens = key.is_some();
         let plan = contract::compile(&source.replace(" intersect=seen(i)", binding)).unwrap();
-        crate::admit::admit_ios_plan(&plan, dir.path(), false).unwrap();
-        let origin = crate::admit::admit_ios_plan(&plan, dir.path(), true);
-        assert_eq!(origin.is_err(), listens);
-        if let Err(errors) = origin {
-            assert!(errors
-                .iter()
-                .any(|error| error.key.as_deref() == key
-                    && error.message.contains("standalone UIKit")));
-        }
-        let mut selected = Selected::of(&BuildAction::Link);
-        selected
-            .select_app_providers(&plan, &serde_json::Value::Null, true)
-            .unwrap();
-        assert_eq!(selected.config.geometry_observers, listens);
+        let [selected, collection] = [false, true].map(|origin| {
+            crate::admit::admit_ios_plan(&plan, dir.path(), origin).unwrap();
+            let mut selected = Selected::of(&BuildAction::Link);
+            selected
+                .configure_plan_providers(&plan, &serde_json::Value::Null, (false, false, origin))
+                .unwrap();
+            assert_eq!(selected.config.geometry_observers, listens);
+            selected
+        });
+        // An app with a collection keeps the archive of its collection.
+        assert_eq!([selected.is_core(), collection.is_core()], [listens, false]);
         // Scrolling moves an element without a change of its size.
         assert_eq!(
             crate::selection::reports(&plan),
@@ -179,7 +175,7 @@ fn seeded_intersection_follows_the_standalone_uikit_plan() {
         let mut shared = Selected::of(&BuildAction::LinkOwn(Own::DynamicCore));
         assert_eq!(
             shared
-                .select_app_providers(&plan, &serde_json::Value::Null, true)
+                .configure_plan_providers(&plan, &serde_json::Value::Null, (false, false, false))
                 .is_err(),
             listens
         );
@@ -818,6 +814,7 @@ fn ios_dynamic_archives_link_gestures_with_and_without_app_modules() {
         host.config.app_http = host.module_host;
         host.config.app_upload = host.module_host;
         host.config.app_download = host.module_host;
+        host.config.app_secrets = host.module_host;
         for piece in ["session", "inputs"] {
             let args = ios_dynamic_recipe(
                 "out",
@@ -843,6 +840,11 @@ fn ios_dynamic_archives_link_gestures_with_and_without_app_modules() {
             assert_eq!(
                 args.iter().any(|arg| arg.contains("exact_app_download")),
                 host.config.app_download,
+                "{piece}"
+            );
+            assert_eq!(
+                args.iter().any(|arg| arg.contains("exact_app_secrets")),
+                host.config.app_secrets,
                 "{piece}"
             );
             let features: Vec<_> = args

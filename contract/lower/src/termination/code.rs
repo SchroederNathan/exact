@@ -93,6 +93,35 @@ impl State {
     }
 }
 
+/// How much of `offset, offset + width` the last instructions pushed. They read
+/// one slot twice in a row with no jump between, so both offsets are equal.
+#[derive(Clone, Copy)]
+enum Page {
+    None,
+    Start(u32),
+    Repeated(u32),
+    Width(u64),
+    End(u64),
+}
+
+impl Page {
+    fn advance(self, ins: &Instruction) -> Self {
+        match (self, ins.op) {
+            (Self::Start(id) | Self::Repeated(id), Opcode::LoadSlot) if id == ins.args[0] => {
+                Self::Repeated(id)
+            }
+            (_, Opcode::LoadSlot) => Self::Start(ins.args[0]),
+            (Self::Repeated(_), Opcode::Number)
+                if (0.0..=u32::MAX as f64).contains(&ins.number) =>
+            {
+                Self::Width(ins.number.ceil() as u64)
+            }
+            (Self::Width(n), Opcode::Add) => Self::End(n),
+            _ => Self::None,
+        }
+    }
+}
+
 struct Instruction {
     op: Opcode,
     args: [u32; 3],
@@ -305,8 +334,12 @@ impl Pass<'_> {
         let mut targets: Vec<(usize, State)> = Vec::new();
         let mut returned: Option<Value> = None;
         let mut returned_steps = ZERO;
+        let mut page = Page::None;
         while reader.position() < end {
             let pc = reader.position();
+            if targets.last().is_some_and(|(target, _)| *target == pc) {
+                page = Page::None;
+            }
             self.join_at(&mut targets, pc, &mut state)?;
             self.graph.count(1);
             #[cfg(test)]
@@ -318,6 +351,8 @@ impl Pass<'_> {
                 }
             }
             let ins = Instruction::read(reader)?;
+            let previous = page;
+            page = page.advance(&ins);
             let Some(work) = state.as_mut() else { continue };
             let [a, b, c] = ins.args;
             let value = match ins.op {
@@ -510,7 +545,7 @@ impl Pass<'_> {
                 Opcode::Call => {
                     let f = Stdlib::from_wire(a as u8)?;
                     let args = work.take(f.arity())?;
-                    let (result, iterates) = self.call(f, &args);
+                    let (result, iterates) = self.call(f, &args, previous);
                     if iterates {
                         self.note_iteration(scope, pc);
                     }
@@ -642,7 +677,7 @@ impl Pass<'_> {
         Value::measured(size, form, fallback)
     }
 
-    fn call(&mut self, f: Stdlib, args: &[Value]) -> (Evaluation, bool) {
+    fn call(&mut self, f: Stdlib, args: &[Value], page: Page) -> (Evaluation, bool) {
         use Stdlib::*;
         let first = args.first().copied().unwrap_or_else(|| self.other());
         let second = args.get(1).copied().unwrap_or_else(|| self.other());
@@ -715,6 +750,14 @@ impl Pass<'_> {
                     .filter(|n| n.is_finite())
                     .map(f64::trunc);
                 let mut size = first.size;
+                if let Page::End(width) = page {
+                    // One more than the width: adding it to a fractional offset
+                    // can round up to the next integer. An offset below zero
+                    // counts from the tail, so an end at or above zero only
+                    // shortens the slice.
+                    let cap = self.graph.number(width + 1);
+                    size = self.graph.pair(Op::Minimum, size, cap);
+                }
                 // The end is absolute if nonnegative. A negative start
                 // leaves at most its distance from the tail.
                 if let Some(end) = exact_end.filter(|n| *n >= 0.0) {

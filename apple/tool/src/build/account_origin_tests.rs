@@ -599,19 +599,31 @@ fn selected(edits: &[(&str, &str)]) -> std::result::Result<Option<Account>, Stri
 }
 
 #[test]
+fn an_account_app_reads_its_scroll_views_through_its_own_view() {
+    let port = ("list virtualized=true", "list id=\"port\" virtualized=true");
+    let record = [
+        ("type Note = {", "type Insets = { top: number }\ntype ScrollFact = { adjustedContentInset: Insets }\ntype Box = { scroll: ScrollFact? }\ntype Note = {"),
+        ("  resource account =", "  resource box = exactGeometry(\"port\") as shape Box\n  resource account ="),
+        port,
+    ];
+    let asks = [
+        ("    draft = v\n", "    draft = (match scrollMetrics(\"port\") { case some(m) => `${m.scrollTop}`, case none => v })\n"),
+        port,
+    ];
+    for edits in [&record[..], &asks] {
+        let app = account_app_with(edits);
+        assert!(super::selected(app.path()).unwrap().is_some());
+        let plan = collection(app.path()).unwrap();
+        assert!(crate::selection::geometry_scroll(plan.plan()));
+    }
+}
+
+#[test]
 fn an_account_app_using_what_the_account_archive_lacks_is_refused_at_build() {
     // A field with a value and one input handler is the session's own: the app is admitted.
     assert!(selected(&[]).unwrap().is_some());
     let input = "input value=draft input=typeTitle";
     let cases: &[(&[(&str, &str)], &str)] = &[
-        (
-            &[
-                ("type Note = {", "type Insets = { top: number }\ntype ScrollFact = { adjustedContentInset: Insets }\ntype Box = { scroll: ScrollFact? }\ntype Note = {"),
-                ("  resource account =", "  resource box = exactGeometry(\"port\") as shape Box\n  resource account ="),
-                ("list virtualized=true", "list id=\"port\" virtualized=true"),
-            ],
-            "scroll geometry",
-        ),
         (&[(input, "input value=draft input=typeTitle submit=signIn")], "`submit`"),
         (&SVG, "`svg`"),
         (&[("    column:", "    column:\n      dialog id=\"confirm\" aria-label=\"Confirm\":\n        text \"Confirm\"")], "dialogs"),
@@ -906,6 +918,23 @@ fn account_product_accepts_bundled_typescript_and_images_together() {
     assert!(super::selected(app.path()).unwrap_err().contains("welcome"));
 }
 
+#[test]
+fn an_account_collection_cannot_keep_secrets_from_app_ts() {
+    let app = account_app_with(&[
+        ("  resource account =", "  resource greeting = welcome() as shape Profile else empty(subject=\"\")\n  resource account ="),
+        ("      button \"Sign in\"", "      text greeting.subject\n      button \"Sign in\""),
+    ]);
+    let source = r#"import {read} from "exact:secrets";
+export const grants = "secret.keep totp.entries";
+export async function welcome() { return {subject: await read("totp.entries") === null ? "" : "kept"} }"#;
+    fs::write(app.path().join("app.ts"), source).unwrap();
+    let refused = super::selected(app.path()).unwrap_err();
+    assert!(
+        refused.contains("account collection cannot load `exact:secrets`"),
+        "{refused}"
+    );
+}
+
 /// A sign-in app that keeps files of the account from `app.ts`.
 fn files_app(edits: &[(&str, &str)]) -> tempfile::TempDir {
     let mut all = vec![
@@ -1124,6 +1153,11 @@ fn account_composition_selects_only_available_entries() {
             "input=typeTitle",
             "compositionend=typeTitle",
             "compositionend",
+        ),
+        (
+            "input=typeTitle",
+            "input=typeTitle compositionstart=typeTitle",
+            "compositionstart",
         ),
     ] {
         let app = account_app_with(&[(from, to)]);

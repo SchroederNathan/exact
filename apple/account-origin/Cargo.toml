@@ -17,13 +17,15 @@ account-files = ["app-sources", "dep:base64"]
 windows = []
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(exact_range_frames)", "cfg(exact_no_system_spacing)", "cfg(exact_bundle_version)", "cfg(exact_canvas_images)", "cfg(exact_native)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(exact_range_frames)", "cfg(exact_no_system_spacing)", "cfg(exact_bundle_version)", "cfg(exact_canvas_images)", "cfg(exact_native)", "cfg(exact_apple_canvas)", "cfg(exact_core_product)", "cfg(exact_core_dynamic)", "cfg(exact_core_no_std)"] }
 
 [dependencies]
 base64 = { version = "0.23", optional = true }
 exact-js-ibex = { path = "../../js/ibex", optional = true }
 exact-apple-auth = { path = "../auth" }
-exact-apple-session = { path = ".." }
+# A call that the account's view does not answer has to fail at the link: the entries of the
+# core session read another kind of view.
+exact-apple-session = { path = "..", features = ["captured-archive"] }
 exact-auth-door = { path = "../../auth/door" }
 exact-auth-oauth = { path = "../../auth/oauth" }
 exact-core-engine = { path = "../../engine/core-engine" }

@@ -1,7 +1,6 @@
 use super::run;
 
-/// Linux has no streams. Every other native host has one sample for each, and refuses such a plan
-/// at launch.
+/// Every native host has one sample for each stream, and refuses such a plan at launch.
 #[test]
 fn a_module_stream_read_for_each_screen_or_row_is_refused_where_it_is_declared() {
     const HOME: &str = "component Home:
@@ -42,7 +41,7 @@ fn a_module_stream_read_for_each_screen_or_row_is_refused_where_it_is_declared()
         "component App:\n  state ids = [1, 2]\n  view:\n    column:\n      for id in ids key=id:\n        Home()\n{HOME}"
     );
     let root = HOME.replace("Home", "App");
-    for host in ["ios", "macos", "android", "windows"] {
+    for host in ["ios", "macos", "android", "linux", "windows"] {
         for (app, line) in [(&routed, 10), (&rows, 9)] {
             let (at, message) = check(host, app).unwrap_or_else(|| panic!("{host}: {app}"));
             assert_eq!(at, line, "{host}: {message}");

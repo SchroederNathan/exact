@@ -1093,6 +1093,26 @@ fn an_android_host_links_the_key_route_for_a_tab_stop_that_hears_keys() {
     }
 }
 
+/// An app with native views on Linux compiles this crate with `exact_native`.
+#[test]
+fn seeded_desktop_hosts_stop_a_key_and_no_press() {
+    for host in [AdmissionHost::Portable, AdmissionHost::Gtk] {
+        for (handler, param, refused) in [("keydown", "(k: string)", false), ("press", "", true)] {
+            let plan = contract::compile(&format!(
+                "component App:\n  state last = \"\"\n  action stop{param}:\n    last = \"x\"\n    stopPropagation()\n  view:\n    column:\n      button \"Go\" {handler}=stop\n      text last\n"
+            ))
+            .unwrap();
+            let report = DYNAMIC.admit_on(host, &plan, |_, _| {}).unwrap();
+            assert_eq!(
+                report.missing.contains_key("command.stopPropagation"),
+                refused,
+                "{handler}: {:?}",
+                report.missing
+            );
+        }
+    }
+}
+
 #[test]
 fn routes_render_cached_is_admitted_on_native_hosts() {
     let plan = contract::compile(

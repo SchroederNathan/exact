@@ -359,20 +359,38 @@ pub(super) fn step<const DATA: bool, const SELECT: u32>(
     result
 }
 
+/// `frame_ms` is the display's frame, or zero while no display paces the frame timers.
 pub(super) fn reschedule_live(
     row: &exact_plan::TimersRow,
     slot: &mut TimerSlot,
     nominal: f64,
     done: f64,
     cutoff: f64,
+    frame_ms: f64,
 ) {
     if !(row.once || row.change) && slot.armed {
         let interval = slot.interval(row);
-        slot.next_ms = if slot.rearmed_live {
+        slot.next_ms = if row.frame && frame_ms > 0. {
+            // The frame it ran in began the next beat, however long its action took.
+            cutoff + frame_ms
+        } else if slot.rearmed_live {
             done + interval
         } else {
             beat_after(nominal, interval, done.max(cutoff))
         };
+    }
+}
+
+/// Bring each frame timer that beats within `reach` after `at` forward to `at`, the frame that
+/// the display is presenting. Displays and clocks jitter, and a beat just ahead would wait a
+/// whole frame.
+pub(super) fn meet_frame(state: &mut State, plan: &Plan, at: f64, reach: f64) {
+    let root = state.timers.iter_mut().enumerate();
+    let mounted = (state.instance_timers.iter_mut()).map(|((i, _), t)| (*i, &mut t.slot));
+    for (_, slot) in root.chain(mounted).filter(|(i, _)| plan.timers[*i].frame) {
+        if slot.next_ms > at && slot.next_ms <= at + reach {
+            slot.next_ms = at;
+        }
     }
 }
 

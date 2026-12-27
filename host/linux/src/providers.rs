@@ -125,21 +125,18 @@ fn arguments(names: &[String], args: &[Value]) -> Result<Fields, String> {
     names
         .iter()
         .zip(fields)
-        .map(|(key, v)| {
-            #[cfg(any(feature = "notifications", feature = "clipboard-rich"))]
-            let v = match v {
-                Value::Option(None) => return Ok((key.clone(), Json::Null)),
-                Value::Option(Some(value)) => value,
-                value => value,
-            };
-            let value = match v {
-                Value::Bool(b) => Json::Bool(*b),
-                Value::Number(n) if n.is_finite() => Json::from(*n),
-                _ => Json::from(v.as_str().ok_or("expected a scalar module argument")?),
-            };
-            Ok((key.clone(), value))
-        })
+        .map(|(key, v)| Ok((key.clone(), argument(v)?)))
         .collect()
+}
+
+fn argument(value: &Value) -> Result<Json, String> {
+    Ok(match value {
+        Value::Bool(b) => Json::Bool(*b),
+        Value::Number(n) if n.is_finite() => Json::from(*n),
+        Value::Option(value) => value.as_deref().map_or(Ok(Json::Null), argument)?,
+        Value::List(items) => items.iter().map(argument).collect::<Result<_, _>>()?,
+        _ => Json::from(value.as_str().ok_or("unsupported module argument")?),
+    })
 }
 
 struct Job {

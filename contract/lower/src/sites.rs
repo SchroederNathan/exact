@@ -74,6 +74,17 @@ pub struct EventField {
         std::collections::BTreeMap<exact_plan::ActionsId, std::collections::BTreeSet<u32>>,
 }
 
+/// A path in `files=` that the source gives in full or, before its first `${…}`, in part.
+#[derive(Clone, Debug)]
+pub struct DragPath {
+    /// The path, or its literal start.
+    pub text: String,
+    /// Whether `text` is the full path.
+    pub whole: bool,
+    /// Where it is written.
+    pub span: Span,
+}
+
 /// Where every row the map describes came from, in plan order.
 #[derive(Default, Debug, Clone)]
 pub struct Sites {
@@ -155,6 +166,10 @@ pub struct Sites {
     /// The `files=` of each share request and its literal file paths, keyed as `commands`, for
     /// hosts that share less.
     pub share_files: std::collections::BTreeMap<(exact_plan::ActionsId, usize), (Span, Vec<Span>)>,
+    /// The `files=` of each `DataTransfer`, for a host that starts no drags.
+    pub drag_files: Vec<Span>,
+    /// What the source says about the paths in them.
+    pub drag_paths: Vec<DragPath>,
     /// The rows that a press gives a named child, for the hosts that leave them out.
     pub pressed_children: Vec<(Span, String)>,
     /// First node with inline atoms, for host admission.
@@ -177,6 +192,10 @@ pub struct Sites {
     pub speak_as: Option<Span>,
     /// First element whose details a screen reader offers on demand.
     pub access_details: Option<Span>,
+    /// First `list` on a range, whose suggestions a host marks along the track.
+    pub slider_marks: Option<Span>,
+    /// First `list` on a text field.
+    pub text_suggestions: Option<Span>,
     /// First element that says where VoiceOver's touch starts.
     pub activation_point: Option<Span>,
     /// First button with other spoken names.
@@ -195,6 +214,8 @@ pub struct Sites {
     pub button_spinner: Option<Span>,
     /// First alert with a severity.
     pub severity: Option<Span>,
+    /// First picture in an alert.
+    pub alert_icon: Option<Span>,
     /// First box that moves the window.
     pub app_region: Option<Span>,
     /// Native buttons outside a menu that can stack two texts, for host admission.

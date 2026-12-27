@@ -641,10 +641,9 @@ fn a_manual_route_stack_is_not_a_data_row() {
             "        Bell()",
             "        column navigationKey=`${e.id}`:\n          Bell()",
         );
-        assert_eq!(
-            contract::compile(&source).unwrap_err().id,
-            "syntax-child-request-place"
-        );
+        let refused = contract::compile(&source).unwrap_err();
+        assert_eq!(refused.id, "syntax-child-request-place");
+        assert!(refused.message.contains("with `inject`"), "{refused}");
     }
 }
 

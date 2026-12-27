@@ -31,10 +31,11 @@ internal fun isCanvasTargetLive(
     generation: Int,
     rootOverride: Int = 0,
     captured: Boolean = false,
+    released: Boolean = false,
 ): Boolean {
     if (nodeId == 0) return false
     var node = scene.nodes[nodeId] ?: return false
-    if (node.generation != generation || (!captured && node.inert)) return false
+    if (node.generation != generation || (!captured && !released && node.inert)) return false
     val maxSteps = scene.nodes.size
     var steps = 0
     while (steps <= maxSteps) {

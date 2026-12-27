@@ -1124,6 +1124,7 @@ impl super::SwiftHooks {
         sources.swift(self.snap && self.row_recycle && rests, "swift/SwipeRest");
         if self.grouped_rows {
             sources.push(crate::root().join("apple/swift/GroupedLines.swift"));
+            sources.swift(true, "list-placement/GroupedTitle");
             self.delete_rows =
                 self.snap && (dynamic || exact_core_plan::presentation::has_grouped_delete(plan));
             sources.swift(self.delete_rows, "swift/DeleteDismissal");
@@ -1173,7 +1174,7 @@ public func exactUIKitGroupedInsets(
             }
         } else {
             out.push_str(r#"struct GroupedLines {
-  @inline(__always) func apply(_ host: SessionView, _ snapshot: Snapshot, _ touched: Set<UInt32>, _ ancestors: Set<UInt32>) {}
+  @inline(__always) func apply(_ host: SessionView, _ snapshot: Snapshot, _ touched: Set<UInt32>, _ ancestors: Set<UInt32>, _ sites: some Sequence<ExactSceneSite>) {}
   @inline(__always) func retire(_ id: UInt32, _ departing: Bool) {}
 }
 "#);

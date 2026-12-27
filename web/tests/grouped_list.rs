@@ -56,6 +56,76 @@ fn source(style: &str, cardless: bool) -> String {
     source
 }
 
+/// Rows with artwork before the title, and rows that hide one line, in both directions.
+fn titles() -> String {
+    let mut source = String::from(
+        r#"component App:
+  state wide = false
+  state open = false
+  action widen:
+    wide = !wide
+  action edit:
+    open = !open
+  view:
+    column:
+      button "Widen" press=widen testId="widen"
+      button "Edit" press=edit testId="edit"
+"#,
+    );
+    for dir in ["ltr", "rtl"] {
+        writeln!(
+            source,
+            r#"      list listStyle="inset-grouped" direction="{dir}" testId="{dir}":"#
+        )
+        .unwrap();
+        source.push_str(
+            r#"        section:
+          row testId="deck" border-bottom-width=(open ? 0 : none):
+            view width=(wide ? 40 : 24) height=36 background-color="AccentColor"
+            text "Vocabulary"
+          if open:
+            row testId="editor":
+              text "Name"
+          row testId="lines":
+            view width=(wide ? 40 : 24) height=36:
+              image "/cover.png" alt="" width=20 height=20
+            column:
+              text "Grammar"
+              text "12 cards"
+          button press=edit testId="valued":
+            view width=(wide ? 40 : 24) height=36 border-radius=18:
+              text "A"
+            text "Verbs" white-space="nowrap" overflow="hidden"
+            text "8"
+          row testId="padded" border-bottom-width=none:
+            view width=(wide ? 40 : 24) height=36 background-color="AccentColor"
+            column padding-left=20 align-items="center" flex=1 min-width=0:
+              text "Adverbs"
+          row testId="wrapped":
+            view width=(wide ? 40 : 24) height=36 background-color="AccentColor"
+            text "Adjectives that stand after their noun and need more than one line in this row, whatever the width of the page around the list" padding=12 text-align="center" overflow="hidden" flex=1 min-width=0
+          row testId="placed" position="relative":
+            view width=(wide ? 40 : 24) height=36 background-color="AccentColor"
+            text "Pronouns"
+          row testId="badged":
+            view width=(wide ? 40 : 24) height=36 position="relative" background-color="AccentColor":
+              text "1" position="absolute" top=0 right=0
+            text "Prefixes"
+          row testId="hung":
+            view width=(wide ? 40 : 24) height=36 background-color="AccentColor"
+            text "Particles"
+            text "3" position="absolute" top=0 right=0
+          row testId="above":
+            view width=36 height=36 background-color="AccentColor"
+            text "Above"
+          row testId="below" border-top-width=0:
+            text "Below"
+"#,
+        );
+    }
+    source
+}
+
 fn edges(hidden: usize) -> String {
     let mut source = String::from(
         r#"component App:
@@ -685,6 +755,7 @@ component App:
 "#
             .into(),
         );
+        emit(format!("titles-{development}"), titles());
         emit(
             format!("bound-gap-{development}"),
             with_resource(

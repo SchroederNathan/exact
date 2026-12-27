@@ -126,6 +126,7 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
         (plan.app_http, "exact_app_http"),
         (plan.app_upload, "exact_app_upload"),
         (plan.app_download, "exact_app_download"),
+        (plan.app_secrets, "exact_app_secrets"),
         (plan.worlds, "exact_apple_world"),
         (actor, "exact_data_actor"),
         (streams, "exact_event_streams"),
@@ -292,6 +293,7 @@ pub(super) fn ios_dynamic_recipe(
         (true, "exact_composition"),
         (true, "exact_paste"),
         (true, "exact_paste_html"),
+        (true, "exact_writing_suggestions"),
         (true, "exact_switch_control"),
         (true, "exact_grouped_rows"),
         (true, "exact_control_label"),
@@ -302,6 +304,7 @@ pub(super) fn ios_dynamic_recipe(
         (host.config.app_http, "exact_app_http"),
         (host.config.app_upload, "exact_app_upload"),
         (host.config.app_download, "exact_app_download"),
+        (host.config.app_secrets, "exact_app_secrets"),
     ]));
     catalogue_flags(&mut flags, catalogue, host.config.images);
     if flags.contains(&"exact_native") {
@@ -424,6 +427,7 @@ pub struct CoreArchivePlan {
     pub mac_paragraph_menus: bool,
     pub mac_file_drops: bool,
     pub paste: bool,
+    pub writing_suggestions: bool,
     pub paste_html: bool,
     pub composition: bool,
     pub field_length: bool,
@@ -450,6 +454,8 @@ pub struct CoreArchivePlan {
     pub app_http: bool,
     pub app_upload: bool,
     pub app_download: bool,
+    /// The bytecode keeps secrets, so the session links the Keychain store.
+    pub app_secrets: bool,
     /// The `app.ts` sources that share one retained realm (LLP 1192 D1).
     pub data_actor: Vec<String>,
     /// The rows of `event_streams`, from `Manifest::native_streams`.
@@ -695,6 +701,7 @@ fn host_cfgs(
         (mac && plan.mac_file_drops, "exact_mac_file_drops"),
         (plan.paste, "exact_paste"),
         (plan.paste_html, "exact_paste_html"),
+        (plan.writing_suggestions, "exact_writing_suggestions"),
         (mac && plan.mac_split_resize, "exact_mac_split_resize"),
         (mac && plan.mac_replacements, "exact_mac_replacements"),
         (mac && plan.mac_text_export, "exact_mac_text_export"),

@@ -589,9 +589,8 @@ pub fn plan_uses_colour_roles(p: &Plan) -> bool {
                 return false;
             }
             #[cfg(exact_theme_modes)]
-            if modes::follows(&row) {
-                let mut tuples = 0..row.slices.len as usize;
-                return tuples.any(|t| !crate::style::own_colour(modes::slice(p, &row, t)));
+            if modes::follows(p, &row) {
+                return modes::slices(p, &row).any(|text| !crate::style::own_colour(text));
             }
             let fixed = if row.kind == 0 {
                 crate::style::theme_colour_value(p, trimmed)
@@ -831,6 +830,13 @@ pub fn plan_uses_composition_end(p: &Plan) -> bool {
 /// One Android observer serves all three.
 pub fn plan_uses_composition(p: &Plan) -> bool {
     plan_uses_composition_start(p) || plan_uses_composition_end(p) || p.reads_composing()
+}
+
+/// Whether an action of `p` takes the `FocusEvent`, which names the other element of the move.
+pub fn plan_uses_focus_pairs(p: &Plan) -> bool {
+    use exact_plan::EventKind::{Blur, Focus, Focusin, Focusout};
+    let focus = |h: &&exact_plan::HandlersRow| matches!(h.event, Focus | Blur | Focusin | Focusout);
+    p.takes_record(p.handlers.iter().filter(focus), 0, |_| true)
 }
 
 /// Whether `p` declares any editor with literal `field-sizing="content"` (`LLP 1245.001`, `P9`).

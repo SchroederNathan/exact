@@ -2,6 +2,8 @@
 use super::*;
 use crate::{CoreFault, CoreSession, CoreVerdict, RefusalCause};
 
+mod moves;
+
 /// Every box is 100 points wide at its declared height; a scroll box's port is inset
 /// by its layout border.
 #[derive(Default)]
@@ -879,72 +881,6 @@ fn nested_row_deletions_check_each_slot_and_cut_only_contiguous_runs() {
 }
 
 #[test]
-fn retained_offsets_match_full_cascades_and_restore_on_refusal() {
-    let mut s = CoreSession::new(17);
-    s.set_layout_driver(Some(Box::new(MockDriver::default())));
-    let id = s
-        .turn(|t| {
-            t.layout_node(
-                "",
-                None,
-                LayoutKind::Container,
-                Constraints::new(6400, 6400),
-                StyleSite::default(),
-            )
-        })
-        .unwrap();
-    let px = |v| Some(StyleOperand::Value(StyleValue::Length(v)));
-    let move_to = |t: &mut crate::Turn<'_>, x, y| {
-        t.with_style_run(id, None, 2, |t| {
-            t.set_style_value(id, StylePropId::LEFT, px(x))?;
-            t.set_style_value(id, StylePropId::TOP, px(y))
-        })
-    };
-    s.turn(|t| move_to(t, 90, 25)).unwrap();
-    let initial = s.layout.style(id).unwrap().clone();
-    let before = s.layout.recomputed;
-    s.turn(|t| move_to(t, -31, 17)).unwrap();
-    let retained = s.layout.style(id).unwrap().clone();
-    assert_ne!(initial, retained);
-    assert_eq!(s.layout.recomputed, before);
-    // Seed the same edit outside the block. Each setter runs the full cascade.
-    s.turn(|t| {
-        t.set_style_value(id, StylePropId::LEFT, px(90))?;
-        t.set_style_value(id, StylePropId::TOP, px(25))
-    })
-    .unwrap();
-    assert_eq!(*s.layout.style(id).unwrap(), initial);
-    assert_eq!(s.layout.recomputed, before + 2);
-    s.turn(|t| {
-        t.set_style_value(id, StylePropId::LEFT, px(-31))?;
-        t.set_style_value(id, StylePropId::TOP, px(17))
-    })
-    .unwrap();
-    assert_eq!(*s.layout.style(id).unwrap(), retained);
-    assert!(s.turn(|t| move_to(t, 32, i32::MIN)).is_err());
-    assert_eq!(*s.layout.style(id).unwrap(), retained);
-    let refused = s.turn(|t| {
-        move_to(t, 7, 22)?;
-        Err::<(), _>(CoreFault::BudgetExceeded)
-    });
-    assert!(refused.is_err());
-    assert_eq!(*s.layout.style(id).unwrap(), retained);
-    let before = s.layout.recomputed;
-    s.turn(|t| {
-        t.with_style_run(id, None, 3, |t| {
-            t.set_style_value(id, StylePropId::LEFT, None)?;
-            t.set_style_value(id, StylePropId::TOP, px(50))?;
-            t.set_style_value(id, StylePropId::WIDTH, px(37))
-        })
-    })
-    .unwrap();
-    assert_eq!(s.layout.recomputed, before + 1);
-    let final_style = s.layout.style(id).unwrap();
-    assert_eq!(final_style.insets[3], StyleValue::Auto);
-    assert_eq!(final_style.width, StyleValue::Length(37));
-}
-
-#[test]
 fn retaining_a_driver_copy_requires_the_complete_style() {
     use alloc::rc::Rc;
 
@@ -1488,4 +1424,44 @@ fn a_refused_turn_dropped_at_any_poll_is_undone() {
             return;
         }
     }
+}
+
+/// A step asks only the boxes whose paint can read a dial that changed, and a refused turn
+/// leaves each box with the dials it had.
+#[cfg(exact_dials)]
+#[test]
+fn a_step_asks_the_readers_of_its_own_dial() {
+    let mut s = CoreSession::new(4);
+    s.set_layout_driver(Some(Box::new(MockDriver::default())));
+    s.link_dial_paint(Some(Box::new(|slot, _| Some((slot, 0)))));
+    let space = Constraints::new(6400, 6400);
+    let ids: Vec<_> = s
+        .turn(|t| {
+            let mount = |_| t.layout_node("a", None, LayoutKind::Text, space, StyleSite::default());
+            (0..100).map(mount).collect()
+        })
+        .unwrap();
+    let last = *ids.last().unwrap();
+    // The first dial paints the last box, and the second one all the others.
+    s.turn(|t| {
+        let mut boxes = ids.iter();
+        boxes.try_for_each(|&id| t.set_dial_paint(id, if id == last { 1 } else { 2 }))
+    })
+    .unwrap();
+    s.limits().committed_effects = 0;
+    s.turn(|t| {
+        t.propose_effect(99)?;
+        t.set_dial_paint(last, 2)
+    })
+    .unwrap_err();
+    let asked = core::cell::RefCell::new(Vec::new());
+    s.turn(|t| {
+        let paints = |slot, _: &_, _| {
+            asked.borrow_mut().push(slot);
+            true
+        };
+        t.set_dials(Modes::default(), dial_set(0), |_| false, paints)
+    })
+    .unwrap();
+    assert_eq!(asked.into_inner(), [last.slot]);
 }

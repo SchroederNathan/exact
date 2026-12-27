@@ -21,6 +21,8 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.exact-core-eval]
 opt-level = 3
+[profile.release.package.exact-core-fetch]
+opt-level = 3
 [profile.release.package.exact-core-regions]
 opt-level = 3
 [profile.release.package.exact-core-engine]

@@ -161,7 +161,10 @@ final class KeyboardHost: NSObject {
         tryMove(cursor.minX - max(keys.maxX, exposed.minX), enterY)
         if best.isFinite { choice = (scroll, target) }
       }
-      if let (port, offset) = choice { port.setContentOffset(offset, animated: false) }
+      if let (port, offset) = choice {
+        endRevealTravel(port)
+        port.setContentOffset(offset, animated: false)
+      }
     }
 
     // A phone browser centres the focused field in the space above the keys, which leaves room for
@@ -355,7 +358,15 @@ final class KeyboardHost: NSObject {
       if (minY ?? .infinity) > (laidOutMinY ?? .infinity) { lead = nil }
     #endif
     // A layout without a duration would add the unfinished motion to its frames.
-    if let resize, resize.state == .active { resize.stopAnimation(true) }
+    guard let resize, resize.state == .active else { return }
+    resize.stopAnimation(true)
+    #if SCROLL
+      // A reveal that travels with this resize stops where it is too. A finger keeps its list.
+      for session in controller?.sessions ?? [] {
+        for case let port as UIScrollView in session.views.values
+        where !port.isTracking && !port.isDragging { endRevealTravel(port) }
+      }
+    #endif
   }
 
   // Finish the new layout in this turn.
@@ -743,6 +754,7 @@ final class KeyboardHost: NSObject {
             var target = scroll.contentOffset
             let end = scroll.contentSize.height + inset.bottom - scroll.bounds.height
             target.y = max(-inset.top, min(end, target.y + field.maxY - opening.maxY))
+            endRevealTravel(scroll)
             scroll.setContentOffset(target, animated: false)
             continue
           }
@@ -755,3 +767,4 @@ final class KeyboardHost: NSObject {
 
 @inline(__always) private func followsKeyboardGuide<T: UIViewController>(_: T) -> Bool { false }
 @inline(__always) func keyboardGuideMoved<T: UIViewController>(_: T) {}
+private func endRevealTravel(_: some UIScrollView) {}

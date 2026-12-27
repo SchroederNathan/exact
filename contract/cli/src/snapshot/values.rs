@@ -18,7 +18,7 @@ const OVERFLOW: &str = "write the same overflow on both axes: visible, hidden or
 
 // A restricted string cannot hide an unsupported value behind a branch or helper.
 // Ordinary numeric layout and text expressions still go through the type checker.
-fn choices(e: &Expr, accepts: &impl Fn(&Expr) -> bool) -> bool {
+pub(super) fn choices(e: &Expr, accepts: &impl Fn(&Expr) -> bool) -> bool {
     match e {
         Expr::Ternary(_, a, b, _)
         | Expr::Match {

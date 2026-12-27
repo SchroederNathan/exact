@@ -536,6 +536,8 @@ pub(crate) fn check_component_expanded(
                 .enumerate()
                 .map(|(j, (arg, before))| match before {
                     Ty::Unknown => Ty::Unknown,
+                    // A `threshold` is a literal.
+                    before if j > 0 && r.source == "exactGeometry" => before.clone(),
                     _ => {
                         // A write since may have given its branches two types.
                         let t = sink.keep(infer(arg, arguments, shapes));

@@ -308,8 +308,8 @@ captures also wait up to 30 seconds for two identical consecutive external image
 animation can continue beyond the app's own display callbacks. The unchanged
 pixel check still refuses an incorrect settled image.
 
-See `pieces.toml` for Apple source ceilings and `apple/ratchets.toml` for
-the measured product limits.
+See `pieces.toml` for Apple source ceilings, `apple/ratchets.toml` for the limits on
+Swift lines and `apple/ledger.toml` for the measured product limits.
 Release builds retain unwind information and omit unused Swift reflection metadata
 and the function-start debug index. Development builds retain those indices.
 A route-free plan omits the navigation source, entry-work scopes and common hooks at build time.

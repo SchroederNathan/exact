@@ -330,7 +330,12 @@ mod tests {
 
     #[cfg(feature = "clipboard-rich")]
     fn read_as_another_app(file: &std::ffi::OsStr) {
-        let clipboard = gdk::Display::default().unwrap().clipboard();
+        let display = gdk::Display::default().unwrap();
+        let clipboard = display.clipboard();
+        // Wayland offers the clipboard only to the window that has the focus.
+        if display.backend().is_wayland() {
+            Window::new().present();
+        }
         until("the owner", || !clipboard.formats().mime_types().is_empty());
         let mut kinds = serde_json::Map::new();
         for kind in ["text/uri-list", "text/html", "text/plain;charset=utf-8"] {
@@ -425,6 +430,7 @@ mod tests {
         }
 
         fn press(&self, id: &str) {
+            until("the focus", || self.window.is_active());
             let mut host = self.host.borrow_mut();
             let button = host.find(id).unwrap();
             host.press(button).unwrap();

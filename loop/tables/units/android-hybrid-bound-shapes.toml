@@ -1,4 +1,4 @@
-check = "env RUSTFLAGS='--cfg exact_native --cfg exact_android_canvas --cfg exact_typography --cfg exact_vectors --cfg exact_bound_shapes --cfg exact_bound_path' cargo test -p exact-android --test vectors"
+check = "env RUSTFLAGS='--cfg exact_native --cfg exact_android_canvas --cfg exact_typography --cfg exact_vectors --cfg exact_bound_shapes --cfg exact_bound_dashes --cfg exact_bound_path' cargo test -p exact-android --test vectors"
 gate = false
 package = "exact-android"
 paths = [

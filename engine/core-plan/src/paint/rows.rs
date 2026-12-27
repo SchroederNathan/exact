@@ -285,6 +285,24 @@ impl PaintRows {
         if matches!(value, Value::Option(None)) {
             return clear(turn);
         }
+        // A refreshed list gives each field its part of a `translate` in numbers.
+        match (kind, value) {
+            _ if !exact_core::keyed::tree::REFRESHES => {}
+            (PaintField::Translate, Value::Record(offset)) => {
+                let [Value::Number(x), Value::Number(y)] = **offset else {
+                    return Err(CoreFault::InvalidPlan);
+                };
+                let pair = [x as f32, y as f32].map(f32::to_bits);
+                return turn.set_style_choice_pair(site, ordinal, pair);
+            }
+            (PaintField::TranslatePercent, Value::Number(n)) => {
+                return turn.set_style_choice_pair(site, ordinal, [(*n as f32).to_bits(); 2]);
+            }
+            (PaintField::TranslateZ, Value::Number(z)) => {
+                return turn.set_style_choice(site, ordinal, (*z as f32).to_bits());
+            }
+            _ => {}
+        }
         if let Some(text) = value.as_str() {
             if text
                 .trim_matches(['\t', '\n', '\u{c}', '\r', ' '])

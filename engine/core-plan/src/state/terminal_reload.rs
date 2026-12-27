@@ -203,7 +203,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let mut open_modals = Vec::new();
         let mut settled_resources = Vec::new();
         if let Some(state) = self.state.as_ref() {
-            open_modals = state.open_modals.clone();
+            open_modals = state.modals.open().to_vec();
             for (i, row) in self.plan.slots.iter().enumerate() {
                 let id = SlotsId(i as u32);
                 if !is_carryable_root_slot(&self.plan, id) {

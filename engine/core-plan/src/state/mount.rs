@@ -130,6 +130,12 @@ pub(super) fn boot_admitted<const DATA: bool, const SELECT: u32, const CARRY: bo
     let stateful_flag = stateful_flag || links.authored() && crate::visibility::selected(used);
     if SELECT & crate::MOUNTED_STYLE != 0 && links.mounts_scene() {
         session.styles = crate::baked::mount_operands(&session.plan, links, stateful_flag);
+        #[cfg(exact_dials)]
+        if p.has_dials() {
+            crate::dials::refill(&mut session.styles, core);
+            let paint = session.styles.as_ref().and_then(|s| s.paint());
+            core.link_dial_paint(crate::dials::readers(p, &links, paint, &order));
+        }
         if let Some(paint) = session.styles.as_ref().and_then(|s| s.paint()) {
             if !p.theme.is_empty() && links.theme.is_some_and(|t| t.batch.is_some()) {
                 paint.warm(p, &order);
@@ -270,6 +276,8 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         (None, None)
     };
     let mut state = State {
+        #[cfg(exact_dials)]
+        dials: crate::dials::Inks::of(p, &links),
         #[cfg(not(exact_core_no_std))]
         settings: admitted.settings.clone(),
         #[cfg(not(exact_core_no_std))]
@@ -340,7 +348,8 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
     if CARRY {
         if let Some(seed) = carry.as_deref_mut() {
             seed.boot_inits.reserve(p.slots.len());
-            state.open_modals = terminal_reload::filter_open_modals(p, &seed.carry.open_modals);
+            let open = terminal_reload::filter_open_modals(p, &seed.carry.open_modals);
+            state.modals = modals::Modals::new(open);
             if DATA {
                 if let Some(book) = state.data.as_deref_mut() {
                     exact_core_data::terminal_reload::set_initial_terminal_surface(
@@ -1020,6 +1029,13 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 .map(|s| s.value.clone());
             splits::apply_column_styles(p, &mut state, router.as_ref(), turn, split_geom)?;
         }
+        #[cfg(exact_dials)]
+        if let Some(inks) = &state.dials {
+            crate::dials::stage(p, turn, inks, paint, |id| {
+                let slot = state.derives[id.0 as usize]?.slot;
+                state.graph.slots[slot.0 as usize].value.as_number()
+            })?;
+        }
         let live_times = if let Some(lt) = state.live_times.as_deref() {
             let (next, _) = lt.stage(turn, &mut mounted.names, state.now_ms, &lt.context)?;
             Some(Box::new(next))
@@ -1060,6 +1076,8 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             }
             boot_trap.map_or_else(|| crate::boot_refused(verdict), |trap| trap.message(p))
         })?;
+    #[cfg(exact_dials)]
+    crate::dials::refill(&mut session.styles, core);
     if let Some(live_times) = live_times {
         state.live_times = Some(live_times);
     }

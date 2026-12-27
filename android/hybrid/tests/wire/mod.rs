@@ -788,6 +788,12 @@ impl Mirror {
                         let _scalars = [r.f32(), r.f32(), r.f32()];
                         let _outline = r.string();
                     }
+                    if pflags & 16 != 0 {
+                        let _offset = r.f32();
+                        for _ in 0..r.u32() {
+                            let _length = r.f32();
+                        }
+                    }
                 }
             }
         }

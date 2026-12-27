@@ -48,8 +48,10 @@ import UIKit
     shape.fillColor = UIColor.separator.resolvedColor(with: owner.traitCollection).cgColor
   }
 
+  /// A border that only hides a line changes no box and no paint, so its row is in `sites` alone.
   func apply(
-    _ host: SessionView, _ snapshot: Snapshot, _ touched: Set<UInt32>, _ ancestors: Set<UInt32>
+    _ host: SessionView, _ snapshot: Snapshot, _ touched: Set<UInt32>, _ ancestors: Set<UInt32>,
+    _ sites: some Sequence<ExactSceneSite>
   ) {
     var cards = Set<UInt32>()
     func changed(_ id: UInt32) {
@@ -62,6 +64,7 @@ import UIKit
     }
     for id in touched { changed(id) }
     for id in ancestors where !touched.contains(id) { changed(id) }
+    for site in sites { changed(site.node) }
     updateSidebars(host, touched, ancestors)
     draw(host, snapshot, cards)
   }
@@ -110,9 +113,13 @@ import UIKit
     }
   }
 
-  // Follow the first content box after a leading symbol. Its position includes
-  // the current text size, the row's gap and any padding the author supplied.
+  // Follow the title that the compiler marked, or else the first content box after a leading
+  // symbol. Its position includes the current text size, the row's gap and any padding the author
+  // supplied.
   private func contentEdge(_ row: ExactSceneNode, _ snapshot: Snapshot, _ rtl: Bool) -> CGFloat {
+    if let title = groupedTitle(snapshot, row.node, width: row.frame.width) {
+      return rtl ? row.frame.width - title.maxX : title.minX
+    }
     for id in snapshot.children(row.node) {
       guard let child = snapshot.node(id), !child.frame.isEmpty,
         !groupedSymbol(snapshot, child)

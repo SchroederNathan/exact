@@ -34,6 +34,8 @@ final class AppModuleHost {
     /// Whether a mounted view can animate its update during the current apply. Inside another UIKit
     /// animation, such as the keyboard's, every change of the update would join that animation.
     var animatesUpdates = false
+    /// One entry for each size that was sent since the last take.
+    var sentSizes: [() -> Void] = []
   #endif
 
   func applied(_ accepted: Bool) {

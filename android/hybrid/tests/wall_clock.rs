@@ -556,7 +556,7 @@ fn android_wall_clock_kotlin_and_build_script_contracts_hold() {
         std::fs::read_to_string(root.join("app/src/main/java/exact/android/ExactWallClockStub.kt"))
             .unwrap();
     let jni_rs = std::fs::read_to_string(root.join("src/jni/wall_clock.rs")).unwrap();
-    let build_sh = ["build.sh", "plan-features.sh"]
+    let build_sh = ["build.sh", "plan-features.sh", "compile/compile-only.txt"]
         .map(|file| std::fs::read_to_string(root.join(file)).unwrap())
         .concat();
     let proguard = std::fs::read_to_string(root.join("app/proguard-rules.pro")).unwrap();

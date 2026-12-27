@@ -1,0 +1,21 @@
+component App:
+  state goal = 15
+  state fruit = ""
+  state fruits = ["Apple", "Pear"]
+  action ripen:
+    fruits = ["Apple", "Pear", "Plum"]
+  view:
+    column width=300:
+      input type="range" min=5 max=25 step=5 list="goals" bind=goal aria-label="Minutes" testId="goal"
+      datalist id="goals":
+        option "5" value="5"
+        option "10" value="10"
+        option "15" value="15"
+        option value="20"
+        option "25" value="25"
+      input list="fruits" bind=fruit aria-label="Fruit" testId="fruit"
+      datalist id="fruits":
+        for name in fruits key=name:
+          option name value=name
+      button "Ripen" press=ripen testId="ripen"
+      text `${goal} minutes, ${fruit}` testId="chosen"

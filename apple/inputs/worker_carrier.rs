@@ -281,6 +281,10 @@ worker_ffi! {
         }
     }
 
+    unsafe fn exact_worker_present_frames(&s, interval_ms: f64) -> bool {
+        s.queue_signal(WorkerSignal::Frames(interval_ms)).is_ok()
+    }
+
     /// The worker publishes what changes, so main has nothing to take yet.
     ///
     /// # Safety

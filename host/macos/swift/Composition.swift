@@ -6,7 +6,9 @@ import AppKit
   private weak var field: (any MacTextDraft)?
   private weak var editor: NSTextView?
   private var generation: UInt32 = 0
-  private var marked: (prefix: Int, suffix: Int)?
+  /// The surroundings of the marked range, and whether the app heard the start.
+  private var marked: (prefix: Int, suffix: Int, heard: Bool)?
+  private var start = MacCompositionStart()
   var active: Bool { marked != nil }
 
   func focus(_ field: any MacTextDraft, _ editor: NSTextView?) {
@@ -36,8 +38,14 @@ import AppKit
       // can report the old range against text that already lost the candidate.
       guard marked == nil else { return }
       let length = editor.string.utf16.count
-      if NSMaxRange(range) <= length { marked = (range.location, length - NSMaxRange(range)) }
-    } else if marked != nil {
+      let tail = length - NSMaxRange(range)
+      guard tail >= 0 else { return }
+      marked = (range.location, tail, false)
+      let heard = start.begin(field, editor, range.location, tail, generation)
+      marked?.heard = heard
+    } else if marked == nil {
+      start.keep(field, editor)
+    } else {
       // unmarkText first removes the candidate, then inserts the confirmed text.
       DispatchQueue.main.async { [weak self, weak editor] in
         guard let self, let editor, editor === self.editor, editor.markedRange().length == 0 else {
@@ -48,40 +56,55 @@ import AppKit
     }
   }
 
+  /// The app disables the editor, or makes it read-only. It hears the end if it heard the start.
+  func interrupt() {
+    let heard = marked?.heard == true
+    if let complete = take(), heard { DispatchQueue.main.async(execute: complete) }
+  }
+
   func take() -> (() -> Void)? {
     guard let marked, let field, let editor else { return nil }
     self.marked = nil
     // Inline images occupy one editor position but expand in the draft.
     let data = String(editor.string.utf16.dropFirst(marked.prefix).dropLast(marked.suffix)) ?? ""
     let text = field.draftText
+    start.keep(field, editor)
     return { [generation] in
-      field.host?.deliverComposition(field, generation, text, data)
+      field.host?.deliverComposition(field, generation, text, data, heard: marked.heard)
       if let pending = field.pendingValue { field.applyControlledValue(pending) }
     }
   }
 }
 
 extension SessionView {
-  func compositionGeneration(_ field: any MacTextDraft) -> UInt32? {
+  func compositionGeneration(_ field: any MacTextDraft, heard: Bool = false) -> UInt32? {
     let id = field.nodeId
     guard mounts(field), let scene = snapshot, let node = scene.node(id),
-      let hints: ExactSceneFieldHints = scene.row(id, .fieldhints), hints.editor_events & 2 != 0,
-      acceptsMacEditor(node, scene)
+      let hints: ExactSceneFieldHints = scene.row(id, .fieldhints), hints.editor_events & 10 != 0,
+      heard || acceptsMacEditor(node, scene)
     else { return nil }
     return node.generation
   }
 
-  func deliverComposition(
-    _ field: any MacTextDraft, _ generation: UInt32, _ value: String, _ data: String
-  ) {
+  func postComposition(
+    _ field: any MacTextDraft, _ generation: UInt32, _ kind: SceneNativeEvent, _ value: String,
+    _ data: String, heard: Bool = false
+  ) -> Bool {
     flushPendingFocusOut()
-    guard compositionGeneration(field) == generation, let session, let snapshot else { return }
+    guard compositionGeneration(field, heard: heard) == generation, let session, let snapshot else {
+      return false
+    }
     let target = ExactSceneTarget(
       revision: snapshot.header.revision, node: field.nodeId, generation: generation)
     let request = UInt64(data.utf8.count) << 1 | (field is NSSecureTextField ? 1 : 0)
-    if postAppNativeEventWithRequest(
-      session, target, SceneNativeEvent.compositionend.rawValue, request, data + value, snapshot)
-    {
+    return postAppNativeEventWithRequest(
+      session, target, kind.rawValue, request, data + value, snapshot)
+  }
+
+  func deliverComposition(
+    _ field: any MacTextDraft, _ generation: UInt32, _ value: String, _ data: String, heard: Bool
+  ) {
+    if postComposition(field, generation, .compositionend, value, data, heard: heard) {
       if macCoreOffMain, field.pendingValue != nil {
         pendingCompletions.fields[field.nodeId] = generation
         field.pendingValue = nil

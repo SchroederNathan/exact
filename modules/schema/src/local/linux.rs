@@ -31,6 +31,21 @@ pub fn linux_access(schema: &ModuleSchema) -> Result<LinuxAccess, String> {
         [GrantSpec::Capability { name }] if name == "clipboard.write" => {
             LinuxAccess::ClipboardWrite
         }
+        [GrantSpec::Capability { name }] if name == PROCESS_RUN => {
+            let operations = schema.operations.iter().map(|op| (&op.name, &op.args));
+            let streams = schema.streams.iter().map(|st| (&st.name, &st.args));
+            for (name, args) in operations.chain(streams) {
+                let names = |arg: &FieldDecl| {
+                    arg.name == PROGRAM && matches!(arg.ty, TypeRef::String { .. })
+                };
+                if !args.iter().any(names) {
+                    return Err(format!(
+                        "`{name}` of {id} requires {PROCESS_RUN}. Give it the argument `{PROGRAM}: string`, which the grant is compared with"
+                    ));
+                }
+            }
+            return Ok(LinuxAccess::Plain);
+        }
         [GrantSpec::Capability { name }] if name == "media.camera" => LinuxAccess::Camera,
         other => return Err(format!("{id} requires unsupported Linux grants {other:?}")),
     };

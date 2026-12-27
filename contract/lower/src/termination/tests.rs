@@ -586,3 +586,54 @@ component App:
         ]
     );
 }
+
+#[test]
+fn a_page_read_ends_at_the_same_offset_plus_a_fixed_width() {
+    let plan = compile(
+        r#"component App:
+  state offset = 0
+  state other = 0
+  state rows: number[] = []
+  state words = ""
+  state count = 0
+  action page:
+    count = rows.slice(offset, offset + 50).length
+  action independent:
+    count = rows.slice(offset, other + 50).length
+  action conditional:
+    count = rows.slice(offset, (count > 0 ? other : offset) + 50).length
+  action started:
+    count = rows.slice(count > 0 ? other : offset, offset + 50).length
+  action dynamic:
+    count = rows.slice(offset, offset + other).length
+  action tail:
+    count = rows.slice(offset, offset + -1).length
+  action fraction:
+    count = rows.slice(offset, offset + 1.5).length
+  action characters:
+    count = words.slice(offset, offset + 50).split("").length
+  view:
+    text `${count}`
+"#,
+    );
+    let (sites, _) = Pass::new(&plan).run();
+    let steps = |i| {
+        sites
+            .iter()
+            .find(|s| s.site == Site::Action(ActionsId(i)))
+            .unwrap()
+            .steps
+            .clone()
+    };
+    assert_eq!(
+        [steps(0), steps(6), steps(7)],
+        [Bound::AtMost(51), Bound::AtMost(3), Bound::AtMost(51)]
+    );
+    for i in 1..6 {
+        assert!(
+            matches!(steps(i), Bound::FromInput(_)),
+            "{i}: {:?}",
+            steps(i)
+        );
+    }
+}

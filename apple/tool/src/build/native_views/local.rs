@@ -1016,9 +1016,11 @@ impl Packages {
         ctx: &Build<'_>,
         sources: &mut Vec<PathBuf>,
     ) -> Result<Vec<String>, String> {
-        return_if!(!self.can_reuse_host() => self.attach(ctx, sources));
-        let help = crate::run("xcrun", &strings(&["swiftc", "-help-hidden"]))?;
-        self.attach_swift(ctx, sources, Some(&help), false)
+        crate::stage("compiling the app's Swift modules", || {
+            return_if!(!self.can_reuse_host() => self.attach(ctx, sources));
+            let help = crate::run("xcrun", &strings(&["swiftc", "-help-hidden"]))?;
+            self.attach_swift(ctx, sources, Some(&help), false)
+        })
     }
 
     /// The names of the resource bundles in the providers' folders.

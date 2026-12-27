@@ -122,6 +122,38 @@ fn a_macos_account_app_that_can_open_another_window_shares_its_origin() {
     }
 }
 
+/// An app with a collection reports the insets of its scroll views to its own view.
+#[test]
+fn a_macos_collection_app_binds_the_scroll_entries_of_its_own_view() {
+    use super::{compile_presented_app, emit_links, MacosAppConfig};
+    let asks = "draftText = (match scrollMetrics(\"list\") { case some(m) => `${m.scrollTop}`, case none => \"\" })";
+    for (line, reads) in [(asks, true), ("draftText = \"\"", false)] {
+        let app = tempfile::tempdir().unwrap();
+        let path = editor_with(app.path(), line);
+        let compiled = contract::compile_path_collection_mapped(&path).unwrap();
+        crate::admit::admit_collection(&compiled).unwrap();
+        let presented = compile_presented_app(app.path(), None, false).unwrap();
+        let mut config = MacosAppConfig::load(app.path()).unwrap();
+        let mut selected = presented.select(&mut config, true);
+        for owner in ["account", "origin"] {
+            if owner == "origin" {
+                selected.account = None;
+            }
+            let (header, swift) = emit_links(&selected);
+            for entry in ["next_scroll_sample", "update_scroll_geometry"] {
+                let own = format!("exact_{owner}_view_{entry}");
+                let bound = format!("let exact_session_{entry} = {own}\n");
+                let found = [
+                    swift.contains(&bound),
+                    header.contains(&format!("int32_t {own}(")),
+                    swift.contains("final class MacScrollGeometry"),
+                ];
+                assert_eq!(found, [reads; 3], "{owner} {entry}");
+            }
+        }
+    }
+}
+
 /// Document windows and a window that stays when it closes need what the account's windows lack,
 /// and so does a window's name.
 #[test]

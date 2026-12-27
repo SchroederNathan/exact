@@ -22,12 +22,12 @@ use std::sync::mpsc::SyncSender;
 use std::sync::Arc;
 
 #[cfg(feature = "script")]
-pub fn run<const MOTION: bool, S: Requests + Default>() -> Result<(), String> {
-    let window = match S::HTTP {
-        true => api::MotionWindow::ScriptHttp,
-        false => api::MotionWindow::Script,
+pub fn run<const MOTION: bool, const TRANSFER: bool, S: Requests + Default>() -> Result<(), String>
+{
+    let provider = match S::HTTP {
+        true => api::DataWindow::ScriptHttp.presenter(MOTION, TRANSFER),
+        false => api::MotionWindow::Script.presenter(MOTION),
     };
-    let provider = window.presenter(MOTION);
     let Some((bundle, dev, entry)) = entry::package_for::<MOTION>(provider)? else {
         return Ok(());
     };

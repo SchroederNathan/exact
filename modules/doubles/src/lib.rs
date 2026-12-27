@@ -794,6 +794,25 @@ pub fn normalize_door_trace(events: &[DoorTraceEvent]) -> Vec<NormalizedDoorActi
         .collect()
 }
 
+// Bindings allocate their own IDs. Number calls by first appearance so a completion,
+// cancellation or callback must refer to the same request even when operations repeat.
+fn call_order(events: &[DoorTraceEvent]) -> impl Iterator<Item = usize> + '_ {
+    let mut calls = BTreeMap::new();
+    events.iter().filter_map(move |event| {
+        let id = match event {
+            DoorTraceEvent::CallAdmitted { request_id, .. }
+            | DoorTraceEvent::CallRefused { request_id, .. }
+            | DoorTraceEvent::CallCompleted { request_id, .. }
+            | DoorTraceEvent::CallCancelled { request_id } => *request_id,
+            DoorTraceEvent::CallbackInvoked { authority, .. }
+            | DoorTraceEvent::CallbackDroppedStale { authority, .. } => authority.request_id,
+            _ => return None,
+        };
+        let next = calls.len();
+        Some(*calls.entry(id).or_insert(next))
+    })
+}
+
 /// Checks door-alphabet trace parity between a `double` run and a recorded `fixture`/`real` run (E12).
 pub fn compare_door_traces(
     double_trace: &[DoorTraceEvent],
@@ -801,13 +820,24 @@ pub fn compare_door_traces(
 ) -> Result<(), String> {
     let a = normalize_door_trace(double_trace);
     let b = normalize_door_trace(reference_trace);
-    if a == b {
-        Ok(())
-    } else {
-        Err(format!(
+    if a != b {
+        return Err(format!(
             "door-alphabet trace parity mismatch:\n  double:    {a:?}\n  reference: {b:?}"
-        ))
+        ));
     }
+    // Equal action sequences have the same number of call events.
+    for (index, (a, b)) in call_order(double_trace)
+        .zip(call_order(reference_trace))
+        .enumerate()
+    {
+        if a != b {
+            return Err(format!(
+                "door-alphabet trace parity mismatch at call event {index}: \
+                 double refers to call {a}, reference to call {b}, numbered by first appearance"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Blocking exploration reorder window bound (`LLP 1196` D4): covers pairwise swaps

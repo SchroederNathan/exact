@@ -179,6 +179,16 @@ pub fn lend<E: Deadlines>(
     session.record(result)
 }
 
+pub fn present_frames<E: Deadlines>(session: &mut Session<E>, interval_ms: f64) -> bool {
+    let result = session
+        .engine()
+        .and_then(|e| match e.engine.present_frames(interval_ms) {
+            Verdict::Accepted => Ok(()),
+            v => Err(format!("frame interval {interval_ms} ms {v:?}")),
+        });
+    session.record(result)
+}
+
 pub fn deadline<E: Deadlines>(
     session: &mut Session<E>,
     now: f64,
@@ -352,6 +362,16 @@ macro_rules! clock_entries {
                 &mut *raw.cast::<Session<Selected<true, $shown>>>(),
                 now,
                 |e| e.now_ms(),
+            )
+        }
+
+        /// # Safety
+        /// Call on the owning thread with a live, exclusive session of this constructor family.
+        #[export_name = concat!($prefix, "present_frames")]
+        pub unsafe extern "C" fn frames(raw: *mut c_void, interval_ms: f64) -> bool {
+            present_frames(
+                &mut *raw.cast::<Session<Selected<true, $shown>>>(),
+                interval_ms,
             )
         }
 

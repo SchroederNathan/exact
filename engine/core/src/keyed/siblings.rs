@@ -2,7 +2,9 @@
 //! direct row counts and dependencies in declaration order. Mounted collections
 //! hold the rows, so a clean site needs no second copy of its tree.
 use super::*;
+use crate::Directory;
 use alloc::{boxed::Box, collections::BTreeSet};
+use core::cell::OnceCell;
 
 pub struct Subscriptions<V> {
     cells: Box<BTreeSet<usize>>,
@@ -49,9 +51,107 @@ impl<V> core::fmt::Debug for Subscriptions<V> {
     }
 }
 
+/// Whether this build refreshes a list of plain leaves in place.
+pub const REFRESHES: bool = cfg!(exact_list_refresh);
+
+/// A list of plain leaves that is the only content of its part, as it last stood.
+pub struct Leaves<V> {
+    pub path: Box<str>,
+    pub items: V,
+    /// The bytes the list charged beyond the values bound to its rows.
+    pub fixed: usize,
+}
+
+/// The values bound to the rows of such a list while its keys stand. The rows keep
+/// their nodes and places.
+pub struct Refreshed<V> {
+    /// Each bound field and its place among a row's stored fields.
+    fields: Vec<(usize, Field)>,
+    /// A value for each of `fields`, row by row.
+    values: Vec<V>,
+    slots: OnceCell<Vec<SlotId>>,
+}
+
+impl<V> Refreshed<V> {
+    pub fn new(fields: Vec<(usize, Field)>, values: Vec<V>) -> Self {
+        Self {
+            fields,
+            values,
+            slots: OnceCell::new(),
+        }
+    }
+
+    /// The rows refreshed.
+    pub fn len(&self) -> usize {
+        self.slots.get().map_or(0, Vec::len)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn bindings(&self) -> usize {
+        self.values.len()
+    }
+
+    fn rows(&self) -> impl Iterator<Item = (SlotId, &[V])> {
+        let slots = self.slots.get().map_or(&[][..], Vec::as_slice);
+        let values = self.values.chunks_exact(self.fields.len().max(1));
+        slots.iter().copied().zip(values)
+    }
+
+    /// Publish each value that differs from the one its row stores.
+    pub(super) fn publish(
+        &self,
+        turn: &mut Turn<'_>,
+        previous: &Instances<V>,
+        same: Same<V>,
+        publish: impl Fn(Field, &mut Turn<'_>, SlotId, Option<&V>) -> Result<(), CoreFault>,
+    ) -> Result<(), CoreFault> {
+        for (id, mut values) in self.rows() {
+            let old = previous.fields(id);
+            for run in self.fields.chunk_by(|a, b| a.1.styles() && b.1.styles()) {
+                let now;
+                (now, values) = values.split_at(run.len());
+                let apply = |turn: &mut Turn<'_>| {
+                    for (&(at, field), value) in run.iter().zip(now) {
+                        let (_, held) = old.get(at).ok_or(CoreFault::InvalidPlan)?;
+                        if !held.as_ref().is_some_and(|held| same(held, value)) {
+                            publish(field, turn, id, Some(value))?;
+                        }
+                    }
+                    Ok(())
+                };
+                if run[0].1.styles() {
+                    turn.with_style_run(id, None, run.len(), apply)?;
+                } else {
+                    apply(turn)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Store the published values once the turn has committed.
+    pub(in crate::keyed) fn install(self, stored: &mut Directory<Vec<(Field, Option<V>)>>)
+    where
+        V: Clone,
+    {
+        let mut values = self.values.into_iter();
+        for id in self.slots.into_inner().unwrap_or_default() {
+            let row = stored.get_mut(id.bits()).expect("a refreshed row's fields");
+            for (&(at, _), value) in self.fields.iter().zip(&mut values) {
+                row[at].1 = Some(value);
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Siblings<V> {
     parts: Vec<Part<V>>,
+    /// The lists whose rows this pass refreshed, by their part's path.
+    refreshed: Vec<(Rc<str>, Refreshed<V>)>,
     stack: Vec<Frame<V>>,
     changed: BTreeSet<usize>,
     writes: Vec<String>,
@@ -74,6 +174,7 @@ pub(super) struct Part<V> {
     path: Rc<str>,
     reads: Option<Rc<BTreeSet<usize>>>,
     children: Option<Rc<[Part<V>]>>,
+    leaves: Option<Rc<Leaves<V>>>,
     bytes: usize,
     outer: usize,
     pub(super) rows: usize,
@@ -247,8 +348,18 @@ impl<V: Clone + Default> Siblings<V> {
     /// a pass with waiting panels from seeding reuse.
     pub fn require_complete(&mut self) -> bool {
         self.parts.clear();
+        self.refreshed.clear();
         self.disabled = true;
         core::mem::take(&mut self.reused) != 0
+    }
+
+    /// Prepare a complete pass after one that failed part way. `reads` get back what the
+    /// open frames set aside. `false` when the failed pass had already rendered every part.
+    pub fn restart(&mut self, reads: &mut BTreeSet<usize>) -> bool {
+        for mut frame in self.stack.drain(..) {
+            reads.append(&mut frame.earlier);
+        }
+        self.require_complete()
     }
 
     /// Reuse a row at its current index only when the complete key order
@@ -364,6 +475,7 @@ impl<V: Clone + Default> Siblings<V> {
         part.first_else = first_else;
         part.partial = self.reused > frame.prior_reuse;
         part.children = (!children.is_empty()).then(|| children.into());
+        part.leaves = None;
         part.reads = shared;
         part.merge_reads(reads);
         part.rows = if part.is_loop() {
@@ -381,6 +493,42 @@ impl<V: Clone + Default> Siblings<V> {
 }
 
 impl<V> Siblings<V> {
+    /// The list that filled the part now rendering, as its last render left it.
+    pub fn leaves(&self, index: usize) -> Option<Rc<Leaves<V>>> {
+        let frame = self.stack.last().filter(|_| !self.disabled)?;
+        frame.parents.get(index)?.leaves.clone()
+    }
+
+    /// Keep the list that fills a finished part. If its rows were refreshed, the part
+    /// has no nodes to place.
+    pub fn hold(&mut self, index: usize, leaves: Leaves<V>, refreshed: Option<Refreshed<V>>) {
+        let Some(part) = self.parts.get_mut(index).filter(|_| !self.disabled) else {
+            return;
+        };
+        part.leaves = Some(Rc::new(leaves));
+        if let Some(rows) = refreshed {
+            part.children = None;
+            part.rows = part.old_rows;
+            part.reuse = true;
+            self.reused += 1;
+            self.refreshed.push((part.path.clone(), rows));
+        }
+    }
+
+    pub(super) fn refreshed(&self) -> &[(Rc<str>, Refreshed<V>)] {
+        &self.refreshed
+    }
+
+    pub fn take_refreshed(&mut self) -> Box<[Refreshed<V>]> {
+        if !REFRESHES {
+            return Box::default();
+        }
+        core::mem::take(&mut self.refreshed)
+            .into_iter()
+            .map(|(_, rows)| rows)
+            .collect()
+    }
+
     pub(super) fn retained(&self) -> &[Part<V>] {
         if self.reused != 0 {
             &self.parts
@@ -444,10 +592,12 @@ impl Replaced {
         turn: &mut Turn<'_>,
         parent: SlotId,
         nodes: &mut [Node<V>],
+        refreshed: &[(Rc<str>, Refreshed<V>)],
         previous: &Instances<V>,
         text: fn(&V) -> &str,
     ) -> Result<Vec<SlotId>, CoreFault> {
         let current = turn.collection(parent).ok_or(CoreFault::InvalidPlan)?;
+        let mut standing = (REFRESHES && !refreshed.is_empty()).then(|| (0, current.iter()));
         let (mut before, mut after) = (0usize, 0usize);
         let mut dropped = Vec::new();
         let mut positions = Vec::with_capacity(nodes.len());
@@ -463,6 +613,13 @@ impl Replaced {
                 }
                 for at in after..after + part.rows {
                     positions.push(u32::try_from(at).map_err(|_| CoreFault::IntegerOverflow)?);
+                }
+            } else if let Some((at, rows)) = &mut standing {
+                let list = refreshed.iter().find(|(p, _)| Rc::ptr_eq(p, &part.path));
+                if let Some((_, list)) = list {
+                    let passed = before - core::mem::replace(at, before + part.rows);
+                    let slots = rows.skip(passed).take(part.rows).collect();
+                    _ = list.slots.set(slots);
                 }
             }
             before += part.old_rows;

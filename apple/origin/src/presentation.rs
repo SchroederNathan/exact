@@ -329,8 +329,12 @@ impl Presentation {
         engine.forget_turns(engine.next_turn_index());
     }
 
+    fn shown(&mut self) -> Result<&mut ViewEngine, String> {
+        Ok(&mut self.started.engine.0)
+    }
+
     fn call<T>(&mut self, f: impl FnOnce(&mut ViewEngine) -> Result<T, String>) -> Option<T> {
-        let result = f(&mut self.started.engine.0);
+        let result = self.shown().and_then(f);
         self.post_released();
         self.remember(result)
     }
@@ -351,6 +355,8 @@ macro_rules! entry {
 }
 
 include!("../../src/origin_view.rs");
+
+measured_entries!("exact_origin_view_");
 
 entry!(exact_origin_view_open(s, url: *const u8, len: usize) -> bool {
     s.call(|engine| super::clock::open_location(engine, &location(url, len)?)).is_some()

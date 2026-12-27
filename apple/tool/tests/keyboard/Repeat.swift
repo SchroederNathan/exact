@@ -88,8 +88,9 @@ final class Key: UIKey {
   override var keyCode: UIKeyboardHIDUsage { .keyboardA }
   override var characters: String { "a" }
   override var charactersIgnoringModifiers: String { "a" }
-  override var modifierFlags: UIKeyModifierFlags { [] }
+  override var modifierFlags: UIKeyModifierFlags { modifiers }
 }
+nonisolated(unsafe) var modifiers: UIKeyModifierFlags = []
 final class Press: UIPress {
   private let held = Key()
   override var key: UIKey? { held }
@@ -151,8 +152,10 @@ struct Repeat {
     _ = box.resignFirstResponder()
     check(clock.timers.isEmpty, "blur kept the held key")
 
+    modifiers = .alternate
     let away = Surface()
     let (left, _) = holding(away)
+    let chord = "Alt+\(first)"
     let screen = ScreenController()
     screen.sessions = [left]
     let front = KeyWindow()
@@ -160,11 +163,12 @@ struct Repeat {
     let observer = SessionView.releaseKeysWhenInactive(front)
     let leaves = UIScene.willDeactivateNotification
     NotificationCenter.default.post(name: leaves, object: nil)
-    check(left.heard == [first], "another scene released the key")
+    check(left.heard == [chord], "another scene released the key")
     NotificationCenter.default.post(name: leaves, object: front.windowScene)
     clock.move(by: 2)
+    // The person can let go of Option too before the scene is active again.
     check(
-      left.heard == [first, "\(first) up"], "an inactive scene kept its held key: \(left.heard)")
+      left.heard == [chord, "\(first) up"], "an inactive scene kept its held key: \(left.heard)")
     check(clock.timers.isEmpty, "an inactive scene kept a timer")
     observer.map(NotificationCenter.default.removeObserver)
 

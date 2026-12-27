@@ -1,5 +1,7 @@
 use super::*;
 
+#[path = "dials.rs"]
+mod dials;
 #[path = "modes.rs"]
 mod modes;
 #[path = "number_tokens.rs"]

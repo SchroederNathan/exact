@@ -433,6 +433,8 @@ impl<T: Copy, const N: usize> SmallBuf<T, N> {
         }
     }
 
+    /// Inlined, so that the elements are written where the buffer stays.
+    #[inline(always)]
     pub fn from_elem(elem: T, len: usize) -> Self {
         if len == 1 {
             Self::One(elem)

@@ -153,21 +153,26 @@ internal fun View.reportVelocity(pxPerSec: Float) {
     }
 }
 
+/** The fastest rate the display has at its current resolution. */
+@Suppress("DEPRECATION")
+internal fun Window.fastestRefreshRate(): Float {
+    val display = windowManager.defaultDisplay
+    val size = display.mode
+    var fastest = 0f
+    for (mode in display.supportedModes) {
+        if (mode.physicalWidth == size.physicalWidth && mode.physicalHeight == size.physicalHeight &&
+            mode.refreshRate > fastest
+        ) fastest = mode.refreshRate
+    }
+    return fastest
+}
+
 /** Some phones keep a window at 60 Hz unless it asks for a faster rate. */
 @Suppress("DEPRECATION")
 internal fun Window.preferFastestRefresh(active: Boolean, displayChanged: Boolean = false) {
     val params = attributes
     if (!displayChanged && active == (params.preferredRefreshRate != 0f)) return
-    var fastest = 0f
-    if (active) {
-        val display = windowManager.defaultDisplay
-        val size = display.mode
-        for (mode in display.supportedModes) {
-            if (mode.physicalWidth == size.physicalWidth && mode.physicalHeight == size.physicalHeight &&
-                mode.refreshRate > fastest
-            ) fastest = mode.refreshRate
-        }
-    }
+    val fastest = if (active) fastestRefreshRate() else 0f
     if (params.preferredRefreshRate != fastest) {
         params.preferredRefreshRate = fastest
         attributes = params

@@ -626,7 +626,10 @@ fn run_case<T>(
             );
             result.unknown = Some((table.active_step, reason));
         } else {
-            result.failures = table.unmet();
+            // A rule can be unused only because the test stopped before the step that uses it.
+            if result.unknown.is_none() {
+                result.failures = table.unmet();
+            }
             if let Err(why) = steps {
                 table.error(why);
             }
@@ -892,7 +895,13 @@ fn run_lines(
                     Step::Scroll { .. } => Op::Input(Event::Reveal { node }),
                     _ => Op::TestPointerMount(node),
                 };
-                let refusal = match call(client, op)? {
+                let answer = match call(client, op)? {
+                    Answer::TestScrollPort { horizontal } => {
+                        drag::scroll(client, step, node, horizontal)?
+                    }
+                    answer => answer,
+                };
+                let refusal = match answer {
                     Answer::Verdict(Verdict::Accepted) => {
                         settle(client)?;
                         continue;

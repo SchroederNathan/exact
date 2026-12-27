@@ -29,6 +29,7 @@ enum SceneKind: UInt32 { case box, text, image }
 enum SceneState { static let hidden: UInt32 = 1 }
 
 struct ExactSceneSite {
+  var node: UInt32 = 0
   let grouped_edges: UInt32
 }
 
@@ -60,18 +61,20 @@ final class Snapshot {
     case 8: return [1]
     case 1: return rows
     case 2: return arrow ? [7, 5] : [5]
-    case 3: return [6, 7]
+    case 3: return boxed ? [6, 13] : [6, 7]
+    case 13: return [7]
     default: return []
     }
   }
   func node(_ id: UInt32) -> ExactSceneNode? { nodes[id] }
   var arrow = false
+  var boxed = false
   var sourceKind: UInt32 = 2
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
     switch table {
     case .entry: return nil
     case .href: return links[UInt64(id)].map { _ in ExactSceneHref(external: 0) } as? T
-    case .site: return marks[id].map(ExactSceneSite.init) as? T
+    case .site: return marks[id].map { ExactSceneSite(node: id, grouped_edges: $0) } as? T
     case .imagesource:
       return id == 6 || id == 5 && arrow ? ExactSceneImageSource(kind: sourceKind) as? T : nil
     }
@@ -80,6 +83,14 @@ final class Snapshot {
   func pixelRect(_ rect: CGRect, in parent: Int64) -> CGRect {
     precondition(parent == 1)
     return rect
+  }
+}
+
+extension GroupedLines {
+  @MainActor func apply(
+    _ host: SessionView, _ snapshot: Snapshot, _ touched: Set<UInt32>, _ ancestors: Set<UInt32>
+  ) {
+    apply(host, snapshot, touched, ancestors, [])
   }
 }
 
@@ -143,6 +154,48 @@ final class SessionView: UIView {
     scene.sourceKind = 1
     painter.apply(host, scene, [6], [1, 3])
     check(20..<342, 20..<342)
+    // The line starts at the marked title, whatever the width of the artwork before it.
+    let marked: UInt32 = 1 << 31
+    @MainActor func title(_ artwork: Int, _ rtl: Bool) {
+      let start = 20 + artwork + 16
+      scene.nodes[6]?.frame = CGRect(x: rtl ? 342 - artwork : 20, y: 6, width: artwork, height: 40)
+      let words = CGRect(x: rtl ? 20 : start, y: 16, width: 342 - start, height: 21)
+      scene.nodes[13] = ExactSceneNode(node: 13, kind: SceneKind.box.rawValue, frame: words)
+      scene.nodes[7]?.frame = scene.boxed ? CGRect(origin: .zero, size: words.size) : words
+      scene.nodes[3]?.flags = rtl ? SceneFlag.layoutRtl : 0
+      painter.apply(host, scene, [7], [3, 1])
+      check(20..<342, rtl ? 20..<(362 - start) : start..<342)
+    }
+    scene.marks[7] = marked
+    for boxed in [false, true] {
+      scene.boxed = boxed
+      for rtl in [false, true] {
+        for artwork in [24, 40] { title(artwork, rtl) }
+      }
+    }
+    // The content of a swipe is as wide as its row, and the actions before it move it aside.
+    scene.nodes[13]?.frame = CGRect(x: -80, y: 0, width: 362, height: 53)
+    scene.nodes[7]?.frame = CGRect(x: 76, y: 16, width: 266, height: 21)
+    scene.nodes[3]?.flags = 0
+    painter.apply(host, scene, [7], [3, 1])
+    check(20..<342, 76..<342)
+    scene.boxed = false
+    scene.marks[3] = 5
+    painter.apply(host, scene, [3], [])
+    check(20..<342, nil)
+    // A border that only hides a line names its row in the site records and nowhere else.
+    for (mark, line) in [(UInt32(1), 76..<342), (5, nil), (1, 76..<342)] {
+      scene.marks[3] = mark
+      painter.apply(host, scene, [], [], [scene.row(3, .site)!])
+      check(20..<342, line)
+    }
+    scene.marks[4] = 3
+    painter.apply(host, scene, [4], [])
+    check(20..<342, nil)
+    scene.marks[4] = 1
+    scene.marks[7] = nil
+    scene.nodes[6]?.frame = CGRect(x: 20, y: 16, width: 24, height: 21)
+    scene.nodes[7]?.frame = CGRect(x: 60, y: 16, width: 282, height: 21)
     scene.sourceKind = 2
     scene.nodes[3]?.flags = SceneFlag.layoutRtl
     scene.nodes[7]?.frame.origin.x = 20

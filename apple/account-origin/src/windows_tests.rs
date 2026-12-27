@@ -120,7 +120,11 @@ impl App {
             if !waiting && shown && door && self.signal.count() == seen {
                 return;
             }
-            assert!(Instant::now() < deadline, "the origin never settled");
+            assert!(
+                Instant::now() < deadline,
+                "the origin never settled: {:?}",
+                self.origin.door.as_ref().and_then(|door| door.failure())
+            );
             let soon = Instant::now() + Duration::from_millis(5);
             self.signal
                 .after(seen, self.origin.deadline().map_or(soon, |at| at.min(soon)));
@@ -215,6 +219,130 @@ fn hushing() -> World {
         ),
     ];
     World::new().with(false, &added)
+}
+
+/// The editor with a button `look`, which reads what the host measured of its window, of the
+/// notes' list as a view and of its scroll view.
+fn measuring() -> World {
+    let look = "  action look:\n    seen = `${screen.safeAreaTop} ${screen.keyboardHeight} \
+                ${match box.observations { case some(o) => match o.layoutMargins { case some(m) => `${m.left}`, case none => \"none\" }, case none => \"none\" }} \
+                ${match box.scroll { case some(s) => `${s.adjustedContentInset.top}`, case none => \"none\" }}`\n";
+    let types = "type Screen = { safeAreaTop: number, keyboardHeight: number }\n\
+                 type Insets = { top: number }\ntype Margins = { left: number }\n\
+                 type Scrolling = { adjustedContentInset: Insets }\n\
+                 type Marks = { layoutMargins: Margins? }\n\
+                 type Box = { scroll: Scrolling?, observations: Marks? }\n";
+    let states = "  state seen = \"\"\n  resource screen = exactViewport() as shape Screen\n  \
+                  resource box = exactGeometry(\"list\") as shape Box\n";
+    let added = [
+        ("type Clock = {", types),
+        ("  resource account = ", states),
+        ("  action home:\n", look),
+        (
+            "        button \"Sign out\"",
+            "        button \"Look\" press=look testId=\"look\"\n",
+        ),
+        ("testId=\"notes\":", "id=\"list\" "),
+    ];
+    World::local().with(true, &added)
+}
+
+/// The host measures its window and its mounted views for the engine of the window that shows
+/// them, through the session's own entries.
+#[test]
+fn a_view_passes_on_what_its_host_measured() {
+    use crate::view::measured as host;
+    use exact_apple_session::{LayoutRegions, ViewportSample};
+    use exact_engine_api::{Acknowledgement, ContentOwnerId, SafeAreaInsets, ScrollMeasurement};
+    let world = measuring();
+    let mut app = App::launch(&world);
+    app.carrier.pick("acct-a");
+    app.press(A, "sign-in");
+    let look = |app: &mut App, id| {
+        app.press(id, "look");
+        let seen = app.engine(id).slot("seen");
+        seen.and_then(exact_plan::Value::as_str).unwrap().to_owned()
+    };
+    assert_eq!(look(&mut app, A), "0 0 none none");
+
+    let view = app.view(A);
+    let edges = |top, left| SafeAreaInsets {
+        top,
+        left,
+        ..Default::default()
+    };
+    let wakes = app.signal.count();
+    // SAFETY: the origin made the view and is live, for this call and those below.
+    let owed =
+        unsafe { host::exact_session_resize_with_insets(view, 390., 844., 16., edges(59., 0.)) };
+    assert_eq!(owed, 1, "the window's insets");
+    assert!(
+        app.signal.count() > wakes,
+        "the host pumps what a handler asked for"
+    );
+    let sample = ViewportSample {
+        width: 390.,
+        height: 844.,
+        font: 16.,
+        safe_area: edges(59., 0.),
+        keyboard_height: 300.,
+        ..Default::default()
+    };
+    // SAFETY: as above, with a readable sample.
+    let owed = unsafe { host::exact_session_resize_placed(view, &sample, 0.) };
+    assert_eq!(owed, 0, "nothing on screen reads the keyboard");
+    let engine = app.engine(A);
+    let header = engine.take_revision().unwrap().unwrap().header;
+    let revision = header.revision;
+    let shown = Acknowledgement::new(header.session, revision, header.generation);
+    assert_eq!(engine.acknowledge(shown), Verdict::Accepted);
+    let mut list = ContentOwnerId {
+        node: 0,
+        generation: 0,
+    };
+    let mut prior = ScrollMeasurement::default();
+    let next = |list: &mut _, prior: &mut _| {
+        let (mut cursor, mut fields) = (0, 0);
+        // SAFETY: as above, with writable outputs.
+        unsafe {
+            host::exact_session_next_scroll_sample(view, &mut cursor, list, &mut fields, prior)
+        }
+    };
+    assert_eq!(next(&mut list, &mut prior), 1, "a list without a report");
+    let report = |list, adjusted| {
+        let sample = ScrollMeasurement {
+            adjusted,
+            ..Default::default()
+        };
+        // SAFETY: as above, with a readable sample.
+        unsafe { host::exact_session_update_scroll_geometry(view, revision, list, &sample) }
+    };
+    assert_eq!(report(list, edges(30., 0.)), 1, "the scroll view");
+    let (mut cursor, mut measured) = (0, list);
+    // SAFETY: as above, with writable outputs.
+    let fields =
+        unsafe { host::exact_session_next_view_geometry(view, &mut cursor, &mut measured) };
+    assert!(fields != 0 && measured == list, "the list as a view");
+    let mut regions = LayoutRegions {
+        present: true,
+        ..LayoutRegions::none()
+    };
+    // The layout margins, from the top edge clockwise.
+    regions.edges[1] = [0., 0., 0., 20.];
+    // SAFETY: as above, with a readable report.
+    let owed = unsafe {
+        host::exact_session_update_view_geometry(view, revision, list, &regions, std::ptr::null())
+    };
+    assert_eq!(owed, 1, "the list's margins");
+    app.settle();
+    assert_eq!(next(&mut list, &mut prior), 2, "the report is kept");
+    assert_eq!(prior.adjusted.top, 30.);
+    assert_eq!(look(&mut app, A), "59 300 20 30");
+    assert_eq!(look(&mut app, B), "0 0 none none", "another window");
+    assert_eq!(report(list, edges(f32::NAN, 0.)), -1);
+    assert_eq!(look(&mut app, A), "59 300 20 30", "a refused report");
+    // SAFETY: nothing calls the view again.
+    unsafe { exact_account_view_free(view) };
 }
 
 #[test]

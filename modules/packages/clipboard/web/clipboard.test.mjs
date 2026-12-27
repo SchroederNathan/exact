@@ -98,7 +98,9 @@ function makeClipboard() {
       this.promisedAtConstruction = Object.values(entries).every((v) => v instanceof Promise);
     }
   }
-  return { clipboard, ClipboardItem, touches, items };
+  /** What the last written item holds for this type. */
+  const last = async (type) => (await items.at(-1).entries[type]).text();
+  return { clipboard, ClipboardItem, touches, items, last };
 }
 
 /** The text of each part of the one item that a session wrote. */
@@ -310,6 +312,9 @@ describe("@exact/clipboard web implementation", () => {
     expect(await impl.writeText({ text: "hi" }, { origin: "app" })).toBe(null);
     expect(await impl.readText({}, { origin: "app" })).toEqual({ text: "hi" });
     expect(await impl.writeHtml({ html: "<b onclick=x>b</b>" })).toBe("<b>b</b>");
+    expect(await fake.last("text/plain")).toBe("b");
+    expect(await impl.writeHtml({ html: "<b>b</b>", text: "bold", sensitive: true })).toBe("<b>b</b>");
+    expect(await fake.last("text/plain")).toBe("bold");
     host.navigator.userActivation.isActive = false;
     expect(await impl.readText({})).toEqual({ error: "USER_ACTIVATION_REQUIRED" });
     shown = false;
@@ -318,7 +323,7 @@ describe("@exact/clipboard web implementation", () => {
     expect(await ungranted.writeText({ text: "no" })).toEqual({ error: "GRANT_DENIED" });
     impl.destroy();
     expect(await impl.writeText({ text: "late" })).toEqual({ error: "SESSION_DESTROYED" });
-    expect(fake.touches).toEqual(["writeText", "readText", "write"]);
+    expect(fake.touches).toEqual(["writeText", "readText", "write", "write"]);
   });
 
   test("a browser's refusal answers a string code, never its numeric legacy code", async () => {

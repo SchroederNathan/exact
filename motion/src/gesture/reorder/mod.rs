@@ -12,6 +12,7 @@
 
 mod a11y;
 mod helpers;
+mod tiles;
 use helpers::*;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -92,8 +93,8 @@ pub struct ReorderViewport {
     pub extent: f64,
 }
 
-/// Mounted layout and scroll snapshot for one reorderable virtualized list.
-#[derive(Debug, Clone, PartialEq)]
+/// Mounted layout and scroll snapshot for one reorderable list.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ReorderListDesc {
     /// Scene node ID of the list container.
     pub list_node: u64,
@@ -123,6 +124,10 @@ pub struct ReorderListDesc {
     pub several: bool,
     /// Mounted unique string-keyed rows in ascending logical order.
     pub slots: Vec<ReorderSlot>,
+    /// The left edge and width of each slot in a grid of tiles, all of them mounted. Empty for
+    /// a list of rows.
+    #[cfg(all(feature = "tiles", any(not(exact_core_product), exact_tile_reorder)))]
+    pub tiles: Vec<[f64; 2]>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -136,6 +141,18 @@ impl ReorderListDesc {
     /// Clipping moves the hit edge without scrolling the document.
     fn document_y(&self) -> f64 {
         self.viewport_origin[1] - self.top_clip - self.scroll_y
+    }
+
+    /// The root-space box of the slot at `pos`. A row is as wide as its list.
+    #[inline(always)]
+    fn slot_rect(&self, pos: usize) -> [f64; 4] {
+        let slot = &self.slots[pos];
+        let [x, width] = self
+            .tile(pos)
+            .map_or([self.document_x, self.viewport_size[0]], |[left, width]| {
+                [self.document_x + left, width]
+            });
+        [x, self.document_y() + slot.y, width, slot.height]
     }
 
     /// The nearest rows before and after `key`, past the ones that `drag` lifts.
@@ -443,7 +460,7 @@ pub struct ReorderSession {
     armed: Option<ArmedState>,
     active: Option<ActiveDrag>,
     /// Mounted sibling row nodes currently holding non-zero displacement in `Engine`.
-    displaced_targets: BTreeMap<u64, f64>,
+    displaced_targets: BTreeMap<u64, tiles::Shift>,
     /// Synthetic `Engine` sibling keys created during the current session (cleaned on idle/unmount).
     seeded_siblings: BTreeSet<u64>,
 }
@@ -471,6 +488,16 @@ impl ReorderSession {
         } else {
             ReorderPhase::Idle
         }
+    }
+
+    // A new lift can finish a settling animation, but cannot interrupt an active drag.
+    fn ready_to_lift(&mut self, engine: &mut Engine) -> bool {
+        match self.phase() {
+            ReorderPhase::Settling => self.finish_to_idle(engine),
+            ReorderPhase::Idle => {}
+            _ => return false,
+        }
+        true
     }
 
     /// Returns `true` when any reorder interaction is armed, dragging, holding, settling, or keyboard-active.
@@ -757,18 +784,13 @@ impl ReorderSession {
 
         match phase {
             PointerPhase::Down => {
-                // Fast-finish a purely visual Settling phase so consecutive drags never stall.
-                if self.phase() == ReorderPhase::Settling {
-                    self.finish_to_idle(engine);
-                }
-                if self.phase() != ReorderPhase::Idle {
+                if !self.ready_to_lift(engine) {
                     return (false, out);
                 }
                 let Some(handle) = hit_chain
                     .iter()
                     .find_map(|nid| self.handles.get(nid))
                     .filter(|h| !h.disabled)
-                    .cloned()
                 else {
                     return (false, out);
                 };
@@ -789,12 +811,7 @@ impl ReorderSession {
                 if !slot.height.is_finite() || slot.height <= 0.0 {
                     return (false, out);
                 }
-                let origin_rect = [
-                    list.document_x,
-                    list.document_y() + slot.y,
-                    list.viewport_size[0],
-                    slot.height,
-                ];
+                let origin_rect = list.slot_rect(pos);
                 let next_key = list.next_key(pos);
                 self.armed = Some(ArmedState {
                     row_x: 0.,
@@ -825,7 +842,8 @@ impl ReorderSession {
                     }
                     let dx = root_x - armed.grab[0];
                     let dy = root_y - armed.grab[1];
-                    let activate = if armed.group.is_some() {
+                    let tiles = tiles::grid(&self.lists, armed.origin_list_node).is_some();
+                    let activate = if armed.group.is_some() || tiles {
                         dx.hypot(dy) >= slop
                     } else {
                         // Single-list vertical dominance so horizontal swipe-to-delete wins cleanly.
@@ -839,7 +857,11 @@ impl ReorderSession {
                         return (false, out);
                     }
                     let armed = self.armed.take().unwrap();
-                    let init_dx = if armed.group.is_some() { dx } else { 0.0 };
+                    let init_dx = if armed.group.is_some() || tiles {
+                        dx
+                    } else {
+                        0.0
+                    };
                     let before_drop =
                         self.lists[&armed.origin_list_node].neighbors(&armed.origin_key, None);
                     let mut samples = [(0.0, 0.0, 0.0); 7];
@@ -891,7 +913,8 @@ impl ReorderSession {
                         return (false, out);
                     }
                     drag.pointer = [root_x, root_y];
-                    drag.dx = if drag.group.is_some() {
+                    let tiles = tiles::grid(&self.lists, drag.origin_list_node).is_some();
+                    drag.dx = if drag.group.is_some() || tiles {
                         root_x - drag.grab[0]
                     } else {
                         0.0
@@ -1211,12 +1234,26 @@ impl ReorderSession {
 
     /// Samples the additive Y displacement offset for `row_node` (`0.0` when idle).
     pub fn sibling_offset(&self, row_node: u64, engine: &Engine) -> f64 {
+        self.sibling_translation(row_node, engine)
+            .map_or(0., |v| v.y)
+    }
+
+    /// Samples how far `row_node` has moved on each axis to make room. Only a tile moves sideways.
+    pub fn sibling_shift(&self, row_node: u64, engine: &Engine) -> [f64; 2] {
+        self.sibling_translation(row_node, engine)
+            .map_or([0.0; 2], |v| [v.x, v.y])
+    }
+
+    fn sibling_translation(&self, row_node: u64, engine: &Engine) -> Option<Value> {
         if !self.seeded_siblings.contains(&row_node) {
-            return 0.0;
+            return None;
         }
-        engine
-            .value(REORDER_OFFSET_NODE_BIT | row_node, Property::Translate)
-            .map_or(0.0, |v| v.y)
+        engine.value(REORDER_OFFSET_NODE_BIT | row_node, Property::Translate)
+    }
+
+    /// Whether an item can move sideways to make room.
+    pub fn has_grid(&self) -> bool {
+        self.lists.values().any(ReorderListDesc::is_grid)
     }
 
     /// Returns all row node IDs currently tracked for sibling reorder displacement.

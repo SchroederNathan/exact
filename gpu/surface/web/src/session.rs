@@ -95,7 +95,7 @@ impl Session {
     pub fn new(row: Row) -> *mut Self {
         Box::into_raw(Box::new(Self {
             row,
-            link: Link::new(Arc::new(|| {})),
+            link: Link::new(Arc::new(|| host::wake())),
             surface: None,
             failed: None,
             passed: false,

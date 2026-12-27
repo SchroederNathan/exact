@@ -21,7 +21,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let Some(session) = &mut self.session else {
             return Ok(None);
         };
-        session.prepare_geometry(&mut self.view.status, || self.window.geometry())?;
+        Self::settle_geometry(session, &mut self.view, &self.window)?;
         #[cfg(all(exact_native, exact_host_appkit, not(exact_core_no_std)))]
         let offer_end = self.window.reveals_element();
         #[cfg(all(exact_native, any(not(exact_host_appkit), exact_core_no_std)))]
@@ -56,9 +56,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             self.expire_placements();
         }
         #[cfg(exact_native)]
-        let moved = self
-            .place_lists(offer_end)
-            .map_err(|v| format!("list viewport measurement refused: {v:?}"))?;
+        let moved = self.place_and_read_lists(offer_end)?;
         #[cfg(any(exact_orientationlock, feature = "development"))]
         self.refresh_orientation();
         // Include rows prepared by list placement before the walk consumes them.
@@ -82,6 +80,47 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             self.orientation.seen.clear();
         }
         Ok(next)
+    }
+
+    fn settle_geometry(
+        session: &mut Session<DATA, SELECT>,
+        view: &mut PublicationState<SELECT>,
+        window: &WindowState,
+    ) -> Result<(), String> {
+        let numbers = &view.numbers;
+        #[cfg(exact_core_no_std)]
+        let _ = numbers;
+        session.prepare_geometry(
+            &mut view.status,
+            || window.geometry(),
+            |_session, _id| {
+                #[cfg(not(exact_core_no_std))]
+                return Self::travel(_session, numbers, _id);
+                #[cfg(exact_core_no_std)]
+                [0.; 2]
+            },
+        )
+    }
+
+    /// Place the lists. The rows that show are known once the placed rows are measured, and an
+    /// answer about them can change the rows again.
+    #[cfg(exact_native)]
+    fn place_and_read_lists(&mut self, offer_end: bool) -> Result<bool, String> {
+        let mut moved = false;
+        for _ in 0..3 {
+            moved |= self
+                .place_lists(offer_end)
+                .map_err(|v| format!("list viewport measurement refused: {v:?}"))?;
+            let Some(session) = self.session.as_mut().filter(|s| s.reads_visible_rows()) else {
+                break;
+            };
+            let before = session.reader().epoch();
+            Self::settle_geometry(session, &mut self.view, &self.window)?;
+            if session.reader().epoch() == before {
+                break;
+            }
+        }
+        Ok(moved)
     }
 
     pub(crate) fn map_calls<T>(
@@ -142,6 +181,18 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             self.timing.clock = Some(clock);
             Verdict::Accepted
         }
+    }
+
+    fn present_frames(&mut self, interval_ms: f64) -> Verdict {
+        #[cfg(not(exact_core_no_std))]
+        if interval_ms.is_finite() && interval_ms >= 0. {
+            if interval_ms != self.log.frame_ms() {
+                self.log.frames.get_or_insert_default().interval_ms = interval_ms;
+            }
+            return Verdict::Accepted;
+        }
+        let _ = interval_ms;
+        Verdict::AppRefused
     }
 
     fn deadline(&self) -> Option<Deadline> {

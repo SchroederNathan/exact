@@ -124,23 +124,34 @@ pub fn lower_linked(
     })
 }
 
-/// Append the selected steps to the product source without linking the resolver.
+/// Append the selected steps to the product source without linking the resolver. A list
+/// callback that `natives` can write is a call of its function.
 pub fn write_linked_body(
     bytes: &[u8],
     plan: Option<&Plan>,
     shares: bool,
+    natives: &mut native::link::Functions,
     source: &mut String,
 ) -> Result<(), String> {
     use core::fmt::Write;
     let mut names = Vec::new();
-    let steps = resolve_symbols(bytes, plan, |op, _, name| {
-        names.push(linked_name(op, name, shares))
+    let steps = resolve_symbols(bytes, plan, |op, call, name| {
+        names.push((op, call, linked_name(op, name, shares)))
     })?;
+    let linked = names.iter().zip(&steps);
+    let linked: Vec<_> = linked
+        .map(|((op, call, _), step)| native::link::Linked::new(*op, *call, step))
+        .collect();
     source.push_str("&[\n");
-    for (step, name) in steps.iter().zip(names) {
+    for (at, (step, (op, _, name))) in steps.iter().zip(names).enumerate() {
+        let native = match (plan, op) {
+            (Some(plan), Opcode::Map | Opcode::Filter) => natives.callback(plan, &linked, at),
+            _ => None,
+        };
+        let run = native.unwrap_or_else(|| format!("exact_core_eval::{name}"));
         writeln!(
             source,
-            "    exact_core_eval::Step {{ run: exact_core_eval::{name}, pc: {}, operand: {} }},",
+            "    exact_core_eval::Step {{ run: {run}, pc: {}, operand: {} }},",
             step.pc, step.operand
         )
         .unwrap();

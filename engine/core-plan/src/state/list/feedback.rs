@@ -923,7 +923,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             let last_top = index.prefix(index.len().saturating_sub(1)).unwrap_or(0.0);
             hi = hi.min(last_top - height - band - 1.0);
         }
-        (lo < hi).then_some((lo + index.leading(), hi + index.leading()))
+        let quiet = (lo + index.leading(), hi + index.leading());
+        (lo < hi)
+            .then_some(quiet)
+            .and_then(|quiet| self.visible_quiet(id, quiet))
     }
 
     pub fn rearm_window(&mut self, id: SlotId, kind: EventKind) {

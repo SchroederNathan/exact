@@ -278,3 +278,87 @@ export { save, __exactLocalPump };"#;
     assert!(app.session.complete_local_call(ticket, Some(answer), 3));
     assert_eq!(app.answered()[1], "Saved asked second");
 }
+
+/// TypeScript reads the code of a module's failure in a resource and in a mutation.
+#[cfg(exact_android_open_url)]
+#[test]
+fn a_module_failure_keeps_its_code() {
+    use std::ffi::c_void;
+    use std::ptr::null;
+    extern "C" {
+        fn Java_exact_android_LocalCalls_complete(
+            env: *const c_void,
+            class: *const c_void,
+            session: i64,
+            id: i64,
+            reply: *const c_void,
+            failure: i32,
+            now: i64,
+        ) -> u8;
+    }
+    let app = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| {
+        let path = app.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    let config = r#"{"app":{"id":"example.probe","name":"Probe"},"packages":["local/probe"]}"#;
+    write("app.json", config);
+    let module = "module:\n  async read(label: string) -> string\n";
+    write("modules/probe/module.contract", module);
+    let calls = "import { read } from \"local/probe\";\nexport async function save(url: string) { try { return await read({ label: url }); } catch (e) { return `code ${(e as { code?: string }).code}`; } }";
+    write("app.ts", calls);
+    let plan = contract::compile_path(&write("app.contract", CONTRACT)).unwrap();
+    // What `exact-ts-build` makes of the import above.
+    let source = r#"let finish;
+function save(url) {
+    __exact_turn_host("local/probe#read", JSON.stringify({ label: url }));
+    return new Promise((resolve) => { finish = resolve; });
+}
+function __exactLocalPump() {
+    const reply = __exact_turn_host("poll", "");
+    if (!reply) return false;
+    const coded = reply.charAt(2) === "!";
+    finish("code " + (coded ? reply.slice(3, reply.indexOf(" ")) : undefined));
+    return true;
+}
+export { save, __exactLocalPump };"#;
+    let exports = ["save", "__exactLocalPump"];
+    for (failure, code) in [(2, "TooLarge"), (0, "undefined")] {
+        let mut app = boot(&plan, source, &exports, &[], Box::new(|_, _| None));
+        let fail = |app: &mut App, label: &str| {
+            let (ticket, _) = wire::local_call(
+                &app.session.take_local_calls(),
+                "local/probe",
+                "read",
+                Value::list(vec![Value::record(vec![Value::from(label)])]),
+            );
+            let (none, session) = (null(), &raw mut app.session as i64);
+            // SAFETY: the handle is a live session, and a null reply reads nothing from the environment.
+            let accepted = unsafe {
+                Java_exact_android_LocalCalls_complete(
+                    none,
+                    none,
+                    session,
+                    ticket as i64,
+                    none,
+                    failure,
+                    3,
+                )
+            };
+            assert_eq!(accepted, 1);
+        };
+        fail(&mut app, "https://127.0.0.1:4433/preview");
+        let delta = app.session.take_and_acknowledge_delta().unwrap();
+        app.mirror.apply(&delta);
+        app.press("save");
+        app.wake();
+        fail(&mut app, "https://127.0.0.1:4433/items");
+        let shown = app.answered();
+        assert_eq!(
+            shown[..2],
+            [format!("Preview code {code}"), format!("Saved code {code}")]
+        );
+    }
+}

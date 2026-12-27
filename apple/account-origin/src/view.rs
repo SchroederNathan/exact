@@ -97,10 +97,14 @@ impl View {
         unsafe { self.origin.as_mut() }
     }
 
+    fn shown(&mut self) -> Result<&mut ViewEngine, String> {
+        let mount = self.mount;
+        self.origin().engine_for(mount)
+    }
+
     /// Run `f` on the view's engine, keeping its refusal for `exact_account_view_error`.
     fn call<T>(&mut self, f: impl FnOnce(&mut ViewEngine) -> Result<T, String>) -> Option<T> {
-        let mount = self.mount;
-        let result = self.origin().engine_for(mount).and_then(f);
+        let result = self.shown().and_then(f);
         self.remember(result)
     }
 
@@ -109,9 +113,13 @@ impl View {
     fn run(&mut self) -> bool {
         let ran = self.run_engine();
         if ran {
-            self.origin().woke();
+            self.post_released();
         }
         ran
+    }
+
+    fn post_released(&mut self) {
+        self.origin().woke();
     }
 
     /// Forget every turn the engine recorded: the host reads none back.
@@ -165,6 +173,8 @@ macro_rules! entry {
 }
 
 include!("../../src/origin_view.rs");
+
+measured_entries!("exact_account_view_");
 
 #[cfg(exact_canvas_images)]
 entry!(exact_account_view_image_sizes(v, records: *const exact_scene::NaturalImageSize, n: usize, arena: *const u8, len: usize) -> bool {

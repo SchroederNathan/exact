@@ -186,7 +186,7 @@ pub(crate) fn pages(plan: &Plan) -> Option<Pages> {
 }
 
 /// The elements of `group` that an action with row key `key` can mean.
-fn targets(covers: bool) -> &'static str {
+pub(crate) fn targets(covers: bool) -> &'static str {
     choose(
         covers,
         "commandTargets(group,key)",

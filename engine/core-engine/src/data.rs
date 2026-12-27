@@ -704,7 +704,13 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             Ok(slots) => {
                 windows.append(self.project_changes(&slots, false));
                 let mut writes = Vec::new();
-                self.append_writes(&slots, &mut writes);
+                #[cfg(not(exact_core_no_std))]
+                let held = exact_core::keyed::tree::REFRESHES && self.hold_writes(&slots);
+                #[cfg(exact_core_no_std)]
+                let held = false;
+                if !held {
+                    self.append_writes(&slots, &mut writes);
+                }
                 (Verdict::Accepted, writes)
             }
             Err(error) => {
@@ -736,6 +742,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             None
         };
         let cutoff = live_start.map_or(end, |sample| end.min(sample));
+        #[cfg(not(exact_core_no_std))]
+        let frame_ms = if live { self.log.frame_ms() } else { 0. };
+        #[cfg(exact_core_no_std)]
+        let frame_ms = 0.;
+        #[cfg(not(exact_core_no_std))]
+        self.meet_frame(armed.map(|(arm, _)| arm), cutoff, frame_ms);
         // A host presents once per batch. An authored test presents between firings.
         #[cfg(not(exact_core_no_std))]
         let mut refresh_frames = true;
@@ -794,6 +806,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                             live: live_start.map(|s| exact_engine_api::LiveClockStep {
                                 cutoff_ms: cutoff,
                                 samples: vec![s],
+                                frame_ms,
                             }),
                             arrival,
                         })),
@@ -837,7 +850,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 if let Some(session) = self.session.as_mut() {
                     clock_arm::advance_to(session, done);
                     for &(pos, due, at) in &live_fired {
-                        session.reschedule_live_due(due, at, done, cutoff);
+                        session.reschedule_live_due(due, at, done, cutoff, frame_ms);
                         if let Some(turn) = self.log.turns.get_mut(pos) {
                             if let Cause::ClockFired(firing) = &mut turn.cause {
                                 if let Some(live_info) = firing.live.as_mut() {
@@ -863,15 +876,16 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         step: ClockStep,
     ) -> Verdict {
         let live = firing.live.is_some();
-        let (cutoff, start_now, end_now) = match &firing.live {
+        let (cutoff, start_now, end_now, frame_ms) = match &firing.live {
             Some(info) => {
                 let [start, .., end] = info.samples.as_slice() else {
                     return Verdict::StaleGeneration;
                 };
-                (info.cutoff_ms, *start, *end)
+                (info.cutoff_ms, *start, *end, info.frame_ms)
             }
-            None => (firing.now_ms, firing.now_ms, firing.now_ms),
+            None => (firing.now_ms, firing.now_ms, firing.now_ms, 0.),
         };
+        self.meet_frame(Some(&firing.arm), cutoff, frame_ms);
         self.sync_geometry_frames();
         let session = self.session.as_mut().expect("open session");
         let scheduled = session.due_for_clock(live).filter(|(at, _)| *at <= cutoff);
@@ -888,7 +902,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let session = self.session.as_mut().unwrap();
             clock_arm::advance_to(session, end_now);
             if let Some((at, due)) = scheduled {
-                session.reschedule_live_due(due, at, end_now, cutoff);
+                session.reschedule_live_due(due, at, end_now, cutoff, frame_ms);
             }
         }
         let verdict = self.record_turn(

@@ -63,11 +63,14 @@ impl ClipboardWriter {
     }
 
     pub fn finish(&mut self, request: u64, succeeded: bool) -> bool {
-        let reply = if succeeded {
-            Ok(Value::Null)
-        } else {
-            Err("PASTEBOARD_WRITE_FAILED".into())
-        };
+        self.finish_with(
+            request,
+            succeeded.then_some(()).ok_or("PASTEBOARD_WRITE_FAILED"),
+        )
+    }
+
+    pub fn finish_with(&mut self, request: u64, result: Result<(), &str>) -> bool {
+        let reply = result.map(|()| Value::Null).map_err(str::to_owned);
         self.door
             .deliver_reply(&mut self.coordinators, request, &reply)
             .is_ok()

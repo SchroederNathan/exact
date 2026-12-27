@@ -433,6 +433,7 @@ impl Site<'_> {
             if themed {
                 tokens.insert(style.name(), value.text().to_string());
             }
+            css.text = crate::native_caption::place(plan, node_site, style, css.text);
             let mut css = if style == StyleId::Display {
                 census.frame_sizing.display(node_site, css.text)
             } else if style == StyleId::TextColor {

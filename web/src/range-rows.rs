@@ -375,7 +375,11 @@ pub(crate) fn plain_label(plan: &Plan, site: NodesId, tag: &str) -> Option<Butto
     labels.get(&site).copied()
 }
 
-fn sole_text(plan: &Plan, site: NodesId, node: &exact_plan::NodesRow) -> Option<BindingsId> {
+pub(crate) fn sole_text(
+    plan: &Plan,
+    site: NodesId,
+    node: &exact_plan::NodesRow,
+) -> Option<BindingsId> {
     let text = |id| {
         let b = plan.binding(id);
         b.kind == BindingKind::Prop && b.id == exact_kernel_style::PropId::Text as u16

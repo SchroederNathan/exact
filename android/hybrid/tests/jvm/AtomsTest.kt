@@ -140,6 +140,7 @@ object AtomsTest {
         val hit = checkNotNull(at(26f, 5f)) { "a press on a pill" }
         same(SAM, hit.atom?.source, "the pill under the finger")
         same(listOf(125f, 200f, 40f, 15f), listOf(hit.pressableX, hit.pressableY, hit.pressableW, hit.pressableH), "its box")
+        same(25f to 0f, hit.pressableBoxX to hit.pressableBoxY, "its place in the text")
         same(listOf(null, null, null), listOf(at(24f, 5f), at(26f, 16f), at(90f, 5f)), "beside it, below it and on a silent pill")
         node.flags = node.flags or FLAG_DISABLED
         same(null, at(26f, 5f), "a disabled text")

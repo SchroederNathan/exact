@@ -1,9 +1,9 @@
-//! The modes of a design: the values its axes take, and the colours that follow them. A
+//! The modes of a design: the values its axes take, and the colours that follow them or a
+//! dial that changes while the app runs. A
 //! colour is found by its token's name, so a literal that spells the default of a token, or
 //! another token with that default, keeps its own.
 use crate::{Declaration, StyleLink};
 use alloc::{boxed::Box, format, string::String, vec::Vec};
-use core::iter::repeat_n;
 use exact_core::{layout_seam::Modes, style_ir::StyleValue, CoreFault, Turn};
 use exact_plan::{BindingKind, BindingsRow, Code, Plan, ThemeRow, Value};
 
@@ -13,6 +13,9 @@ pub struct Moded {
     /// The declaration of each mode, as [`Modes`] packs one.
     pub by: Box<[u8]>,
     pub values: Box<[Declaration]>,
+    /// The formulas of the values that follow a dial.
+    #[cfg(exact_dials)]
+    pub dials: Box<[crate::dials::Dialed]>,
 }
 
 impl Moded {
@@ -20,6 +23,22 @@ impl Moded {
         Declaration::Moded(Box::new(Self {
             by: by.into(),
             values: values.into(),
+            #[cfg(exact_dials)]
+            dials: Box::default(),
+        }))
+    }
+
+    /// [`Moded::declare`] where a value follows a dial.
+    #[cfg(exact_dials)]
+    pub fn dialed(
+        by: &[u8],
+        values: Vec<Declaration>,
+        dials: Vec<crate::dials::Dialed>,
+    ) -> Declaration {
+        Declaration::Moded(Box::new(Self {
+            by: by.into(),
+            values: values.into(),
+            dials: dials.into(),
         }))
     }
 }
@@ -94,28 +113,46 @@ pub fn pin(p: &Plan, text: &str) -> StyleValue {
     Modes::pin(mask, mode)
 }
 
-/// Whether a mode changes this token, and the engine can follow it.
-pub fn follows(row: &ThemeRow) -> bool {
-    row.kind == 0 && row.slices.len != 0
+/// Whether a mode or a dial changes this token, and the engine can follow it.
+pub fn follows(p: &Plan, row: &ThemeRow) -> bool {
+    row.kind == 0 && (row.slices.len != 0 || dials(p, row))
 }
 
-/// The one-based row of the colour token `name` that a mode changes.
+fn dials(p: &Plan, row: &ThemeRow) -> bool {
+    #[cfg(exact_dials)]
+    return p.has_dials() && exact_color::dial::follows(p.str(row.value));
+    #[cfg(not(exact_dials))]
+    {
+        let _ = (p, row);
+        false
+    }
+}
+
+/// The one-based row of the colour token `name` that a mode or a dial changes.
 pub fn token(p: &Plan, name: &str) -> Option<u16> {
-    let at = (p.theme.iter()).position(|row| follows(&row) && p.str(row.name) == name)?;
+    let at = (p.theme.iter()).position(|row| follows(p, &row) && p.str(row.name) == name)?;
     u16::try_from(at + 1).ok()
 }
 
+/// The token's value in the modes of `tuple`. One that no axis changes has the same in all.
 pub fn slice<'p>(p: &'p Plan, row: &ThemeRow, tuple: usize) -> &'p str {
-    p.str(p.theme_slices[row.slices.start as usize + tuple].value)
+    p.str(match row.slices.len {
+        0 => row.value,
+        _ => p.theme_slices[row.slices.start as usize + tuple].value,
+    })
+}
+
+/// The token's distinct places for a value: one for each tuple, or a single one.
+pub fn slices<'p>(p: &'p Plan, row: &ThemeRow) -> impl Iterator<Item = &'p str> {
+    let row = row.clone();
+    (0..row.slices.len.max(1) as usize).map(move |tuple| slice(p, &row, tuple))
 }
 
 /// Whether the token still has the values that a product was built with.
 pub fn has_values(p: &Plan, name: &str, values: &[&str]) -> bool {
-    p.theme.iter().any(|row| {
-        p.str(row.name) == name
-            && row.slices.len as usize == values.len()
-            && (values.iter().enumerate()).all(|(tuple, value)| slice(p, &row, tuple) == *value)
-    })
+    p.theme
+        .iter()
+        .any(|row| p.str(row.name) == name && slices(p, &row).eq(values.iter().copied()))
 }
 
 /// The role that this token is in some mode, where a platform draws that role in the tint
@@ -128,9 +165,7 @@ pub fn tint<'p>(p: &'p Plan, row: &ThemeRow) -> Option<&'p str> {
             role.name.eq_ignore_ascii_case(name) && [role.ios, role.macos].contains(&"@tint")
         })
     };
-    (0..row.slices.len as usize)
-        .map(|tuple| slice(p, row, tuple))
-        .find(|text| tinted(text))
+    slices(p, row).find(|text| tinted(text))
 }
 
 /// Why a native host refuses the design: a mode changes a token other than a colour, or makes
@@ -139,7 +174,7 @@ pub fn tint<'p>(p: &'p Plan, row: &ThemeRow) -> Option<&'p str> {
 pub fn refusal(p: &Plan) -> Option<String> {
     let mut why = Vec::new();
     let tokens = (p.theme.iter())
-        .filter(|row| row.slices.len != 0 && !follows(row))
+        .filter(|row| row.slices.len != 0 && !follows(p, row))
         .map(|row| format!("`{}`", p.str(row.name)))
         .collect::<Vec<_>>();
     if !tokens.is_empty() {
@@ -148,7 +183,7 @@ pub fn refusal(p: &Plan) -> Option<String> {
             tokens.join(", ")
         ));
     }
-    for row in p.theme.iter().filter(|row| follows(row)) {
+    for row in p.theme.iter().filter(|row| follows(p, row)) {
         if let Some(role) = tint(p, &row) {
             why.push(format!(
                 "In a native app, a token that a mode changes needs its own colour in every mode. Replace `{role}` in `{}` with a colour such as `light-dark(#007aff, #0a84ff)`, or target the web.",
@@ -171,22 +206,47 @@ pub const INK: BindingsRow = BindingsRow {
 /// A token no text reads has no value in a product.
 pub(crate) fn open(p: &Plan, parse: Option<StyleLink>, window: u8) -> Modes {
     let mut inks = Vec::new();
-    let bits = bits(p);
-    if let Some(parse) = parse.filter(|_| p.theme.iter().any(|row| follows(&row))) {
-        for row in p.theme.iter() {
-            if !follows(&row) {
-                inks.extend(repeat_n(StyleValue::Auto, 1 << bits));
-                continue;
+    if let Some(parse) = parse.filter(|_| p.theme.iter().any(|row| follows(p, &row))) {
+        inks.extend(ink_texts(p).map(|text| {
+            let declared = text.and_then(|text| parse(p, &INK, &Value::str(text)));
+            match declared.as_ref().map(|declared| &declared.in_modes()[0]) {
+                Some(Declaration::Set(value)) => *value,
+                _ => StyleValue::Auto,
             }
-            inks.extend(tuples(p).map(|tuple| {
-                match parse(p, &INK, &Value::str(slice(p, &row, tuple))) {
-                    Some(Declaration::Set(value)) => value,
-                    _ => StyleValue::Auto,
-                }
-            }));
-        }
+        }));
     }
-    Modes::new(window, bits, inks)
+    #[allow(unused_mut)]
+    let mut modes = Modes::new(window, bits(p), inks);
+    #[cfg(exact_dials)]
+    if p.has_dials() {
+        modes.dials = crate::dials::initial(p);
+        modes.dialled = (p.theme.iter()).map(|row| dialled(p, &row)).collect();
+    }
+    modes
+}
+
+/// The dials that the colour of a token follows in some mode.
+#[cfg(exact_dials)]
+pub(crate) fn dialled(p: &Plan, row: &exact_plan::ThemeRow) -> exact_core::layout_seam::DialSet {
+    let mut dials = 0;
+    for text in slices(p, row).filter(|_| row.kind == 0) {
+        exact_color::dial::replaced(text, |_, _, name| {
+            let dial = p.dials.iter().position(|dial| p.str(dial.name) == name);
+            let dial = dial.and_then(|dial| u8::try_from(dial).ok());
+            dials |= dial.map_or(0, exact_core::layout_seam::dial_set);
+            None
+        });
+    }
+    dials
+}
+
+/// What a text reads for each token in each packed mode, in the order of [`Modes::inks`].
+/// None for a token that nothing changes.
+pub(crate) fn ink_texts(p: &Plan) -> impl Iterator<Item = Option<&str>> {
+    p.theme.iter().flat_map(move |row| {
+        let follows = follows(p, row);
+        tuples(p).map(move |tuple| follows.then(|| slice(p, row, tuple)))
+    })
 }
 
 /// Take each `setMode` from a turn's commands. The last one on an axis stands, and one the

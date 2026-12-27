@@ -198,6 +198,27 @@ pub(in super::super) fn present<const SELECT: u32>(
         if let Some(tr) = crate::carried::transform_row(node, paint, presentation) {
             side(sides, tr);
         }
+    } else if cfg!(exact_android_canvas) {
+        // The gesture's row has the values of this box. Send only how they change.
+        const TIMED: u32 = 1 | 4 | 128;
+        if let Some(tr) = crate::carried::transform_row(node, paint, presentation)
+            .filter(|tr| tr.transitions & TIMED != 0)
+        {
+            side(
+                sides,
+                exact_scene::Transform {
+                    node,
+                    scale: 1.,
+                    scale_y: 1.,
+                    axis_z: 1.,
+                    transitions: tr.transitions & TIMED,
+                    scale_timing: tr.scale_timing,
+                    translate_timing: tr.translate_timing,
+                    rotate_timing: tr.rotate_timing,
+                    ..Default::default()
+                },
+            );
+        }
     }
     if let Some(press) = crate::carried::press_feedback_row(node, paint) {
         side(sides, press);

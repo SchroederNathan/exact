@@ -1,11 +1,12 @@
 //! The Rust interface of a provider that a session's worker runs, for every host that links one.
 use super::*;
 
-/// The host in a refusal, and whether its calls carry bytes.
+/// The host in a refusal, and whether its calls carry bytes, and optional arguments and lists.
 #[derive(Clone, Copy)]
 pub(super) struct Host {
     pub name: &'static str,
     pub bytes: bool,
+    pub nested: bool,
 }
 
 impl fmt::Display for Host {
@@ -26,6 +27,28 @@ impl Host {
             | TypeRef::Named { .. } => true,
             _ => false,
         }
+    }
+
+    /// The expression that reads an argument of type `ty` from the JSON value `v`.
+    fn read(self, ty: &TypeRef) -> Option<String> {
+        Some(match ty {
+            TypeRef::Bool => "v.as_bool()".into(),
+            TypeRef::Float { .. } => "v.as_f64()".into(),
+            TypeRef::Id { entity } => {
+                format!("v.as_str().map(|id| {}(id.to_owned()))", id_type(entity))
+            }
+            TypeRef::String { .. } => "v.as_str().map(str::to_owned)".into(),
+            TypeRef::Bytes { .. } if self.bytes => "v.to_bytes()".into(),
+            TypeRef::Option { inner } if self.nested => {
+                let inner = self.read(inner)?;
+                format!("if v.is_null() {{ Some(None) }} else {{ {inner}.map(Some) }}")
+            }
+            TypeRef::List { item, .. } if self.nested => {
+                let item = self.read(item)?;
+                format!("v.as_array().and_then(|v| v.iter().map(|v| {item}).collect())")
+            }
+            _ => return None,
+        })
     }
 
     /// The types to use instead of one that a refusal names.
@@ -177,22 +200,17 @@ pub(super) fn fields(
     args: &[FieldDecl],
 ) -> Result<(), String> {
     for field in args {
-        let read = match field.ty {
-            TypeRef::Bool => "as_bool()",
-            TypeRef::Float { .. } => "as_f64()",
-            TypeRef::Id { ref entity } => {
-                &format!("as_str().map(|id| {}(id.to_owned()))", id_type(entity))
-            }
-            TypeRef::String { .. } => "as_str().map(str::to_owned)",
-            TypeRef::Bytes { .. } if host.bytes => "to_bytes()",
-            _ => {
-                return Err(format!(
-                    "unsupported {host} argument {}.{}. Use {} or Id<T>",
-                    operation,
-                    field.name,
-                    host.scalars()
-                ))
-            }
+        let Some(read) = host.read(&field.ty) else {
+            let nested = match host.nested {
+                true => ", also optional or in a list",
+                false => "",
+            };
+            return Err(format!(
+                "unsupported {host} argument {}.{}. Use {} or Id<T>{nested}",
+                operation,
+                field.name,
+                host.scalars()
+            ));
         };
         if field.optional {
             return Err(format!(
@@ -202,7 +220,7 @@ pub(super) fn fields(
         }
         writeln!(
             out,
-            "{}: fields.get({:?}).and_then(|v|v.{}).ok_or(\"invalid module field\")?,",
+            "{}: fields.get({:?}).and_then(|v| {}).ok_or(\"invalid module field\")?,",
             snake_ident(&field.name),
             field.name,
             read

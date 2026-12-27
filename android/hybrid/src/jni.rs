@@ -84,6 +84,8 @@ mod placement;
 #[cfg(all(exact_native, exact_audio_reports))]
 mod player;
 mod raw;
+#[cfg(exact_event_streams)]
+mod streams;
 #[cfg(test)]
 mod strings_tests;
 #[cfg(exact_wakelock)]
@@ -1116,11 +1118,11 @@ session_jni!(Java_exact_android_Native_scroll(
 });
 
 session_jni!(Java_exact_android_Native_quietInterval(
-    env, session: &Session,
+    env, session: &mut Session,
     node: JInt,
     out_arr: JFloatArray,
 ) -> JBoolean, fallback(0), reject(out_arr.is_null()) {
-    let Some((lo, hi)) = session.quiet_interval(node as u32) else {
+    let Some((lo, hi)) = session.hand_quiet_interval(node as u32) else {
         return 0;
     };
     let pair = [lo, hi];
@@ -1253,7 +1255,7 @@ session_jni!(Java_exact_android_Native_nextDeadline(
     if !out_arr.is_null() {
         let len_fn: extern "C" fn(JNIEnv, JArray) -> JSize =
             std::mem::transmute(env_fn(env, FN_GET_ARRAY_LENGTH));
-        if len_fn(env, out_arr) < 2 {
+        if len_fn(env, out_arr) < 3 {
             return 0;
         }
     }
@@ -1262,12 +1264,20 @@ session_jni!(Java_exact_android_Native_nextDeadline(
         return 0;
     };
     if !out_arr.is_null() {
-        let pair = [scheduled.delay_ms, scheduled.at_ms];
+        let answer = [scheduled.delay_ms, scheduled.at_ms, scheduled.frame_ms];
         let set: extern "C" fn(JNIEnv, JDoubleArray, JSize, JSize, *const JDouble) =
             std::mem::transmute(env_fn(env, FN_SET_DOUBLE_ARRAY_REGION));
-        set(env, out_arr, 0, 2, pair.as_ptr());
+        set(env, out_arr, 0, 3, answer.as_ptr());
     }
     scheduled.token as JLong
+});
+
+#[cfg(any(not(exact_core_product), exact_clock))]
+session_jni!(Java_exact_android_Native_presentFrames(
+    _env, session: &mut Session,
+    interval_ms: JDouble,
+) -> (), fallback(()) {
+    session.present_frames(interval_ms);
 });
 
 #[cfg(any(not(exact_core_product), exact_clock))]
@@ -1368,19 +1378,21 @@ session_jni!(Java_exact_android_LocalCalls_complete(
     env, session: &mut Session,
     id: JLong,
     reply: JByteArray,
-    target_gone: JBoolean,
+    failure: JInt,
     now: JLong,
 ) -> JBoolean, fallback(0) {
-    if target_gone != 0 {
-        return session.lose_command_target(id as u64, now as u64) as JBoolean;
-    }
     // Kotlin sends null for a call that failed.
     let bytes = if reply.is_null() {
         None
     } else {
         read_byte_array(env, reply)
     };
-    session.complete_local_call(id as u64, bytes, now as u64) as JBoolean
+    let failure = match failure {
+        1 => Some("targetGone"),
+        2 => Some("TooLarge"),
+        _ => None,
+    };
+    session.answer_local_call(id as u64, bytes.ok_or(failure), now as u64) as JBoolean
 });
 
 #[cfg(all(exact_local_calls, not(exact_no_module_calls), feature = "app-modules"))]

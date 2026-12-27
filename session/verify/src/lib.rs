@@ -480,11 +480,36 @@ fn walked(
         Some(exact) if exact.starts_with("@exact/") => exact.to_string(),
         _ => id.to_string(),
     };
-    let mut reached_packages: BTreeSet<String> =
-        plan.modules.iter().map(|m| package(plan.str(m.package))).collect();
+    // Importing a type loads every declaration of its interface. The plan has the calls, views,
+    // surfaces and events that the app and its `app.ts` use, including those the walk does not
+    // reach.
+    let mut reached_packages: BTreeSet<String> = plan
+        .modules
+        .iter()
+        .map(|m| m.package)
+        .chain(plan.views.iter().map(|v| v.package))
+        .chain(plan.module_events.iter().map(|e| e.package))
+        .map(|id| package(plan.str(id)))
+        .collect();
     if let Some((file, _)) = &program {
+        let mut declared = BTreeSet::new();
         for m in &file.modules {
-            reached_packages.insert(m.package.clone());
+            let id = package(&m.package);
+            // The plan names a package's surface `<package>:<canvas id>`.
+            let drawn =
+                |name| plan.str(name).strip_prefix(&*id).is_some_and(|r| r.starts_with(':'));
+            if m.kind == contract_syntax::ModuleKind::Surface
+                && plan.surfaces.iter().any(|s| drawn(s.name))
+            {
+                reached_packages.insert(id);
+            } else {
+                declared.insert(id);
+            }
+        }
+        for id in declared.difference(&reached_packages) {
+            world.push(format!(
+                "interface `{id}` declares names but has no native operation in the plan"
+            ));
         }
     }
     if !reached_packages.is_empty() || !options.modeled_protocols.is_empty() {

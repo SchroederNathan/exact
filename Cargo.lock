@@ -1670,6 +1670,7 @@ dependencies = [
 name = "exact-apple-auth"
 version = "0.1.0"
 dependencies = [
+ "exact-apple-keychain",
  "exact-auth-oauth",
  "exact-auth-test-idp",
  "exact-secrets",
@@ -1764,6 +1765,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-apple-keychain"
+version = "0.1.0"
+dependencies = [
+ "exact-grants",
+ "libc",
+ "tempfile",
+]
+
+[[package]]
 name = "exact-apple-origin"
 version = "0.1.0"
 dependencies = [
@@ -1792,6 +1802,7 @@ dependencies = [
  "contract",
  "core-foundation",
  "core-foundation-sys",
+ "exact-apple-keychain",
  "exact-canvas",
  "exact-core",
  "exact-core-engine",
@@ -2094,6 +2105,8 @@ dependencies = [
  "exact-engine-carrier",
  "exact-filesystem",
  "exact-governs",
+ "exact-grants",
+ "exact-js-ibex-compile",
  "exact-js-ts-build",
  "exact-linux-api",
  "exact-location",
@@ -2255,6 +2268,7 @@ dependencies = [
  "contract-difftest",
  "exact-apple-session",
  "exact-canvas",
+ "exact-color",
  "exact-core",
  "exact-core-eval",
  "exact-core-fetch",
@@ -2359,6 +2373,7 @@ name = "exact-core-link"
 version = "0.1.0"
 dependencies = [
  "contract",
+ "exact-color",
  "exact-core",
  "exact-core-eval",
  "exact-core-fetch",
@@ -2379,6 +2394,7 @@ name = "exact-core-plan"
 version = "0.1.0"
 dependencies = [
  "contract",
+ "exact-color",
  "exact-core",
  "exact-core-data",
  "exact-core-eval",
@@ -2396,6 +2412,7 @@ dependencies = [
  "exact-scroll-placement",
  "libm",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -2428,6 +2445,7 @@ dependencies = [
  "exact-js-value",
  "exact-num",
  "exact-plan",
+ "exact-schema",
  "serde_json",
 ]
 
@@ -3439,6 +3457,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "toml",
 ]
 

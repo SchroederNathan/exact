@@ -1,5 +1,5 @@
-//! The actions that wait for the result of a reveal (LLP 1070.000 §1) or of a selection
-//! (LLP 1258.001 D3.3).
+//! The actions that wait for the result of a reveal (LLP 1070.000 §1), of a selection
+//! (LLP 1258.001 D3.3) or of a motion (LLP 1172.012 E13).
 use super::*;
 use alloc::rc::{Rc, Weak};
 
@@ -39,6 +39,13 @@ impl Waiting {
     }
 }
 
+/// The `id` of the element whose motion `command` waits for, and the values that its action gets.
+#[cfg(exact_motion_results)]
+pub(super) fn moved(command: &str, mut args: Vec<Value>) -> (Option<Value>, Vec<Value>) {
+    let moves = command.starts_with(exact_plan::MOTION_THEN) && !args.is_empty();
+    (moves.then(|| args.remove(0)), args)
+}
+
 /// The host's `selected start end`.
 fn selected(answer: &str) -> Option<(&str, [f64; 2])> {
     let mut words = answer.split(' ');
@@ -57,6 +64,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let waiting = self.state.as_mut().map(|s| &mut s.reveals.reveals);
         if let Some(reveal) = waiting.and_then(|w| w.iter_mut().find(|r| r.ticket == ticket)) {
             reveal.row = row;
+        }
+    }
+
+    /// The motion of `ticket` was superseded, so its action never runs.
+    #[cfg(exact_motion_results)]
+    pub fn forget_motion(&mut self, ticket: u32) {
+        if let Some(state) = self.state.as_mut() {
+            state.reveals.reveals.retain(|r| r.ticket != ticket);
         }
     }
 
@@ -87,7 +102,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         };
         let state = self.state.as_mut()?;
         let mut args = reveal.held;
-        args.push(Value::str(outcome));
+        // The action of a motion runs only when it has finished, so there is nothing to tell.
+        if !cfg!(exact_motion_results) || !reveal.command.starts_with(exact_plan::MOTION_THEN) {
+            args.push(Value::str(outcome));
+        }
         args.extend(range.into_iter().flat_map(|(_, at)| at.map(Value::Number)));
         let context = {
             let lives = timers::instance_lives::<SELECT>(state, None);

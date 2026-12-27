@@ -1,7 +1,7 @@
 //! Device replies can arrive before the commit or during a later submission.
 use super::json_escape;
 use exact_game_render_core::ProducerRange;
-use exact_gpu_device::{Reply, ReplyBody, TimestampPool};
+use exact_gpu_device::{Reply, ReplyBody, SampleCount, TimestampPool};
 use std::borrow::Cow;
 use std::fmt::Write;
 use std::time::Duration;
@@ -151,6 +151,15 @@ impl FrameTimes {
                     let ordinal = range.range;
                     write!(out, r#"{{"range":{ordinal},"method":"{method}","producer":{name},"producer_id":{},"nanos":"#, range.producer_id).unwrap();
                     self.measurement(&mut out, time);
+                    if let Some(reason) = range.unsupported {
+                        write!(out, r#","reason":"{reason}""#).unwrap();
+                    }
+                    let samples = match range.samples {
+                        SampleCount::One => 1,
+                        SampleCount::Two => 2,
+                        SampleCount::Four => 4,
+                    };
+                    write!(out, r#","samples":{samples}"#).unwrap();
                     out.push('}');
                 }
                 out.push(']');

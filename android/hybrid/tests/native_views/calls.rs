@@ -284,8 +284,62 @@ fn presents(source: &std::path::Path, text: &str) {
     assert!(!session.complete_local_call(ticket, None, 38));
 }
 
+/// The record that a press sends must match the one the generated Kotlin binding reads.
+#[test]
+fn clipboard_buttons_send_the_format_and_the_preview_flag() {
+    use exact_plan::Value;
+    let app = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/packages/clipboard/tests/sensitive/app.contract");
+    let plan = contract::compile_path_for_build(&app, Default::default(), Some("android"))
+        .unwrap()
+        .compiled
+        .0
+        .unwrap()
+        .0;
+    for (button, name, fields) in [
+        (
+            "total",
+            "writeHtml",
+            vec![
+                Value::NONE,
+                Value::str("<b>Total</b> 42<script>alert(1)</script>"),
+                Value::NONE,
+                Value::some(Value::str("Total 42")),
+            ],
+        ),
+        (
+            "code",
+            "writeText",
+            vec![
+                Value::NONE,
+                Value::some(Value::Bool(true)),
+                Value::str("Secret 314159"),
+            ],
+        ),
+    ] {
+        let mut session = Session::boot(
+            &plan.encode(),
+            77,
+            viewport(),
+            SafeAreaInsets::default(),
+            FixedMeasure,
+        )
+        .unwrap();
+        let mut mirror = Mirror::default();
+        mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+        let node = mirror.by_test_id(button).unwrap();
+        assert!(session.press(mirror.revision, node, mirror.nodes[&node].generation, 10));
+        super::wire::local_call(
+            &session.take_local_calls(),
+            "local/@exact/clipboard",
+            name,
+            Value::list(vec![Value::record(fields)]),
+        );
+    }
+}
+
 /// Kotlin answers with null for a call that failed, and with no bytes for one that it clears.
-/// It says apart when the view of a command was gone.
+/// A failure that has a code of its own reaches the app with it.
 #[cfg(exact_android_open_url)]
 #[test]
 fn a_failed_call_reaches_the_app() {
@@ -298,7 +352,7 @@ fn a_failed_call_reaches_the_app() {
             session: i64,
             id: i64,
             reply: *const c_void,
-            target_gone: u8,
+            failure: i32,
             now: i64,
         ) -> u8;
     }
@@ -309,7 +363,7 @@ fn a_failed_call_reaches_the_app() {
     let text = std::fs::read_to_string(&source).unwrap();
     assert!(text.contains(greeting));
     let plan = contract::compile_path_source(&source, &text.replace(greeting, problem)).unwrap();
-    for (target_gone, code) in [(0, "error"), (1, "targetGone")] {
+    for (failure, code) in [(0, "error"), (1, "targetGone"), (2, "TooLarge")] {
         let inset = SafeAreaInsets::default();
         let mut session =
             Session::boot(&plan.encode(), 77, viewport(), inset, FixedMeasure).unwrap();
@@ -323,15 +377,7 @@ fn a_failed_call_reaches_the_app() {
         let none = null();
         // SAFETY: the handle is a live session, and a null reply reads nothing from the environment.
         let accepted = unsafe {
-            Java_exact_android_LocalCalls_complete(
-                none,
-                none,
-                handle,
-                ticket,
-                none,
-                target_gone,
-                20,
-            )
+            Java_exact_android_LocalCalls_complete(none, none, handle, ticket, none, failure, 20)
         };
         assert_eq!(accepted, 1);
         mirror.apply(&session.take_and_acknowledge_delta().unwrap());

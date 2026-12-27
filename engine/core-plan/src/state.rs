@@ -30,6 +30,7 @@ pub use list::{PLACEMENT_PIXEL, PLACES};
 mod held;
 #[cfg(exact_localized)]
 mod locale;
+mod modals;
 mod mount;
 #[cfg(any(not(exact_core_product), exact_reveal_results))]
 mod reveals;
@@ -94,6 +95,7 @@ enum RegionChange {
     Whole {
         reads: Subscriptions<Value>,
         live: Instances<Value>,
+        refreshed: Refreshes,
         rows: Option<(crate::KeptLinks, Box<dyn core::any::Any>)>,
     },
     Rows(Box<dyn core::any::Any>),
@@ -101,6 +103,9 @@ enum RegionChange {
 }
 #[derive(Default)]
 struct State {
+    /// The text colours that follow a dial of the design.
+    #[cfg(exact_dials)]
+    dials: Option<Box<crate::dials::Inks>>,
     #[cfg(exact_localized)]
     locale: Option<Box<locale::Device>>,
     geometry: Option<Box<geometry::Samples>>,
@@ -145,7 +150,7 @@ struct State {
     /// After a `reset` the guards ask again once no mutation runs. An earlier request could reach
     /// the server before the one that signs out.
     guards_ask: bool,
-    open_modals: Vec<String>,
+    modals: modals::Modals,
     commands: Vec<(String, Vec<Value>)>,
     #[cfg(any(not(exact_core_product), exact_reveal_results))]
     reveals: reveals::Waiting,
@@ -487,7 +492,15 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         }
     }
     /// Reschedule a repeating live timer or polled source after a live completion sample.
-    pub fn reschedule_live_due(&mut self, due: crate::Due, nominal: f64, done: f64, cutoff: f64) {
+    /// A frame timer beats again after `frame_ms`, or at 60 Hz when it is zero.
+    pub fn reschedule_live_due(
+        &mut self,
+        due: crate::Due,
+        nominal: f64,
+        done: f64,
+        cutoff: f64,
+        frame_ms: f64,
+    ) {
         let Some(state) = self.state.as_mut() else {
             return;
         };
@@ -505,13 +518,21 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         .filter(|((i, _), t)| *i == index && t.fired == Some(nominal))
                     {
                         t.fired = None;
-                        timers::reschedule_live(row, &mut t.slot, nominal, done, cutoff);
+                        timers::reschedule_live(row, &mut t.slot, nominal, done, cutoff, frame_ms);
                     }
                 } else if let Some(slot) = state.timers.get_mut(index) {
-                    timers::reschedule_live(row, slot, nominal, done, cutoff);
+                    timers::reschedule_live(row, slot, nominal, done, cutoff, frame_ms);
                 }
             }
             _ => {}
+        }
+    }
+    /// The display presents a frame at `at`: a frame timer that beats within `reach` is due.
+    pub fn meet_frame(&mut self, at: f64, reach: f64) {
+        if const { SELECT & crate::TIMERS != 0 } {
+            if let Some(state) = self.state.as_mut() {
+                timers::meet_frame(state, &self.plan, at, reach);
+            }
         }
     }
     /// Advance the session clock. Schedulers run current-time work through the data book.
@@ -560,6 +581,28 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     }
 }
 
+/// The lists that a render refreshed in place.
+type Refreshes = Box<[exact_core::keyed::tree::Refreshed<Value>]>;
+
+/// Take the lists that `parts` refreshed, and count their work.
+fn refreshes(turn: &Turn<'_>, parts: Option<&mut Siblings<Value>>) -> Refreshes {
+    let refreshed = parts.map_or_else(Default::default, |parts| parts.take_refreshed());
+    turn.table_work().count(|count| {
+        for list in &refreshed {
+            count.rows_visited += list.len() as u64;
+            count.bindings_run += list.bindings() as u64;
+        }
+    });
+    refreshed
+}
+
+/// Whether to render every part after a refusal. A refreshed list can charge the budget more
+/// than its text takes, so only a render of every part tells whether the budget is spent.
+fn restarts(scope: &mut dyn Scope) -> bool {
+    exact_core::keyed::tree::REFRESHES
+        && (scope.siblings()).is_some_and(|(parts, reads)| parts.restart(reads))
+}
+
 impl MountedRegion {
     fn windows(&self) -> Option<&Windows> {
         self.program.downcast_ref::<Payload>().map(|p| &p.windows)
@@ -603,7 +646,11 @@ impl MountedRegion {
         let mut hook = borrowed
             .as_mut()
             .map(|s| &mut **s as &mut dyn exact_core_regions::template::Sole);
-        let (nodes, live) = render(source, p, image, previous, locals, &mut hook)?;
+        let mut rendered = render(source, p, image, previous, locals, &mut hook);
+        if rendered.is_err() && hook.is_none() && restarts(image) {
+            rendered = render(source, p, image, previous, locals, &mut hook);
+        }
+        let (nodes, live) = rendered?;
         Ok((nodes, live, None))
     }
 
@@ -666,10 +713,13 @@ impl MountedRegion {
             (links.fns.placed)(rows.as_mut(), turn, self.position.parent);
             (links, rows)
         });
+        let mut siblings = image.siblings.take();
+        let refreshed = refreshes(turn, siblings.as_deref_mut());
         Ok((
             RegionChange::Whole {
-                reads: Subscriptions::new(core::mem::take(&mut image.reads), image.siblings.take()),
+                reads: Subscriptions::new(core::mem::take(&mut image.reads), siblings),
                 live,
+                refreshed,
                 rows,
             },
             rendered,
@@ -722,9 +772,15 @@ impl MountedRegion {
     fn install_region(&mut self, change: RegionChange) {
         match change {
             RegionChange::Unread(writes) => self.live.install_unread(writes),
-            RegionChange::Whole { reads, live, rows } => {
+            RegionChange::Whole {
+                reads,
+                live,
+                refreshed,
+                rows,
+            } => {
                 self.reads = reads;
                 self.live = live;
+                self.live.install_refreshed(refreshed);
                 self.rows = rows;
             }
             RegionChange::Rows(patch) => {
@@ -825,10 +881,14 @@ fn install<const DATA: bool, const SELECT: u32>(
         #[cfg(any(not(exact_core_product), exact_reveal_results))]
         if exact_plan::command_result(&name).is_some() {
             let around = around.next().unwrap_or_default();
+            #[cfg(exact_motion_results)]
+            let (id, args) = reveals::moved(&name, args);
             let ticket = state.reveals.wait(&name, args, around);
-            state
-                .commands
-                .push((name, vec![Value::Number(ticket.into())]));
+            #[cfg_attr(not(exact_motion_results), allow(unused_mut))]
+            let mut sent = vec![Value::Number(ticket.into())];
+            #[cfg(exact_motion_results)]
+            sent.extend(id);
+            state.commands.push((name, sent));
             continue;
         }
         #[cfg(any(not(exact_core_product), exact_host_appkit, exact_key_routes))]
@@ -838,9 +898,12 @@ fn install<const DATA: bool, const SELECT: u32>(
         }
         if matches!(name.as_str(), "showModal" | "close") {
             if let Some(id) = args.first().and_then(Value::as_str) {
-                state.open_modals.retain(|existing| existing != id);
                 if name == "showModal" {
-                    state.open_modals.push(id.to_owned());
+                    state.modals.show(id);
+                } else {
+                    // A host that takes dialog commands reports the close itself.
+                    let keep = state.dialog_host.is_none();
+                    state.modals.close_from_action(id, keep);
                 }
             }
         }

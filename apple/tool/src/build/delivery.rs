@@ -621,6 +621,7 @@ pub(super) fn archive_command(
             account.is_some_and(|a| a.archive.list_selection),
             "-list-selection",
         ),
+        (account.is_some_and(|a| a.archive.geometry), "-geometry"),
         (
             account.is_some_and(|a| a.origin.account_windows),
             "-windows",
@@ -660,6 +661,7 @@ pub(super) fn archive_command(
                 super::NO_SYSTEM_SPACING,
             ),
             (account.archive.list_selection, "exact_list_selection"),
+            (account.archive.geometry, "exact_geometry_observers"),
         ]));
         let clipboard = app.account_clipboard;
         for feature in selected([

@@ -121,8 +121,12 @@ pub(crate) fn node_styles(
             declaration(node.style, id, plan)
         };
         let mut declaration = match declaration {
-            Ok(css) if id == StyleId::Display => census.frame_sizing.display(site as usize, css),
+            Ok(css) if id == StyleId::Display => {
+                let css = census.frame_sizing.display(site as usize, css);
+                crate::native_caption::place(plan, site as usize, id, css)
+            }
             Ok(css) => {
+                let css = crate::native_caption::place(plan, site as usize, id, css);
                 let gutter =
                     gutter_side(id) && plan.facts.replies.handle_sites.contains(&(site as usize));
                 element_spacing(tag, id, css, gutter)

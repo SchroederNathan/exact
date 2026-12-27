@@ -577,6 +577,74 @@ component App:
     }
 }
 
+#[test]
+#[ignore = "builds and launches a collection app"]
+fn a_scroller_answers_in_a_collection_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("app");
+    fs::create_dir(&app).unwrap();
+    fs::copy(
+        workspace_root().join("apps/notes/fixtures/local/app.json"),
+        app.join("app.json"),
+    )
+    .unwrap();
+    // The guide's example with forty rows and with one. The bars of the third scroller take 30
+    // points at each end.
+    let source = r#"type Note = { id: string }
+collection notes: Note key id origin:
+  order (id)
+component App:
+  state long = "none"
+  state short = "none"
+  state barred = "none"
+  action look:
+    long = (match scrollMetrics("feed") { case some(m) => `${m.clientHeight} ${m.scrollTop + m.clientHeight < m.scrollHeight}`, case none => "none" })
+    short = (match scrollMetrics("one") { case some(m) => `${m.clientHeight} ${m.scrollTop + m.clientHeight < m.scrollHeight}`, case none => "none" })
+    barred = (match scrollMetrics("bars") { case some(m) => `${m.clientHeight} ${m.scrollTop + m.clientHeight < m.scrollHeight}`, case none => "none" })
+  action sized(width: number, height: number):
+    look()
+  view:
+    column:
+      text long
+      text short
+      text barred
+      button "Look" press=look testId="look"
+      scroll id="feed" testId="feed" height=300 resize=sized scrollend=look:
+        for i in range(40) key=i:
+          text `Row ${i}`
+      scroll id="one" height=300 resize=sized:
+        text "Row"
+      scroll id="bars" height=300 -exact-scroll-content-inset="30px 0px":
+        column height=400
+      list virtualized=true height=100 estimated-item-height=48:
+        for note in notes:
+          row height=48:
+            text note.id
+"#;
+    fs::write(app.join("app.contract"), source).unwrap();
+    let host =
+        exact_macos::build::build_or_stamp_dev_host(&app, &dir.path().join("cache")).unwrap();
+    let read = |script: &str| -> Vec<String> {
+        let report = dir.path().join("probe.json");
+        let mut cmd = Command::new(&host.executable);
+        cmd.args(["--exact-background", "--exact-exit-after-probe"])
+            .args(["--exact-script", script, "--exact-probe"])
+            .arg(&report)
+            .arg("--exact-origin-dir")
+            .arg(dir.path().join("data"))
+            .arg("--exact-settings-dir")
+            .arg(dir.path().join("settings"));
+        assert!(run_probe_command(&host.executable, &mut cmd).success());
+        let probe = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+        let texts = probe_texts(&probe);
+        texts.iter().take(3).map(|text| text.to_string()).collect()
+    };
+    assert_eq!(read("")[..2], ["300 true", "300 false"], "the first layout");
+    assert_eq!(read("press:look"), ["300 true", "300 false", "240 true"]);
+    let end = read("scroll:feed:100000;scroll-settle:feed");
+    assert_eq!(end[0], "300 false", "at the end");
+}
+
 fn localized_window(declarations: &str, list: &str) {
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path().join("app");

@@ -7,11 +7,15 @@ use contract_syntax::{Attr, Expr, Node, Span, TemplatePart};
 /// `if` and `match`, which are not elements.
 pub(crate) fn check_nesting(tag: &str, parent: Option<&str>, span: Span) -> Result<(), LowerError> {
     let message = match (tag, parent) {
-        ("option", Some("select" | "optgroup")) | ("optgroup", Some("select")) => return Ok(()),
+        ("option", Some("select" | "optgroup" | "datalist")) | ("optgroup", Some("select")) => {
+            return Ok(())
+        }
         ("optgroup", Some("optgroup")) => {
             "an `optgroup` holds no other `optgroup`: put both directly in the `select`".into()
         }
-        ("option" | "optgroup", _) => format!("`{tag}` belongs in a `select`"),
+        ("option", _) => "`option` belongs in a `select` or a `datalist`".into(),
+        ("optgroup", _) => "`optgroup` belongs in a `select`".into(),
+        (_, Some("datalist")) => format!("a `datalist` holds `option`s, not `{tag}`"),
         (_, Some("select")) => format!("a `select` holds `option`s and `optgroup`s, not `{tag}`"),
         (_, Some("optgroup")) => format!("an `optgroup` holds `option`s, not `{tag}`"),
         _ => return Ok(()),
@@ -45,6 +49,68 @@ pub(crate) fn check_optgroup(
         return err(
             "lower-attr-value",
             "`optgroup` needs a `label`, the heading over its options: `optgroup label=\"Installed\":`",
+            span,
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn datalist_attr(name: &str) -> bool {
+    matches!(name, "id" | "testId") || name.starts_with("data-")
+}
+
+/// A `datalist` shows nothing itself, so it has the `id` that an `input` names and no look. An
+/// `option` in one is a suggestion: its field holds the value, and it has one line.
+pub(crate) fn check_datalist(
+    tag: &str,
+    parent: Option<&str>,
+    positional: &[Expr],
+    attrs: &[Attr],
+    children: &[Node],
+    span: Span,
+) -> Result<(), LowerError> {
+    if (tag, parent) == ("option", Some("datalist")) {
+        if positional.is_empty() && children.is_empty() && !attrs.iter().any(|a| a.name == "value")
+        {
+            return err(
+                "lower-option-value",
+                "an `option` of a `datalist` needs a `value` or a text: `option value=\"5\"`",
+                span,
+            );
+        }
+        if let Some(a) = attrs.iter().find(|a| a.name == "selected") {
+            return err(
+                "lower-attr-tag",
+                "an `option` of a `datalist` takes no `selected`: the `input` that names the list holds the value",
+                a.span,
+            );
+        }
+        if children.len() > 1 {
+            return err(
+                "lower-option-text",
+                "an `option` of a `datalist` has one line: a string or one `text`",
+                span,
+            );
+        }
+    }
+    if tag != "datalist" {
+        return Ok(());
+    }
+    if let Some(a) = attrs.iter().find(|a| !datalist_attr(&a.name)) {
+        return err(
+            "lower-attr-tag",
+            format!(
+                "`datalist` takes no `{}`: it shows nothing itself. It takes `id`, `testId` and `data-*`",
+                a.name
+            ),
+            a.span,
+        );
+    }
+    let named = |a: &Attr| a.name == "id" && matches!(&a.value, Expr::Str(id, _) if !id.is_empty());
+    if !attrs.iter().any(named) {
+        return err(
+            "lower-attr-value",
+            "a `datalist` needs a literal `id`, which an `input` names with `list`: `datalist id=\"goals\"` and `list=\"goals\"`",
             span,
         );
     }

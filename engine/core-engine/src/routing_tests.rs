@@ -1181,6 +1181,7 @@ component App:
 #[cfg(exact_native)]
 mod bottom_search_tests;
 mod covered_flow_tests;
+mod due_tests;
 #[cfg(exact_native)]
 mod header_links_tests;
 #[cfg(exact_native)]

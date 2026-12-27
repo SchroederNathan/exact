@@ -65,6 +65,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         self.session.is_some()
     }
 
+    /// The height of the window's viewport, as the host last reported it.
+    pub fn viewport_height(&self) -> f32 {
+        self.window.layout_env().viewport[1]
+    }
+
     /// The decoded plan this engine runs.
     pub fn plan(&self) -> &Plan {
         &self.plan
@@ -820,18 +825,20 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         self.push_input(event, secure, false, None, clock_arm::PostedOrder::Arrival)
     }
 
-    /// Kept turn records starting at `from` or the oldest record still kept.
+    /// Kept turn records starting at `from` or the oldest record still kept. A clock turn's
+    /// writes are only in `turns`.
     pub fn call_turn_heads(&self, from: u64) -> impl Iterator<Item = &Turn> + '_ {
         self.call_turns(from)
     }
 
-    /// Kept turn records starting at `from` or the oldest record still kept.
+    /// The heads of the kept turn records, as `call_turn_heads` gives them.
     pub fn call_turns(&self, from: u64) -> impl Iterator<Item = &Turn> + '_ {
-        let offset = usize::try_from(from.saturating_sub(self.log.forgotten)).unwrap_or(usize::MAX);
+        let offset =
+            usize::try_from(from.saturating_sub(self.log.forgotten())).unwrap_or(usize::MAX);
         self.log.turns.get(offset..).unwrap_or_default().iter()
     }
 
-    /// The newest kept turn record, if any.
+    /// The head of the newest kept turn record, if any.
     pub fn latest_turn(&self) -> Option<&Turn> {
         self.log.turns.last()
     }

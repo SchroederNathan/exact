@@ -941,9 +941,13 @@ extension SessionView {{
 #[test]
 fn grouped_row_lines_follow_the_label_and_card_lifetime() {
     // The image build links the leading-symbol test beside the painter.
-    let source = ["swift/GroupedLines", "image-pipeline/GroupedSymbol"]
-        .map(|name| fs::read_to_string(repo_root().join(format!("apple/{name}.swift"))).unwrap())
-        .concat();
+    let source = [
+        "swift/GroupedLines",
+        "image-pipeline/GroupedSymbol",
+        "list-placement/GroupedTitle",
+    ]
+    .map(|name| fs::read_to_string(repo_root().join(format!("apple/{name}.swift"))).unwrap())
+    .concat();
     let tmp = tempfile::tempdir().unwrap();
     let harness = repo_root().join("apple/tool/tests/appearance/GroupedLineProbe.swift");
     let source = source
@@ -971,8 +975,16 @@ fn grouped_row_lines_follow_the_label_and_card_lifetime() {
         ("edge", "? .separator : nil", "? .opaqueSeparator : nil"),
         ("direction", "row.flags & SceneFlag.layoutRtl != 0", "false"),
         ("symbol", "?.kind == 2", "?.kind != 0"),
+        ("title", "site.grouped_edges >> 31 != 0", "false"),
+        ("box", "frame.width == width ? 0 : frame.minX", "CGFloat(0)"),
+        (
+            "swipe",
+            "frame.width == width ? 0 : frame.minX",
+            "frame.minX",
+        ),
         ("top", "site.grouped_edges & 2 == 0", "true"),
         ("bottom", "site.grouped_edges & 4 == 0", "true"),
+        ("site", "for site in sites { changed(site.node) }", ""),
         ("retire", "old?.removeFromSuperlayer()", "_ = old"),
         ("offset", "force: descendants", "force: true"),
         ("ambiguous", "matches.count == 1", "!matches.isEmpty"),

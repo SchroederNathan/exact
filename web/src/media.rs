@@ -20,6 +20,8 @@ pub(crate) struct Media {
     picture_events: bool,
     /// A player names what the system's controls show.
     metadata: bool,
+    /// A video plays one part of its file.
+    parts: bool,
     /// A player names several files in `source` children.
     listed: bool,
     /// A player can go on in a hidden page.
@@ -36,6 +38,9 @@ impl Media {
         for (site, node) in plan.view_nodes() {
             media.enabled |= node.node_type == NodeType::Video as u8;
             media.metadata |= props::has_prop(plan, site, PropId::MediaTitle);
+            media.parts |= [PropId::StartTime, PropId::EndTime]
+                .iter()
+                .any(|id| props::has_prop(plan, site, *id));
             media.listed |= sources(plan, site, &node).next().is_some();
             media.sounds |=
                 playback && props::direct(plan, site, PropId::SemanticTag) == Some("audio");
@@ -190,6 +195,8 @@ pub(crate) fn row_field(plan: &Plan, node: &NodesRow, scope: &Scope) -> Result<S
             PropId::Volume => "volume",
             PropId::PlaybackRate => "playbackRate",
             PropId::CurrentTime => "currentTime",
+            PropId::StartTime => "startTime",
+            PropId::EndTime => "endTime",
             PropId::PreservesPitch => "preservesPitch",
             PropId::PlaybackVisibilityThreshold => "playbackVisibilityThreshold",
             PropId::Disablepictureinpicture => "disablepictureinpicture",
@@ -527,6 +534,7 @@ pub(crate) fn runtime(plan: &Plan, cold: ColdControls) -> String {
     let source = crate::routes::select_template(&source, "media.seek", selected.media_seek);
     let source = crate::routes::select_template(&source, "media.loads", early.loads());
     let media = &plan.facts.media;
+    let source = crate::routes::select_template(&source, "media.part", media.parts);
     let sounds = pick(media.sounds, "el.localName==='audio'||");
     let source = crate::routes::select_template(&source, "media.listed", media.listed);
     let source = crate::routes::select_template(&source, "media.session", media.metadata);

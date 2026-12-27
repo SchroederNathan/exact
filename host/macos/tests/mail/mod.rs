@@ -697,6 +697,12 @@ fn exercise_keys(worker: bool) {
         include_str!("release.contract"),
         include_str!("ReleaseWindow.swift"),
     );
+    exercise_list_fixture(
+        worker,
+        "Option",
+        include_str!("option.contract"),
+        include_str!("OptionWindow.swift"),
+    );
     // A key handler can remove the focused editor without requesting focus or blur.
     exercise_list_fixture(
         worker,
@@ -824,6 +830,19 @@ fn a_focused_list_answers_the_keys_of_a_table() {
             "Table",
             include_str!("list-keys.contract"),
             include_str!("ListKeysWindow.swift"),
+        );
+    }
+}
+
+#[test]
+#[ignore = "deletes the selected rows of a list by key and by menu in an offscreen AppKit window"]
+fn a_focused_list_answers_the_delete_command() {
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "Delete",
+            include_str!("list-delete.contract"),
+            include_str!("ListDeleteWindow.swift"),
         );
     }
 }

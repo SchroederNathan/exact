@@ -2,7 +2,7 @@
 
 # Build a website
 
-A website is an app directory with `app.json` and `app.contract`. Exact builds an HTML document for each route and adds script only where a page needs it. A site can [open without a connection](REFERENCE.md#open-without-a-connection) after one visit: add `"host": {"web": {"offline": true}}` to `app.json`. For a game, see [Package a game and its Contract HUD](#package-a-game-and-its-contract-hud).
+A website is an app directory with `app.json` and `app.contract`. Exact builds an HTML document for each route and adds script only where a page needs it. A site can [open without a connection](REFERENCE.md#open-without-a-connection) after one visit: add `"host": {"web": {"offline": true}}` to `app.json`. For a canvas that your own Rust and shaders draw, follow the [surface recipe](../contract/reference/docs/recipes/gpu-module.md). For a game, see [Package a game and its Contract HUD](#package-a-game-and-its-contract-hud).
 
 To have a coding agent build the site, replace the first line of this prompt with your idea.
 
@@ -122,15 +122,7 @@ component App:
 
 ## Elements and styles
 
-The [element and style reference](ELEMENTS-AND-STYLES.md) lists the HTML and CSS for each Contract spelling. See [text, dates, images and lists](ELEMENTS-AND-STYLES.md#text-dates-images-and-lists) for examples. Some properties, values and interactions have further limits. Omit unsupported CSS such as `text-underline-offset`. For build errors, see the [refusal codes](REFERENCE.md#refusals).
-
-### Forms
-
-Use `input type="text"` for one line and `textarea` for several. See [form controls](ELEMENTS-AND-STYLES.md#form-controls) to label fields, bind dates and times, and style color wells and sliders.
-
-### Colors, themes and animation
-
-Use `light-dark(light, dark)` to follow the color scheme. See [themes and animation](ELEMENTS-AND-STYLES.md#themes-and-animation) for theme switches, dialog backdrops, selection and hover colors, font smoothing and keyframes.
+The [element and style reference](ELEMENTS-AND-STYLES.md) lists the HTML and CSS for each Contract spelling. It has examples of [text, dates, images and lists](ELEMENTS-AND-STYLES.md#text-dates-images-and-lists), [form controls](ELEMENTS-AND-STYLES.md#form-controls), and [themes and animation](ELEMENTS-AND-STYLES.md#themes-and-animation). Some properties, values and interactions have further limits. Omit unsupported CSS such as `text-underline-offset`. For build errors, see the [refusal codes](REFERENCE.md#refusals).
 
 ### Publish gestures
 
@@ -139,10 +131,6 @@ Bind `dblclick` to a control with `gesture="tap(taps=2)"` to handle its second t
 ## Serve and deploy
 
 Run `exact --static-web build APP --out dist` again after an edit to replace the last build in `dist`. The build refuses and names the file if you added or changed one there, so keep your own files outside `dist`. For links with literal paths, serve `dist` over HTTP and return `404.html` with status 404 for unknown paths. Serve the shell of a [route with a parameter](#routes-with-parameters) with status 200. Publish content-hashed files before the documents that reference them, as [deployment](REFERENCE.md#deployment) describes. Serve them compressed: a page's script is part of its HTML, so an app's page can be hundreds of kilobytes. The build prints the size of the largest page as it is and compressed. From an [Exact checkout](../README.md#install), run `exact --static-web build APP --out dist --json > dist.json` and then `bun web/serve/serve.mjs --publication dist`. The server reads the build record in `dist.json`, so save a new record with every build, and sends each document’s Content Security Policy. It also reads `dist/routes.json`, which maps each address to its document, so an inner page opens from its own address and after a reload. A server that does not read the file, such as a plain file server, returns 404 for an address with a parameter. Only this device can connect by default. Pass `--lan` to listen on all IPv4 interfaces. Browsers keep some features for [secure pages](https://developer.mozilla.org/en-US/docs/Web/Security/Secure_Contexts), which come over HTTPS or from `localhost`. Over plain HTTP from another device a page opens and loads its data, but `copyText`, `share`, account sign-in, `host.web.offline`, the camera, WebGPU and `crypto.randomUUID()` in `app.ts` do not work. To open pages with their data, add `--page-data https://example.com` with the origin visitors use. For a page with routes, the server makes the `GET` requests the page would make first and adds the JSON to the page, which saves the visitor a round trip. It asks without the visitor's cookies, on every visit, and waits at most 250 ms. Use it only where that data is the same for every visitor who isn't signed in, whatever their language or place. The browser makes any request the server couldn't answer.
-
-## Draw a canvas in Rust
-
-List a Rust type under `surfaces` in `app.json`, and `exact --static-web build APP --out dist` compiles it to WebAssembly for the `canvas` that names it. The [recipe](../contract/reference/docs/recipes/gpu-module.md) shows a whole app, what to show in a browser without WebGPU, and how a timer or a promise wakes the surface. The build needs the `wasm32-unknown-unknown` Rust target.
 
 ## Package a game and its Contract HUD
 

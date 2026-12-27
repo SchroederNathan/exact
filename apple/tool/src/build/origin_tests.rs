@@ -201,8 +201,15 @@ fn another_origin_declaration_names_the_account_partition() {
     refuse_publication(&source, &source, (5, 1), ACCOUNT_REQUIRED);
 }
 
+/// `source` with a column that reports its size.
+fn sized(source: &str) -> String {
+    source
+        .replace("  view:", "  state wide = 0\n  action sized(width: number, height: number):\n    wide = width\n  view:")
+        .replace("    column:", "    column resize=sized:")
+}
+
 #[test]
-fn origin_qualification_refuses_dialogs_and_back_guards_at_the_collection() {
+fn origin_qualification_refuses_what_its_archive_lacks_at_the_collection() {
     let child = |node: &str| ORIGIN.replace("    column:", &format!("    column:\n      {node}"));
     let command = child(r#"button "Show" press=show"#).replace(
         "  view:",
@@ -214,15 +221,22 @@ fn origin_qualification_refuses_dialogs_and_back_guards_at_the_collection() {
             "routes nav:\n  home \"/\"\n  detail \"/detail\"\ncomponent App:",
         )
         .replace("    column:", "    column navigationBack=\"back\":");
+    let dialogs = "alerts, dialogs or Back guards. Remove them from the qualification app.";
     let mut admitted = Vec::new();
-    for (name, text) in [
-        ("dialog", child(r#"dialog id="review" aria-label="Review""#)),
+    for (name, text, lacks) in [
+        (
+            "dialog",
+            child(r#"dialog id="review" aria-label="Review""#),
+            dialogs,
+        ),
         (
             "alert",
             child(r#"view role="alertdialog" aria-label="Confirm""#),
+            dialogs,
         ),
-        ("command", command),
-        ("guard", guard),
+        ("command", command, dialogs),
+        ("guard", guard, dialogs),
+        ("sized", sized(ORIGIN), "`resize` or `intersect`."),
     ] {
         let app = App::new(name, &text);
         let source = app.source();
@@ -239,8 +253,7 @@ fn origin_qualification_refuses_dialogs_and_back_guards_at_the_collection() {
                 error,
                 &source,
                 (5, 1),
-                "The iOS origin qualification archive does not support alerts, dialogs or Back guards. \
-                 Remove them from the qualification app.",
+                &format!("The iOS origin qualification archive does not support {lacks}"),
             ),
         }
     }
@@ -510,7 +523,7 @@ fn the_compiler_refuses_a_second_collection_before_apple_selection() {
 }
 
 #[test]
-fn an_ios_build_refuses_the_reached_package_at_its_manifest_entry() {
+fn an_ios_build_refuses_the_reached_package_where_it_is_used() {
     let app = App::new(
         "module-target",
         include_str!(
@@ -569,8 +582,8 @@ fn an_ios_build_refuses_the_reached_package_at_its_manifest_entry() {
         .unwrap_err()
         .to_string();
         assert!(
-            error.contains("app.json:0:0")
-                && error.contains("/packages/0")
+            error.contains("app.contract:")
+                && !error.contains("app.contract:0")
                 && error.contains("contract-module-target-unsupported")
                 && error.contains("/desktop-shell`"),
             "{error}"
@@ -1185,6 +1198,11 @@ fn origin_archives_select_their_readers_and_spacing_from_the_envelope() -> Resul
             App::new("spaced-cards", &spaced(&cards)),
             &["-list-selection", "-spacing"],
         ),
+        (App::new("sized-origin", &sized(ORIGIN)), &["-geometry"]),
+        (
+            App::new("sized-cards", &sized(&cards)),
+            &["-list-selection", "-geometry"],
+        ),
     ] {
         let compiled = contract::compile_path_collection_mapped(&app.source()).unwrap();
         let ((plan, _), mut selected) = origin::Origin::select(
@@ -1193,7 +1211,8 @@ fn origin_archives_select_their_readers_and_spacing_from_the_envelope() -> Resul
             compiled,
             origin::collection_declaration_range,
         )?;
-        let bound = selects.contains(&"-list-selection");
+        let geometry = selects.contains(&"-geometry");
+        let bound = selects.contains(&"-list-selection") || geometry;
         selected.account_images = bound;
         let archive = selected.archive;
         let target = catalogue::target(true);
@@ -1216,16 +1235,21 @@ fn origin_archives_select_their_readers_and_spacing_from_the_envelope() -> Resul
             access_options: false,
             live_options: false,
         };
-        let (_, origin) = origin_product::command(
-            &app.0,
-            (target, false),
-            (&catalogue, "shown"),
-            (false, archive, &hooks),
-        )?;
         let (_, account) =
             delivery::archive_command(target, "account-origin", Some(account), false)?;
         assert!(account.iter().any(|s| s.contains("exact_context_events")));
-        for args in [origin, account] {
+        let mut archives = vec![account];
+        // The qualification archive has no reports of geometry.
+        if !geometry {
+            let (_, origin) = origin_product::command(
+                &app.0,
+                (target, false),
+                (&catalogue, "shown"),
+                (false, archive, &hooks),
+            )?;
+            archives.push(origin);
+        }
+        for args in archives {
             // Without this choice the engine keeps every resolver, also that of `aria-actions`.
             assert!(!args.iter().any(|s| s.contains("exact_core_product")));
             let dir = args.windows(2).find(|a| a[0] == "--target-dir").unwrap();
@@ -1237,6 +1261,7 @@ fn origin_archives_select_their_readers_and_spacing_from_the_envelope() -> Resul
                 "-version",
                 "-spacing",
                 "-list-selection",
+                "-geometry",
             ] {
                 assert_eq!(dir.contains(suffix), selects.contains(&suffix), "{dir}");
             }
@@ -1248,7 +1273,8 @@ fn origin_archives_select_their_readers_and_spacing_from_the_envelope() -> Resul
                 ("exact_no_system_spacing", !spacing),
                 ("exact_text_language", language),
                 ("exact_typography", spacing || bound || language),
-                ("exact_list_selection", bound),
+                ("exact_list_selection", selects.contains(&"-list-selection")),
+                ("exact_geometry_observers", geometry),
                 ("exact_native", bound),
                 ("exact_vectors", bound),
                 ("exact_canvas_images", bound),

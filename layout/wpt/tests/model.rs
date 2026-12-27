@@ -296,6 +296,14 @@ pub fn convert_with_overrides(
     } else {
         independent_text.extend(formatted.labels);
     }
+    if styles
+        .iter()
+        .zip(&doc.elements)
+        .any(|(s, node)| node.name == "body" && s.display == Display::Flex)
+    {
+        independent_text
+            .extend(flow::flex_body_labels(doc, &styles, &computed, generated).ok_or("body box")?);
+    }
     let mut nodes = vec![NodeKey::default(); styles.len()];
     let mut glyphs = BTreeMap::new();
     let mut buttons = BTreeMap::new();

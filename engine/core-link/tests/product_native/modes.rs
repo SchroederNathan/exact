@@ -1,5 +1,5 @@
 use super::number_tokens::compile;
-use exact_plan::code_links::THEME_MODES;
+use exact_plan::code_links::{DIALS, THEME_MODES};
 
 const DESIGN: &str = "axes
   dark-style = black | dim  under scheme=dark
@@ -37,7 +37,7 @@ fn a_sliced_colour_has_one_operand_for_each_distinct_value() {
         exact_core_link::emit_appkit(&plan, false, false, true, false).unwrap(),
         exact_core_link::emit_android(&plan).unwrap(),
     ] {
-        assert!(links.contains(THEME_MODES));
+        assert!(links.contains(THEME_MODES) && !links.contains(DIALS));
         for (token, dim) in [
             ("surface.page", 0x15202bff_u32),
             ("surface.bar", 0x1e2732ff),
@@ -58,6 +58,24 @@ fn a_sliced_colour_has_one_operand_for_each_distinct_value() {
     );
     let links = exact_core_link::emit(&fixed).unwrap();
     assert!(!links.contains(THEME_MODES) && !links.contains("modes::"));
+}
+
+/// The markers link the code for a dial, which needs that for modes too, into no other app.
+#[test]
+fn a_dial_links_its_code_and_the_formulas_as_constants() {
+    let source = "component App:\n  view:\n    column background-color=\"surface.page\" height=1\n";
+    let design = "dials
+  hue: number = 295  in 0..360  step=1  runtime
+
+theme
+  surface.page = oklch(0.6 0.1 hue)
+";
+    let links = exact_core_link::emit(&compile(source, design)).unwrap();
+    assert!(links.contains(THEME_MODES) && links.contains(DIALS));
+    assert!(arm(&links, "surface.page").contains("Formula { l: 0.6"));
+    let fixed = "theme\n  surface.page = oklch(0.6 0.1 295)\n";
+    let links = exact_core_link::emit(&compile(source, fixed)).unwrap();
+    assert!(!links.contains(DIALS) && !links.contains("dials::"));
 }
 
 #[test]

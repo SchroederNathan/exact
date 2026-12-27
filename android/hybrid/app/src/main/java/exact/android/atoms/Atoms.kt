@@ -358,6 +358,8 @@ internal fun CanvasHitResult.pressAtom(node: SceneNode, sx: Float, sy: Float, x:
     val boxY = span.box.top / scale + top
     press(node, sx + boxX, sy + boxY, x - boxX, y - boxY, span.box.height() / scale)
     pressableW = span.box.width() / scale
+    pressableBoxX = boxX
+    pressableBoxY = boxY
     atom = span.atom
     if (TEXT_SELECTION && node.isSelectable) textId = node.id
     hitAny = true

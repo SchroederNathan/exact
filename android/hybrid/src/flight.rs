@@ -467,6 +467,12 @@ impl Session {
         #[cfg(all(
             exact_native,
             exact_dialogs,
+            any(exact_route_sheets, not(exact_core_product))
+        ))]
+        self.release_route_sheets();
+        #[cfg(all(
+            exact_native,
+            exact_dialogs,
             any(exact_field_commands, exact_android_frames, exact_media_seek)
         ))]
         if let Some(commands) = held {

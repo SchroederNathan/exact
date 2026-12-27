@@ -139,8 +139,9 @@ internal fun fastCoreMask(capacities: List<Int>): Long {
 // A decoded whole frame will sync its dialogs before the UI can draw.
 internal inline fun <T> decodeScene(
     scheme: Boolean?,
+    palette: IntArray?,
     decode: () -> T,
-    show: (dark: Boolean, syncingDialogs: Boolean) -> Unit,
+    show: (scheme: Boolean?, palette: IntArray?, syncingDialogs: Boolean) -> Unit,
     refuse: (Throwable) -> T,
 ): T {
     val commands = try {
@@ -148,7 +149,7 @@ internal inline fun <T> decodeScene(
     } catch (error: Throwable) {
         return refuse(error)
     }
-    if (scheme != null) show(scheme, true)
+    if (scheme != null || palette != null) show(scheme, palette, true)
     return commands
 }
 
@@ -246,14 +247,34 @@ internal fun ArrayList<OwnerSettleWaiter>.takeReadyOnNoDelta(
     return ready
 }
 
-/** The handler always delivers. A pending frame may take the same results first. */
-internal class OwnerResults(private val wake: (Runnable) -> Unit) {
+/**
+ * The handler always delivers. A pending frame may take the same results first.
+ *
+ * While a frame timer runs, each turn's scene gets a frame of its own. A result that arrives
+ * while the scene before it is still [undrawn] comes back [afterFrame]. Applying it at once would
+ * draw two turns as one whenever a turn ends just after the display's frame.
+ */
+internal class OwnerResults(
+    private val undrawn: () -> Boolean = { false },
+    private val afterFrame: (Runnable) -> Unit = {},
+    private val wake: (Runnable) -> Unit,
+) {
     @Volatile private var ready: Batch? = null
 
     private inner class Batch(val first: Runnable) : Runnable {
         var rest: ArrayList<Runnable>? = null
+        private var waited = false
 
         override fun run() {
+            if (!waited && ready === this && undrawn()) {
+                waited = true
+                afterFrame(this)
+            } else {
+                deliver()
+            }
+        }
+
+        fun deliver() {
             synchronized(this@OwnerResults) {
                 if (ready !== this) return
                 ready = null
@@ -278,7 +299,7 @@ internal class OwnerResults(private val wake: (Runnable) -> Unit) {
     }
 
     fun beforeDraw() {
-        ready?.run()
+        ready?.deliver()
     }
 }
 

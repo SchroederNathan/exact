@@ -13,6 +13,9 @@ pub struct Release {
     pub surface: ArtifactSurfaceSet,
     pub grants: BTreeSet<GrantSpec>,
     pub implementations: BTreeMap<String, String>,
+    /// What the grant of `process.run` names.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub programs: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub swift_pins: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -53,6 +56,9 @@ impl Release {
         for grant in &self.grants {
             add("grant", serde_json::json!(grant));
         }
+        for program in &self.programs {
+            add(PROCESS_RUN, serde_json::json!(program));
+        }
         if self.background_audio {
             add("UIBackgroundModes", serde_json::json!("audio"));
         }
@@ -85,6 +91,11 @@ impl Release {
         .map_err(|errors| format!("{id}: {}", errors[0].reason))?;
         if let Some(grant) = candidate.grants.difference(&self.grants).next() {
             return Err(format!("{id}: new grant {grant:?} requires a new binary"));
+        }
+        if let Some(program) = candidate.programs.difference(&self.programs).next() {
+            return Err(format!(
+                "{id}: adding {program} to {PROCESS_RUN} requires a new binary"
+            ));
         }
         if candidate.background_audio && !self.background_audio {
             return Err(format!(
@@ -466,9 +477,16 @@ fn selected_release(
         .artifact_surfaces
         .pop()
         .ok_or("missing app surface")?;
+    let mut programs = BTreeSet::new();
+    let runs =
+        |grant: &GrantSpec| matches!(grant, GrantSpec::Capability { name } if name == PROCESS_RUN);
+    if result.grants.iter().any(runs) {
+        programs.extend(self::programs(&manifest).map(str::to_owned));
+    }
     Ok(Release {
         target,
         surface,
+        programs,
         grants: result.grants,
         implementations,
         swift_pins,
@@ -479,7 +497,10 @@ fn selected_release(
 }
 
 fn recorded_providers(plan: &exact_plan::Plan, target: Target) -> impl Iterator<Item = &str> {
-    provider_ids(plan).filter(move |id| target.is_apple() || *id == MAPS_PROVIDER || app_owned(id))
+    // An Android build links the map as it links a provider with a library.
+    let maps = target != Target::Android;
+    provider_ids(plan)
+        .filter(move |id| target.is_apple() || (maps && *id == MAPS_PROVIDER) || app_owned(id))
 }
 
 /// Admission decides which of these elements can play in the background.

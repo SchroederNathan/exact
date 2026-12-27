@@ -250,6 +250,14 @@ func holdFocusEquivalent(_ host: SessionView, _ event: NSEvent) -> Bool {
 }
 "#
         },
+        if selected.alert_icon {
+            include_str!("../swift/AlertIcon.swift")
+        } else {
+            r#"struct MacAlertIcon {
+  @inline(__always) mutating func sync(_ alert: NSAlert?, _ dialog: UInt32, _ scene: Snapshot, _ host: SessionView?) {}
+}
+"#
+        },
         optional(custom_sheet, "private final class MacDialogSheet: NSWindow { weak var host: SessionView? }\n"),
         optional(selected.focus_events, r#"extension MacDialogSheet {
   override func makeFirstResponder(_ responder: NSResponder?) -> Bool {

@@ -117,6 +117,11 @@ impl StyleValue {
     /// `-exact-system` on a gap.
     pub const SYSTEM_GAP: Self = Self::Keyword(1);
 
+    /// A pixel length, on the layout grid or between its lines.
+    pub fn is_pixels(self) -> bool {
+        matches!(self, Self::Length(_) | Self::Points(_))
+    }
+
     pub fn math_input(self) -> Option<(u32, f64)> {
         match self {
             Self::Math(id) => Some((id, 0.)),

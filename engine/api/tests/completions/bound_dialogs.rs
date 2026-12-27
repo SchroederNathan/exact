@@ -301,3 +301,37 @@ fn clearing_an_item_withdraws_an_opening_that_the_host_still_holds_back() {
     host.close();
     host.is(false, "", "B34;", "2");
 }
+
+#[test]
+fn a_close_call_waits_for_the_event_of_a_host_that_takes_commands() {
+    for order in ORDERS {
+        let mut host = Host::new(order);
+        host.act("ask-a");
+        host.press("leave");
+        assert_eq!(host.text("closes"), "", "{order:?}");
+        host.settle();
+        host.is(false, "", "A12;", "2");
+    }
+}
+
+/// A Linux app with a native view is built with `exact_native`, but its window draws the dialog
+/// and takes no dialog commands.
+#[test]
+fn seeded_a_close_call_clears_the_item_on_a_host_that_draws_the_dialog() {
+    let mut engine = interim(include_str!("bound-dialogs.contract"), 31);
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    for closes in ["A12;", "A12;A12;"] {
+        for (id, open) in [("ask-a", true), ("leave", false)] {
+            assert_eq!(press(&mut engine, id), Verdict::Accepted, "{id}");
+            assert_eq!(!engine.open_modals().is_empty(), open, "{id}");
+            scene
+                .apply(&engine.take_revision().unwrap().unwrap())
+                .unwrap();
+            let h = scene.header;
+            engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation));
+        }
+        let id = node(&mut engine, "closes");
+        assert_eq!(scene.row::<Text>(id).unwrap().1, closes);
+    }
+}

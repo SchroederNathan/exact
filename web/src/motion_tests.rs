@@ -92,6 +92,45 @@ fn only_an_app_that_skips_transitions_pays_for_it_and_none_loads_the_motion_libr
 }
 
 #[test]
+fn only_an_app_that_waits_for_a_motion_pays_for_it() {
+    let publish = |command: &str| {
+        let source = format!(
+            r#"component App:
+  state wide = false
+  state shown = true
+  action done:
+    shown = !shown
+  action turn:
+    wide = !wide
+    {command}
+  view:
+    column:
+      button press=turn id="card" width=(wide ? 80 : 40) -exact-layout-transition="200ms ease":
+        text "Turn"
+      if shown:
+        text "Here"
+"#
+        );
+        let (_dir, request) = fixture(&source);
+        crate::prepare(&request).map(|page| page.files)
+    };
+    for (command, waits) in [("motion(\"card\", then=done)", true), ("blur()", false)] {
+        let files = publish(command).unwrap();
+        let page = files.iter().find(|(name, _)| name.ends_with("index.html"));
+        let page = String::from_utf8_lossy(&page.unwrap().1);
+        for part in ["getAnimations().some(", "._move"] {
+            assert_eq!(page.contains(part), waits, "{command}: {part}");
+        }
+        assert!(files.iter().all(|(name, _)| !name.ends_with(".wasm")));
+    }
+    let Err(again) = publish("motion(\"card\", then=turn)") else {
+        panic!("an action that repeats itself")
+    };
+    let again = format!("{again:?}");
+    assert!(again.contains("`keyframes` with `infinite`"), "{again}");
+}
+
+#[test]
 fn boxes_with_the_same_layout_timing_share_it() {
     let source = r#"style Slide:
   -exact-layout-transition="1s ease, 240ms cubic-bezier(0, 0, 0.58, 1) 45ms"

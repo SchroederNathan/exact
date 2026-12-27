@@ -532,8 +532,8 @@ void exact_identifier_cursor_free(struct ExactIdentifierCursor *cursor) {
         ),
         (
             "take_rev_id_guard",
-            "    refreshAccessActions(self, revision)\n    guard hatchSessionAlive(self, session) else { return }\n",
-            "    refreshAccessActions(self, revision)\n",
+            "    guard hatchSessionAlive(self, session) else { return }\n",
+            "",
             "revision take must not synchronously register acknowledgement observer",
         ),
         (
@@ -543,12 +543,18 @@ void exact_identifier_cursor_free(struct ExactIdentifierCursor *cursor) {
             "a part of the frame was shown before the rest",
         ),
     ] {
-        assert!(
-            take_src.contains(needle),
-            "missing seeded anchor `{tag}` in ApplierTake.swift"
-        );
+        // The check that ends an accepted revision comes after a list of calls that grows.
+        let from = match tag {
+            "take_rev_id_guard" => "    observeLaunchCommit(self, revision.header.revision)\n",
+            _ => "",
+        };
+        let seeded = take_src
+            .split_once(from)
+            .filter(|(_, rest)| rest.contains(needle))
+            .map(|(head, rest)| format!("{head}{from}{}", rest.replacen(needle, replacement, 1)))
+            .unwrap_or_else(|| panic!("missing seeded anchor `{tag}` in ApplierTake.swift"));
         let seeded_take = temp.path().join(format!("SeededApplierTake_{tag}.swift"));
-        fs::write(&seeded_take, take_src.replacen(needle, replacement, 1)).unwrap();
+        fs::write(&seeded_take, seeded).unwrap();
         let seeded_bin = temp.path().join(format!("hatch_probe_seeded_{tag}"));
         let stb = compile_probe(
             &real_providers,

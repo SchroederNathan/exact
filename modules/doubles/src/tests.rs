@@ -385,3 +385,58 @@ fn door_trace_parity_matches_double_and_real_and_refuses_divergence() {
     });
     assert!(compare_door_traces(&t_double, &diverged).is_err());
 }
+
+#[test]
+fn parity_distinguishes_which_of_two_identical_calls_an_event_belongs_to() {
+    let trace = |binding, first, second, [called_back, dropped, finished, cancelled]: [u64; 4]| {
+        let admit = |request_id| DoorTraceEvent::CallAdmitted {
+            request_id,
+            package_id: "@exact/demo".into(),
+            operation: "inspect".into(),
+            binding,
+            inherited_lease: false,
+        };
+        let authority = |request_id| CallbackAuthority {
+            session_id: 1,
+            generation: 1,
+            owner: 1,
+            request_id,
+            lease_id: None,
+        };
+        [
+            admit(first),
+            admit(second),
+            DoorTraceEvent::CallbackInvoked {
+                authority: authority(called_back),
+                callback_name: "onStep".into(),
+            },
+            DoorTraceEvent::CallbackDroppedStale {
+                authority: authority(dropped),
+                callback_name: "onStep".into(),
+            },
+            DoorTraceEvent::CallCompleted {
+                request_id: finished,
+                package_id: "@exact/demo".into(),
+                operation: "inspect".into(),
+            },
+            DoorTraceEvent::CallCancelled {
+                request_id: cancelled,
+            },
+        ]
+    };
+    let actual = trace(Binding::Real, 90, 12, [12, 90, 12, 90]);
+    let double = |calls| trace(Binding::Double, 1, 2, calls);
+    compare_door_traces(&double([2, 1, 2, 1]), &actual).unwrap();
+    for (event, calls) in [
+        ("callback", [1, 1, 2, 1]),
+        ("stale callback", [2, 2, 2, 1]),
+        ("completion", [2, 1, 1, 1]),
+        ("cancellation", [2, 1, 2, 2]),
+        ("completion and cancellation", [2, 1, 1, 2]),
+    ] {
+        assert!(
+            compare_door_traces(&double(calls), &actual).is_err(),
+            "{event} of the other call"
+        );
+    }
+}

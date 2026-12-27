@@ -62,15 +62,17 @@ component App:
   and display preferences.
 - `exactPage()` gives the platform and whether the page is visible or has
   focus. On the web, it also tells you whether the browser is online.
-  In a view, `if page.platform == "web":` keeps its content out of the
-  other hosts' builds. In an attribute or a derive, a build has only its
-  host's value of `page.platform == "web" ? a : b`.
+  In a view or an action, `if page.platform == "web":` keeps its content or
+  its statements out of the other hosts' builds. In an attribute or a derive,
+  a build has only its host's value of `page.platform == "web" ? a : b`.
 
-  Write the comparison with `==` or `!=`. To add a condition with `&&`, put
-  the comparison first, as in `if page.platform == "web" && wide:`. The other
-  hosts' builds then leave the content out. With `wide` first, every build
-  keeps it. To name two hosts, join two comparisons with `||`, as in
+  Write the comparison with `==` or `!=`, or as a `case` of
+  `match page.platform:`. You can add a condition with `&&`, as in
+  `if page.platform == "web" && wide:`. To name two hosts, join two
+  comparisons with `||`, as in
   `page.platform == "ios" || page.platform == "macos"`.
+
+  Use this for [a package that some hosts lack](PACKAGES.md#call-a-package-on-some-platforms-only).
 
   `exact test`, `exact open` and `exact verify` answer `"web"` on every
   machine. [`exact test --target ios`](../docs/site/pages/testing.md#run-the-tests-as-another-platform)
@@ -697,10 +699,50 @@ component App:
 ```
 
 The web also accepts `poster`, `preload`, `crossorigin`, `controlslist`,
-`disableremoteplayback`, `disablepictureinpicture`, `preservesPitch` and
-`playbackVisibilityThreshold` on `video`. `exact check` refuses them for
-iOS, macOS and Android, except that iOS and macOS accept
-`disablepictureinpicture`.
+`disableremoteplayback`, `disablepictureinpicture`, `preservesPitch`,
+`playbackVisibilityThreshold`, `startTime` and `endTime` on `video`.
+`exact check` refuses them for iOS, macOS and Android, except that iOS and
+macOS accept `disablepictureinpicture`.
+
+`startTime` and `endTime` play one part of a file on the web. A character
+can keep all its moves in one file and go from one to the next:
+
+```contract
+component App:
+  state from = 0
+  state to = 2.5
+  state repeats = true
+  action idle:
+    from = 0
+    to = 2.5
+    repeats = true
+  action wave:
+    from = 2.5
+    to = 5
+    repeats = false
+  view:
+    column:
+      video "assets/character.mp4" muted=true autoplay=true startTime=from endTime=to loop=repeats ended=idle
+      button "Wave" press=wave
+```
+
+The wave starts when the idle part ends. `ended` fires then, and the
+action sets the idle part as the next one, so the character never stops.
+
+Both are positions in the file, in seconds. The part starts with the
+picture that the file shows at `startTime` and ends with the last one
+before `endTime`. Without `startTime` the part starts with the file, and
+without `endTime` it ends with it. Do not add `controls`, because they
+show the whole file.
+
+- While the video plays, a new part starts when the current one ends. A
+  part that starts where the last one ended goes on without a cut.
+  Before any other part, the last frame can stay for a frame or two.
+- To start the new part at once, also call `fastSeek` with a time in it.
+- `loop=true` repeats the part until you set a new one.
+- `ended` fires each time a part ends and does not repeat. If no other
+  part is set by then, the video first pauses on the last frame. It goes
+  on when you set a new part.
 
 A person can [float a video](../web/INTERACTIONS.md#float-a-video) above
 other apps on the web, iOS and macOS.
@@ -985,4 +1027,5 @@ game](../web/AUTHORING.md#mount-a-built-game).
 target. On standalone iOS, Android and web, install
 [the audio module](AUTHORING.md#schedule-short-sounds) for short timed
 sequences and [the MIDI module](AUTHORING.md#read-notes-from-a-midi-keyboard)
-for the notes of a keyboard.
+for the notes of a keyboard. On Android and the web,
+[the microphone module](AUTHORING.md#hear-the-microphone) gives live samples.

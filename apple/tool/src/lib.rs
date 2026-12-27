@@ -30,10 +30,12 @@ pub mod ratchets;
 pub mod selection;
 pub mod sign;
 pub mod simulator;
+mod stage;
 
 pub use admit::{admit_ios_plan, IosAdmissionRefusal};
 pub use exact_native_cache::swift::swift_module_cache;
 pub use failure::{Failure, Result};
+pub use stage::{first_build, stage};
 
 use exact_diag::ids;
 use exact_op::{Artifact, Envelope, Outcome, Receipt, Request};
@@ -130,7 +132,7 @@ fn checked_output<T: Borrow<str>>(program: &str, args: &[T], output: Output) -> 
 
 /// Pass one module cache to every Swift compiler invocation in this build row.
 pub fn run_swift(args: &[String], out: &Path) -> Result<String> {
-    run_swift_in(&root(), args, out)
+    stage("compiling Swift code", || run_swift_in(&root(), args, out))
 }
 
 pub fn run_swift_in(directory: &Path, args: &[String], out: &Path) -> Result<String> {

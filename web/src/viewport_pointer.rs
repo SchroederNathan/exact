@@ -133,6 +133,11 @@ fn declaration(
     (names.is_empty() && !styles::root_value(&patch) && !styles::paired_shadow(&patch))
         .then_some(())?;
     let text = styles::declaration(&patch, style, plan).ok()?;
+    let mut text = crate::native_caption::place(plan, site as usize, style, text);
+    if style == StyleId::Display {
+        // The rule for every viewport places the content, also while the box is hidden.
+        text.truncate(text.find(';')? + 1);
+    }
     let text = if style == StyleId::Display
         && crate::preview::pointer_grid(plan, &plan.node(NodesId(site)))
     {
@@ -248,16 +253,24 @@ impl Sheet {
                 self.bindings.insert(id.0);
                 "!important"
             };
-            let accent = if style == StyleId::ColorScheme
-                && crate::tint::enabled(&view)
-                && crate::mode::style(&view, &view.node(NodesId(site)), StyleId::AccentColor)
-                    .is_none()
-            {
-                crate::tint::AGAIN
-            } else {
-                ""
+            let first = match style {
+                StyleId::ColorScheme
+                    if crate::tint::enabled(&view)
+                        && crate::mode::style(
+                            &view,
+                            &view.node(NodesId(site)),
+                            StyleId::AccentColor,
+                        )
+                        .is_none() =>
+                {
+                    crate::tint::AGAIN.into()
+                }
+                StyleId::Display => {
+                    crate::native_caption::place(&view, site as usize, style, String::new())
+                }
+                _ => String::new(),
             };
-            write!(self.css, "{selector}{{{accent}{off}{priority}}}").unwrap();
+            write!(self.css, "{selector}{{{first}{off}{priority}}}").unwrap();
             for (query, on) in rules {
                 write!(self.css, "@media {query}{{{selector}{{{on}{priority}}}}}").unwrap();
             }

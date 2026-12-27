@@ -4,6 +4,10 @@ function scrollMetrics(id,key){
     if(!node.getClientRects().length||style.visibility!=='visible')return;
     const list=typeof windowLists==='undefined'?null:windowLists.get(node);
     if(list)node=list.port;else/*page{*/ if(node.matches('$page'))node=document.scrollingElement;else/*}else{*//*}page*/ if(!/auto|scroll|hidden/.test(style.overflow))return;
-    return [node.scrollLeft,node.scrollTop,node.scrollWidth,node.scrollHeight,node.clientWidth,node.clientHeight];
+    // A browser rounds the sizes and not the offset, which can stop just before or after the end.
+    // https://drafts.csswg.org/cssom-view/#dom-element-scrolltop
+    const at=(offset,end)=>offset&&Math.abs(offset)>end-1?Math.sign(offset)*end:offset;
+    const {scrollWidth,scrollHeight,clientWidth,clientHeight}=node;
+    return [at(node.scrollLeft,scrollWidth-clientWidth),at(node.scrollTop,scrollHeight-clientHeight),scrollWidth,scrollHeight,clientWidth,clientHeight];
   },true)??null;
 }

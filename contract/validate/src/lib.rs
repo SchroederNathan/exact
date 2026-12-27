@@ -304,16 +304,23 @@ fn eval_ast_stmts(
             }
             Stmt::Command { name, args, span } => {
                 let none = Expr::None(*span);
-                let vs = contract_lower::expr::command_args(name, args)
+                let mut vs = contract_lower::expr::command_args(name, args)
                     .into_iter()
                     .map(|arg| eval_ast_expr(arena, ctx, arg.unwrap_or(&none)))
-                    .collect::<Result<_, _>>()?;
+                    .collect::<Result<Vec<_>, _>>()?;
+                let then = contract_lower::expr::command_then(args);
+                if let ("motion", Some((action, held, _))) = (name.as_str(), then) {
+                    vs.extend(eval_ast_list(arena, ctx, held)?);
+                    let command = format!("{}{action}", exact_plan::MOTION_THEN);
+                    eff.push((pc, EffectObs::Command(command, vs)));
+                    continue;
+                }
                 let effect = match contract_lower::local_effect(ctx.px.plan, name) {
                     Some(mutation) => EffectObs::Send(mutation.0, name.clone(), vs),
                     None => EffectObs::Command(name.clone(), vs),
                 };
                 eff.push((pc, effect));
-                if let Some((action, held, _)) = contract_lower::expr::command_then(args) {
+                if let Some((action, held, _)) = then {
                     let held = eval_ast_list(arena, ctx, held)?;
                     let prefix = match name.as_str() {
                         "setSelectionRange" => exact_plan::SELECTION_THEN,

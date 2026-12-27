@@ -70,6 +70,7 @@ class ExactVectorRenderer internal constructor(private val files: ReleaseFiles) 
         val join: Paint.Join,
         val miter: Float,
         val dashEffect: DashPathEffect?,
+        val liveDashes: LiveDashes?,
     )
 
     private class RecNode(
@@ -103,6 +104,7 @@ class ExactVectorRenderer internal constructor(private val files: ReleaseFiles) 
         val strokeArgb: Int,
         val currentArgb: Int,
         val shape: BoundShapes?,
+        val dashes: BoundDashes?,
     )
 
     private class NodeVectorState(
@@ -111,6 +113,7 @@ class ExactVectorRenderer internal constructor(private val files: ReleaseFiles) 
         val hasCurrent: Boolean,
         val currentArgb: Int,
         val overrides: HashMap<Int, PartOverride>,
+        val cuts: DashCuts?,
     )
 
     private var catalogueLoaded = false
@@ -178,7 +181,8 @@ class ExactVectorRenderer internal constructor(private val files: ReleaseFiles) 
                 val strokeArgb = buf.int
                 val curArgb = buf.int
                 val shape = if (BOUND_SHAPES && (pflags and 8) != 0) readBoundShapes(buf) else null
-                overrides[relSite] = PartOverride(pflags, fillArgb, strokeArgb, curArgb, shape)
+                val dashes = if (BOUND_DASHES && (pflags and 16) != 0) readBoundDashes(buf) else null
+                overrides[relSite] = PartOverride(pflags, fillArgb, strokeArgb, curArgb, shape, dashes)
             }
             parsed.add(
                 nodeId to NodeVectorState(
@@ -187,6 +191,7 @@ class ExactVectorRenderer internal constructor(private val files: ReleaseFiles) 
                     hasCurrent = (flags and 2) != 0,
                     currentArgb = currentArgb,
                     overrides = overrides,
+                    cuts = if (BOUND_DASHES) dashCuts() else null,
                 ),
             )
         }
@@ -353,9 +358,11 @@ class ExactVectorRenderer internal constructor(private val files: ReleaseFiles) 
                 var path = shape.path
                 var width = shape.width
                 var strokeOpacity = shape.strokeOpacity
+                var part: PartOverride? = null
                 if (BOUND_SHAPES) {
                     for (row in record.bound?.get(entry).orEmpty()) {
-                        val live = state.overrides[row.site]?.shape
+                        part = state.overrides[row.site]
+                        val live = part?.shape
                         when (row.what) {
                             ROW_PATH, ROW_RADIUS ->
                                 path = live.outline(path, row.what == ROW_RADIUS) { decodeRecord(it).nodes[0].shape!!.path }
@@ -380,7 +387,10 @@ class ExactVectorRenderer internal constructor(private val files: ReleaseFiles) 
                         strokePaint.strokeJoin = shape.join
                         strokePaint.strokeMiter = shape.miter
                         strokePaint.pathEffect = shape.dashEffect
-                        canvas.drawPath(path, strokePaint)
+                        val live = shape.liveDashes
+                        if (!BOUND_DASHES || live == null || state.cuts!!.dash(strokePaint, live, path, part?.dashes)) {
+                            canvas.drawPath(path, strokePaint)
+                        }
                     }
                 }
                 if (saved >= 0) canvas.restoreToCount(saved)
@@ -545,6 +555,7 @@ class ExactVectorRenderer internal constructor(private val files: ReleaseFiles) 
                 var join = Paint.Join.MITER
                 var miter = 4f
                 var dashEffect: DashPathEffect? = null
+                var liveDashes: LiveDashes? = null
                 if ((bits and 8) != 0) {
                     stroke = readPaint(r, rowCount)
                     check(r.remaining() >= 10) { "truncated vectors.bin stroke" }
@@ -570,6 +581,7 @@ class ExactVectorRenderer internal constructor(private val files: ReleaseFiles) 
                         check(r.remaining() >= dashCount * 4 + 4) { "truncated vectors.bin dashes" }
                         val dashes = FloatArray(dashCount) { readFiniteFloat(r, "dash length") }
                         val dashOffset = readFiniteFloat(r, "dash offset")
+                        if (BOUND_DASHES && (bits and 128) != 0) liveDashes = liveDashes(dashes, dashOffset)
                         var dashSum = 0.0
                         var dashesValid = dashes.size >= 2 && (dashes.size and 1) == 0
                         for (d in dashes) {
@@ -600,6 +612,7 @@ class ExactVectorRenderer internal constructor(private val files: ReleaseFiles) 
                     join = join,
                     miter = miter,
                     dashEffect = dashEffect,
+                    liveDashes = liveDashes,
                 )
             } else {
                 null
@@ -616,17 +629,21 @@ class ExactVectorRenderer internal constructor(private val files: ReleaseFiles) 
         val rows = Array(rowCount) {
             val site = r.int
             val what = r.get().toInt() and 0xFF
-            check(what <= if (BOUND_SHAPES) ROW_STROKE_OPACITY else ROW_CURRENT) {
-                "unknown vectors.bin dynamic row kind: $what"
-            }
+            val last = if (BOUND_DASHES) ROW_DASHES else if (BOUND_SHAPES) ROW_STROKE_OPACITY else ROW_CURRENT
+            check(what <= last) { "unknown vectors.bin dynamic row kind: $what" }
             var node = -1
             if (BOUND_SHAPES && what >= ROW_PATH) {
                 check(r.remaining() >= 2) { "truncated vectors.bin dynamic row target" }
                 node = r.short.toInt() and 0xFFFF
                 check(node < nodeCount && isShape[node]) { "invalid vectors.bin dynamic row target: $node" }
             }
+            if (BOUND_DASHES && what >= ROW_DASH_OFFSET) {
+                checkNotNull(nodes[node].shape!!.liveDashes) { "vectors.bin binds missing dashes: $node" }
+                    .bind(offset = what == ROW_DASH_OFFSET)
+            }
             DynamicRow(site, what, node)
         }
+        if (BOUND_DASHES && (flags and 128) != 0) readPathLengths(r) { nodes.getOrNull(it)?.shape?.liveDashes }
         return VectorRecord(
             hasViewBox = hasViewBox,
             vbX = vbX,
@@ -761,6 +778,8 @@ class ExactVectorRenderer internal constructor(private val files: ReleaseFiles) 
         const val ROW_RADIUS = 4
         const val ROW_STROKE_WIDTH = 5
         const val ROW_STROKE_OPACITY = 6
+        const val ROW_DASH_OFFSET = 7
+        const val ROW_DASHES = 8
         const val PAINT_NONE = 0
         const val PAINT_CURRENT = 1
         const val PAINT_COLOR = 2

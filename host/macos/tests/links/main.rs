@@ -15,10 +15,12 @@ mod wheel_history;
 fn only_bound_lists_link_selection_and_mouse_modifiers() {
     use exact_macos::build::{emit_links, preview_recipe_args};
     let config = exact_macos::MacosAppConfig::defaults_for("List");
-    for bind in ["", " bind=selected"] {
+    for bind in ["", " bind=selected", " bind=selected delete=ask"] {
         let plan = contract::compile(&format!(
             r#"component App:
   state selected: number[] = []
+  action ask:
+    selected = []
   view:
     list virtualized=true{bind} height=120:
       for i in [0, 1, 2] key=i:
@@ -34,6 +36,10 @@ fn only_bound_lists_link_selection_and_mouse_modifiers() {
         );
         let (_, swift) = emit_links(&selected);
         assert!(swift.contains(&format!("let macMouseValues: Bool = {bound}")));
+        // The rows already have a selected state, so `delete` links no more than its menu item.
+        assert_eq!(swift.contains("let macChoiceMask"), bound);
+        let deletes = bind.contains("delete");
+        assert_eq!(swift.contains(r#"macMenuTitle("Delete")"#), deletes);
     }
 }
 

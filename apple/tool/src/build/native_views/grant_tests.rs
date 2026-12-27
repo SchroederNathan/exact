@@ -448,6 +448,7 @@ component App:
             manifest: &HostPackManifest::default_for(sdk),
             part_pin: None,
         }),
+        keeps_secrets: false,
     })
     .unwrap();
     let fallback = resolve(&plan, root, Target::Macos).unwrap();

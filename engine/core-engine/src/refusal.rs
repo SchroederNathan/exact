@@ -122,6 +122,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 _ => {}
             }
         }
+        #[cfg(exact_names_issuers)]
+        if let Some(refused) = self.action_refusal(self.recorded().saturating_sub(1)) {
+            return format!("turn {verdict:?}. {}", refused.message(&self.plan));
+        }
         format!("turn {verdict:?}; inspect the engine record")
     }
 }

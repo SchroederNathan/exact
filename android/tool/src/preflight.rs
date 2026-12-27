@@ -60,6 +60,13 @@ pub fn check_plain_app(app: &Path) -> Result<()> {
     if crate::parse_app_worlds(app)?.is_some() {
         return Err("Windows Android builds do not support embedded worlds.".into());
     }
+    if contract::Manifest::read(app)?
+        .json
+        .get("event_streams")
+        .is_some()
+    {
+        return Err("Windows Android builds do not support event_streams.".into());
+    }
     Ok(())
 }
 

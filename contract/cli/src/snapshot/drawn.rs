@@ -19,10 +19,66 @@ const LEFT_OUT: &str = "the iPhone widget does not draw it; remove it";
 /// The edit that replaces an element without a drawing.
 fn element(tag: &str) -> Option<&'static str> {
     match tag {
-        "image" => Some("use `text`"),
-        "link" => Some("use a `column`; a tap opens the app"),
-        "progress" => Some("show the value as `text`, such as \"3 of 5\""),
         "hr" => Some("use a `view` with a height and a `background-color`"),
+        _ => None,
+    }
+}
+
+/// Whether the app's bundle or the system has the picture. The extension cannot open the app's
+/// own files or draw SVG.
+fn bundled(source: &Expr) -> bool {
+    let start = |s: &str| s.starts_with("assets/") || s.starts_with("symbol:");
+    let svg = |s: &str| s.to_ascii_lowercase().ends_with(".svg");
+    values::choices(source, &|e| match e {
+        Expr::Str(s, _) => start(s) && !svg(s),
+        Expr::Template(parts, _) => {
+            matches!(parts.first(), Some(TemplatePart::Text(s)) if start(s))
+                && !matches!(parts.last(), Some(TemplatePart::Text(s)) if svg(s))
+        }
+        _ => false,
+    })
+}
+
+/// Whether a length is given, and not left to the picture.
+fn sized(length: &Expr) -> bool {
+    values::choices(length, &|e| {
+        !matches!(e, Expr::None(_)) && !matches!(e, Expr::Str(s, _) if s == "auto")
+    })
+}
+
+/// Whether a widget's link opens a route: `path(…)`, or a text that starts with one `/`.
+fn route(href: &Expr) -> bool {
+    let path = |s: &str| s.starts_with('/') && !s.starts_with("//");
+    values::choices(href, &|e| match e {
+        Expr::Str(s, _) => path(s),
+        Expr::Template(parts, _) => {
+            matches!(parts.first(), Some(TemplatePart::Text(s)) if path(s) && s != "/")
+        }
+        Expr::Call(name, ..) => name == "path",
+        _ => false,
+    })
+}
+
+/// The edit that the attributes of a picture, a link or a progress need.
+fn content<'a>(tag: &str, attrs: &[&'a Attr], first: Option<&'a Expr>) -> Option<&'static str> {
+    let value = |name: &str| attrs.iter().find(|a| a.name == name).map(|a| &a.value);
+    if value("href").is_some_and(|href| !route(href)) {
+        return Some("a tap opens the app: write a path of one of its routes, such as `/stations`");
+    }
+    match tag {
+        "image" if !value("src").or(first).is_some_and(bundled) => Some(
+            "the iPhone widget draws pictures of `assets/`, other than SVG, and `symbol:` names",
+        ),
+        "image"
+            if !["width", "height"]
+                .iter()
+                .all(|name| value(name).is_some_and(sized)) =>
+        {
+            Some("give the image a `width` and a `height`")
+        }
+        "progress" if value("value").is_none() => {
+            Some("give it a `value`; the iPhone widget draws no moving progress")
+        }
         _ => None,
     }
 }
@@ -35,9 +91,18 @@ fn style(tag: &str, row: StyleId, value: &Expr) -> Option<&'static str> {
         _ if text && (name.starts_with("padding_") || name.starts_with("border_")) => {
             Some("put it on a `column` around the text")
         }
+        _ if tag == "image"
+            && (name.starts_with("padding_") || name.starts_with("border_"))
+            && !name.contains("radius") =>
+        {
+            Some("put it on a `view` around the image")
+        }
+        "accent_color" => Some("the iPhone widget draws `progress` in the system's colour; a `view` with a width and a `background-color` takes your own"),
+        "symbol_rendering" | "symbol_palette" => Some("the iPhone widget draws a symbol in one colour; remove it"),
         "font_family" => (!values::words(value, &FONTS)).then_some(
             "the iPhone widget has only the system's fonts: write system-ui, ui-serif, ui-rounded or ui-monospace",
         ),
+        "object_fit" => (!values::words(value, &["fill", "contain", "cover"])).then_some("write fill, contain or cover"),
         "overflow_x" | "overflow_y" => (!values::words(value, &["visible"])).then_some("the iPhone widget does not cut a box; remove it"),
         "white_space" => (!values::words(value, &["normal", "nowrap"])).then_some("write normal or nowrap"),
         _ if name.starts_with("border_style_") => {
@@ -68,14 +133,15 @@ fn attributes<'a>(
 
 fn component(file: &File, view: &[Node], out: &mut Vec<CompileError>) {
     for node in Node::walk(view) {
-        let (tag, attrs, children, span) = match node {
+        let (tag, attrs, first, children, span) = match node {
             Node::Element {
                 tag,
                 attrs,
+                positional,
                 children,
                 span,
                 ..
-            } => (tag, attrs, children, span),
+            } => (tag, attrs, positional.first(), children, span),
             Node::WithStyle { attrs, .. } => {
                 attributes("with style", attrs, out);
                 continue;
@@ -97,6 +163,14 @@ fn component(file: &File, view: &[Node], out: &mut Vec<CompileError>) {
                 let message = "the iPhone widget draws a `text` in one style; put the pieces beside each other in a `row`";
                 out.push(refusal("snapshot-undrawn", message, *span));
             }
+        }
+        let variants = values::variants(file, attrs);
+        if let Some(edit) = variants.iter().find_map(|attrs| content(tag, attrs, first)) {
+            out.push(refusal(
+                "snapshot-undrawn",
+                format!("`{tag}`: {edit}"),
+                *span,
+            ));
         }
         attributes(tag, attrs, out);
         for class in attrs.iter().filter(|a| a.name == "class") {
@@ -163,7 +237,7 @@ mod tests {
     /// The refusals of a widget with `view`, whose first line is line 6 of the file.
     fn refusals(view: &str) -> Vec<(u32, String)> {
         let view = view.replace('\n', "\n    ");
-        let source = format!("component Card\n  props\n    title: string\n    at: number\n  view\n    {view}\nstyle Faint\n  opacity=0.5\ntype Props = {{ title: string, at: number }}\ncomponent App\n  view\n    text \"App\"\n");
+        let source = format!("component Card\n  props\n    title: string\n    at: number\n  view\n    {view}\nstyle Faint\n  opacity=0.5\ntype Props = {{ title: string, at: number }}\ncomponent App\n  view\n    text \"App\"\nroutes nav:\n  home \"/\":\n    train \"/trains/:id\"\n");
         let manifest = serde_json::json!({
             "app": {"id": "example.card", "name": "Card"},
             "widgets": [{"kind": "card", "families": ["systemSmall"], "component": "Card",
@@ -187,6 +261,10 @@ mod tests {
         for view in [
             "column gap=8 padding=6 border=\"1px solid red\" border-radius=8 background-color=\"light-dark(white, black)\"\n  text title font-weight=600 font-family=\"ui-rounded\" line-clamp=2",
             "time datetime=at format=\"countdown\" font-variant-numeric=\"tabular-nums\"",
+            "link title href=path(\"train\", title)",
+            "link href=`/trains/${title}` aria-label=\"Train\"\n  image \"symbol:sf/train\" width=20 height=20 color=\"red\"\n  image (at > 0 ? \"assets/a.png\" : `assets/${title}.png`) width=20 height=20",
+            "image \"assets/a.png\" width=20 height=20 border-radius=\"50%\"",
+            "progress value=at max=2",
             "text title font-family=(at > 0 ? \"system-ui\" : \"ui-rounded\")",
         ] {
             assert_eq!(refusals(view), [], "{view}");
@@ -201,15 +279,46 @@ mod tests {
                 7,
                 "`video` has no snapshot drawing",
             ),
+            ("column\n  progress", 7, "give it a `value`"),
             (
-                "column\n  progress value=1 max=2",
-                7,
-                "show the value as `text`",
+                "progress value=1 max=2 accent-color=\"red\"",
+                6,
+                "in the system's colour",
             ),
             (
-                "column\n  image \"symbol:sf/train\" width=20 height=20",
-                7,
-                "does not draw `image`",
+                "image \"assets/a.svg\" width=20 height=20",
+                6,
+                "other than SVG",
+            ),
+            (
+                "image `assets/${title}.svg` width=20 height=20",
+                6,
+                "other than SVG",
+            ),
+            (
+                "image \"assets/a.png\" width=20 height=20 border=\"1px solid red\"",
+                6,
+                "put it on a `view` around the image",
+            ),
+            (
+                "image \"symbol:sf/train\" width=\"auto\" height=20",
+                6,
+                "a `width` and a `height`",
+            ),
+            (
+                "image \"app:/a.png\" width=20 height=20",
+                6,
+                "pictures of `assets/`",
+            ),
+            (
+                "image \"symbol:sf/train\" width=20",
+                6,
+                "a `width` and a `height`",
+            ),
+            (
+                "link title href=\"https://example.com\"",
+                6,
+                "one of its routes",
             ),
             (
                 "column\n  text title\n    text \"bold\" font-weight=700",

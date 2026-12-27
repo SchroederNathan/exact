@@ -103,6 +103,8 @@ pub(super) fn encode_motion(
         let opacity = style(2);
         let translate = style(4);
         let rotate = style(128);
+        // It disables every timing at once. Keyframes also mark values as untimed, without this bit.
+        let none = style(1 | 2 | 4 | 128).filter(|t| t.scale_timing.curve == u32::MAX);
         // Untimed observations keep the starting values for the next timed change.
         let flag = |curve, bit| if curve == u32::MAX { bit << 2 } else { bit };
         let flags = u32::from(scale.is_some())
@@ -110,7 +112,8 @@ pub(super) fn encode_motion(
             | opacity.map_or(0, |t| flag(t.opacity_timing.curve, 4))
             | translate.map_or(0, |t| flag(t.translate_timing.curve, 8))
             | rotate.map_or(0, |t| flag(t.rotate_timing.curve, 64))
-            | keyframes.map_or(0, |_| 128);
+            | keyframes.map_or(0, |_| 128)
+            | none.map_or(0, |_| 512);
         push_u32(buf, flags);
         encode_timing(buf, scale.map(|t| t.scale_timing).unwrap_or_default());
         if let Some(t) = layout {

@@ -103,10 +103,10 @@ pub(super) fn migration_checklist(root: &Path, steps: &mut Vec<String>) -> std::
                 sounds = sound_steps(&file, &plan);
             }
             Err(errors) => steps.extend(errors.into_iter().filter_map(|e| {
-                matches!(
+                (matches!(
                     e.id.as_str(),
                     "contract-use-standard-unavailable" | "contract-module-stream-unsupported"
-                )
+                ) || e.id == "contract-use-unknown" && e.message.starts_with("`@exact/"))
                 .then(|| format!("{file}: {}", e.message))
             })),
         }

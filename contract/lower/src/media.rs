@@ -22,7 +22,7 @@ pub(crate) fn literal(name: &str) -> Option<Literal> {
         "controlslist" => Literal::Controls,
         "volume" | "playbackVisibilityThreshold" => Literal::Fraction,
         "playbackRate" => Literal::Rate,
-        "currentTime" | "preferredPeakBitRate" | "preferredForwardBufferDuration" => {
+        "currentTime" | START | END | "preferredPeakBitRate" | "preferredForwardBufferDuration" => {
             Literal::Nonnegative
         }
         _ if SESSION_OFFSETS.contains(&name) => Literal::Offset,
@@ -429,6 +429,42 @@ pub(crate) fn check_video_policy(tag: &str, a: &Attr) -> Result<(), LowerError> 
                 "lower-attr-value",
                 format!("Set {VIDEO_POLICY} to {accepted}."),
                 at,
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(crate) const START: &str = "startTime";
+pub(crate) const END: &str = "endTime";
+
+/// The part of its file that a `video` plays.
+pub(crate) fn check_part(tag: &str, attrs: &[Attr]) -> Result<(), LowerError> {
+    let last = |name: &str| attrs.iter().rev().find(|a| a.name == name);
+    let Some(part) = last(START).or(last(END)) else {
+        return Ok(());
+    };
+    if tag != "video" {
+        return err(
+            "lower-attr-tag",
+            format!("`{}` belongs to `video`, not `{tag}`", part.name),
+            part.span,
+        );
+    }
+    if let Some(a) = last("controls").filter(|a| !matches!(a.value, Expr::Bool(false, _))) {
+        return err(
+            "lower-attr-value",
+            format!("A `video` with `{START}` or `{END}` takes no `controls`, which show the whole file. Give the app its own buttons."),
+            a.span,
+        );
+    }
+    let number = |name| last(name).and_then(|a| numeric_literal(&a.value));
+    if let (start, Some(end)) = (number(START).unwrap_or(0.0), number(END)) {
+        if end <= start {
+            return err(
+                "lower-attr-value",
+                format!("`{END}` is a time after `{START}`"),
+                last(END).unwrap().span,
             );
         }
     }

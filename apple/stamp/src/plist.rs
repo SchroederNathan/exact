@@ -47,6 +47,11 @@ pub fn bundle_id_override(manifest: &contract::Manifest) -> Option<&str> {
     manifest.json["host"]["ios"]["bundleId"].as_str()
 }
 
+/// The identifier that `app.json` gives the iOS app, without the one that a build makes up.
+pub fn declared_bundle_id(manifest: &contract::Manifest) -> Option<&str> {
+    bundle_id_override(manifest).or(manifest.json["app"]["id"].as_str())
+}
+
 pub fn validate_bundle_id(id: &str) -> Result<(), StampError> {
     if id.contains('.') && !id.contains('_') && valid_labels(id) {
         Ok(())

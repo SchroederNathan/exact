@@ -4,7 +4,7 @@
 use super::module::{Fields, Json};
 use std::{fmt::Write, iter::Peekable, str::Chars};
 
-/// The arguments of a call, which are scalars.
+/// The arguments of a call, which are scalars and lists.
 pub fn read(text: &str) -> Option<Fields> {
     Reader::fields(text)
 }
@@ -66,7 +66,7 @@ fn quote(text: &str, out: &mut String) {
     out.push('"');
 }
 
-/// Reads the record of scalars that the session sends with a call.
+/// Reads the record of scalars and lists that the session sends with a call.
 struct Reader<'a>(Peekable<Chars<'a>>);
 
 impl Reader<'_> {
@@ -79,7 +79,7 @@ impl Reader<'_> {
                 reader.expect('"')?;
                 let name = reader.string()?;
                 reader.expect(':')?;
-                let value = reader.scalar()?;
+                let value = reader.value()?;
                 fields.insert(name, value);
                 match reader.token()? {
                     ',' => reader.0.next(),
@@ -102,15 +102,22 @@ impl Reader<'_> {
         (self.0.next()? == wanted).then_some(())
     }
 
-    fn scalar(&mut self) -> Option<Json> {
-        if self.token()? == '"' {
-            self.0.next();
-            return self.string().map(Json::String);
+    fn value(&mut self) -> Option<Json> {
+        match self.token()? {
+            '"' => {
+                self.0.next();
+                return self.string().map(Json::String);
+            }
+            '[' => {
+                self.0.next();
+                return self.list();
+            }
+            _ => {}
         }
         let mut word = String::new();
         while let Some(c) = self
             .0
-            .next_if(|c| !matches!(c, ',' | '}') && !c.is_whitespace())
+            .next_if(|c| !matches!(c, ',' | ']' | '}') && !c.is_whitespace())
         {
             word.push(c);
         }
@@ -120,6 +127,19 @@ impl Reader<'_> {
             "false" => Some(Json::Bool(false)),
             _ => word.parse().ok().map(Json::Number),
         }
+    }
+
+    /// The rest of a list whose first bracket was read.
+    fn list(&mut self) -> Option<Json> {
+        let mut items = Vec::new();
+        while self.token()? != ']' {
+            if !items.is_empty() {
+                self.expect(',')?;
+            }
+            items.push(self.value()?);
+        }
+        self.0.next();
+        Some(Json::List(items))
     }
 
     /// The rest of a string whose first quote was read.

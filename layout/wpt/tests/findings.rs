@@ -29,6 +29,67 @@ fn zoomed_float_wrap_keeps_the_target_on_the_next_line() {
     }
 }
 
+#[test]
+fn seeded_flex_body_column_checks_only_offsets_that_no_label_can_move() {
+    let page = r#"<style>
+        html, body { margin: 0 }
+        body { display: flex; flex-direction: column }
+        .content { align-self: center }
+        .content > div { width: 400px; display: inline-block }
+    </style>
+    <div id="t" class="content" data-offset-x="0">
+        <div data-offset-x="0">X</div>
+        <div>X</div>
+        <div>X</div>
+    </div>"#;
+    admit(page, CHECK);
+    admit(
+        &page.replace("flex-direction: column", "flex-flow: column"),
+        CHECK,
+    );
+    for (from, to) in [
+        // The harness log becomes the last div before the first measurement.
+        (".content {", ".content:last-of-type {"),
+        // The spaces put one 400 px box on each 800 px line. Without them, two fit.
+        ("<div>X</div>", r#"<div data-offset-x="0">X</div>"#),
+        (
+            r#"<div data-offset-x="0">X"#,
+            r#"<div style="width: 0"></div> <div data-offset-x="0">X"#,
+        ),
+        // Narrower boxes leave the centered width to the spaces.
+        ("width: 400px", "width: 200px"),
+        ("width: 400px", "min-width: 400px"),
+        (r#"data-offset-x="0">X"#, r#"data-offset-y="0">X"#),
+        (r#"data-offset-x="0">X"#, r#"data-expected-height="0">X"#),
+        (
+            r#"class="content""#,
+            r#"class="content" data-expected-width="800""#,
+        ),
+        (
+            r#"<div data-offset-x="0">X"#,
+            r#"X<div data-offset-x="0">X"#,
+        ),
+        ("flex-direction: column", "flex-direction: row"),
+        ("flex-direction: column", "flex-flow: column wrap"),
+        ("display: flex;", "display: flex; width: 2000px;"),
+        (
+            "align-self: center",
+            "align-self: center; text-align: right",
+        ),
+    ] {
+        assert!(page.contains(from));
+        refuse(&page.replacen(from, to, 1), CHECK, "body box");
+    }
+}
+
+#[test]
+fn seeded_fixed_width_inline_block_keeps_its_text_height() {
+    let page = r#"<div id="t" data-expected-height="0">
+        <div style="display: inline-block; width: 40px">X</div>
+    </div>"#;
+    refuse(page, CHECK, "font");
+}
+
 mod alignment;
 pub(crate) mod auto_placement;
 mod baselines;

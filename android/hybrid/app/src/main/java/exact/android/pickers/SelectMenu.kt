@@ -12,6 +12,12 @@ internal const val SELECT_MENUS = true
 /** An option of a select. [row] names its place in the scene to the session. */
 internal data class Choice(val row: Long, val title: String, val value: String, val enabled: Boolean)
 
+/** The label of a group. Nobody can choose it. */
+internal val Choice.isHeading get() = row == -1L
+
+/** The options after it stand in no group. */
+internal val Choice.endsGroup get() = row == -2L
+
 /** A select's options in order, and the index of the one its button names, or -1. */
 internal data class Choices(val options: List<Choice>, val selected: Int)
 
@@ -72,6 +78,20 @@ internal fun SceneState.beginMenu(id: Int, generation: Int, root: Int): OpenMenu
     return menu
 }
 
+private inline fun SceneState.choose(menu: OpenMenu, choices: Choices, index: Int, commit: (String) -> Unit) {
+    if (openMenu === menu && menu.live()) {
+        openMenu = null
+        val choice = choices.options[index]
+        commit("${choice.row}\u0000${choice.title}\u0000${choice.value}")
+    }
+}
+
+@Suppress("NOTHING_TO_INLINE")
+private inline fun SceneState.closed(menu: OpenMenu, canvas: ExactCanvasView, anchor: View) {
+    canvas.removeView(anchor)
+    if (openMenu === menu) openMenu = null
+}
+
 /** Whether [id] is a select, whose press this handled. */
 internal fun SceneState.showMenu(
     activity: Activity,
@@ -92,25 +112,31 @@ internal fun SceneState.showMenu(
     canvas.addView(anchor)
     anchor.layout(bounds.left, bounds.top, bounds.right, bounds.bottom)
     val theme = if (dark) android.R.style.Theme_DeviceDefault else android.R.style.Theme_DeviceDefault_Light
-    val popup = PopupMenu(ContextThemeWrapper(activity, theme), anchor)
-    choices.options.forEachIndexed { index, choice ->
-        popup.menu.add(0, index, index, choice.title).isEnabled = choice.enabled
+    if (OPTION_LINES && hasLines(choices)) {
+        val rtl = nodes.getValue(id).flags and FLAG_LAYOUT_RTL != 0
+        anchor.layoutDirection = if (rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+        menu.dismiss = showRows(
+            ContextThemeWrapper(activity, theme), anchor, choices,
+            { index -> choose(menu, choices, index, commit) }, { closed(menu, canvas, anchor) },
+        )
+        return true
     }
-    popup.menu.setGroupCheckable(0, true, true)
-    if (choices.selected >= 0) popup.menu.getItem(choices.selected).isChecked = true
-    popup.setOnMenuItemClickListener { item ->
-        if (openMenu === menu && menu.live()) {
-            openMenu = null
-            val choice = choices.options[item.itemId]
-            commit("${choice.row}\u0000${choice.title}\u0000${choice.value}")
+    val popup = PopupMenu(ContextThemeWrapper(activity, theme), anchor)
+    if (OPTION_GROUPS) {
+        popup.menu.addSections(choices)
+    } else {
+        choices.options.forEachIndexed { index, choice ->
+            popup.menu.add(0, index, index, choice.title).isEnabled = choice.enabled
         }
+        popup.menu.setGroupCheckable(0, true, true)
+        if (choices.selected >= 0) popup.menu.getItem(choices.selected).isChecked = true
+    }
+    popup.setOnMenuItemClickListener { item ->
+        choose(menu, choices, item.itemId, commit)
         true
     }
     menu.dismiss = popup::dismiss
-    popup.setOnDismissListener {
-        canvas.removeView(anchor)
-        if (openMenu === menu) openMenu = null
-    }
+    popup.setOnDismissListener { closed(menu, canvas, anchor) }
     popup.show()
     return true
 }

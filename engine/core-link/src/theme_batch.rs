@@ -4,11 +4,22 @@ use exact_kernel_style::style::theme;
 use exact_plan::Plan;
 use std::cell::RefCell;
 
+/// How the table has a colour that follows a dial.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) enum Read {
+    /// At the dial's default.
+    #[default]
+    Default,
+    /// As a mark that tells which token it is, in one of two sets that share no colour.
+    #[cfg(exact_dials)]
+    Mark(bool),
+}
+
 struct Batch {
     plan: *const Plan,
     /// The tuple of modes the pass reads now, and the table of each it has read.
-    tuple: usize,
-    tables: Vec<Option<theme::Table>>,
+    now: (usize, Read),
+    tables: Vec<((usize, Read), theme::Table)>,
 }
 
 thread_local! {
@@ -28,7 +39,7 @@ pub(crate) fn enter(plan: &Plan) -> Option<Guard> {
     // while this borrow is live, and is never dereferenced.
     let batch = || Batch {
         plan,
-        tuple: 0,
+        now: Default::default(),
         tables: Vec::new(),
     };
     (!ACTIVE.with_borrow(|active| active.as_ref().is_some_and(|b| std::ptr::eq(b.plan, plan))))
@@ -43,32 +54,34 @@ pub(crate) fn run(plan: &Plan, parse: &mut dyn FnMut()) {
 pub(crate) fn bind(plan: &Plan) -> theme::ThemeScope {
     ACTIVE.with_borrow_mut(|active| {
         let Some(batch) = active.as_mut().filter(|b| std::ptr::eq(b.plan, plan)) else {
-            return theme::bind(&super::plan_theme_table(plan, 0));
+            return theme::bind(&super::plan_theme_table(plan, 0, Read::Default));
         };
-        let tuple = batch.tuple;
-        if batch.tables.len() <= tuple {
-            batch.tables.resize(tuple + 1, None);
-        }
-        let build = || super::plan_theme_table(plan, tuple);
-        theme::bind(batch.tables[tuple].get_or_insert_with(build))
+        let now = batch.now;
+        let known = batch.tables.iter().position(|(read, _)| *read == now);
+        let at = known.unwrap_or_else(|| {
+            let table = super::plan_theme_table(plan, now.0, now.1);
+            batch.tables.push((now, table));
+            batch.tables.len() - 1
+        });
+        theme::bind(&batch.tables[at].1)
     })
 }
 
 /// Parse with each colour as `tuple` has it.
 #[cfg(exact_theme_modes)]
-pub(super) fn at<R>(plan: &Plan, tuple: usize, parse: impl FnOnce() -> R) -> R {
-    struct Default;
-    impl Drop for Default {
+pub(super) fn at<R>(plan: &Plan, tuple: usize, read: Read, parse: impl FnOnce() -> R) -> R {
+    struct Restore;
+    impl Drop for Restore {
         fn drop(&mut self) {
             ACTIVE.with_borrow_mut(|active| {
                 if let Some(batch) = active {
-                    batch.tuple = 0;
+                    batch.now = Default::default();
                 }
             });
         }
     }
     let _guard = enter(plan);
-    ACTIVE.with_borrow_mut(|active| active.as_mut().expect("the pass above").tuple = tuple);
-    let _default = Default;
+    ACTIVE.with_borrow_mut(|active| active.as_mut().expect("the pass above").now = (tuple, read));
+    let _restore = Restore;
     parse()
 }

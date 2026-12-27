@@ -32,6 +32,11 @@ final class CADisplayLink: NSObject {
   func deliver() { _ = target.perform(selector, with: self) }
 }
 
+// Shadows AppKit's property, so any Mac runs this test as a 120 Hz screen.
+extension NSScreen {
+  var maximumFramesPerSecond: Int { 120 }
+}
+
 final class FrameWindow: NSWindow {
   var shown = true
   override var occlusionState: NSWindow.OcclusionState { shown ? [.visible] : [] }
@@ -63,6 +68,7 @@ final class SessionView {
   var arms = 0
   var wakes = 0
   var takes = 0
+  var intervals: [Double] = []
 
   func displayLink(target: NSObject, selector: Selector) -> CADisplayLink {
     let link = CADisplayLink(target, selector)
@@ -86,6 +92,11 @@ func queryAppDeadline(
   leeway = host.leeway
   host.arms += 1
   token = OpaquePointer(raw)
+  return true
+}
+
+func presentAppFrames(_ raw: UnsafeMutableRawPointer, _ interval: Double) -> Bool {
+  Unmanaged<SessionView>.fromOpaque(raw).takeUnretainedValue().intervals.append(interval)
   return true
 }
 
@@ -114,11 +125,17 @@ MainActor.assumeIsolated {
   host.take()
   host.take()
   precondition(host.links.count == 1 && host.arms == 1)
+  // A Mac without a screen presents no frames.
+  let frame = window.screen == nil ? [] : [1000.0 / 120]
+  precondition(host.intervals == frame, "one report of the screen's frame")
   let old = host.links[0]
   window.show(false)
   precondition(old.invalidated && host.arms == 1)
   window.show(true)
   precondition(host.links.count == 2)
+  precondition(
+    host.intervals.dropFirst(frame.count) == (frame.isEmpty ? [] : [0] + frame),
+    "a hidden window has no frames")
   let current = host.links[1]
   old.deliver()
   precondition(!current.invalidated && host.wakes == 0, "Old callback stopped the new display link")
@@ -225,6 +242,7 @@ MainActor.assumeIsolated {
       precondition(timerHost.wakes == 1 && clock.activeTimer === source && !source.isCancelled)
       timerHost.draining = true
     }
+    precondition(paced || timerHost.intervals.isEmpty, "an interval timer asked for frames")
     timerHost.next = nil
     timerHost.take()
     precondition(source.isCancelled && timerHost.arms == 0)

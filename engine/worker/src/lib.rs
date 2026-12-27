@@ -103,7 +103,7 @@ enum Admission {
     CoalesceScroll,
     ReserveOrWake,
     CoalescePointer,
-    #[cfg(any(test, exact_geometry_observers))]
+    #[cfg(any(test, exact_geometry_observers, exact_native))]
     BeforeRevision,
 }
 
@@ -793,10 +793,12 @@ where
         if s.stopping {
             return Err(Verdict::Ended);
         }
-        #[cfg(any(test, exact_geometry_observers))]
+        #[cfg(any(test, exact_geometry_observers, exact_native))]
         if admission == Admission::BeforeRevision
             && (s.activity == Activity::Taking || !matches!(s.published.revision, Ok(None)))
         {
+            // A take that finds no revision wakes nobody by itself.
+            s.waiting_to_deliver |= s.activity == Activity::Taking;
             return Err(Verdict::Dropped);
         }
         let replace = call.replacement(&admission, &mut s.queue);
@@ -870,7 +872,7 @@ where
     }
     /// Reserve settlement and enqueue before the next take. A take in progress
     /// or an unread revision returns Dropped so the host can sample again.
-    #[cfg(any(test, exact_geometry_observers))]
+    #[cfg(any(test, exact_geometry_observers, exact_native))]
     pub fn post_before_revision(&self, event: Event) -> Enqueued {
         self.enqueue(Call::Post(event, None), Admission::BeforeRevision)
     }

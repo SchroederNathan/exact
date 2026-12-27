@@ -242,6 +242,7 @@ fn build_ios(
             manifest,
             part_pin: pin.as_ref(),
         }),
+        keeps_secrets: exact_apple_tool::build::keeps_secrets(&request.cwd),
     }) {
         Ok(c) => c,
         Err(e) if e.code == "stamp.compile-failed" => {
@@ -492,7 +493,9 @@ fn build_admitted(request: &Request) -> Outcome {
     if let Some(Err(why)) = packages.map(|m| m.check_files(&request.cwd, host_str)) {
         return Outcome::refused(vec![Diagnostic::new(ids::CHECK_FINDING, why)]);
     }
-    let standalone = contract::Manifest::needs_standalone_build(&manifest, host_str, release);
+    // The prebuilt iOS hosts keep no secrets (LLP 1172.009.000 P9).
+    let standalone = contract::Manifest::needs_standalone_build(&manifest, host_str, release)
+        || host_str == "ios" && !release && exact_apple_tool::build::keeps_secrets(&request.cwd);
     if standalone {
         let mut target = request.clone();
         target.host = Some(host_str);
@@ -851,7 +854,8 @@ fn build_android(
     {
         let release = request.flag("release");
         let flavor = if release { "release" } else { "host-dev" };
-        let built = std::process::Command::new("sh")
+        let mut builder = std::process::Command::new("sh");
+        builder
             .current_dir(root.ok_or("Missing Android builder directory")?)
             .arg("android/hybrid/build.sh")
             .arg(app)
@@ -861,8 +865,8 @@ fn build_android(
             .args(development.then_some("--all-features"))
             .envs(exact_android_tool::builder_java()?)
             // Show the steps as they start. Standard output carries only the result.
-            .stdout(std::io::stderr())
-            .output()
+            .stdout(std::io::stderr());
+        let built = exact_apple_tool::stage("building for Android", || builder.output())
             .map_err(|e| format!("Cannot start the Android builder: {e}"))?;
         if !built.status.success() {
             let diagnostic = String::from_utf8_lossy(&built.stderr);

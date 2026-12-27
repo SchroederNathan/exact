@@ -99,7 +99,7 @@ impl Forms {
                 break;
             }
             if let Some(old) = self.focus.take() {
-                host.editor_focus(old, false)?;
+                host.editor_focus(old, false, None)?;
             }
             if let Some((node, generation)) = next {
                 self.serial += 1;
@@ -109,7 +109,7 @@ impl Forms {
                     serial: self.serial,
                 };
                 self.focus = Some(editor);
-                host.editor_focus(editor, true)?;
+                host.editor_focus(editor, true, None)?;
             }
         }
         Ok(())

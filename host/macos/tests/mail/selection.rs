@@ -248,6 +248,19 @@ fn inline_pills_on_appkit() {
 }
 
 #[test]
+#[ignore = "composes text in AppKit editors that hear its start on both owners"]
+fn a_composition_tells_appkit_its_start_once() {
+    for worker in [false, true] {
+        super::exercise_list_fixture(
+            worker,
+            "CompositionStart",
+            include_str!("../../../../apple/tool/tests/fields/composition-start.contract"),
+            include_str!("CompositionStartWindow.swift"),
+        );
+    }
+}
+
+#[test]
 #[ignore = "draws and reads texts whose language changes in an AppKit window on both owners"]
 fn a_text_is_drawn_and_spoken_in_its_language() {
     for worker in [false, true] {

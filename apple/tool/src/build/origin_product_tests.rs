@@ -89,6 +89,7 @@ fn origin_archive_matches_the_swift_readers() {
         let mut selected = crate::selection::OriginArchive {
             collection: OriginCollection::Flat,
             list_selection: false,
+            geometry: false,
             code: Default::default(),
             localized: false,
             bundle_version: false,

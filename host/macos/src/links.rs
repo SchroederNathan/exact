@@ -206,8 +206,16 @@ func deliverySessionRefusal(_ plan: Data) -> String? {
         swift.push_str("struct MacPendingCompletions { @inline(__always) func retry(_ host: SessionView) {} }\n");
     }
     if selected.field {
+        swift_sources!(swift; selected.archive_plan.writing_suggestions => [include_str!("../swift/WritingSuggestions.swift")]
+            else include_str!("../swift/WritingSuggestionsStub.swift"));
         swift_sources!(swift; selected.archive_plan.composition => [include_str!("../swift/Composition.swift")]
             else include_str!("../swift/CompositionStub.swift"));
+        if selected.archive_plan.composition {
+            swift_sources!(swift; selected.composition_start => [
+                include_str!("../../../apple/scene/ComposedDraft.swift"),
+                include_str!("../swift/CompositionStart.swift")
+            ] else include_str!("../swift/CompositionStartStub.swift"));
+        }
         let area = if selected.markdown_editor {
             "MacMarkdownArea"
         } else {
@@ -649,6 +657,7 @@ func cancelAppClock(_ host: SessionView) {{
 "#));
     if selected.clock {
         swift_sources!(swift; selected.captured.is_some_and(|c| c.clock) => [r#"let queryAppDeadline = exact_session_deadline
+let presentAppFrames = exact_session_present_frames
 let releaseAppDeadlineArm = exact_armed_deadline_release
 func postAppWake(_ session: UnsafeMutableRawPointer, _ token: OpaquePointer?, _ now: Double) -> Bool {
   guard let token else { return false }
@@ -667,6 +676,7 @@ func sameAppDeadlineArm(_ lhs: OpaquePointer?, _ rhs: OpaquePointer?) -> Bool {
 func postAppWake(_ session: UnsafeMutableRawPointer, _ token: OpaquePointer?, _ now: Double) -> Bool {
   exact_session_wake(session, now)
 }
+@inline(__always) func presentAppFrames(_ session: UnsafeMutableRawPointer, _ interval: Double) -> Bool { false }
 @inline(__always) func releaseAppDeadlineArm(_ token: OpaquePointer) {}
 @inline(__always) func sameAppDeadlineArm(_ lhs: OpaquePointer?, _ rhs: OpaquePointer?) -> Bool { true }
 "#);
@@ -1093,7 +1103,12 @@ func matchesMacFieldView(_ view: NSView, multiline: Bool, hints: MacFieldHints?)
   let alignment = macTextAlignment(ts)
   if let field = view as? NSTextField & MacBorderSurface {
     field.isEnabled = enabled
-    field.isEditable = editable
+"#,
+        optional(
+            selected.composition_start,
+            "    (field as? any MacSingleLine)?.changeEditable(editable)\n",
+        ),
+        r#"    field.isEditable = editable
     if field.font != font { field.font = font }
     field.applyMacAlignment(alignment)
     applyMacFieldBox(field, node, snapshot, dark)
@@ -1238,6 +1253,10 @@ fn emit_media_and_vector_links(selected: &SelectedPlan, header: &mut String, swi
             selected.status_items,
             "if let host { refreshMacStatusImage(host, id) }",
         );
+        let alert_icon = optional(
+            selected.alert_icon,
+            "if let host { refreshMacAlertIcon(host, id) }",
+        );
         let (pending, sync, capture) = if events.any() {
             ("MacImageResults.pending(host) || ", "MacImageResults.syncSource(host, id: id, generation: gen, kind: row?.kind ?? 0, source: source)", ", weak imgView")
         } else {
@@ -1310,6 +1329,7 @@ fn emit_media_and_vector_links(selected: &SelectedPlan, header: &mut String, swi
   ) {{ [weak host{capture}] size in
     {outcome}
     {status_image}
+    {alert_icon}
     guard let host, let size, size.width > 0, size.height > 0 else {{ return }}
     let record = ExactSceneNaturalImageSize(
       session: sessionId, revision: revision, node: id, generation: gen,

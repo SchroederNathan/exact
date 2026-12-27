@@ -77,6 +77,7 @@ fn seeded_world_and_canvas_block_stamping_independently() {
                 manifest: &host,
                 part_pin: None,
             }),
+            keeps_secrets: false,
         };
         for (worlds, declared) in [
             (serde_json::json!({}), false),
@@ -244,6 +245,7 @@ fn seeded_unknown_manifest_key_fails_closed_at_every_scope() {
                 manifest: &manifest,
                 part_pin: None,
             }),
+            keeps_secrets: false,
         });
         let res = match result {
             Ok(classified) => classified,
@@ -431,6 +433,7 @@ fn classify_template(
             manifest,
             part_pin: None,
         }),
+        keeps_secrets: false,
     })
     .unwrap()
 }
@@ -647,6 +650,7 @@ fn seeded_legacy_templates_refuse_gestures_but_allow_haptic_cues() {
                     manifest: &manifest,
                     part_pin: None,
                 }),
+                keeps_secrets: false,
             })
             .unwrap()
         };
@@ -720,6 +724,7 @@ fn seeded_release_flavor_always_refuses_stamping_on_minimal_app() {
         host_target: Target::LinuxX64,
         host_env: HostEnvironment::default(),
         development_host: None,
+        keeps_secrets: false,
     })
     .unwrap();
     assert!(!rel.stampable);
@@ -1239,6 +1244,7 @@ fn classify_app(
             manifest: &HostPackManifest::default_for(sdk),
             part_pin: None,
         }),
+        keeps_secrets: false,
     })
 }
 

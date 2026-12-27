@@ -186,6 +186,8 @@ fn seeded_text_area_undo_cannot_escape_the_edited_note() {
     };
     run_swift(&[
         field_input::text_comparison(),
+        section("private let macAreaInset", "/// What AppKit adds"),
+        "let macFieldBorder: (line: Float, area: Float) = (0, 0)",
         section("private let macAreaLight", "extension NSTextField {"),
         section(
             "class SceneTextAreaView:",
@@ -202,6 +204,8 @@ fn seeded_text_area_undo_cannot_escape_the_edited_note() {
         include_str!("FieldSelectionStub.swift"),
         // The stub of a plan without `maxlength`.
         "@MainActor func insertAppText(_ editor: NSTextView, _ text: String, _ range: NSRange) { editor.insertText(text, replacementRange: range) }",
+        include_str!("../swift/WritingSuggestionsStub.swift"),
+        include_str!("../swift/CompositionStartStub.swift"),
         include_str!("../swift/Composition.swift")
             .split("extension SessionView")
             .next()
@@ -646,14 +650,14 @@ private let macSendSplitWidth = ";
     if !config.url_schemes.is_empty() {
         compile.arg(work.join("ProtocolRoutes.swift"));
     }
-    if name == "Presenter" {
+    if matches!(name, "Presenter" | "Size") {
         compile
             .arg(work.join("AppModules.swift"))
             .arg(ws.join("modules/apple-runtime/ExactAppModules.swift"))
             .arg(ws.join("apple/native-views/NativeProviders.swift"))
             .arg(ws.join("apple/native-views/NativeMount.swift"))
             .arg(ws.join("apple/native-views/NativeViewHost.swift"))
-            .arg(app.join("modules/apple/Presenter.swift"));
+            .arg(app.join(format!("modules/apple/{name}.swift")));
     }
     if let Some(provider) = match name {
         "ProcessIdentity" => Some("-lLocalDiagnostics"),

@@ -391,6 +391,12 @@ impl Built {
         self.build_delta_parts()
     }
 
+    /// Add the rows of nodes that this change leaves in place.
+    #[cfg(exact_native)]
+    pub(crate) fn add_rows(&mut self, rows: Sides) {
+        self.rows.merge(rows);
+    }
+
     /// The native producer returns the upserts after validation. They contain
     /// every created row and rebuilt side upsert.
     #[cfg(exact_native)]

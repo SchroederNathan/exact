@@ -181,6 +181,32 @@ component App:
     expect(await ended()).toBe(before + 1);
   });
 
+// The browser that stops furthest from the end: 0.33 pixels before it with these rows.
+published('a scroller at its end has no more below', 'scroll-end', `component App:
+  state more = false
+  state looks = 0
+  action look:
+    more = (match scrollMetrics("feed") { case some(m) => m.scrollTop + m.clientHeight < m.scrollHeight, case none => false })
+    looks = looks + 1
+  view:
+    column:
+      scroll id="feed" height=300 scrollend=look:
+        for i in range(41) key=i:
+          text \`Row \${i}\` height=20.34
+      text \`\${more ? "More below" : "The end"} \${looks}\` testId="read"
+`, '/',
+  async page => {
+    const scroll = async (top, read) => {
+      await page.locator('#feed').evaluate((feed, top) => { feed.scrollTop = top; }, top);
+      await page.getByText(read, {exact: true}).waitFor();
+    };
+    await scroll(100, 'More below 1');
+    await scroll(9999, 'The end 2');
+    const short = await page.locator('#feed').evaluate(feed => feed.scrollHeight - feed.clientHeight - feed.scrollTop);
+    expect(short).toBeGreaterThan(0);
+    await scroll(530, 'More below 3');
+  }, [], {}, 'firefox');
+
 published('a list that the window scrolls answers with the window', 'scroll-window-list', `component App:
   state read = ""
   action look:

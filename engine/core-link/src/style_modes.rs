@@ -1,4 +1,4 @@
-//! A declaration that reads a colour some mode changes, as each mode has it.
+//! A declaration that reads a colour some mode or dial changes, as each mode has it.
 use super::{set, theme_batch, Roles};
 use crate::{Declaration, StyleValue};
 use exact_core_plan::{modes, BindingKey};
@@ -19,6 +19,14 @@ pub(super) fn vary(
         return Some(declared);
     }
     let mut values = vec![declared];
+    #[cfg(exact_dials)]
+    let mut dials = Vec::new();
+    #[cfg(exact_dials)]
+    let follows = binding.id != StyleId::TextColor as u16 && super::dials::any(plan, read);
+    #[cfg(exact_dials)]
+    if follows {
+        values.clear();
+    }
     let mut tuples = Vec::new();
     let mut by = Vec::new();
     for tuple in modes::tuples(plan) {
@@ -29,7 +37,21 @@ pub(super) fn vary(
             Some(at) => at,
             None => {
                 let parse = || set(plan, binding, value, allow_roles);
-                let declaration = theme_batch::at(plan, tuple, parse)?;
+                #[cfg(exact_dials)]
+                if follows {
+                    let (declaration, dial) =
+                        super::dials::vary(plan, binding, value, tuple, parse)?;
+                    let known = (values.iter().zip(&dials))
+                        .position(|known| known == (&declaration, &dial));
+                    let at = known.unwrap_or(values.len());
+                    if known.is_none() {
+                        values.push(declaration);
+                        dials.push(dial);
+                    }
+                    by.push(*tuples[tuple].insert(at as u8));
+                    continue;
+                }
+                let declaration = theme_batch::at(plan, tuple, Default::default(), parse)?;
                 let known = values.iter().position(|v| *v == declaration);
                 let at = known.unwrap_or(values.len());
                 if known.is_none() {
@@ -61,13 +83,21 @@ pub(super) fn vary(
     }) {
         return None;
     }
+    #[cfg(exact_dials)]
+    if follows {
+        let dials = dials.into_iter().enumerate().filter_map(|(at, dial)| {
+            let value = at as u8;
+            dial.map(|dial| exact_core_plan::dials::Dialed { value, ..dial })
+        });
+        return Some(modes::Moded::dialed(&by, values, dials.collect()));
+    }
     Some(match values.len() {
         1 => values.remove(0),
         _ => modes::Moded::declare(&by, values),
     })
 }
 
-/// What a generated arm checks before it answers with colours that modes change.
+/// What a generated arm checks before it answers with colours that modes or a dial change.
 pub(crate) fn guard(plan: &Plan, binding: &BindingsRow, value: &Value) -> String {
     let (_, read) = theme::recorded(|| set(plan, binding, value, Roles::Scene));
     let mut guard = String::new();
@@ -76,9 +106,7 @@ pub(crate) fn guard(plan: &Plan, binding: &BindingsRow, value: &Value) -> String
             continue;
         };
         let row = &plan.theme[usize::from(row) - 1];
-        let values: Vec<_> = (0..row.slices.len as usize)
-            .map(|tuple| modes::slice(plan, row, tuple))
-            .collect();
+        let values: Vec<_> = modes::slices(plan, row).collect();
         guard.push_str(&format!(
             " && exact_core_plan::modes::has_values(p, {name:?}, &{values:?})"
         ));

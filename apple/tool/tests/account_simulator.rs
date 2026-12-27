@@ -19,6 +19,8 @@
 mod link;
 #[path = "account_simulator/scenes.rs"]
 mod scenes;
+#[path = "account_simulator/scroller.rs"]
+mod scroller;
 #[path = "account_simulator/window_close.rs"]
 mod window_close;
 

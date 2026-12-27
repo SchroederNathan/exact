@@ -27,7 +27,8 @@ mod host {
     // SAFETY: `worker.mjs` defines each of these. It reads and writes only the ranges it is given,
     // before it returns.
     unsafe extern "C" {
-        /// Asks for a frame after the call that runs now.
+        /// After the call that runs now, passes on what the surface told, and asks for a frame if one is
+        /// due.
         pub safe fn wake();
         pub fn panicked(text: *const u8, length: usize);
         /// Writes the advance, the ascent and the descent to `out`.

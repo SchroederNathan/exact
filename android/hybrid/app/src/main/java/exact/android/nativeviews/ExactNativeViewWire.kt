@@ -323,6 +323,11 @@ internal fun decodeNativeViewPropsStrict(propsJson: String): Map<String, String>
     return if (i == n) out else null
 }
 
+internal class SanitizedNativeViewException(message: String) : IllegalStateException(message)
+
+internal fun sanitizedFailure(tag: String, op: String, t: Throwable): IllegalStateException =
+    SanitizedNativeViewException(formatNativeViewErrorLogCore(tag, op, t))
+
 /** Session-owned module and spec store shared between the main host and open modal sheets (`P12`). */
 internal class SharedNativeModuleState(
     val moduleFactory: (ExactModuleContext) -> ExactModule,
@@ -439,6 +444,23 @@ internal class SharedNativeModuleState(
     fun factoryFor(tag: String): ExactNativeFactory? {
         ensureModule()
         return factories?.get(tag)
+    }
+
+    fun resolveFactory(tag: String): ExactNativeFactory {
+        val factory = try {
+            factoryFor(tag)
+        } catch (t: Throwable) {
+            android.util.Log.e("Exact", formatNativeViewErrorLogCore(tag, "module", t))
+            throw sanitizedFailure(tag, "module", t)
+        }
+        if (factory == null) {
+            val msg = "native view tag `$tag` has no registered Android ExactNativeFactory"
+            if (warnedMissingTags.add(tag)) {
+                android.util.Log.e("Exact", msg)
+            }
+            throw SanitizedNativeViewException(msg)
+        }
+        return factory
     }
 
     fun rollbackInitialModule() {

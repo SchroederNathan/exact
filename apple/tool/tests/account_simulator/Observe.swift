@@ -10,6 +10,7 @@ import XCTest
 /// - `away` waits until the app has left the front, where it may not answer the other steps;
 /// - `tap <label>` taps the button with that label, and `type <label>=<text>` types into the
 ///   field with that label, in the front window if several have one;
+/// - `swipe <label>` drags up from just above that element, in the scroller that ends there;
 /// - `sheet` continues past the system's prompt to sign in, when it asks, and `sheet required`
 ///   fails unless it asks;
 /// - `see <name>` prints every label the app shows at once, as `ACCOUNT SEEN <name> <json>`;
@@ -50,6 +51,17 @@ final class Observe: XCTestCase {
         if done {
           field.tap()
           field.typeText(text)
+        }
+      case "swipe":
+        // XCTest finds only some of the app's scrollers as scroll views.
+        let below = Observe.labelled(app, rest)
+        done = below.waitForExistence(timeout: Observe.bound)
+        if done {
+          let start = below.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: 40, dy: -30))
+          let end = start.withOffset(CGVector(dx: 0, dy: -240))
+          start.press(
+            forDuration: 0.05, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
         }
       case "sheet":
         // https://developer.apple.com/documentation/authenticationservices/aswebauthenticationsession

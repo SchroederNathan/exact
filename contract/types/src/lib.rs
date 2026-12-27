@@ -684,6 +684,33 @@ impl Types {
     }
 }
 
+/// `exactGeometry("words", threshold=0.5)`: the share of a row that has to show before
+/// `scroll.visibleKeys` holds its key. Hosts read it from the plan before the first frame, so it
+/// is a literal.
+fn geometry_threshold(arg: &Expr, index: usize) -> Result<Ty, TypeError> {
+    let literal = match arg {
+        Expr::NamedArg(name, value, _) if index == 1 && name == "threshold" => match **value {
+            Expr::Number(share, _) => Some(share),
+            _ => None,
+        },
+        _ => {
+            return err(
+                "type-geometry-argument",
+                "after the element's id, `exactGeometry` takes one more argument, by its name: `threshold=0.5`, the share of a row that has to show before `scroll.visibleKeys` holds its key",
+                arg.span(),
+            )
+        }
+    };
+    if literal.is_some_and(|share| (0.0..=1.0).contains(&share)) {
+        return Ok(Ty::Number);
+    }
+    err(
+        "type-geometry-threshold",
+        "`threshold` is a number from 0 to 1 written in place, such as `threshold=0.5` for half of a row. Without it, any part of a row counts",
+        arg.span(),
+    )
+}
+
 /// A source's argument. The seam's signature (LLP 1027 D2) is built from
 /// the call sites, so a literal `[]` or `none` (or `some(…)` of one) passed
 /// to a source with no declared parameter to type it has nothing to complete
@@ -705,6 +732,9 @@ pub(crate) fn source_argument(
             Expr::Some(inner, _) => untyped_literal(inner),
             _ => false,
         }
+    }
+    if source == "exactGeometry" && index > 0 {
+        return geometry_threshold(arg, index);
     }
     if let Expr::NamedArg(_, _, span) = arg {
         if !shapes.declared_sources.contains_key(source) {

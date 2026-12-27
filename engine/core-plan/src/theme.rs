@@ -162,6 +162,10 @@ pub fn colour_with<'p>(
     let row = entry_of(p, name, |k| k == 0)?;
     fixed_colour(p, row).or_else(|| {
         let css = p.str(row.value);
+        #[cfg(exact_dials)]
+        if crate::modes::follows(p, row) {
+            return None;
+        }
         (row.slices.len == 0 && p.str(row.role).is_empty() && accepts(css)).then_some(css)
     })
 }
@@ -184,7 +188,7 @@ pub fn linked_colour<'p>(p: &'p Plan, name: &str, colours: &[(&str, &str)]) -> O
 
 fn fixed_colour<'p>(p: &'p Plan, row: &ThemeRow) -> Option<&'p str> {
     #[cfg(exact_theme_modes)]
-    if crate::modes::follows(row) {
+    if crate::modes::follows(p, row) {
         return None;
     }
     let value = p.str(row.value);
@@ -246,7 +250,7 @@ pub(crate) fn token<'p>(p: &'p Plan, name: &str, contextual: bool) -> Option<(u8
 fn read_token<'p>(p: &'p Plan, row: &ThemeRow, contextual: bool) -> Option<(u8, &'p str)> {
     // A colour with a value for each mode reaches its reader by name.
     #[cfg(exact_theme_modes)]
-    if crate::modes::follows(row) {
+    if crate::modes::follows(p, row) {
         return None;
     }
     let text = if contextual {

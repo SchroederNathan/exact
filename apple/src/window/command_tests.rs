@@ -106,8 +106,9 @@ fn kinds_in_source() -> Vec<u32> {
     ] {
         for arm in source.split(arm).skip(1) {
             let kinds = kinds(arm);
-            // Two arms pass on the words of others.
+            // Two arms pass on the words of others. No Apple build admits `then=` of `motion`.
             let passes = arm.contains("share::encode") || arm.starts_with("Host(");
+            let passes = passes || arm.starts_with("AwaitMotion(");
             assert_ne!(passes, !kinds.is_empty(), "no kind was read in {arm}");
             found.extend(kinds);
         }

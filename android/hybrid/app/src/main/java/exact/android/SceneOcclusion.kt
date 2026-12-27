@@ -1,6 +1,7 @@
 package exact.android
 
 import android.graphics.Matrix
+import kotlin.math.roundToInt
 
 internal fun SceneState.hasOpaqueBackground(node: SceneNode, threshold: Int): Boolean {
     val color = if (MATERIAL_BACKDROPS) node.paintedBackground else node.bgColor
@@ -9,6 +10,10 @@ internal fun SceneState.hasOpaqueBackground(node: SceneNode, threshold: Int): Bo
 
 internal fun GestureController.TransformState?.occlusionAlpha(node: SceneNode, forAccessibility: Boolean): Float =
     if (forAccessibility) node.foundOpacity(this) else drawnOpacity(node.opacity)
+
+/** A scroll [offset] in dp, moved to the whole pixel where the canvas draws it. Without a [density] it stays. */
+internal fun wholePixels(offset: Float, density: Float): Float =
+    if (EXACT_NATIVE_VIEWS_ENABLED && density > 0f) (offset * density).roundToInt() / density else offset
 
 /**
  * Whether a later opaque sibling of [id] or of one of its ancestors (or an opaque node
@@ -69,6 +74,7 @@ internal fun SceneState.coveredByLaterSiblingWithScanner(
     initialScratchInv: Matrix?,
     initialScratchPts: FloatArray?,
     visitCounter: IntArray?,
+    density: Float = 0f,
     scanLater: (
         (
             parentKey: Int,
@@ -144,6 +150,7 @@ internal fun SceneState.coveredByLaterSiblingWithScanner(
                         requirePointerOpaque = requirePointerOpaque,
                         hiddenReorderRowId = hiddenReorderRowId,
                         visitCounter = visitCounter,
+                        density = density,
                     )
                 }
             }
@@ -185,6 +192,7 @@ internal fun SceneState.coveredByLaterSiblingWithScanner(
                         requirePointerOpaque = requirePointerOpaque,
                         hiddenReorderRowId = hiddenReorderRowId,
                         visitCounter = visitCounter,
+                        density = density,
                     )
                 ) {
                     return true
@@ -213,7 +221,7 @@ internal fun SceneState.coveredByLaterSiblingWithScanner(
         }
         if (cur.isScrollable) {
             val scrollY = shownScrollY(cur)
-            if (cur.scrollX != 0f || scrollY != 0f) parentMatrix.preTranslate(-cur.scrollX, -scrollY)
+            if (cur.scrollX != 0f || scrollY != 0f) parentMatrix.preTranslate(-wholePixels(cur.scrollX, density), -wholePixels(scrollY, density))
         }
     }
     return false
@@ -274,6 +282,7 @@ private fun SceneState.subtreeCovers(
     requirePointerOpaque: Boolean,
     hiddenReorderRowId: Int,
     visitCounter: IntArray?,
+    density: Float,
 ): Boolean {
     if (visitCounter != null && visitCounter.isNotEmpty()) visitCounter[0]++
     if (EXACT_NATIVE_VIEWS_ENABLED && hiddenReorderRowId != 0 && id == hiddenReorderRowId) return false
@@ -372,7 +381,7 @@ private fun SceneState.subtreeCovers(
     }
     if (n.isScrollable) {
         val scrollY = shownScrollY(n)
-        if (n.scrollX != 0f || scrollY != 0f) nodeMatrix.preTranslate(-n.scrollX, -scrollY)
+        if (n.scrollX != 0f || scrollY != 0f) nodeMatrix.preTranslate(-wholePixels(n.scrollX, density), -wholePixels(scrollY, density))
     }
     val nextNonInertDepth = if (skipInert) nonInertDepth else nonInertDepth + 1
     for (c in n.children) {
@@ -397,6 +406,7 @@ private fun SceneState.subtreeCovers(
                 requirePointerOpaque = requirePointerOpaque,
                 hiddenReorderRowId = hiddenReorderRowId,
                 visitCounter = visitCounter,
+                density = density,
             )
         ) {
             return true

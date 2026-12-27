@@ -696,7 +696,8 @@ struct MacVideoSeek {{
   }
 }"#];
         @MainActor "forwardMacWorldKey(_ host: SessionView, event: NSEvent, down: Bool) -> Bool" => [r#"{
-  for v in host.views.values {
+  // Without the focus on one of several, the first that was added has the keys.
+  for (_, v) in host.views.filter({ $0.value is MacWorldView }).sorted(by: { $0.key < $1.key }) {
     if let wv = v as? MacWorldView, !wv.isHiddenOrHasHiddenAncestor, wv.sendKeyEvent(event, down: down) {
       return true
     }

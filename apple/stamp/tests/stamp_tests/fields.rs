@@ -49,6 +49,7 @@ fn seeded_unpresented_kinds_block_both_uikit_templates() {
                 manifest: &manifest,
                 part_pin: None,
             }),
+            keeps_secrets: false,
         };
         for (view, name) in [
             (r#"iframe "data:text/html,Hello" sandbox="""#, "iframe"),

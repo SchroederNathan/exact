@@ -82,6 +82,29 @@ pub struct TextNode {
     pub layout: Option<crate::layout_seam::LayoutOutput>,
 }
 
+#[cfg(exact_moved_rows)]
+impl TextNode {
+    /// The change of a row that differs from `was` only in the pair at `field`, and that no
+    /// navigation reads.
+    fn moved(&self, was: &Self, field: u16) -> Option<Moved> {
+        let same = self.id == was.id
+            && self.mount_generation == was.mount_generation
+            && self.number == was.number
+            && self.layout == was.layout
+            && self.text == was.text;
+        if !same {
+            return None;
+        }
+        let [from, to] = self.properties.moved(&was.properties, field)?;
+        (!self.properties.navigates()).then_some(Moved {
+            id: self.id,
+            number: self.number,
+            from,
+            to,
+        })
+    }
+}
+
 #[derive(Default, Copy, Clone, Debug, PartialEq, Eq)]
 pub struct CoreCounters {
     pub window_row_visits: u64,
@@ -973,15 +996,18 @@ impl Pending {
         let changed = old.as_ref().zip(new.as_ref()).is_some_and(|(old, new)| {
             !original.as_ref().unwrap().identical(new) && new.read(|n| n != &**old)
         });
+        // Two rows that a dial has painted can be equal and have other colours.
+        let kept = previous.is_some() && had
+            || was_update
+                && (new.as_ref())
+                    .is_some_and(|new| new.read(|n| n.layout.is_some_and(|l| l.dialled())));
         let existed = old.is_some();
         drop(old);
         let edit = match (existed, new) {
             (false, None) => None,
             (true, None) => Some(StoredEdit::Removed(id)),
             (false, Some(new)) => Some(StoredEdit::Created(new)),
-            (true, Some(new))
-                if changed || original_extended != extended || had && previous.is_some() =>
-            {
+            (true, Some(new)) if changed || original_extended != extended || kept => {
                 Some(StoredEdit::Updated(new))
             }
             _ => None,
@@ -1026,6 +1052,21 @@ pub struct PendingChange {
     pub created: Vec<SlotId>,
     pub removed: Vec<SlotId>,
     pub parents: Vec<SlotId>,
+    /// The rows that [`crate::CoreSession::pending_change_moving`] keeps out of `updated`.
+    pub moved: Vec<Moved>,
+}
+
+/// Whether this build tells a row that only moved from one that changed otherwise.
+pub const MOVES: bool = cfg!(exact_moved_rows);
+
+/// A row whose only change is one style's pair of numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Moved {
+    pub id: SlotId,
+    /// The node number of the row.
+    pub number: u32,
+    pub from: [u32; 2],
+    pub to: [u32; 2],
 }
 
 /// Borrowed view of one directed pending edit or changed parent for read-only inspection.
@@ -1314,15 +1355,24 @@ impl crate::CoreSession {
     /// `None` when a node joins or leaves the root list, or loses its parent and stays,
     /// which only a walk of the head can publish.
     pub fn pending_change(&self) -> Option<PendingChange> {
+        self.pending_change_moving(None)
+    }
+
+    /// As [`Self::pending_change`], with each row that changed only its pair at `field` in
+    /// `moved` instead of `updated`.
+    pub fn pending_change_moving(&self, field: Option<u16>) -> Option<PendingChange> {
         let pending = &self.scene.pending;
         let mut change = PendingChange {
             updated: Vec::with_capacity(pending.updates as usize),
             parents: Vec::with_capacity(pending.children.as_ref().map_or(0, Tree::len) as usize),
             ..PendingChange::default()
         };
-        self.visit_pending(|item| {
+        self.visit_edits(field, |item, moved| {
             match item {
-                PendingItem::Updated(row) => change.updated.push(row.clone()),
+                PendingItem::Updated(row) => match moved {
+                    Some(moved) => change.moved.push(moved),
+                    None => change.updated.push(row.clone()),
+                },
                 PendingItem::Created(row) => change.created.push(row.id),
                 PendingItem::Removed(id) => change.removed.push(id),
                 PendingItem::Parent(id) => change.parents.push(id),
@@ -1337,20 +1387,52 @@ impl crate::CoreSession {
     /// A callback can drop earlier revisions. Rows that lose their last owner
     /// are reclaimed when the outermost visit ends.
     pub fn visit_pending(&self, mut visit: impl FnMut(PendingItem<'_>) -> bool) -> Option<bool> {
+        self.visit_edits(None, |item, _| visit(item))
+    }
+
+    fn visit_edits(
+        &self,
+        field: Option<u16>,
+        mut visit: impl FnMut(PendingItem<'_>, Option<Moved>) -> bool,
+    ) -> Option<bool> {
         let pending = &self.scene.pending;
         let _visit = self.scene.reader.nodes.values.defer_releases();
         // A visitor may release a frozen delta that shares these directory pools.
         let mut edits = pending.edits.iter();
-        while let Some((edit, directed, promoted)) =
-            edits.next_mapped(|r| (r.edit.clone(), r.directed, r.promoted))
+        // A border, scroll bounds and typography are compared by the whole row.
+        #[cfg(exact_moved_rows)]
+        let original = |r: &EditRecord| {
+            let plain = field.is_some() && r.extended == 0;
+            plain.then(|| r.original.borrow().clone()).flatten()
+        };
+        #[cfg(exact_moved_rows)]
+        let moved = |original: Option<Handle<TextNode>>, n: &TextNode| {
+            let (was, field) = original.zip(field)?;
+            if self.scene.reader.extended(n.id).is_some() {
+                return None;
+            }
+            was.read(|was| n.moved(was, field))
+        };
+        #[cfg(not(exact_moved_rows))]
+        let (original, moved) = (
+            |_: &EditRecord| (),
+            |(), _: &TextNode| {
+                let _ = field;
+                None
+            },
+        );
+        while let Some((edit, directed, promoted, original)) =
+            edits.next_mapped(|r| (r.edit.clone(), r.directed, r.promoted, original(r)))
         {
             let keep = match edit {
                 _ if promoted => return None,
-                StoredEdit::Updated(node) => node.read(|n| visit(PendingItem::Updated(n))),
-                StoredEdit::Created(node) if directed => {
-                    node.read(|n| visit(PendingItem::Created(n)))
+                StoredEdit::Updated(node) => {
+                    node.read(|n| visit(PendingItem::Updated(n), moved(original, n)))
                 }
-                StoredEdit::Removed(id) if directed => visit(PendingItem::Removed(id)),
+                StoredEdit::Created(node) if directed => {
+                    node.read(|n| visit(PendingItem::Created(n), None))
+                }
+                StoredEdit::Removed(id) if directed => visit(PendingItem::Removed(id), None),
                 StoredEdit::Created(_) | StoredEdit::Removed(_) => return None,
             };
             if !keep {
@@ -1367,7 +1449,7 @@ impl crate::CoreSession {
             while let Some(parent) = cursor.next_mapped(PendingSplices::parent) {
                 if self.scene.reader.current(parent.slot) == Some(parent)
                     && !created(parent)
-                    && !visit(PendingItem::Parent(parent))
+                    && !visit(PendingItem::Parent(parent), None)
                 {
                     return Some(false);
                 }

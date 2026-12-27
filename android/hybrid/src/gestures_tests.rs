@@ -350,7 +350,7 @@ component Badge(label: string):
         FixedMeasure,
     )
     .unwrap();
-    let immediate = 16 | 32 | 256;
+    let immediate = 16 | 32 | 256 | 512;
     let check = |session: &mut Session, flags| {
         let bytes = session.take_and_acknowledge_delta().unwrap();
         let start = bytes.windows(4).position(|w| w == b"MOTN").unwrap();
@@ -698,6 +698,45 @@ fn hybrid_reorder_delta_and_gesture_session_round_trip() {
     assert_eq!(commits[0].format_payload(), r#"["a","c","tasks","tasks"]"#);
 }
 
+#[test]
+fn a_grid_is_read_with_its_sides_and_answers_in_both_directions() {
+    let mut buf = Vec::new();
+    let words = |buf: &mut Vec<u8>, words: &[u32]| {
+        buf.extend(words.iter().flat_map(|w| w.to_le_bytes()));
+    };
+    let dp = f32::to_bits;
+    // One list of five tiles in a page of 400 by 300 that is scrolled by 50.
+    words(&mut buf, &[1, 2, 5]);
+    words(&mut buf, &[0., 0., 400., 300., 50., 400., 700.].map(dp));
+    words(&mut buf, &[1]);
+    buf.push(b'g');
+    // No group, and the count of a grid.
+    words(&mut buf, &[0, 5 | 1 << 31]);
+    for i in 0..5 {
+        let [column, row] = [i % 3, i / 3].map(|n| n as f32 * 108.);
+        let [top, height, left, width] = [60. + row, 100., 20. + column, 100.].map(dp);
+        words(&mut buf, &[10 + i, i, top, height, left, width, 1]);
+        buf.push(b'a' + i as u8);
+    }
+    words(&mut buf, &[1, 21, 11, 2]);
+    buf.push(0);
+
+    let mut g = HybridGestureSession::new(8.0);
+    g.sync_reorder_bytes(&buf, 0.0);
+    assert_eq!(g.reorder_sibling_offsets(0.0), [2.], "a grid at rest");
+    // `b` stands at (128, 10) in the window. Take it to the first place of the second row.
+    g.reorder_step_pointer(1, 0, 178., 60., 0.0, &[21]);
+    g.reorder_step_pointer(1, 1, 70., 168., 0.05, &[]);
+    let (_, lifted) = g.reorder_lifted(0.05).expect("lifted");
+    assert_eq!(lifted[..6], [128., 10., 100., 100., -108., 108.]);
+    let offsets = g.reorder_sibling_offsets(1.5);
+    assert_eq!(offsets, [12., -108., 0., 13., 216., -108., 3.]);
+    g.reorder_step_pointer(1, 2, 70., 168., 1.6, &[]);
+    let commits = g.take_commits();
+    assert_eq!(commits.len(), 1);
+    assert_eq!(commits[0].format_payload(), r#"["b","e","g","g"]"#);
+}
+
 #[cfg(all(exact_native, exact_android_canvas))]
 #[test]
 fn layout_pan_final_movement_and_release_share_the_shown_revision_until_acknowledgement() {
@@ -912,5 +951,220 @@ fn a_still_update_leaves_the_other_properties_of_its_element_moving() {
             1.5,
             "the next one plays"
         );
+    }
+}
+
+/// A photo with one row for translation, scale and rotation: its curve, seconds and spring.
+fn clock(s: &mut HybridGestureSession, [pan, zoom, turn]: [[f64; 5]; 3], now: f64) {
+    let row = |[curve, seconds, p1, p2, p3]: [f64; 5]| [curve, seconds, 0., p1, p2, p3, 0.];
+    let rows = [row(pan), row(zoom), row(turn)].concat();
+    assert!(s.set_clocks(8, Some(&rows.try_into().unwrap()), now));
+}
+
+fn photo() -> HybridGestureSession {
+    let mut s = HybridGestureSession::new(8.);
+    assert_ne!(s.register_dsl(8, "photo-transform()"), 0);
+    s
+}
+
+const OWN: [f64; 5] = [CLOCK_SPRING as f64, 0., 0., 0., 0.];
+const NONE: [f64; 5] = [CLOCK_NONE as f64, 0., 0., 0., 0.];
+const LINEAR: [f64; 5] = [0., 0.4, 0., 0., 0.];
+const SPRING: [f64; 5] = [5., 0., 654., 41., 1.];
+
+#[test]
+fn an_authored_timing_moves_pan_and_zoom_together() {
+    let spring = exact_motion::SpringConfig {
+        stiffness: 654.,
+        damping: 41.,
+        mass: 1.,
+    };
+    let mut s = photo();
+    clock(&mut s, [SPRING, SPRING, LINEAR], 0.);
+    assert!(s.observe_style(8, 0, 80., -20., 0.));
+    assert!(s.observe_style(8, 1, 2., 0., 0.));
+    assert!(s.observe_style(8, 2, 90., 0., 0.));
+    for t in [0.05, 0.1, 0.2] {
+        let ([x, y, zoom, turn, ..], active) = s.sample_transform(8, t);
+        let expected = 1. - spring.sample(1., 0., t).displacement;
+        assert!(active);
+        for progress in [x / 80., y / -20., zoom - 1.] {
+            assert!((expected - progress).abs() < 1e-5, "{progress} at {t}");
+        }
+        assert!((turn - 90. * t / 0.4).abs() < 1e-5, "{turn} at {t}");
+    }
+    // `none` ends all three at values that the app does not write again.
+    clock(&mut s, [NONE; 3], 0.2);
+    let ([x, y, zoom, turn, ..], active) = s.sample_transform(8, 0.2);
+    assert_eq!((x, y, zoom, turn, active), (80., -20., 2., 90., false));
+    assert!(s.observe_style(8, 0, 10., 0., 0.3));
+    assert_eq!(s.sample_transform(8, 0.3).0[0], 10.);
+}
+
+#[test]
+fn a_property_without_a_timing_keeps_the_gestures_spring() {
+    let mut plain = photo();
+    let mut timed = photo();
+    clock(&mut timed, [OWN, LINEAR, OWN], 0.);
+    for s in [&mut plain, &mut timed] {
+        assert!(s.observe_style(8, 0, 80., 0., 0.));
+        assert!(s.observe_style(8, 1, 2., 0., 0.));
+    }
+    let [(a, _), (b, _)] = [plain, timed].map(|mut s| s.sample_transform(8, 0.1));
+    assert_eq!(a[0], b[0]);
+    assert!((b[2] - 1.25).abs() < 1e-5 && (a[2] - 1.25).abs() > 0.01);
+}
+
+#[test]
+fn the_first_pose_of_a_gesture_takes_no_time() {
+    let mut s = photo();
+    assert!(s.set_clocks(8, None, 0.));
+    assert!(s.observe_style(8, 0, 160., 0., 0.));
+    clock(&mut s, [OWN; 3], 0.);
+    let (pose, active) = s.sample_transform(8, 0.02);
+    assert_eq!((pose[0], active), (160., false));
+    assert!(s.observe_style(8, 0, 40., 0., 0.02));
+    assert!(s.sample_transform(8, 0.05).1);
+}
+
+#[test]
+fn none_during_a_hold_leaves_the_finger_and_releases_at_once() {
+    for row in [NONE, SPRING] {
+        let mut s = photo();
+        clock(&mut s, [SPRING; 3], 0.);
+        for (phase, x, now) in [(0, 20., 0.), (1, 40., 0.02), (1, 70., 0.04)] {
+            s.step_pointer(7, phase, x, 55., now, 100., 100., &[8]);
+        }
+        let held = s.sample_transform(8, 0.04).0[0];
+        assert!(held > 0.);
+        clock(&mut s, [row; 3], 0.04);
+        assert_eq!(s.sample_transform(8, 0.04).0[0], held);
+        s.step_pointer(7, 2, 70., 55., 0.05, 100., 100., &[8]);
+        assert_eq!(s.take_commits().len(), 1);
+        let (pose, active) = s.sample_transform(8, 0.06);
+        assert_eq!((pose[0] == held, active), (row == NONE, row == SPRING));
+    }
+}
+
+#[test]
+fn a_running_release_ends_for_none_and_for_disabled_system_animations() {
+    let end: [fn(&mut HybridGestureSession); 2] =
+        [|s| clock(s, [NONE; 3], 0.1), |s| s.set_still(true)];
+    for end in end {
+        let mut s = photo();
+        clock(&mut s, [LINEAR; 3], 0.);
+        for (phase, x, now) in [(0, 20., 0.), (1, 40., 0.02), (1, 70., 0.04), (3, 70., 0.05)] {
+            s.step_pointer(7, phase, x, 55., now, 100., 100., &[8]);
+        }
+        let (pose, active) = s.sample_transform(8, 0.1);
+        assert!(active && pose[0] > 0., "{pose:?}");
+        end(&mut s);
+        let (pose, active) = s.sample_transform(8, 0.1);
+        assert_eq!((pose[0], active), (0., false));
+        // The next value of the app starts from there.
+        clock(&mut s, [LINEAR; 3], 0.2);
+        s.set_still(false);
+        assert!(s.observe_style(8, 0, 80., 0., 0.2));
+        assert!((s.sample_transform(8, 0.3).0[0] - 20.).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn keyframes_that_follow_a_drag_leave_the_timing_of_its_source() {
+    let mut s = photo();
+    clock(&mut s, [LINEAR; 3], 0.);
+    let follow = crate::keyframes::Follow {
+        source: Some(8),
+        horizontal: true,
+        range: [0., 100.],
+    };
+    s.follow(9, Some(follow));
+    s.sample_transform(9, 0.);
+    assert!(s.observe_style(8, 0, 80., 0., 0.));
+    assert!((s.sample_transform(8, 0.1).0[0] - 20.).abs() < 1e-5);
+}
+
+#[test]
+fn disabled_system_animations_end_an_authored_transition() {
+    let mut s = photo();
+    clock(&mut s, [LINEAR; 3], 0.);
+    assert!(s.observe_style(8, 0, 80., 0., 0.));
+    assert!((s.sample_transform(8, 0.1).0[0] - 20.).abs() < 1e-5);
+    s.set_still(true);
+    let (pose, active) = s.sample_transform(8, 0.12);
+    assert_eq!((pose[0], active), (80., false));
+    assert!(s.observe_style(8, 0, 0., 0., 0.2));
+    assert_eq!(s.sample_transform(8, 0.2).0[0], 0.);
+    s.set_still(false);
+    assert!(s.observe_style(8, 0, 80., 0., 0.2));
+    assert!((s.sample_transform(8, 0.3).0[0] - 20.).abs() < 1e-5);
+    // A finger keeps its hold.
+    for (phase, x, now) in [(0, 20., 0.4), (1, 40., 0.42), (1, 70., 0.44)] {
+        s.step_pointer(7, phase, x, 55., now, 100., 100., &[8]);
+    }
+    let held = s.sample_transform(8, 0.44).0[0];
+    s.set_still(true);
+    let (pose, active) = s.sample_transform(8, 0.46);
+    assert_eq!((pose[0], active), (held, true));
+}
+
+#[cfg(all(exact_native, exact_android_canvas, exact_transforms))]
+#[test]
+fn a_gesture_box_sends_its_timings_and_its_values_once() {
+    use crate::{FixedMeasure, SafeAreaInsets, Session, Viewport};
+    let source = r#"keyframes fade:
+  from opacity=0.5
+  to opacity=1
+
+component App:
+  state still = STILL
+  action flip:
+    still = !still
+  view:
+    column:
+      button "Flip" press=flip
+      Badge(label="First")
+      Badge(label="Second")
+      view gesture="pan" animation="fade 1s" translate="9px 0px" transition=(still ? "none" : "translate 1s linear")
+      view gesture="pan" translate="9px 0px" scale=2 rotate="90deg" transition="translate 1s linear, scale 2s linear, rotate 3s linear"
+      view gesture="pan" translate="9px 0px"
+
+component Badge(label: string):
+  view:
+    text label
+"#;
+    let keyframes = cfg!(exact_android_keyframes);
+    for (still, first) in [("false", 8), ("true", 32 | 512)] {
+        let plan = contract::compile(&source.replace("STILL", still)).unwrap();
+        let viewport = Viewport {
+            width: 390.,
+            height: 844.,
+            font: 16.,
+        };
+        let insets = SafeAreaInsets::default();
+        let mut session = Session::boot(&plan.encode(), 1, viewport, insets, FixedMeasure).unwrap();
+        let bytes = session.take_and_acknowledge_delta().unwrap();
+        let start = bytes.windows(4).position(|w| w == b"MOTN");
+        let start = start.expect("a motion section");
+        let word = |i| u32::from_le_bytes(bytes[start + i..start + i + 4].try_into().unwrap());
+        // The box without a transition has no row.
+        assert_eq!(word(4), 2);
+        let untimed = if keyframes { 16 | 128 | 256 } else { 0 };
+        assert_eq!(word(40), first | untimed, "still: {still}");
+        // The gesture section has the translation. It must not move the box a second time.
+        assert_eq!([24, 28].map(word), [0, 0]);
+        assert!(!bytes.windows(4).any(|w| w == b"FTXE"));
+        let snapshot = session.snapshot();
+        let rows = snapshot.rows::<exact_scene::Transform>();
+        let (timed, _) = rows.values().last().unwrap();
+        assert_eq!(timed.transitions, 1 | 4 | 128);
+        let seconds = [
+            timed.translate_timing,
+            timed.scale_timing,
+            timed.rotate_timing,
+        ];
+        assert_eq!(seconds.map(|t| t.duration), [1., 2., 3.]);
+        let gestures = snapshot.rows::<exact_scene::Gesture>();
+        assert!(gestures.values().all(|(gesture, _)| gesture.tx == 9.));
     }
 }

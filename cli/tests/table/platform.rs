@@ -486,18 +486,24 @@ dialog id="d" role="alertdialog" aria-label="Test":
         assert_eq!(out.exit_code, 0, "{condition}: {:?}", out.findings);
         assert!(page(&source) == direct, "{condition}");
     }
-    // With `busy` first, the page has to hold both buttons.
-    let both = alert("busy && page.platform == \"ios\"");
-    let both = page(&both.replace(" -exact-return-presses=\"default\"", ""));
+    // The page still evaluates the left operand, but the iOS arm is empty on the web.
+    let guarded = alert("busy && page.platform == \"ios\"");
+    let out = run_app("exact check web", &guarded);
+    assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+    let kept = page(&guarded);
+    let without = guarded.replace(
+        " -exact-return-presses=\"default\"",
+        " testId=\"unreachable\"",
+    );
+    assert!(kept == page(&without));
     let bytes = |site: &BTreeMap<_, Vec<u8>>| site.values().map(Vec::len).sum::<usize>();
-    let (one, both) = (bytes(&direct), bytes(&both));
-    assert!(one < both, "{one} {both}");
+    assert!(bytes(&direct) < bytes(&kept));
 
     // The button is refused where the page can show it.
     let refusal = "`web` does not support `-exact-return-presses=\"default\"`. Remove it or use an explicit confirmation control.";
     for condition in [
         "page.platform == \"web\"",
-        "busy && page.platform == \"ios\"",
+        "busy && page.platform == \"web\"",
     ] {
         let source = alert(condition);
         let out = run_app("exact check web", &source);
@@ -669,4 +675,50 @@ fn a_host_without_a_swipe_cue_refuses_haptic_and_says_what_it_does() {
         &[("app.contract", source.as_bytes())],
     );
     assert!(finding(&out, key).is_none());
+}
+
+#[test]
+fn a_native_host_names_a_grid_template_that_changes_and_what_to_write() {
+    let wide = "type Page = { width: number }\n\ncomponent App:\n  resource page = exactViewport() as shape Page\n  derive wide = page.width > 700\n  view:\n    column:\n";
+    let grid = |tracks: &str| {
+        format!("{wide}      view display=\"grid\" grid-template-columns={tracks}:\n        text \"Milk\"\n")
+    };
+    let media = "component App:\n  view:\n    column class=Shelf:\n      text \"Milk\"\n\nstyle Shelf:\n  display=\"grid\"\n  @media (min-width: 700px):\n    grid-template-columns=\"1fr 1fr\"\n";
+    for command in [
+        "exact check ios",
+        "exact check macos",
+        "exact check android",
+        "exact check linux",
+    ] {
+        for source in [&grid(r#"(wide ? "1fr 1fr" : "1fr")"#), media] {
+            let out = run_app(command, source);
+            let refused = finding(&out, "style-binding.computed").unwrap();
+            for part in [
+                "a computed `grid-template-columns`",
+                "repeat(auto-fill, minmax(160px, 1fr))",
+                "under an `if`",
+                "not in `@media`",
+            ] {
+                assert!(refused.message.contains(part), "{command}: {refused:?}");
+            }
+        }
+        // Another attribute gets the general repair.
+        let display = grid(r#""1fr""#).replace("\"grid\"", "(wide ? \"grid\" : \"flex\")");
+        let out = run_app(command, &display);
+        let refused = finding(&out, "style-binding.computed").unwrap();
+        let general = "a computed `display` (`style-binding.computed`, 1 occurrence); fix: Write a literal value here, or put an element for each value under an `if`.";
+        assert!(refused.message.ends_with(general), "{command}: {refused:?}");
+        // The repairs that the messages name.
+        let state = grid(r#"(open ? "1fr 1fr" : "1fr")"#)
+            .replace("  view:", "  state open = false\n  view:");
+        let branch = format!("{wide}      if wide:\n        view display=\"grid\" grid-template-columns=\"1fr 1fr\":\n          text \"Milk\"\n      else:\n        text \"Milk\"\n");
+        for source in [
+            grid(r#""repeat(auto-fill, minmax(160px, 1fr))""#),
+            state,
+            branch,
+        ] {
+            let out = run_app(command, &source);
+            assert_eq!(out.exit_code, 0, "{command}: {:?}", out.findings);
+        }
+    }
 }

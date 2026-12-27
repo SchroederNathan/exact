@@ -30,6 +30,7 @@ pub(crate) fn for_language(lang: &str) -> &'static [(&'static str, &'static str)
         ("Copy", "コピー"),
         ("Paste", "ペースト"),
         ("Paste and Match Style", "ペーストしてスタイルを合わせる"),
+        ("Delete", "削除"),
         ("Select All", "すべてを選択"),
         ("Copy Link", "リンクをコピー"),
         ("Copy Email Address", "メールアドレスをコピー"),

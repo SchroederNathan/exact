@@ -4,7 +4,7 @@ use super::*;
 use crate::carried::owned_text as carried_str;
 use exact_core::keyed::Scalar;
 use exact_core::scene_delta::{columns::Value as ColValue, ReaderProjection};
-use exact_core_plan::lists::SECTION_REORDER;
+use exact_core_plan::lists::{SECTION_REORDER, TILE_REORDER};
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
@@ -61,7 +61,19 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let mut moved = Vec::new();
         let mut next = p.before_key.clone();
         let core = session.style_reader();
-        if SECTION_REORDER && core.section_reorder(site.declaration) {
+        if TILE_REORDER && core.tile_reorder(site.declaration) {
+            if source_id != target_id || target_group.is_some() {
+                return None;
+            }
+            let tiles = tiles(&core, &reader, target_id)?;
+            let place = |key: &str| tiles.iter().position(|&(_, k)| k == key);
+            let at = place(&p.item_key)?;
+            let to = p.before_key.as_deref().map_or(Some(tiles.len()), place)?;
+            if to == at || to == at + 1 || !has_handle(&reader, tiles[at].0, &p.to_list_id) {
+                return None;
+            }
+            moved.push(p.item_key);
+        } else if SECTION_REORDER && core.section_reorder(site.declaration) {
             if source_id != target_id || target_group.is_some() {
                 return None;
             }
@@ -319,6 +331,27 @@ fn section_rows<'a>(
         .collect()
 }
 
+/// Each tile of a mounted grid with its key, in order. A grid with a repeated key has no answer.
+fn tiles<'a>(
+    core: &'a exact_core_plan::paint::Reader<'_>,
+    reader: &ReaderProjection,
+    list: SlotId,
+) -> Option<Vec<(SlotId, &'a str)>> {
+    children(reader, list)
+        .map(|tile| Some((tile, core.row_string_key(tile)?)))
+        .collect()
+}
+
+/// Whether an enabled handle of the list `id` is at `row` or inside it.
+fn has_handle(reader: &ReaderProjection, row: SlotId, id: &str) -> bool {
+    let handle = reader.get(row).is_some_and(|r| {
+        carried_str(&r.properties, PropId::ReorderFor).as_deref() == Some(id)
+            && r.properties.flag(PropId::AccessibilityDisabled as u16) != Some(true)
+    });
+    handle && slot_live(reader, row)
+        || children(reader, row).any(|child| has_handle(reader, child, id))
+}
+
 /// A list's length, and where a first item goes while it is empty. An empty
 /// destination has no mounted wrapper to supply the release target.
 fn extent(core: &exact_core_plan::paint::Reader<'_>, list: SlotId) -> (u32, f32) {
@@ -360,6 +393,8 @@ impl<const SELECT: u32> crate::publication::Sites<SELECT> {
         if !written && !reordered {
             return false;
         }
+        // A list that keeps its rows mounted can lose its records and need them again.
+        const EAGER: bool = SECTION_REORDER || TILE_REORDER;
         let held = &last.tables.sides.reorders;
         let list = |id| {
             let site = self.site(core, id).map(|(_, site)| site);
@@ -367,15 +402,13 @@ impl<const SELECT: u32> crate::publication::Sites<SELECT> {
         };
         let part = |id| {
             (numbers.held(id)).is_some_and(|node| held.contains_key(&node.into()))
-                || SECTION_REORDER
-                    && list(id).is_some_and(|site| core.section_reorder(site.declaration))
+                || EAGER && list(id).is_some_and(|site| core.section_reorder(site.declaration))
         };
         // A handle can already name the list by its new name.
         let named =
             || row.properties.string(StringProperty::Id).is_some() && list(row.id).is_some();
         written && (self.starts_reorder(row) || named())
-            || (SECTION_REORDER || !held.is_empty())
-                && core.reader().ancestor(row.id, part).is_some()
+            || (EAGER || !held.is_empty()) && core.reader().ancestor(row.id, part).is_some()
     }
 
     /// A rebuilt node keeps the reorder row that a list gave it.
@@ -407,6 +440,10 @@ impl<const SELECT: u32> crate::publication::Sites<SELECT> {
             let Some(id) = numbers.id(list.node) else {
                 return false;
             };
+            // Everything that a grid's records hold is a property or the order of its nodes.
+            if TILE_REORDER && list.flags & 4 != 0 {
+                return true;
+            }
             if !SECTION_REORDER || list.flags & 1 == 0 {
                 return (list.index, list.first_y) == extent(core, id);
             }
@@ -503,6 +540,7 @@ pub enum ReorderPart {
 
 /// Hand each part to `publish` with its flags. Bit 0 says that the list is one grouped section.
 /// Bit 1 says that a list lifts its selected rows together, and that a row is one of them.
+/// Bit 2 says that the list is a grid of mounted tiles.
 pub(super) fn collect_reorder(
     core: &exact_core_plan::paint::Reader<'_>,
     reader: &ReaderProjection,
@@ -529,6 +567,7 @@ pub(super) fn collect_reorder(
         let mut row_node = 0u32;
         let mut list_slot = None;
         let mut disabled = false;
+        let mut child = row.id;
         while let Some(slot) = cur {
             let Some(cur_row) = reader.get(slot) else {
                 break;
@@ -544,10 +583,17 @@ pub(super) fn collect_reorder(
             {
                 row_node = numbers.held(slot).unwrap_or(0);
             }
-            if slot != row.id && list_site(slot).is_some() && named(&cur_row, &target_id) {
+            let list = (slot != row.id && named(&cur_row, &target_id)).then(|| list_site(slot));
+            if let Some(site) = list.flatten() {
+                if TILE_REORDER && core.tile_reorder(site.declaration) {
+                    row_node = numbers.held(child).unwrap_or(0);
+                    disabled |=
+                        row.properties.flag(PropId::AccessibilityDisabled as u16) == Some(true);
+                }
                 list_slot = Some(slot);
                 break;
             }
+            child = slot;
             cur = cur_row.layout.and_then(|l| l.parent);
         }
         if let Some(list_slot) = list_slot {
@@ -575,6 +621,34 @@ pub(super) fn collect_reorder(
         let Some(list_node) = numbers.held(row.id) else {
             continue;
         };
+        if TILE_REORDER && core.tile_reorder(site.declaration) {
+            let grips = lists_with_handles.contains(&row.id);
+            let Some(tiles) = grips.then(|| tiles(core, reader, row.id)).flatten() else {
+                handle_rows.retain(|&(_, list, ..)| list != list_node);
+                continue;
+            };
+            let list = List {
+                node: list_node,
+                count: tiles.len() as u32,
+                first_y: 0.,
+                id,
+                group: String::new(),
+            };
+            publish(list, 4);
+            for (index, (tile, key)) in tiles.into_iter().enumerate() {
+                let Some(node) = numbers.held(tile) else {
+                    continue;
+                };
+                let tile = Row {
+                    node,
+                    list: list_node,
+                    index: index as u32,
+                    key: key.to_owned(),
+                };
+                publish(tile, 0);
+            }
+            continue;
+        }
         if SECTION_REORDER && core.section_reorder(site.declaration) {
             let Some(members) = section_rows(core, reader, row.id, &id) else {
                 continue;

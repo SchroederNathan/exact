@@ -177,7 +177,11 @@ pub(super) fn compute(
         if display == Display::Contents {
             return Err("display contents".into());
         }
-        if name == "body" && !matches!(display, Display::Block | Display::FlowRoot | Display::None)
+        if name == "body"
+            && !matches!(
+                display,
+                Display::Block | Display::FlowRoot | Display::Flex | Display::None
+            )
         {
             return Err("body box".into());
         }

@@ -121,7 +121,7 @@ function captureExit(node,effects,lost,leaving){
     return probe;
   });
   layer.append(copy,...axes);
-  leaving.push({...lost,copy,layer,axes,effects,at:exitPoint(node),mark:copy,animations:[],/*fields{*/offsets/*}else{*//*}fields*/});
+  leaving.push({...lost,copy,layer,axes,effects,at:exitPoint(node),mark:copy,animations:[],/*ends{*/node,/*}else{*//*}ends*//*fields{*/offsets/*}else{*//*}fields*/});
 }
 // A transform moves the center of a box as it moves the box.
 function exitPoint(node){
@@ -171,7 +171,9 @@ function playExit(entry){
   const {copy,effects}=entry;
   entry.animations=effects.map(([frames,timing])=>copy.animate(frames,timing));
   Promise.allSettled(entry.animations.map(a=>a.finished)).then(()=>retireExit(entry));
-}
+/*ends{*/  // Reduce Motion takes the copies away at once, which ends the motion as well.
+  entry.node._move=Promise.all(entry.animations.map(a=>a.finished)).then(()=>true,()=>exitMotion.matches);
+/*}else{*//*}ends*/}
 function retireExit(entry){
   if(!exitCopies.delete(entry))return;
   entry.layer.remove();

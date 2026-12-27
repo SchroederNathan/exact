@@ -517,8 +517,9 @@ impl Graph {
                     (Some(end), _) => Some(end),
                     (None, _) => sizes[text],
                 },
-                Term::Link(to, _)
-                | Term::Charged(to, _)
+                // What a state starts from is unknown where the host kept it.
+                Term::Link(to, _) => sizes[to].or(sizes[id]),
+                Term::Charged(to, _)
                 | Term::Rows(to, _)
                 | Term::RangeSize(to)
                 | Term::Repeated(to, _) => sizes[to],

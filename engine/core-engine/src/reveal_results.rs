@@ -1,5 +1,6 @@
 //! Runs the action that a command names with `then=` once its host answers: how a reveal ended
-//! (LLP 1070.000 §1) or what a field has selected (LLP 1258.001 D3.3).
+//! (LLP 1070.000 §1), what a field has selected (LLP 1258.001 D3.3) or that a motion has finished
+//! (LLP 1172.012 E13).
 use super::*;
 
 /// How a reveal can end.
@@ -43,6 +44,15 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         if !REVEALS.contains(&outcome) && !SELECTIONS.contains(&word) {
             return Verdict::AppRefused;
         }
+        self.run_result(ticket, outcome, writes)
+    }
+
+    pub(super) fn run_result(
+        &mut self,
+        ticket: u64,
+        outcome: &str,
+        writes: &mut Vec<Write>,
+    ) -> Verdict {
         let Some(&root) = self.view.sites.roots.first() else {
             return Verdict::Dropped;
         };

@@ -82,6 +82,7 @@ fn owns_paragraph(mounts: &Mounts, node: &NodesRow, style: StyleId) -> bool {
         match NodeType::from_wire(parent.node_type) {
             Some(NodeType::Text | NodeType::Control | NodeType::TextInput) => false,
             _ if style == StyleId::TextBoxTrim => !parent.bindings.iter().any(selected),
+            _ if style == StyleId::OverflowWrap => true,
             _ => !exact_core_plan::button_box(plan, &parent),
         }
     })

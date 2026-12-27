@@ -13,7 +13,10 @@ func macScrollDocumentNode(_ view: NSView) -> UInt32? { view is ShiftedDocument 
   host.dialog == id
 }
 @MainActor func appHasDialogSurfaces(_ host: SessionView) -> Bool { host.dialog != nil }
-func applyMacGroupedLines(_ host: SessionView, _ snapshot: Snapshot, _ ids: [UInt32]) {}
+struct ExactSceneSite {}
+func applyMacGroupedLines(
+  _ host: SessionView, _ snapshot: Snapshot, _ ids: [UInt32], _ sites: some Sequence<ExactSceneSite>
+) {}
 func applyMacSectionHeaders(
   _ host: SessionView, _ snapshot: Snapshot, _ ids: [UInt32], changed: Set<UInt32>?
 ) {}

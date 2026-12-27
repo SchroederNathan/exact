@@ -413,6 +413,13 @@ func withTabHints(_ host: SessionView, _ scene: Snapshot, _ update: ((UInt32) ->
         if self.images {
             self.emit_image_loader(out);
         }
+        if self.captured_clock {
+            out.push_str(if self.frame_timers {
+                include_str!("../../../swift/FrameWake.swift")
+            } else {
+                "struct FrameWake {\n  @inline(__always) func present(_: SessionView, _: UnsafeMutableRawPointer) {}\n  @inline(__always) func wakes(_: SessionView, _: WakeArm, leeway: Double) -> Bool { false }\n}\n"
+            });
+        }
         if self.clock {
             out.push_str("extension Wake {\n");
             let capture = self.captured_clock && self.captured_input_acceptance;

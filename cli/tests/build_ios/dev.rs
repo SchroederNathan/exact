@@ -76,6 +76,11 @@ fn dev_ios_once_preserves_the_simulator_selection_hint() {
     let finding = &result["findings"][0];
     assert_eq!(finding["id"], "dev.refused");
     assert_eq!(finding["expected"], "--sim <udid|name>");
+    let message = finding["message"].as_str().unwrap();
+    assert!(
+        message.ends_with("These are available:\n  - iPhone (iOS 18.0, probe)"),
+        "{message}"
+    );
     assert!(!dir.path().join(".exact/simulator").exists());
 }
 
@@ -197,7 +202,7 @@ component App:
         );
         let said = check
             .iter()
-            .find(|f| f["fixes"].to_string().contains("exact-apple-tool"));
+            .find(|f| f["fixes"].to_string().contains("links this app whole"));
         assert_eq!(said.is_some(), !keys.is_empty(), "{check:?}");
         let Some(said) = said else { continue };
         let dev = findings(dev_ios(app, "missing").arg("--once"));

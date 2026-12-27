@@ -40,12 +40,11 @@ pub fn unsupported(plan: &Plan, missing: &BTreeMap<String, usize>) -> String {
     let mut advice = format!("Remove {names} from the Linux entry");
     lists::repair::<{ u32::MAX }>(missing, &mut advice);
     for hint in missing.keys().filter_map(|key| match key.as_str() {
-        "select.optgroup" => Some("Put the options directly in the select, without headings."),
-        "select.option.subtitle" => Some("Give each option one text."),
         "select.options" => Some("Use fixed options or put a button for each choice in a column."),
         "handlers.event.compositionend" => Some("Use submit instead."),
         "command.hideWindow" => Some(HIDE_REPAIR),
         "command.motion" => Some(exact_core_link::MOTION_REPAIR),
+        "command.motion.then" => Some(exact_core_link::MOTION_THEN_REPAIR),
         _ => None,
     }) {
         advice.push_str(". ");
@@ -209,6 +208,9 @@ pub enum DataWindow {
     Local,
     Reads,
     Sends,
+    /// An app.ts that sends requests, whose replies can be files of the app.
+    #[cfg(feature = "script")]
+    ScriptHttp,
 }
 
 impl DataWindow {
@@ -228,6 +230,12 @@ impl DataWindow {
                 MotionWindow::Sends,
                 "sends-transfer-v3",
                 "exact-linux-sends-transfer",
+            ),
+            #[cfg(feature = "script")]
+            Self::ScriptHttp => (
+                MotionWindow::ScriptHttp,
+                "script-http-transfer-v1",
+                "exact-linux-script-http-transfer",
             ),
         }
     }
@@ -252,7 +260,9 @@ impl Provider {
     pub fn app_http(self) -> bool {
         matches!(
             self,
-            Self::ScriptHttp | Self::MotionWindow(MotionWindow::ScriptHttp)
+            Self::ScriptHttp
+                | Self::MotionWindow(MotionWindow::ScriptHttp)
+                | Self::DataTransfer(DataWindow::ScriptHttp)
         )
     }
 
@@ -270,7 +280,7 @@ impl Provider {
             #[cfg(feature = "script")]
             Self::ScriptHttp => Self::Script,
             Self::Transfer => Self::Commands,
-            Self::DataTransfer(window) => window.identity().0.presenter(false),
+            Self::DataTransfer(window) => window.identity().0.presenter(false).base(),
             Self::MotionWindow(window) => window.identity().0.base(),
             provider => provider,
         }
@@ -510,11 +520,12 @@ impl App {
             Some(Payload::Queries(_)) => return live::provider(plan),
             #[cfg(feature = "script")]
             Some(Payload::Script(module)) => {
-                let window = match super::script::sends(module) {
-                    true => MotionWindow::ScriptHttp,
-                    false => MotionWindow::Script,
-                };
-                return window.presenter(interactions(plan, false).motion);
+                let motion = interactions(plan, false).motion;
+                if !super::script::sends(module) {
+                    return MotionWindow::Script.presenter(motion);
+                }
+                let transfer = exact_core_plan::native_tables::plan_uses_transfers(plan);
+                return DataWindow::ScriptHttp.presenter(motion, transfer);
             }
             #[cfg(feature = "script")]
             Some(Payload::Documents(..)) => {
@@ -587,4 +598,24 @@ fn changing_select_options_suggest_fixed_choices() {
         error.contains("select.options") && error.contains("Use fixed options"),
         "{error}"
     );
+}
+
+#[test]
+fn a_select_takes_headings_and_second_lines_and_a_textarea_no_rows() {
+    let root = tempfile::tempdir().unwrap();
+    let manifest = r#"{"app":{"id":"org.example.types","name":"Types"}}"#;
+    std::fs::write(root.path().join("app.json"), manifest).unwrap();
+    let check = |view: &str| {
+        let source = format!("component App:\n  state kind = \"\"\n  view:\n    column:\n{view}");
+        crate::describe(root.path(), &contract::compile(&source).unwrap(), false).map(|_| ())
+    };
+    let select = r#"      select bind=kind aria-label="Type":
+        optgroup label="Suggested":
+          option value="listening":
+            text "Listening"
+            text "Audio on front"
+"#;
+    assert_eq!(check(select), Ok(()));
+    let field = "      textarea bind=kind rows=3 aria-label=\"Notes\"\n";
+    assert!(check(field).unwrap_err().contains("Rows"));
 }

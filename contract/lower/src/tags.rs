@@ -384,6 +384,11 @@ pub fn tag(name: &str) -> Option<Tag> {
             &[(StyleId::Display, "none")],
             &[(PropId::SemanticTag, "optgroup")],
         ),
+        // HTML's `datalist`: the options that an `input` names with `list`. It shows nothing.
+        "datalist" => view(
+            &[(StyleId::Display, "none")],
+            &[(PropId::SemanticTag, "datalist")],
+        ),
         // @ref LLP 1048.003 D1 — the document's metadata: no space, no children.
         "head" => Tag {
             node_type: NodeType::Head,
@@ -502,6 +507,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "max" => Prop(Max),
         "step" => Prop(Step),
         "-exact-neutral-value" => Prop(NeutralValue),
+        "list" => Prop(List),
         "rows" => Prop(Rows),
         "maxlength" => Prop(Maxlength),
         "cancel" => Handler("cancel"),
@@ -605,6 +611,8 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "volume" => Prop(Volume),
         "playbackRate" => Prop(PlaybackRate),
         "currentTime" => Prop(CurrentTime),
+        "startTime" => Prop(StartTime),
+        "endTime" => Prop(EndTime),
         "paused" => Prop(Paused),
         "alpha" => Prop(Alpha),
         "audiovisualBackgroundPlaybackPolicy" => Prop(AudiovisualBackgroundPlaybackPolicy),

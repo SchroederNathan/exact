@@ -473,30 +473,27 @@ impl Collecting {
         })
     }
 
-    /// Keep the collection window in sync with an authored viewport change.
+    /// Take a whole sample of the window.
     #[cfg(feature = "development")]
     pub fn resize_with_sample(&mut self, sample: ViewportSample) -> Verdict {
-        self.resize_using(sample.viewport(), |engine, _| {
-            engine.resize_with_sample(sample)
-        })
+        self.measured(|engine| engine.resize_with_sample(sample))
     }
 
-    fn resize_using(
-        &mut self,
-        viewport: Viewport,
-        apply: impl FnOnce(&mut CoreEngine, Viewport) -> Verdict,
-    ) -> Verdict {
+    /// Take what the host measured of its window, a page or a mounted view. The collection's
+    /// window of rows follows the height of the viewport.
+    pub fn measured(&mut self, report: impl FnOnce(&mut CoreEngine) -> Verdict) -> Verdict {
         while self.engine.posted_len() > 0 {
             let _ = self.run();
         }
         let before = self.engine.next_turn_index();
-        let verdict = apply(&mut self.engine, viewport);
+        let verdict = report(&mut self.engine);
         self.after_turns(before);
-        if verdict == Verdict::Accepted {
-            self.viewport = viewport;
+        let height = self.engine.viewport_height();
+        if height != self.viewport.height {
+            self.viewport.height = height;
             if let Some(hook_rc) = self.hook.as_ref() {
                 let mut hook = hook_rc.borrow_mut();
-                let due = hook.state.set_viewport(viewport.height as f64);
+                let due = hook.state.set_viewport(height as f64);
                 hook.due |= due;
             }
         }
@@ -1274,7 +1271,7 @@ impl Engine for Collecting {
     }
 
     fn resize(&mut self, viewport: Viewport) -> Verdict {
-        self.resize_using(viewport, Engine::resize)
+        self.measured(|engine| engine.resize(viewport))
     }
 
     forward_engine!(history Collecting);

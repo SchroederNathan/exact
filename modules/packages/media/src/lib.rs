@@ -3,10 +3,8 @@
 //! (LLP 1172.008.000 §3.5, `1172.008.000/closure-scoped-providers`).
 //!
 //! Audio-only capture links zero camera units and requires zero camera grants.
-//! All durations are standardized to milliseconds, raw PCM ring taps stream over
-//! `LossTolerantStream` with explicit ordered `Gap` overrun records, and embedded
-//! live viewfinder views on Windows and Linux stay declared refusals gated on
-//! LLP 1185.003 E1.
+//! All durations are standardized to milliseconds, and embedded live viewfinder views
+//! on Windows and Linux stay declared refusals gated on LLP 1185.003 E1.
 #![forbid(unsafe_code)]
 
 pub mod native;
@@ -14,7 +12,6 @@ pub mod native;
 #[cfg(test)]
 mod tests;
 
-use exact_module_door::streams::{LossTolerantRecord, LossTolerantStream};
 use exact_module_doubles::{L1Reducer, ReducerEffect, ReducerInput, ReducerState, StepEnv};
 use exact_module_schema::*;
 use serde::{Deserialize, Serialize};
@@ -31,16 +28,6 @@ pub enum AudioCodec {
     Rfc6716Voice,
     Aac,
     Pcm16,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PcmChunk {
-    pub seq: u64,
-    pub sample_rate_hz: u32,
-    pub channels: u8,
-    pub duration_ms: u32,
-    /// Peak amplitude in millibels-normalized `[0..=1000]` for event-driven waveforms.
-    pub peak_permille: u16,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,8 +48,8 @@ pub enum MediaError {
     Unavailable(String),
 }
 
-/// Session-scoped capture session supporting simultaneous audio+video, audio-only,
-/// millisecond durations, and bounded `LossTolerantStream` PCM ring taps.
+/// Session-scoped capture session supporting simultaneous audio+video, audio-only and
+/// millisecond durations.
 pub struct CaptureSession {
     destroyed: bool,
     recording: bool,
@@ -70,11 +57,10 @@ pub struct CaptureSession {
     has_video: bool,
     codec: AudioCodec,
     started_at_ms: u64,
-    pcm_tap: LossTolerantStream<PcmChunk>,
 }
 
 impl CaptureSession {
-    pub fn new(pcm_ring_capacity: u32) -> Self {
+    pub fn new() -> Self {
         Self {
             destroyed: false,
             recording: false,
@@ -82,7 +68,6 @@ impl CaptureSession {
             has_video: false,
             codec: AudioCodec::Aac,
             started_at_ms: 0,
-            pcm_tap: LossTolerantStream::new(pcm_ring_capacity),
         }
     }
 
@@ -112,26 +97,6 @@ impl CaptureSession {
         Ok(())
     }
 
-    /// Pushes one audio render chunk into the bounded `LossTolerantStream` PCM ring tap;
-    /// overflows coalesce into explicit ordered `Gap` records instead of blocking audio threads.
-    pub fn push_pcm_chunk(&mut self, chunk: PcmChunk) -> Result<(), MediaError> {
-        if self.destroyed {
-            return Err(MediaError::Destroyed);
-        }
-        self.pcm_tap.push(chunk);
-        Ok(())
-    }
-
-    /// Drains available PCM frames and explicit `Gap` records for event-driven waveform rendering.
-    pub fn drain_pcm_tap(&mut self, max_batch: usize) -> Vec<LossTolerantRecord<PcmChunk>> {
-        let mut out = Vec::new();
-        let _ = self.pcm_tap.drain_batch(max_batch, |batch| {
-            out.extend_from_slice(batch);
-            Ok(())
-        });
-        out
-    }
-
     pub fn stop_recording(&mut self, now_ms: u64) -> Result<RecordingOutput, MediaError> {
         if self.destroyed {
             return Err(MediaError::Destroyed);
@@ -152,7 +117,6 @@ impl CaptureSession {
     pub fn destroy(&mut self) {
         self.destroyed = true;
         self.recording = false;
-        self.pcm_tap.end();
     }
 }
 
@@ -227,7 +191,7 @@ pub fn schema() -> ModuleSchema {
                     },
                 ],
                 required_config_keys: vec![],
-                doc: "Audio recording and loss-tolerant PCM ring tap (zero camera grants).".into(),
+                doc: "Audio recording (zero camera grants).".into(),
             },
             SliceDecl {
                 name: "camera".into(),
@@ -425,21 +389,6 @@ pub fn schema() -> ModuleSchema {
                 doc: "Linear peak amplitude of the active recording, zero while idle.".into(),
             },
             StreamDecl {
-                name: "pcmTap".into(),
-                slice: AUDIO.into(),
-                args: vec![],
-                item: TypeRef::Bytes {
-                    max_bytes: Some(65536),
-                },
-                contract: StreamContract::LossTolerant {
-                    capacity: PCM_TAP_CAPACITY,
-                },
-                grants: vec![GrantSpec::Capability {
-                    name: "media.microphone".into(),
-                }],
-                doc: "Zero-blocking raw PCM ring tap with explicit Gap records on overrun.".into(),
-            },
-            StreamDecl {
                 name: PLAYBACK_LEVEL.into(),
                 slice: PLAYBACK.into(),
                 args: vec![FieldDecl {
@@ -556,11 +505,6 @@ pub fn schema() -> ModuleSchema {
     schema
 }
 
-/// Declared `pcmTap` ring capacity. The manifest's `LossTolerant` contract and
-/// `MediaReducer`'s default ring both read it, so the reducer models the declared stream.
-/// A `configurePcmRing` stimulus overrides it per session (the overrun parity test uses 2).
-pub const PCM_TAP_CAPACITY: u32 = 32;
-
 #[derive(Clone, Default)]
 pub struct MediaReducer;
 
@@ -569,11 +513,6 @@ impl L1Reducer for MediaReducer {
         ReducerState {
             session: json!({
                 "recording": false,
-                "pcmCapacity": PCM_TAP_CAPACITY,
-                "nextProducerSeq": 1,
-                "nextDeliverySeq": 1,
-                "pcmRing": [],
-                "pendingGap": null,
             }),
             durable: json!({}),
         }
@@ -694,45 +633,12 @@ impl L1Reducer for MediaReducer {
                 next.session["recordedBoxes"] = payload["boxes"].clone();
                 (next, vec![])
             }
-            ReducerInput::Stimulus { kind, payload } if kind == "configurePcmRing" => {
-                if let Some(cap) = payload.get("capacity").and_then(|v| v.as_u64()) {
-                    next.session["pcmCapacity"] = json!(cap.max(1));
-                }
-                (next, vec![])
-            }
-            ReducerInput::Stimulus { kind, payload } if kind == "pcmChunk" => {
+            ReducerInput::Stimulus { kind, payload } if kind == "audioPeak" => {
                 // The level belongs to voice notes. A movie has its own capture session.
                 if next.session["recording"] == true && next.session["video"] != true {
                     let peak = payload["peak_permille"].as_u64().unwrap_or(0);
                     next.session[LEVEL] = json!(peak.min(1000) as f64 / 1000.0);
                 }
-                let cap = next.session["pcmCapacity"]
-                    .as_u64()
-                    .unwrap_or(u64::from(PCM_TAP_CAPACITY))
-                    .max(1) as usize;
-                let seq = next.session["nextProducerSeq"].as_u64().unwrap_or(1);
-                next.session["nextProducerSeq"] = json!(seq + 1);
-                let mut ring = next.session["pcmRing"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default();
-                if ring.len() >= cap {
-                    let evicted = ring.remove(0);
-                    let lost_seq = evicted["producerSeq"].as_u64().unwrap_or(seq);
-                    if next.session["pendingGap"].is_null() {
-                        next.session["pendingGap"] = json!({
-                            "first": lost_seq,
-                            "last": lost_seq,
-                        });
-                    } else {
-                        next.session["pendingGap"]["last"] = json!(lost_seq);
-                    }
-                }
-                ring.push(json!({
-                    "producerSeq": seq,
-                    "chunk": payload,
-                }));
-                next.session["pcmRing"] = Json::Array(ring);
                 (next, vec![])
             }
             ReducerInput::StreamTick { stream_name } if stream_name == LEVEL => {
@@ -748,48 +654,6 @@ impl L1Reducer for MediaReducer {
                         item,
                     }],
                 )
-            }
-            ReducerInput::StreamTick { stream_name } if stream_name == "pcmTap" => {
-                let mut delivery_seq = next.session["nextDeliverySeq"].as_u64().unwrap_or(1);
-                let mut effects = Vec::new();
-                if let Some(gap) = next.session["pendingGap"].as_object() {
-                    let first = gap.get("first").and_then(|v| v.as_u64()).unwrap_or(1);
-                    let last = gap.get("last").and_then(|v| v.as_u64()).unwrap_or(first);
-                    let record: LossTolerantRecord<PcmChunk> = LossTolerantRecord::Gap {
-                        dropped_count: last - first + 1,
-                        first_lost_seq: first,
-                        last_lost_seq: last,
-                        delivery_seq,
-                    };
-                    delivery_seq += 1;
-                    effects.push(ReducerEffect::EmitStream {
-                        stream_name: "pcmTap".into(),
-                        item: serde_json::to_value(record).unwrap_or(Json::Null),
-                    });
-                    next.session["pendingGap"] = Json::Null;
-                }
-                let ring = next.session["pcmRing"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default();
-                for entry in ring {
-                    let producer_seq = entry["producerSeq"].as_u64().unwrap_or(1);
-                    if let Ok(chunk) = serde_json::from_value::<PcmChunk>(entry["chunk"].clone()) {
-                        let record = LossTolerantRecord::Item {
-                            producer_seq,
-                            delivery_seq,
-                            value: chunk,
-                        };
-                        delivery_seq += 1;
-                        effects.push(ReducerEffect::EmitStream {
-                            stream_name: "pcmTap".into(),
-                            item: serde_json::to_value(record).unwrap_or(Json::Null),
-                        });
-                    }
-                }
-                next.session["pcmRing"] = json!([]);
-                next.session["nextDeliverySeq"] = json!(delivery_seq);
-                (next, effects)
             }
             _ => (next, vec![]),
         }

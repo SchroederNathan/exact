@@ -16,7 +16,8 @@ final class SessionView {
   func mounts(_ field: any MacTextDraft) -> Bool { true }
   func flushPendingFocusOut() {}
   @MainActor func deliverComposition(
-    _ field: any MacTextDraft, _ generation: UInt32, _ text: String, _ data: String
+    _ field: any MacTextDraft, _ generation: UInt32, _ text: String, _ data: String,
+    heard: Bool
   ) {
     precondition(field.draftText == text, "the deferred write preceded completion")
     ends.append(text + "|" + data)

@@ -123,46 +123,121 @@ mod desktop {
     }
 
     pub use exact_engine_api::FieldChoice as Choice;
+    fn text(scene: &Snapshot, node: u32) -> &str {
+        let row = scene.row::<exact_scene::Text>(node);
+        row.map_or("", |(_, text)| text)
+    }
+
+    /// The option at `node`, with the flags of the group that holds it.
+    fn option(scene: &Snapshot, node: u32, group_flags: u32) -> Option<Choice> {
+        let item = scene.item(node)?;
+        let title = text(scene, node);
+        let label = scene.row::<exact_scene::Label>(node);
+        let label = label.map_or(title, |(_, label)| label);
+        let value = label.split_once('\0').map_or(label, |(value, _)| value);
+        Some(Choice {
+            node,
+            generation: item.node.generation,
+            title: title.to_owned(),
+            value: value.to_owned(),
+            // The host judges the select, so an option answers only for itself.
+            enabled: (item.node.flags | group_flags)
+                & (exact_scene::flag::DISABLED | exact_scene::flag::AUTHOREDINERT)
+                == 0,
+        })
+    }
+
+    /// The options of a `datalist`, which has no groups.
+    pub fn options(scene: &Snapshot, node: u32) -> Option<Vec<Choice>> {
+        let children = scene.item(node)?.children.iter();
+        children.map(|&child| option(scene, child, 0)).collect()
+    }
+
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct Choices {
         pub options: Vec<Choice>,
         pub selected: Option<usize>,
+        /// The groups that hold options, in their order.
+        #[cfg(any(not(exact_core_product), exact_option_groups))]
+        pub groups: Vec<OptionGroup>,
+    }
+    #[cfg(any(not(exact_core_product), exact_option_groups))]
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct OptionGroup {
+        pub label: String,
+        pub options: core::ops::Range<usize>,
+    }
+    /// A row of a menu that has no sections of its own.
+    #[cfg(any(not(exact_core_product), exact_option_groups))]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum MenuRow<'a> {
+        Heading(&'a str),
+        /// The options after it stand in no group.
+        GroupEnd,
+        Option(usize, &'a Choice),
     }
     impl Choices {
+        #[cfg(any(not(exact_core_product), exact_option_groups))]
+        pub fn rows(&self) -> impl Iterator<Item = MenuRow<'_>> {
+            let mut groups = self.groups.iter().peekable();
+            let mut end = None;
+            self.options
+                .iter()
+                .enumerate()
+                .flat_map(move |(i, option)| {
+                    let ended = end.take_if(|end| *end == i).is_some();
+                    let edge = match groups.next_if(|group| group.options.start == i) {
+                        Some(group) => {
+                            end = Some(group.options.end);
+                            Some(MenuRow::Heading(&group.label))
+                        }
+                        None => ended.then_some(MenuRow::GroupEnd),
+                    };
+                    edge.into_iter().chain([MenuRow::Option(i, option)])
+                })
+        }
+
         pub fn read(scene: &Snapshot, node: u32) -> Option<Self> {
             let control = scene.item(node)?;
             if Kind::of(control.node.kind) != Some(Kind::Select) {
                 return None;
             }
-            let text = |id| {
-                scene
-                    .row::<exact_scene::Text>(id)
-                    .map_or("", |(_, text)| text)
-            };
             let mut options = Vec::new();
+            #[cfg(any(not(exact_core_product), exact_option_groups))]
+            let mut groups = Vec::new();
             for &child in &control.children {
-                let item = scene.item(child)?;
-                let title = text(child);
-                let label = scene.row::<exact_scene::Label>(child);
-                let label = label.map_or(title, |(_, label)| label);
-                let value = label.split_once('\0').map_or(label, |(value, _)| value);
-                options.push(Choice {
-                    node: child,
-                    generation: item.node.generation,
-                    title: title.to_owned(),
-                    value: value.to_owned(),
-                    // The host judges the select, so an option answers only for itself.
-                    enabled: item.node.flags
-                        & (exact_scene::flag::DISABLED | exact_scene::flag::AUTHOREDINERT)
-                        == 0,
-                });
+                #[cfg(any(not(exact_core_product), exact_option_groups))]
+                if let Some(group) = scene
+                    .item(child)
+                    .filter(|item| Kind::of(item.node.kind) != Some(Kind::Text))
+                {
+                    let start = options.len();
+                    for &held in &group.children {
+                        options.push(option(scene, held, group.node.flags)?);
+                    }
+                    if options.len() > start {
+                        let label = scene.row::<exact_scene::Label>(child);
+                        groups.push(OptionGroup {
+                            label: label.map_or("", |(_, label)| label).to_owned(),
+                            options: start..options.len(),
+                        });
+                    }
+                    continue;
+                }
+                options.push(option(scene, child, 0)?);
             }
+            let value = text(scene, node);
             let selected = options
                 .iter()
-                .position(|c| c.value == text(node))
+                .position(|c| c.value == value)
                 .or_else(|| options.iter().position(|c| c.enabled))
                 .or_else(|| (!options.is_empty()).then_some(0));
-            Some(Self { options, selected })
+            Some(Self {
+                options,
+                selected,
+                #[cfg(any(not(exact_core_product), exact_option_groups))]
+                groups,
+            })
         }
     }
     impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
@@ -174,8 +249,17 @@ mod desktop {
             choice: &Choice,
         ) -> Result<Option<Target>, String> {
             let scene = self.view.scene.snapshot();
+            let holder = scene.parent(choice.node);
+            // A group that has been disabled since the menu opened disables its options.
+            let grouped = |group| {
+                let generation = scene.item(group)?.node.generation;
+                let target = Target::new(scene.header.revision, group, generation);
+                self.live_native_slot(target, true)?;
+                scene.parent(group)
+            };
+            let groups = cfg!(any(not(exact_core_product), exact_option_groups));
             if !choice.enabled
-                || scene.parent(choice.node) != Some(node)
+                || holder != Some(node) && !(groups && holder.and_then(grouped) == Some(node))
                 || scene.item(node).and_then(|i| Kind::of(i.node.kind)) != Some(Kind::Select)
             {
                 return Ok(None);
@@ -312,7 +396,13 @@ mod desktop {
 #[cfg(all(feature = "form-controls", exact_dynamic_host, not(exact_native)))]
 pub(crate) use desktop::COPY_FAILED;
 #[cfg(all(feature = "form-controls", not(exact_core_no_std)))]
-pub use desktop::{Choice, Choices, FileInput, Picker};
+pub use desktop::{options, Choice, Choices, FileInput, Picker};
+#[cfg(all(
+    feature = "form-controls",
+    not(exact_core_no_std),
+    any(not(exact_core_product), exact_option_groups)
+))]
+pub use desktop::{MenuRow, OptionGroup};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FormState {
     Toggle {
@@ -348,14 +438,32 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         ))
     }
 
-    pub fn form_state(&self, node: u32) -> Option<FormState> {
+    fn form_row<R>(
+        &self,
+        node: u32,
+        read: impl FnOnce(Kind, &exact_core::scene_delta::Properties) -> Option<R>,
+    ) -> Option<R> {
         let target = self.form_target(node)?;
         let session = self.session.as_ref()?;
         let slot = session.shown_target(&self.view.numbers, node, target.generation)?;
         let (kind, _) = self.view.sites.site(session.core(), slot)?;
         let reader = session.reader();
-        FormState::read(kind, &reader.get(slot)?.properties)
+        read(kind, &reader.get(slot)?.properties)
     }
+
+    pub fn form_state(&self, node: u32) -> Option<FormState> {
+        self.form_row(node, FormState::read)
+    }
+
+    /// The id of the `datalist` that a control names.
+    pub fn suggestion_list(&self, node: u32) -> Option<String> {
+        self.form_row(node, |_, properties| {
+            let set = properties.carried()?;
+            let id = crate::carried::column_text(set.as_ref(), PropId::List)?;
+            Some(id.with_str(str::to_owned))
+        })
+    }
+
     /// The value of an edit and the events that it sends.
     pub(super) fn control_edit(
         &self,
@@ -397,6 +505,22 @@ impl FormState {
             }
             Self::Toggle { .. } => value,
         }
+    }
+
+    /// The suggestions that a range can hold, in order. Any other one has no place on its track.
+    #[cfg(all(feature = "form-controls", not(exact_core_no_std)))]
+    pub fn marks(&self, suggestions: &[Choice]) -> Vec<f64> {
+        let Self::Range { min, max, .. } = *self else {
+            return Vec::new();
+        };
+        let enabled = suggestions.iter().filter(|c| c.enabled);
+        let numbers = enabled.filter_map(|c| c.value.trim().parse::<f64>().ok());
+        let mut marks: Vec<_> = numbers
+            .filter(|n| (min..=max).contains(n) && (self.stop(*n) - n).abs() < 1e-9)
+            .collect();
+        marks.sort_by(f64::total_cmp);
+        marks.dedup();
+        marks
     }
 
     pub(super) fn read(

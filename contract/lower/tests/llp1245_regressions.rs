@@ -1236,6 +1236,79 @@ fn a_selection_names_an_action_that_takes_its_outcome_and_range() {
 }
 
 #[test]
+fn a_motion_names_an_action_that_takes_the_held_values() {
+    let source = |args: &str, params: &str| {
+        format!(
+            r#"component App:
+  state open = false
+  state next = "b"
+  action advance({params}):
+    focus("next")
+  action grade:
+    open = true
+    motion({args})
+  view:
+    column:
+      Card(done=advance)
+      box id="card" opacity=(open ? 0 : 1) transition="opacity 200ms"
+      button "Grade" id="next" press=grade
+
+component Card(done: action({params})):
+  view:
+    text "Card"
+"#
+        )
+    };
+    for (args, params, held) in [
+        (r#""card", then=advance"#, "", 0),
+        ("next, then=advance(next)", "id: string", 1),
+    ] {
+        let (plan, ..) = lower_all_with_design(&source(args, params), None).unwrap();
+        let [action] = plan.result_actions()[..] else {
+            panic!("the action of {args} is not in the plan");
+        };
+        assert_eq!(plan.str(plan.action(action).name), "advance");
+        let mut commands = Vec::new();
+        plan.each_code(&mut |code| {
+            for op in exact_plan::bytecode::instructions(&plan.code_at(code)).flatten() {
+                if op.op == exact_plan::Opcode::Command {
+                    let name = plan.str(exact_plan::StrId(op.args[0] as u32));
+                    commands.push((name.to_owned(), op.args[1]));
+                }
+            }
+        });
+        commands.retain(|(name, _)| name != "focus");
+        assert_eq!(commands, [("@moved/advance".to_owned(), 1 + held)]);
+    }
+    for (args, params) in [
+        (r#""card", then=advance"#, "id: string"),
+        (r#""card", then=advance(1)"#, "id: string"),
+        (r#""card", then=advance(next)"#, ""),
+        (r#""card", then=missing"#, ""),
+    ] {
+        let errors = lower_all_with_design(&source(args, params), None).unwrap_err();
+        let refused = |e: &contract_lower::LowerError| e.id == "type-motion" && e.span.line == 8;
+        assert!(
+            errors.iter().any(refused),
+            "{args} with {params}: {errors:?}"
+        );
+    }
+    for args in [
+        r#""card""#,
+        "then=advance",
+        "1, then=advance",
+        r#""card", then="advance""#,
+        r#""card", transition="none", then=advance"#,
+        r#"then=advance, transition="none""#,
+    ] {
+        let file = contract_syntax::parse(&source(args, "")).unwrap();
+        let checked = contract_types::check(&file, contract_lower::tags::style);
+        let error = checked.err().expect(args);
+        assert_eq!(error.id, "type-motion", "{args}: {error}");
+    }
+}
+
+#[test]
 fn a_reveal_names_an_action_that_takes_its_result() {
     let source = |then: &str, params: &str| {
         format!(

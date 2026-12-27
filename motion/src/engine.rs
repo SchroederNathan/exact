@@ -843,15 +843,16 @@ impl Engine {
     }
 
     /// Snap an unheld property immediately to `value`, cancelling any active
-    /// running curve (even if `target` already equals `value`) without
+    /// running curve, a release too (even if `target` already equals `value`), without
     /// mutating global stillness (`LLP 1215.004`).
     pub fn snap(&mut self, node: u64, property: Property, value: Value) -> Result<(), EngineError> {
         validate_value(property, value)?;
         let key = (node, property);
         if let Some(slot) = self.slots.get_mut(&key) {
-            if slot.owner().is_some() {
+            if matches!(slot.owner(), Some(Owner::Held(_))) {
                 return Ok(());
             }
+            slot.set_owner(None);
             slot.set_running(None);
             slot.set_target(value);
             slot.set_presented(value);

@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn catalogue() -> Photos {
+pub(super) fn catalogue() -> Store {
     let plan = contract::compile(
         r#"component App:
   view:
@@ -19,10 +19,7 @@ pub(super) fn catalogue() -> Photos {
         )
         .unwrap();
     }
-    exact_linux_api::describe(root.path(), &plan, false)
-        .unwrap()
-        .images
-        .photos
+    Store::new(&exact_linux_api::describe(root.path(), &plan, false).unwrap())
 }
 
 #[test]

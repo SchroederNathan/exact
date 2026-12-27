@@ -1,3 +1,5 @@
+atom next link="next:" padding-inline="0" background-color="transparent" -exact-icon-size="24px" gap="0"
+
 component App:
   state turned = false
   action turn:
@@ -37,6 +39,7 @@ component Controls(side: string):
         image "symbol:forward-chevron" aria-label="Next" width=24 height=24 testId=`${side}-chevron`
         button aria-label="Forward" press=choose("two") testId=`${side}-button-chevron`:
           image "symbol:forward-chevron"
+        text "[​](next:1)" markup="markdown" atoms="next" atomFaces=[AtomFace(source="[​](next:1)", label="", icon="symbol:forward-chevron", title="", color="", backgroundColor="", direction="", ariaLabel="Next")] font-size=24 testId=`${side}-pill-chevron`
         input type="range" appearance="-exact-stepper" aria-label="Count" value=count min=0 max=10 input=tally testId=`${side}-stepper`
       row gap=12:
         text `${level}` testId=`${side}-level`

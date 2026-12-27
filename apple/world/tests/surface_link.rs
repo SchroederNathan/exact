@@ -185,6 +185,18 @@ fn arguments_that_did_not_change_are_not_passed_again() {
 }
 
 #[test]
+fn two_surfaces_of_one_name_are_apart() {
+    let [first, second] = [mounted(&ROW), mounted(&ROW)];
+    pass(&first, 1.0);
+    pass(&second, 2.0);
+    assert_eq!(wait("message", || first.take_message()), "1");
+    assert_eq!(wait("message", || second.take_message()), "2");
+    drop(first);
+    pass(&second, 3.0);
+    assert_eq!(wait("message", || second.take_message()), "3");
+}
+
+#[test]
 fn a_surface_ends_after_its_last_message_is_taken() {
     let session = mounted(&ROW);
     pass(&session, 0.0);

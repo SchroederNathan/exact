@@ -273,10 +273,10 @@ private final class WindowFrames: NSObject, SCStreamOutput, Sendable {
         resizes.continuation.yield(change)
       }
       let next = picture == nil ? "paused" : "running"
-      let replaced = state.pending != nil && picture != nil
-      if replaced { state.skipped += 1 }
+      let dropped = state.pending != nil
+      if dropped { state.skipped += 1 }
       state.pending = picture
-      if state.phase != next || replaced {
+      if state.phase != next || dropped {
         state.phase = next
         reader.yield(.init(state: next, reason: "", skipped: Double(state.skipped)))
       }

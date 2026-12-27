@@ -354,6 +354,62 @@ fn viewport_lookup_points_to_segments_and_current_syntax() {
 }
 
 #[test]
+fn a_part_of_a_file_belongs_to_a_video_without_controls() {
+    let player = |line: &str| {
+        contract::compile(&format!(
+            "component App:\n  state t = 2.5\n  view:\n    column:\n      {line}\n"
+        ))
+    };
+    for line in [
+        "video \"clip.mp4\" startTime=2.5 endTime=5",
+        "video \"clip.mp4\" startTime=t endTime=1 controls=false",
+        "video \"clip.mp4\" endTime=t",
+        "video \"clip.mp4\" startTime=2.5",
+    ] {
+        assert!(player(line).is_ok(), "{line}");
+    }
+    for (line, id, words) in [
+        (
+            "audio \"clip.mp3\" startTime=1",
+            "lower-attr-tag",
+            "`startTime` belongs to `video`",
+        ),
+        (
+            "text \"clip\" endTime=1",
+            "lower-attr-tag",
+            "`endTime` belongs to `video`",
+        ),
+        (
+            "video \"clip.mp4\" startTime=5 endTime=5",
+            "lower-attr-value",
+            "`endTime` is a time after `startTime`",
+        ),
+        (
+            "video \"clip.mp4\" endTime=0",
+            "lower-attr-value",
+            "`endTime` is a time after `startTime`",
+        ),
+        (
+            "video \"clip.mp4\" startTime=-1",
+            "lower-attr-value",
+            "startTime",
+        ),
+        (
+            "video \"clip.mp4\" endTime=2 controls=true",
+            "lower-attr-value",
+            "takes no `controls`",
+        ),
+    ] {
+        let error = player(line).unwrap_err();
+        assert_eq!(error.id, id, "{line}: {error:?}");
+        assert!(error.message.contains(words), "{line}: {error:?}");
+    }
+    for name in ["startTime", "endTime"] {
+        assert!(stdout(&vocab(&[name])).contains("`video` without `controls`"));
+    }
+}
+
+#[test]
 fn video_policy_is_checked_even_in_an_unused_player() {
     let policy = "audiovisualBackgroundPlaybackPolicy";
     for (tag, value, id) in [

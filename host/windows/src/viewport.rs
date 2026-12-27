@@ -29,6 +29,10 @@ impl Viewport {
             // A key goes to the focus, wherever that is now.
             #[cfg(feature = "shell")]
             Input::Stroke(..) if message.version != 0 => message.input,
+            #[cfg(feature = "tray")]
+            Input::Typed(..) if message.version != 0 => message.input,
+            #[cfg(feature = "tray")]
+            Input::Typed(..) => Input::Cancel,
             // A drag moves the page under itself, and its element still hears the end.
             #[cfg(feature = "pointers")]
             Input::MouseUp(x, y, held) if message.version == 0 || stale => Input::Lift(x, y, held),

@@ -67,6 +67,11 @@ impl Hints {
                 let closing = ["Escape", "Enter", " ", "PageUp", "PageDown", "Home", "End"];
                 closing.contains(&key)
             }
+            #[cfg(feature = "tray")]
+            Input::Typed(..) => {
+                self.keys = true;
+                false
+            }
             _ if self.pressed => {
                 self.keys = false;
                 true

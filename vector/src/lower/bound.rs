@@ -12,18 +12,23 @@ pub fn binds_shapes(plan: &Plan) -> bool {
     use NodeType::*;
     (0..plan.nodes.len() as u32).any(|site| {
         let node = plan.node(NodesId(site));
-        let scalars: &[StyleId] = match NodeType::from_wire(node.node_type) {
-            Some(SvgCircle) => &[StyleId::R, StyleId::StrokeWidth, StyleId::StrokeOpacity],
-            Some(SvgPath | SvgPolyline | SvgPolygon | SvgLine | SvgRect | SvgEllipse) => {
-                &[StyleId::StrokeWidth, StyleId::StrokeOpacity]
-            }
+        let circle = match NodeType::from_wire(node.node_type) {
+            Some(SvgCircle) => true,
+            Some(SvgPath | SvgPolyline | SvgPolygon | SvgLine | SvgRect | SvgEllipse) => false,
             _ => return false,
+        };
+        let scalar = |style| match style {
+            StyleId::R => circle,
+            StyleId::StrokeWidth | StyleId::StrokeOpacity | StyleId::StrokeDasharray | StyleId::StrokeDashoffset => {
+                true
+            }
+            _ => false,
         };
         has_bound_path(plan, site)
             || node.bindings.iter().any(|id| {
                 let b = plan.binding(id);
                 b.kind == BindingKind::Style
-                    && StyleId::from_bit(b.id.into()).is_some_and(|s| scalars.contains(&s))
+                    && StyleId::from_bit(b.id.into()).is_some_and(scalar)
                     && matches!(value(plan, b.expr), Value::Bound)
             })
     })

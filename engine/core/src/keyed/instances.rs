@@ -320,6 +320,16 @@ impl<V: Clone> Instances<V> {
         })
     }
 
+    /// Store the values of refreshed rows only after the turn has committed. The entries
+    /// that a dropped render shared are then these alone, so storing copies nothing.
+    pub fn install_refreshed(&mut self, lists: alloc::boxed::Box<[super::tree::Refreshed<V>]>) {
+        if super::tree::REFRESHES {
+            for list in lists.into_vec() {
+                list.install(&mut self.fields);
+            }
+        }
+    }
+
     /// Apply a checked set of unread writes only after the turn has committed.
     pub fn install_unread(&mut self, writes: LocalWrites<V>) {
         for (address, slots) in writes {

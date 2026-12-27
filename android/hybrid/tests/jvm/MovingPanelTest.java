@@ -16,23 +16,70 @@ final class MovingPanelTest {
         canvas = test.canvas;
     }
 
-    // The ripple draws on a layer of its own, at the place of the press.
-    void rippleWhileItsPanelMoves() {
+    private PressRipple ripple() {
         try {
             var field = ExactCanvasView.class.getDeclaredField("ripple");
             field.setAccessible(true);
-            var ripple = (PressRipple) field.get(canvas);
-            var panel = scene.getNodes().get(1);
-            test.owner(ACTION_DOWN, 300);
-            panel.setLayoutSample$main(new double[]{0, 0, 400, 800});
-            canvas.layoutFrame$main();
-            test.expect(ripple.getTargetId() == 3, "a panel that grows below its button dropped the ripple");
-            panel.setLayoutSample$main(new double[]{0, 20, 400, 800});
-            canvas.layoutFrame$main();
-            test.expect(ripple.getTargetId() == 0, "the ripple stayed where the button was");
+            return (PressRipple) field.get(canvas);
         } catch (ReflectiveOperationException e) {
             throw new AssertionError(e);
         }
+    }
+
+    // The ripple draws on a layer of its own, which the canvas keeps on its button.
+    void rippleWhileItsPanelMoves() {
+        var panel = scene.getNodes().get(1);
+        var layer = canvas.getChildAt(0);
+        test.owner(ACTION_DOWN, 300);
+        panel.setLayoutSample$main(new double[]{0, 0, 400, 800});
+        frame();
+        test.expect(ripple().getTargetId() == 3 && layer.getTranslationY() == 0,
+                "a panel that grows below its button changed the ripple");
+        panel.setLayoutSample$main(new double[]{30, 20, 400, 800});
+        frame();
+        test.expect(ripple().getTargetId() == 3 && layer.getTranslationX() == 30 && layer.getTranslationY() == 20,
+                "the ripple stayed where the button was: " + layer.getTranslationX() + "," + layer.getTranslationY());
+        test.owner(ACTION_CANCEL, 300);
+        test.owner(ACTION_DOWN, 300);
+        // In a list the wave starts when the finger lifts.
+        test.owner(ACTION_UP, 300);
+        test.expect(layer.getTranslationX() == 0, "the next ripple began at the last one's place");
+    }
+
+    private void frame() {
+        canvas.layoutFrame$main();
+        canvas.onDraw(new android.graphics.Canvas());
+    }
+
+    enum End { INERT, INERT_WHILE_HELD, PAGE_COVERED, BOX_COVERS, TRANSPARENT, DISABLED, REPLACED }
+
+    /** An action can turn off the page of its own button, as a drawer does. The wave of the tap still ends by itself. */
+    void releasedRipple(End end) {
+        var panel = scene.getNodes().get(1);
+        test.list.setKind(KIND_PRESSABLE);
+        test.list.setFlags(FLAG_PRESSABLE);
+        test.owner(ACTION_DOWN, 300);
+        if (end != End.INERT_WHILE_HELD) test.owner(ACTION_UP, 300);
+        panel.setInert(true);
+        test.list.setInert(true);
+        switch (end) {
+            case PAGE_COVERED -> panel.setFlags(FLAG_COVERED);
+            case BOX_COVERS -> {
+                var drawer = new SceneNode(5);
+                drawer.setWidth(400);
+                drawer.setHeight(700);
+                drawer.setBgColor(0xFFFFFFFF);
+                scene.getNodes().put(5, drawer);
+                scene.setRoots(new int[]{1, 5});
+            }
+            case TRANSPARENT -> panel.setOpacity(0);
+            case DISABLED -> test.list.setFlags(FLAG_PRESSABLE | FLAG_DISABLED);
+            case REPLACED -> test.list.setGeneration(9);
+            default -> {}
+        }
+        canvas.onSceneUpdated();
+        canvas.onDraw(new android.graphics.Canvas());
+        test.expect(ripple().getTargetId() == (end == End.INERT ? 3 : 0), "the ripple after " + end);
     }
 
     void boundsInsideAMovingPanel() {

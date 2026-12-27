@@ -1109,12 +1109,14 @@ impl<'a> Pass<'a> {
     }
 
     /// A list of the viewport: at most two kinds of pointer, and the four segments a host samples.
+    /// Of the rows of a list, those on the screen: each takes a line of its pixels.
     fn sampled(&mut self, of: Input, field: &FieldsRow) -> Option<Value> {
         let Input::Reply(id) = of else { return None };
         let source = self.plan.str(self.plan.resources[id.0 as usize].source);
         let most = match (source, self.plan.str(field.name)) {
             ("exactViewport", "anyPointer") => 2,
             ("exactViewport", "segments") => 4,
+            ("exactGeometry", "visibleKeys") => 4096,
             _ => return None,
         };
         let size = self.graph.number(most);

@@ -8,6 +8,8 @@ use std::{env, fs, path::PathBuf};
 mod sources;
 
 fn main() {
+    let level = env::var("OPT_LEVEL").expect("Cargo optimization level");
+    println!("cargo:rustc-env=EXACT_COST_OPT_LEVEL={level}");
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
     let hello = "../../apps/hello/app.contract";
     let rows = "../cost/src/rows.contract";

@@ -43,9 +43,14 @@
   // moved at its place, and the others move on.
   function check(play, again = play/*still{*/, land/*}else{*//*}still*/) {
     const size = innerWidth + ' ' + innerHeight, next = new Map(), starts = [];
-    if (size !== view || still.matches || document.hidden) {
+    /*ends{*/const changed = play, landed = new Map();
+    /*}else{*//*}ends*/if (size !== view || still.matches || document.hidden) {
       play = false;
-      for (const node of moving.keys()) stop(node);
+      for (const node of moving.keys()) /*ends{*/{
+        landed.set(node, moving.get(node).end);
+        moving.get(node).end = null;
+        /*}else{*//*}ends*/stop(node);/*ends{*/
+      }/*}else{*//*}ends*/
     }
     view = size;
     stamp = performance.now();
@@ -65,7 +70,9 @@
       sizes.unobserve(node);
       stop(node);
     }
-    boxes = next;
+    /*ends{*/// A box that lands where it was going has ended its motion, unless this change moved it.
+    for (const [node, end] of landed) end?.(!changed || next.get(node)?.place.every((v, i) => v === boxes.get(node)?.place[i]) === true);
+    /*}else{*//*}ends*/boxes = next;
     if (again) {
       for (const start of starts) aim(...start);
       release();
@@ -97,7 +104,8 @@
       motion.time = time;
       return;
     }
-    let moves = [];
+    /*ends{*/motion?.end?.(false);
+    /*}else{*//*}ends*/let moves = [];
     if (motion && spring && motion.moves.every(move => move.spring)) {
       moves = motion.moves.filter(move => (move.age += time) < move.end);
     } else if (motion) change = sum(motion, time).map((v, i) => v + change[i]);
@@ -105,7 +113,9 @@
     if (duration + delay > 0 && (moves.length || change.some(v => Math.abs(v) >= .01))) {
       moves.push({change, clock, spring, age: 0, end: duration + delay});
       moving.set(node, {moves, time: 0, parts: []});
-    } else moving.delete(node);
+    /*ends{*/  // `motion-end.js` waits for this promise, which says whether the box arrived.
+      node._move = new Promise(end => moving.get(node).end = end);
+    /*}else{*//*}ends*/} else moving.delete(node);
   }
 
   // The keyframes of `pose`, sampled only where one easing cannot describe the motion.
@@ -178,13 +188,15 @@
     const animate = (target, pose, options) => {
       const [frames, timing] = track(motion, pose), animation = target.animate(frames, {...timing, fill: 'backwards', ...options});
       animation.currentTime = motion.time;
-      motion.parts.push(animation);
+      /*ends{*/animation.id = 'exact-move';
+      /*}else{*//*}ends*/motion.parts.push(animation);
     };
     const composite = !free && added ? 'add' : 'replace';
     motion.since = stamp;
     animate(node, pose => place(pose, scales), {composite});
     motion.parts[0].onfinish = () => {
-      stop(node);
+      /*ends{*/motion.end?.(true);
+      /*}else{*//*}ends*/stop(node);
       changes.takeRecords();
     };
     if (clips) animate(node, ([, , w, h]) => ({clipPath: `inset(${px(top, right - w, bottom - h, left)} round ${inner})`}));
@@ -230,7 +242,8 @@
     const motion = moving.get(node);
     moving.delete(node);
     if (motion) hide(motion);
-    if (!moving.size) release();
+    /*ends{*/motion?.end?.(false);
+    /*}else{*//*}ends*/if (!moving.size) release();
   }
 
   const changes = new MutationObserver(() => check(true)), sizes = new ResizeObserver(() => check(false)), options = {capture: true};

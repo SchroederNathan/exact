@@ -52,7 +52,16 @@ pub(super) fn compare_scene([fast, full]: [&mut Session; 2]) {
     }
     assert_eq!(fast.journal(), full.journal());
     #[cfg(debug_assertions)]
-    assert_eq!(fast.retained(), full.retained());
+    {
+        let [(kept, most), (whole, exact)] = [&*fast, &*full].map(retained);
+        assert_eq!(kept, whole);
+        // A refreshed list charges the root the most bytes that its text could take.
+        let estimates = crate::lists::refreshes_rows(&fast.plan);
+        assert!(
+            most == exact || estimates && most > exact,
+            "{most:?} {exact:?}"
+        );
+    }
     let take = |s: &mut Session| {
         s.take_revision().map(|r| {
             s.acknowledge(r.epoch).unwrap();
@@ -60,6 +69,17 @@ pub(super) fn compare_scene([fast, full]: [&mut Session; 2]) {
         })
     };
     assert_eq!(take(fast), take(full));
+}
+
+/// What a session retains, and apart from it the bytes that its root's sites charge.
+#[cfg(debug_assertions)]
+fn retained(s: &Session) -> (String, Option<usize>) {
+    let text = s.retained();
+    let Some((before, root)) = text.split_once("root ") else {
+        return (text, None);
+    };
+    let (bytes, after) = root.split_once(' ').expect("the root's bytes");
+    (format!("{before}{after}"), bytes.parse().ok())
 }
 
 /// The control visits every node. Check the difference as well as the encoded
@@ -1347,6 +1367,7 @@ component Wrapper:
 #[path = "sibling_tests/key_selection_tests.rs"]
 mod key_selection;
 mod local_owner_tests;
+mod refresh_tests;
 #[path = "sibling_tests/root_list_tests.rs"]
 mod root_lists;
 

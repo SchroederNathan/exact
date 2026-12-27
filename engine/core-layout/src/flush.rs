@@ -2,6 +2,9 @@
 //! to stay under the 1,500-line source cap).
 use super::*;
 
+/// UIKit draws the buttons. A test without a host has its rules.
+pub(super) const UIKIT: bool = cfg!(any(target_os = "ios", all(test, not(exact_host_appkit))));
+
 /// The distances on both sides of a button's title, in 1/64 px. AppKit's push cell and UIKit add
 /// 24 points to the title's width. From the first accessibility text size on, UIKit adds more,
 /// also around a title with a size of its own. `body` is the reader's text size.
@@ -18,19 +21,21 @@ pub(super) struct ButtonChrome {
     pub(super) standard: bool,
     /// The distances beside the title, or 0 where the box adds them.
     horizontal: i32,
+    /// The box adds the distance on one side, and `horizontal` still counts both.
+    pub(super) one_side: bool,
     vertical: bool,
     pub(super) column: bool,
     pub(super) gap: i32,
     pub(super) symbol_extent: i32,
+    /// The host draws a title that is too wide on more lines, so the button grows with them.
+    pub(super) wraps: bool,
 }
 
 impl ButtonChrome {
     pub(super) fn for_title(style: &ComputedStyle, symbol_extent: i32, insets: i32) -> Self {
         use exact_core::style_ir::{StylePropId as P, StyleValue};
-        let owns = |a, b| {
-            !cfg!(target_os = "ios")
-                || !(style.written(P::PADDING) || (style.written(a) && style.written(b)))
-        };
+        let owns =
+            |a, b| !UIKIT || !(style.written(P::PADDING) || (style.written(a) && style.written(b)));
         let (column, gap) = style.caption_axis();
         let gap = match gap {
             StyleValue::Length(units) => units.max(0),
@@ -51,10 +56,12 @@ impl ButtonChrome {
             } else {
                 0
             },
+            one_side: UIKIT && style.written(P::PAD_LEFT) != style.written(P::PAD_RIGHT),
             vertical: owns(P::PAD_TOP, P::PAD_BOTTOM),
             column,
             gap,
             symbol_extent,
+            wraps: false,
         }
     }
 
@@ -92,6 +99,28 @@ impl CoreLayoutDriver {
             self.mark_button_dirty(id);
         }
         !self.dirty_buttons.is_empty()
+    }
+
+    /// `UIButton.Configuration` wraps a title unless the button asks for one line. An AppKit push
+    /// button wraps one only on request, and the other hosts draw one line.
+    fn wraps_title(&self, button: &NodeMeta) -> bool {
+        if !UIKIT && !cfg!(exact_host_appkit) {
+            return false;
+        }
+        // The text whose style the host's face takes: the first of its own that shows words.
+        let captions = button.captions.iter().flat_map(|ids| ids.iter());
+        let caption = captions
+            .filter_map(|&id| self.nodes.find(&slot_key(id)))
+            .find(|meta| {
+                matches!(meta.kind, LayoutKind::Text | LayoutKind::AbsentText)
+                    && meta.style.display != exact_core::style_ir::Display::None
+                    && !meta.text.trim().is_empty()
+            });
+        let caption = caption.map(|meta| &*meta.style);
+        match ComputedStyle::title_line_break(caption, Some(&button.style)) {
+            0 => UIKIT,
+            line_break => line_break == 2,
+        }
     }
 
     /// Rebuild dirty native buttons and pop-ups once per flush after installing
@@ -193,11 +222,10 @@ impl CoreLayoutDriver {
                 titles,
                 effective_font,
                 face,
-                Some(ButtonChrome::for_title(
-                    style,
-                    symbol_extent,
-                    self.title_insets,
-                )),
+                Some(ButtonChrome {
+                    wraps: self.wraps_title(button),
+                    ..ButtonChrome::for_title(style, symbol_extent, self.title_insets)
+                }),
                 self.measurer.clone(),
                 self.asked.clone(),
             );

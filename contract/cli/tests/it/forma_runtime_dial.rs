@@ -138,7 +138,7 @@ fn a_saved_plan_needs_the_same_host_for_a_runtime_dial() {
     for &target in contract::MODULE_TARGETS {
         let source = contract::check_plan_target(&plan, target, Some(&map), &entry);
         let decoded = contract::check_plan_target(&saved, target, None, &input);
-        if target == "web" {
+        if ["web", "linux"].contains(&target) {
             source.unwrap();
             decoded.unwrap();
             continue;

@@ -1306,16 +1306,28 @@ fn lower_ops(
                         }
                     } else if exact_plan_analysis::page::skips_command(plan, ops, at, "web") {
                         // The branch that makes the call never runs on the web.
-                    } else if command.starts_with(exact_plan::SELECTION_THEN) {
+                    } else if command.starts_with(exact_plan::SELECTION_THEN)
+                        || command.starts_with(exact_plan::MOTION_THEN)
+                    {
                         let action = plan.result_action(command).ok_or("the action of `then=`")?;
                         if scope.results.contains(&action.0) {
-                            return Err("The action that `then=` names cannot make the same call again. Call `setSelectionRange` from an event of the field, such as `compositionend`.".into());
+                            let fix = choose(
+                                command.starts_with(exact_plan::MOTION_THEN),
+                                "Use `keyframes` with `infinite` for a motion that repeats.",
+                                "Call `setSelectionRange` from an event of the field, such as `compositionend`.",
+                            );
+                            return Err(format!("The action that `then=` names cannot make the same call again. {fix}"));
                         }
                         let mut own = scope.for_another_action();
                         own.results.push(action.0);
                         let run = lower(plan, plan.action(action).body, &own)?;
-                        statements
-                            .push_str(&crate::commands::selection_then(plan, action, &args, &run));
+                        statements.push_str(&crate::commands::lower_result(
+                            plan,
+                            (command, action),
+                            &args,
+                            scope.command_site.as_ref(),
+                            &run,
+                        )?);
                     } else {
                         statements.push_str(&crate::commands::lower(
                             plan,

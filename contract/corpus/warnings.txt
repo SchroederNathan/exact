@@ -601,6 +601,16 @@ component App:
     column width=120 padding=8:
       text "Hello"
 ---
+== lower-saved-size
+type Entry = {
+  id: string,
+  text: string,
+}
+component App:
+  state journal: Entry[] = [] persist
+  view:
+    text "Journal"
+---
 == lower-unheard-failure
 type Sent = { ok: bool }
 source upload(take: string) -> Sent:

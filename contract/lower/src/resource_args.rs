@@ -16,6 +16,7 @@ impl Lowerer<'_> {
         has_account_partition: bool,
     ) -> Result<(), LowerError> {
         for (i, r) in root.resources.iter().enumerate() {
+            self.read_visible_keys(r, &self.types.components[0].resources[i])?;
             if r.keep {
                 let declared = self.b.plan().fetch_named(&r.source).is_some();
                 if !(r.source == "exactSurface" || declared) || r.transient {
@@ -80,7 +81,11 @@ impl Lowerer<'_> {
             for (ai, a) in r.args.iter().enumerate() {
                 let mut asm = exact_plan::asm::Asm::new();
                 let mut locals = 0u16;
-                let have = crate::expr::compile(self, &mut asm, a, &inner, &mut locals)?;
+                let value = match a {
+                    Expr::NamedArg(_, value, _) if r.source == "exactGeometry" => value,
+                    _ => a,
+                };
+                let have = crate::expr::compile(self, &mut asm, value, &inner, &mut locals)?;
                 if let Some(want) = declared_params.as_ref().and_then(|ps| ps.get(ai)) {
                     crate::tagged_enums::coerce_id(&mut asm, &have, want);
                 }

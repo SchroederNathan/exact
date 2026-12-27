@@ -263,6 +263,13 @@ pub(super) fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sourc
                 return Ok(false);
             }
         }
+        #[cfg(feature = "tray")]
+        Input::Typed(key, held, repeat) => {
+            let after = host.stroke(key.encode_utf8(&mut [0; 4]), held, repeat)?;
+            if after != display::After::Stay {
+                return Ok(false);
+            }
+        }
         #[cfg(feature = "before-unload")]
         Input::Close if !host.request_close()? => (),
         Input::Close => return Ok(false),

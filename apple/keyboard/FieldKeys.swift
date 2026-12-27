@@ -156,12 +156,15 @@ extension SessionView {
   }
 }
 
-func keyboardPayload(_ key: UIKey, repeated: Bool, composing: Bool) -> String {
+/// `held` are the modifiers after a release that has no event of its own.
+func keyboardPayload(
+  _ key: UIKey, repeated: Bool, composing: Bool, held: UIKeyModifierFlags? = nil
+) -> String {
   let modifiers = key.modifierFlags
   let chord = [
     (UIKeyModifierFlags.shift, "Shift+"), (.control, "Control+"),
     (.alternate, "Alt+"), (.command, "Meta+"),
-  ].compactMap { modifiers.contains($0.0) ? $0.1 : nil }.joined()
+  ].compactMap { (held ?? modifiers).contains($0.0) ? $0.1 : nil }.joined()
   let (name, code) = keyboardNames(Int(key.keyCode.rawValue))
   let typed =
     modifiers.intersection([.command, .control]).isEmpty && !key.characters.isEmpty

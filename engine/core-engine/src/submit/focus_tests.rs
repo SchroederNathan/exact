@@ -1,11 +1,16 @@
 use super::*;
 use crate::failure_tests::{Host, Op};
 #[cfg(not(exact_native))]
-use exact_engine_api::FieldAction::{Blur, Focus};
-#[cfg(not(exact_native))]
 use exact_scene::flag;
 #[cfg(exact_native)]
 use exact_scene::NativeEvent::{Blur, Focus};
+
+#[cfg(not(exact_native))]
+#[allow(non_upper_case_globals)]
+const Focus: exact_engine_api::FieldAction = exact_engine_api::FieldAction::Focus(None);
+#[cfg(not(exact_native))]
+#[allow(non_upper_case_globals)]
+const Blur: exact_engine_api::FieldAction = exact_engine_api::FieldAction::Blur(None);
 
 #[cfg(any(exact_native, feature = "form-controls"))]
 #[test]
@@ -222,6 +227,128 @@ fn field_focus_bubbles_from_the_shown_target_in_order() {
         #[cfg(exact_native)]
         assert_eq!(shown.flags & mask, listeners);
     }
+}
+
+/// A field gains or loses the focus to `other`, an element's test ID, which is of an older mount if `stale`.
+fn moves(host: &mut Host, field: &str, entered: bool, other: Option<&str>, stale: bool) {
+    let shown = |host: &mut Host, id: &str| {
+        let node = host.node(id);
+        (node, host.scene.item(node).unwrap().node.generation)
+    };
+    let (node, generation) = shown(host, field);
+    let other = other.map(|id| {
+        let (node, generation) = shown(host, id);
+        (node, generation + u32::from(stale))
+    });
+    let revision = host.scene.header.revision;
+    #[cfg(not(exact_native))]
+    let event = Event::Field {
+        node,
+        action: if entered {
+            exact_engine_api::FieldAction::Focus(other)
+        } else {
+            exact_engine_api::FieldAction::Blur(other)
+        },
+    };
+    #[cfg(exact_native)]
+    let event = Event::Native {
+        target: Target::new(revision, node, generation),
+        kind: if entered { Focus } else { Blur },
+        request: 0,
+        value: other.map_or(String::new(), |(node, mount)| format!("{node} {mount}")),
+    };
+    let identity = host.engine.shown_identity();
+    assert_eq!(
+        host.engine
+            .post_shown(identity, revision, generation, event),
+        Verdict::Queued
+    );
+    assert_eq!(host.engine.run(), Verdict::Accepted);
+    host.apply(&Op::Present);
+}
+
+#[test]
+fn each_listener_learns_whether_the_other_element_is_inside_it() {
+    let plan = contract::compile(
+        r#"component App
+  state log = ""
+  state show = true
+  action visit(tag: string, e: FocusEvent)
+    log = log + tag + (e.within ? "1" : "0") + match e.relatedTarget { case some(id) => id, case none => "-" } + " "
+  action retire
+    show = false
+  view
+    column focusin=visit("+page") focusout=visit("-page")
+      column focusin=visit("+box") focusout=visit("-box")
+        input id="a" testId="a" aria-label="A"
+        input id="b" testId="b" aria-label="B" focus=visit("+b") blur=visit("-b")
+        button "Go" id="go" testId="go"
+        input testId="unnamed" aria-label="Unnamed"
+      if show
+        input id="c" testId="c" aria-label="C" blur=retire
+      text log testId="log"
+"#,
+    )
+    .unwrap();
+    let mut host = Host::new(&plan);
+    host.engine.open("/").unwrap();
+    host.apply(&Op::Present);
+    let mut expected = String::new();
+    for (field, entered, other, stale, heard) in [
+        // Both events of a move inside the box name the other field.
+        ("a", false, Some("b"), false, "-box1b -page1b "),
+        ("b", true, Some("a"), false, "+b0a +box1a +page1a "),
+        // No ID is needed, and a button counts as well.
+        ("b", false, Some("unnamed"), false, "-b0- -box1- -page1- "),
+        ("a", false, Some("go"), false, "-box1go -page1go "),
+        ("b", false, Some("c"), false, "-b0c -box0c -page1c "),
+        ("a", false, None, false, "-box0- -page0- "),
+        ("a", false, Some("a"), false, "-box0- -page0- "),
+        ("a", false, Some("b"), true, "-box0- -page0- "),
+        ("a", true, Some("c"), false, "+box0c +page1c "),
+        ("c", false, Some("a"), false, "-page1a "),
+    ] {
+        moves(&mut host, field, entered, other, stale);
+        expected.push_str(heard);
+        let node = host.node("log");
+        assert_eq!(
+            host.engine.sync(Question::Text { node }).unwrap(),
+            Answered::Texts(vec![expected.clone()]),
+            "{field} {other:?}"
+        );
+    }
+}
+
+#[test]
+fn a_loss_names_no_element_that_can_no_longer_take_the_focus() {
+    let plan = contract::compile(
+        r#"component App
+  state log = ""
+  action visit(tag: string, e: FocusEvent)
+    log = log + tag + (e.within ? "1" : "0") + match e.relatedTarget { case some(id) => id, case none => "-" } + " "
+  view
+    column focusin=visit("+") focusout=visit("-")
+      input id="a" testId="a" aria-label="A"
+      input id="b" testId="b" aria-label="B" disabled=true
+      column inert=true
+        input id="c" testId="c" aria-label="C"
+      text log testId="log"
+"#,
+    )
+    .unwrap();
+    let mut host = Host::new(&plan);
+    host.engine.open("/").unwrap();
+    host.apply(&Op::Present);
+    for other in ["b", "c"] {
+        moves(&mut host, "a", false, Some(other), false);
+        // It can still have had the focus before.
+        moves(&mut host, "a", true, Some(other), false);
+    }
+    let node = host.node("log");
+    assert_eq!(
+        host.engine.sync(Question::Text { node }).unwrap(),
+        Answered::Texts(vec!["-0- +1b -0- +1c ".into()])
+    );
 }
 
 #[test]

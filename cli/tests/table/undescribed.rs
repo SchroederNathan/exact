@@ -118,3 +118,33 @@ fn a_check_of_every_host_the_app_names_reports_each_element_once() {
         assert!(d.message.starts_with("[web] "), "{d:?}");
     }
 }
+
+const APPLE: &[u8] =
+    b"use Paper from \"./paper.contract\"\ncomponent Card:\n  view:\n    Paper()\n";
+
+#[test]
+fn a_finding_that_several_hosts_share_is_reported_once_with_their_names() {
+    let json = br#"{"app": {"id": "dev.exact.fixture.harbour", "name": "Harbour", "version": "1"}, "host": {"ios": {}, "macos": {}, "android": {}, "web": {}}}"#;
+    let files: &[(&str, &[u8])] = &[
+        ("app.json", json),
+        (
+            "app.contract",
+            b"use Card from \"./card.contract\" by platform\ncomponent App:\n  view:\n    column:\n      Card()\n",
+        ),
+        ("card.contract", b"component Card:\n  view:\n    text \"Card\"\n"),
+        ("card.ios.contract", APPLE),
+        ("card.macos.contract", APPLE),
+        (
+            "paper.contract",
+            b"component Paper:\n  view:\n    text \"Paper\" color=\"#111111\"\n",
+        ),
+    ];
+    let (out, _scratch) = run("exact check", files);
+    let messages: Vec<_> = out.findings.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(
+        messages[0].starts_with("[ios, macos] [lower-colour-one-scheme] "),
+        "{messages:?}"
+    );
+    assert_eq!(out.result["errors"], 0);
+}

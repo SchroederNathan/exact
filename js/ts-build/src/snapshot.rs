@@ -29,6 +29,8 @@ pub(super) struct CheckerWork {
     pub(super) storage: bool,
     pub(super) http: bool,
     pub(super) secrets: bool,
+    /// Whether a file imports more than types from `exact:secrets`.
+    pub(super) keeps: bool,
     pub(super) mounts: SourceMounts,
     bytes: u64,
     expands_types: bool,
@@ -426,6 +428,9 @@ impl Stager<'_> {
             for types_pkg in refs.reference_types {
                 self.resolve_bare_specifier(dir, &types_pkg, true)?;
             }
+            let secrets = refs.specifiers.iter();
+            let secrets = secrets.filter(|spec| *spec == exact_js_admit::secrets::IMPORT);
+            self.work.keeps |= secrets.count() > refs.secret_types;
             for spec in refs.specifiers {
                 self.work.http |= spec == crate::HTTP_CAPABILITY;
                 self.work.secrets |= spec == exact_js_admit::secrets::IMPORT;
@@ -1019,6 +1024,7 @@ struct ModuleRefs {
     env_reads: BTreeSet<String>,
     storage: bool,
     specifiers: Vec<String>,
+    secret_types: usize,
     runtime_locals: BTreeSet<String>,
     reference_paths: Vec<String>,
     reference_types: Vec<String>,
@@ -1089,6 +1095,8 @@ impl<'a> Visit<'a> for ModuleRefs {
             it.specifiers.iter().flatten().any(|s| !matches!(s,ImportDeclarationSpecifier::ImportSpecifier(row) if row.import_kind.is_type())) {
             self.runtime_locals.insert(id.clone());
         }
+        self.secret_types +=
+            usize::from(it.import_kind.is_type() && id == exact_js_admit::secrets::IMPORT);
         self.specifiers.push(id);
     }
 
