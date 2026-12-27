@@ -135,7 +135,7 @@ pub(super) fn flex_body_labels(
     generated: bool,
 ) -> Option<BTreeSet<usize>> {
     let body = doc.elements.iter().position(|e| e.name == "body")?;
-    if generated || doc.quirks || !styles[0].normal_flow_path {
+    if generated || doc.quirks || !doc.stable_when_logging() || !styles[0].normal_flow_path {
         return None;
     }
     let mut labels = BTreeSet::new();
@@ -154,6 +154,7 @@ pub(super) fn flex_body_labels(
         let allowed = rules.iter().all(|(key, value)| match key.as_str() {
             "display" if i == body => true,
             "flex-direction" if i == body => value == "column",
+            "flex-wrap" if i == body => value == "nowrap",
             "align-self" => column,
             "display" => item && value == "inline-block",
             "width" => item,

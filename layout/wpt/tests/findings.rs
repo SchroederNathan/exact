@@ -43,7 +43,13 @@ fn seeded_flex_body_column_checks_only_offsets_that_no_label_can_move() {
         <div>X</div>
     </div>"#;
     admit(page, CHECK);
+    admit(
+        &page.replace("flex-direction: column", "flex-flow: column"),
+        CHECK,
+    );
     for (from, to) in [
+        // The harness log becomes the last div before the first measurement.
+        (".content {", ".content:last-of-type {"),
         // The spaces put one 400 px box on each 800 px line. Without them, two fit.
         ("<div>X</div>", r#"<div data-offset-x="0">X</div>"#),
         (

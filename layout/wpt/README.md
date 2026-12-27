@@ -313,7 +313,8 @@ refuse lost matches by name, and the ordinary replay names new matches.
   `div` must add up to at least 800 px, so its text cannot change its
   width. Check only the horizontal offsets of a `div` and its first
   inline block. The spaces decide where later ones wrap: with a space,
-  two 400 px boxes take two lines.
+  two 400 px boxes take two lines. The harness adds its `#log` before
+  measuring, so selectors cannot depend on later siblings.
 - **Baseline alignment in a nested grid.** A block grid can contain one
   wrapper with a definite pixel width. Its only child is a grid with
   one automatic column and one baseline-aligned item. Check just the
