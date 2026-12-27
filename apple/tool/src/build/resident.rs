@@ -331,6 +331,8 @@ fn read_manifest(app: &Path) -> Result<contract::Manifest> {
 
 /// What a host that is linked before it has seen the app cannot take from its manifest.
 fn check_manifest(manifest: &contract::Manifest) -> Result<()> {
+    reject_if!(manifest.json.pointer("/host/ios/widgetBundle").is_some() =>
+        Failure::check("The resident host cannot embed host.ios.widgetBundle. Run `exact build ios --sdk simulator` for a standalone app."));
     reject_if!(manifest.json.get("controls").is_some() =>
         Failure::check("The resident host cannot embed controls. Run `exact build ios --sdk simulator` for a standalone app."));
     reject_if!(exact_module_schema::local::requests_background_audio(&manifest.json) =>

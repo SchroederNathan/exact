@@ -30,6 +30,7 @@ pub use list::{PLACEMENT_PIXEL, PLACES};
 mod held;
 #[cfg(exact_localized)]
 mod locale;
+mod modals;
 mod mount;
 #[cfg(any(not(exact_core_product), exact_reveal_results))]
 mod reveals;
@@ -149,7 +150,7 @@ struct State {
     /// After a `reset` the guards ask again once no mutation runs. An earlier request could reach
     /// the server before the one that signs out.
     guards_ask: bool,
-    open_modals: Vec<String>,
+    modals: modals::Modals,
     commands: Vec<(String, Vec<Value>)>,
     #[cfg(any(not(exact_core_product), exact_reveal_results))]
     reveals: reveals::Waiting,
@@ -897,9 +898,12 @@ fn install<const DATA: bool, const SELECT: u32>(
         }
         if matches!(name.as_str(), "showModal" | "close") {
             if let Some(id) = args.first().and_then(Value::as_str) {
-                state.open_modals.retain(|existing| existing != id);
                 if name == "showModal" {
-                    state.open_modals.push(id.to_owned());
+                    state.modals.show(id);
+                } else {
+                    // A host that takes dialog commands reports the close itself.
+                    let keep = state.dialog_host.is_none();
+                    state.modals.close_from_action(id, keep);
                 }
             }
         }

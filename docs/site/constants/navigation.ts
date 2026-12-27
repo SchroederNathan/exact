@@ -574,7 +574,7 @@ export const sections: NavSection[] = [
         split: true,
         sectionDescriptions: {
           'identity-and-install': "Set the app's identity, name, icons, launch colors, appearance and store categories in app.json.",
-          'system-integration': 'Declare shortcuts, URL schemes, file types, share targets, widgets, Live Activities and in-app purchases.',
+          'system-integration': 'Declare shortcuts, URL schemes, file types, share targets, widgets, Live Activities and in-app purchases. Embed a SwiftUI WidgetBundle on iOS.',
           'packages-and-modules': 'Name the packages and native modules an app links, their settings, hatch words and data attributes.',
           'module-capabilities': 'Grant a module capability such as the camera, the clipboard or push notifications in app.json.',
           'grant-lines': 'Check which grants work in named TypeScript sources and look up the syntax for data module grants.',

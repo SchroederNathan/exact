@@ -22,7 +22,7 @@ pub use crate::style_ir::modes::Modes;
 pub use kind::{form_control_size, measured_button_ordinal, native_button_size, LayoutKind};
 mod output;
 pub use output::{Extended, LayoutOutput, ScrollPort};
-use output::{HORIZONTAL_SCROLL, IGNORES_BOTTOM, OVERSCROLL_Y};
+use output::{HORIZONTAL_SCROLL, OVERSCROLL_Y};
 mod points;
 use points::{points, GridLines};
 pub use points::{Collapsed, MeasurePoints, OwnedTextRun, PointFrame, TextRequest, TextRunSpan};
@@ -426,7 +426,8 @@ const _: () = {
     } else {
         208
     } + if cfg!(exact_inline_atoms) { 8 } else { 0 }
-        + if cfg!(exact_run_room) { 8 } else { 0 };
+        + if cfg!(exact_run_room) { 8 } else { 0 }
+        + if cfg!(exact_dials) { 8 } else { 0 };
     assert!(core::mem::size_of::<LayoutRow>() <= layout);
     let extended = if crate::style_ir::TEXT_LANGUAGE {
         132

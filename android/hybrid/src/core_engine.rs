@@ -232,6 +232,11 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
         "Android external links require --cfg exact_native --cfg exact_hrefs"
     } else if !(native && cfg!(exact_composition)) && link::plan_uses_composition(plan) {
         "Rebuild the Android host with compositionstart, compositionend and isComposing."
+    } else if cfg!(target_os = "android")
+        && !(native && cfg!(exact_focus_pairs))
+        && link::plan_uses_focus_pairs(plan)
+    {
+        "An action that takes a FocusEvent requires --cfg exact_native --cfg exact_focus_pairs"
     } else if !(native && cfg!(exact_geometry_observers)) && link::plan_uses_resize(plan) {
         "Android resize requires --cfg exact_native --cfg exact_geometry_observers"
     } else if !(native && cfg!(exact_field_sizing)) && link::plan_uses_growing_textarea(plan) {

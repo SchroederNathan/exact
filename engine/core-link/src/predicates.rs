@@ -832,6 +832,13 @@ pub fn plan_uses_composition(p: &Plan) -> bool {
     plan_uses_composition_start(p) || plan_uses_composition_end(p) || p.reads_composing()
 }
 
+/// Whether an action of `p` takes the `FocusEvent`, which names the other element of the move.
+pub fn plan_uses_focus_pairs(p: &Plan) -> bool {
+    use exact_plan::EventKind::{Blur, Focus, Focusin, Focusout};
+    let focus = |h: &&exact_plan::HandlersRow| matches!(h.event, Focus | Blur | Focusin | Focusout);
+    p.takes_record(p.handlers.iter().filter(focus), 0, |_| true)
+}
+
 /// Whether `p` declares any editor with literal `field-sizing="content"` (`LLP 1245.001`, `P9`).
 pub fn plan_uses_growing_textarea(p: &Plan) -> bool {
     p.nodes

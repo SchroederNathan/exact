@@ -283,9 +283,11 @@ pub enum TouchPhase {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FieldAction {
-    Focus,
+    /// The node and generation of the element that had the focus, if it is known.
+    Focus(Option<(Node, u32)>),
     Change(String),
-    Blur,
+    /// The node and generation of the element that takes the focus, if there is one.
+    Blur(Option<(Node, u32)>),
     Submit,
     Control(ControlEdit),
     /// The start or the end of a press on a shown range.

@@ -251,7 +251,7 @@ impl Model {
                 if self.frame.folded.contains_key(&edit.target.node) {
                     let _ = self
                         .input
-                        .send(Action::Editor(edit.target, edit.session, false));
+                        .send(Action::Editor(edit.target, edit.session, false, None));
                     edit.leave();
                     self.drafts.insert(edit.target, edit);
                 }
@@ -655,7 +655,9 @@ impl Model {
             return;
         }
         if let Some(mut e) = self.editor.take() {
-            let _ = self.input.send(Action::Editor(e.target, e.session, false));
+            let _ = self
+                .input
+                .send(Action::Editor(e.target, e.session, false, None));
             // Tab can return before the worker has seen the preceding keystroke.
             if e.history.retained()
                 || keep_draft(e.sent, self.frame.edit, self.suspended == Some(e.target))
@@ -674,7 +676,7 @@ impl Model {
             return;
         };
         self.serial += 1;
-        let _ = self.input.send(Action::Editor(t, self.serial, true));
+        let _ = self.input.send(Action::Editor(t, self.serial, true, None));
         if let Some(mut saved) = self.drafts.remove(&t) {
             saved.session = self.serial;
             saved.limit = c.meta.maxlength();

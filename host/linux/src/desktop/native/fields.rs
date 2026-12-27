@@ -181,6 +181,25 @@ impl FieldEdit {
     }
 }
 
+const NODE: &str = "exact-node";
+
+/// Let the window name `widget`'s node when the focus moves.
+pub(super) fn name_node(widget: &Widget, target: Target) {
+    // SAFETY: `NODE` holds a `(u32, u32)` written and read only on this GTK thread.
+    unsafe { widget.set_data(NODE, (target.node, target.generation)) }
+}
+
+/// The node of the widget with the window's focus, or of the nearest one around it, with its
+/// generation.
+fn focused_node(window: &Window) -> Option<(u32, u32)> {
+    std::iter::successors(
+        gtk4::prelude::GtkWindowExt::focus(window),
+        WidgetExt::parent,
+    )
+    // SAFETY: As in `name_node`. The value is copied before GTK can drop it.
+    .find_map(|w| unsafe { w.data::<(u32, u32)>(NODE).map(|node| *node.as_ref()) })
+}
+
 // A compositor can replace its keyboard without changing the focused
 // editor. Only changes to the window's logical focus end an edit.
 #[derive(Default)]
@@ -188,6 +207,8 @@ pub(in crate::desktop) struct Editors {
     fields: RefCell<HashMap<Widget, std::rc::Weak<FieldEdit>>>,
     active: Cell<Option<(Target, u64)>>,
     serial: Cell<u64>,
+    /// The node with the focus, also when it is no field.
+    node: Cell<Option<(u32, u32)>>,
 }
 
 impl Editors {
@@ -241,11 +262,13 @@ impl Editors {
             if next.is_none() && window.gets_focus_visible() {
                 scroll::reveal_keyboard_focus(window);
             }
+            let to = focused_node(window);
+            let from = editors.node.replace(to);
             if editors.active.get().map(|(t, _)| t) == next {
                 return;
             }
             if let Some((target, n)) = editors.active.take() {
-                let _ = input.send(Action::Editor(target, n, false));
+                let _ = input.send(Action::Editor(target, n, false, to));
             }
             if let Some(field) = focused {
                 let target = field.target;
@@ -253,7 +276,7 @@ impl Editors {
                 field.focus_serial.set(n);
                 editors.serial.set(n);
                 editors.active.set(Some((target, n)));
-                let _ = input.send(Action::Editor(target, n, true));
+                let _ = input.send(Action::Editor(target, n, true, from));
             }
         };
         window.connect_focus_widget_notify(changed.clone());

@@ -365,7 +365,7 @@ fn a_dialog_button_runs_its_press_before_its_command() {
 "#;
     assert_eq!(
         pressed(app, steps),
-        "yes close stay reopen leave cancel close open yes close "
+        "yes close stay reopen close leave cancel close open yes close "
     );
 }
 
@@ -431,6 +431,27 @@ fn back_targets_the_open_alert_even_when_a_label_shares_its_id() {
         button "Yes" press=record("delete") popovertarget="ask" popovertargetaction="hide"
 "#;
     assert_eq!(pressed(app, "  tap \"Ask\"\n  back\n"), "cancel close");
+}
+
+#[test]
+fn a_close_call_ends_the_open_alert_even_when_a_label_shares_its_id() {
+    let app = r#"component App:
+  state log = ""
+  action ask:
+    showModal("ask")
+  action leave:
+    close("ask")
+  action finish:
+    log = log + "finish "
+  view:
+    column:
+      text "Delete" id="ask"
+      button "Ask" press=ask
+      column id="ask" role="alertdialog" popover="manual" aria-label="Delete?" close=finish:
+        text "Delete this item?"
+        button "Leave" press=leave popovertarget="ask" popovertargetaction="hide"
+"#;
+    assert_eq!(pressed(app, "  tap \"Ask\"\n  tap \"Leave\"\n"), "finish ");
 }
 
 #[test]

@@ -11,6 +11,8 @@ component App:
     confirmed = false
   action dismiss:
     pending = none
+  action leave:
+    close("remove")
   action confirm:
     confirmed = true
   action arrive:
@@ -35,6 +37,7 @@ component App:
       button "A" press=ask("A12") testId="ask-a"
       button "B" press=ask("B34") testId="ask-b"
       button "Dismiss" press=dismiss testId="dismiss"
+      button "Leave" press=leave testId="leave"
       button "Arrive" press=arrive testId="arrive"
       button "Guard" press=guard testId="guard"
       button "Follow" press=follow testId="follow"

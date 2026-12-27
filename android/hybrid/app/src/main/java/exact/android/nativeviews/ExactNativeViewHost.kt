@@ -704,6 +704,7 @@ internal class ExactNativeViewHost private constructor(
             handoff = route
             forwardTouchToCanvas = route::forward
         }
+        if (FOCUS_PAIRS) container.tag = id
         val binding = NativeBinding(nodeId = id, container = container, generation = node.generation).apply {
             this.isHidden = startHidden
         }

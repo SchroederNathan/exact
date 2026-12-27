@@ -96,6 +96,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         // Allow even a chain that mounts one listener at each level. A cyclic
         // size binding must fail the test instead of hanging the test worker.
         for _ in 0..=exact_core::layout_seam::MAX_LAYOUT_DEPTH {
+            if self.run_close_actions(writes) {
+                continue;
+            }
             self.settle_offline_images(writes, &mut image_rounds)?;
             self.reveal_rows(&mut followed);
             if let Some(mut sizes) = self.inspect.dev.as_mut().unwrap().sizes.take() {
@@ -120,7 +123,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         }
         self.log.refused.push((
             self.recorded(),
-            refusal::Reason::Named("resize, scroll and focus handlers did not settle"),
+            refusal::Reason::Named("resize, scroll, focus and close handlers did not settle"),
         ));
         Err(Verdict::AppRefused)
     }

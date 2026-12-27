@@ -854,9 +854,7 @@ impl<
                 #[cfg(feature = "dialogs")]
                 {
                     self.follow_dialogs();
-                    if self.report_closed()? {
-                        continue;
-                    }
+                    self.dialogs.closed.clear();
                 }
                 let gone = |focus: u32| self.snapshot.item(focus).is_none();
                 if self.focus.is_some_and(gone) {

@@ -235,6 +235,26 @@ fn a_module_that_runs_at_launch_needs_a_standalone_ios_link() {
 }
 
 #[test]
+fn an_app_with_its_own_widget_bundle_needs_a_standalone_ios_link() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apple/tool/tests/fixtures");
+    let shelf = fixtures.join("widget-bundle");
+    for sdk in ["simulator", "device --unsigned"] {
+        let build = mobile(&shelf, &format!("build ios --plan --sdk {sdk}"), false);
+        assert_eq!(build["result"]["state"], "prepared", "{build}");
+    }
+    let pack = TempDir::new().unwrap();
+    make_host_pack(pack.path(), SdkTarget::Simulator);
+    let args = format!(
+        "build ios --host-pack {} --sdk simulator",
+        pack.path().display()
+    );
+    let packed = mobile(&shelf, &args, false);
+    let message = packed["findings"][0]["message"].as_str().unwrap();
+    let expected = "host.ios.widgetBundle needs a standalone iOS";
+    assert!(message.contains(expected), "{message}");
+}
+
+#[test]
 fn a_text_share_needs_a_standalone_ios_link_and_a_readable_parameter() {
     let app = TempDir::new().unwrap();
     let dir = app.path();

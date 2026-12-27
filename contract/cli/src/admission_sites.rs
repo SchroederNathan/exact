@@ -1079,10 +1079,11 @@ impl SourceMap {
                 ));
             }
         }
-        if let Some(read) = sites.event_fields.get("FocusEvent.within") {
+        let within = sites.event_fields.get("FocusEvent.within");
+        if let Some(read) = within.filter(|_| !matches!(target, "android" | "linux")) {
             errors.push(refusal(
                 "focus-within-target", read.first,
-                format!("`{target}` does not report the other focused element. Comparing whole events also reads `FocusEvent.within`. Use the ID fields or target web."),
+                format!("`{target}` does not say whether the other element of a focus move is inside the listener. Comparing whole events also reads `FocusEvent.within`. Target web, Android or Linux. On macOS you can compare the `relatedTarget` of `blur` or `focusout`, and on every host the `target` of `focus`."),
             ));
         }
         if let Some(span) = sites.section_reorder {

@@ -173,6 +173,7 @@ internal class ExactFrameHost(
             root.addView(this, root.indexOfChild(canvas), LayoutParams(1, 1))
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
             canvas.nodeViews[idAtMount] = this
+            if (FOCUS_PAIRS) tag = idAtMount
             canvas.acquireHardwareLayer()
             web.settings.apply {
                 allowFileAccess = false

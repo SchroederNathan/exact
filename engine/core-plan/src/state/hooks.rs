@@ -85,8 +85,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     /// Open a modal dialog by `id` (for declarative `command="show-modal"` invoker buttons).
     pub fn open_modal(&mut self, id: &str) {
         if let Some(state) = self.state.as_mut() {
-            state.open_modals.retain(|m| m != id);
-            state.open_modals.push(id.to_owned());
+            state.modals.show(id);
         }
     }
 
@@ -1138,8 +1137,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 } else {
                     out.push(0);
                 }
-                out.extend_from_slice(&(state.open_modals.len() as u64).to_le_bytes());
-                for id in &state.open_modals {
+                out.extend_from_slice(&(state.modals.open().len() as u64).to_le_bytes());
+                for id in state.modals.open() {
                     blob(out, id.as_bytes());
                 }
                 out.extend_from_slice(&(state.timers.len() as u64).to_le_bytes());

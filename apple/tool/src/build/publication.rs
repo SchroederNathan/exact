@@ -9,6 +9,7 @@ pub(super) fn check_extensions(
     plan: &exact_plan::Plan,
     standalone: bool,
 ) -> Result<()> {
+    widgets::own::check(app_dir, manifest)?;
     widgets::declared::entries(app_dir, manifest)?;
     share_target::check(&manifest.json, plan, standalone).map_err(Failure::check)
 }

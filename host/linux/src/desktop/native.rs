@@ -784,6 +784,7 @@ impl Native {
         if layers::asks_context(&c.meta) {
             layers::watch_context(&widget, target, c.kind == Kind::Field, &context);
         }
+        fields::name_node(&widget, target);
         if let Some(role) = role(c).filter(|_| fresh) {
             widget.set_accessible_role(role);
         }

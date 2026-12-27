@@ -106,6 +106,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let verdict = self.flush_removed_focus(verdict, &mut writes);
         #[cfg(any(not(exact_core_product), exact_swipe_toggles))]
         let verdict = self.close_gone_swipes(verdict, &mut writes);
+        #[cfg(exact_dynamic_host)]
+        if verdict == Verdict::Accepted {
+            self.settle_closed_dialogs(&mut writes);
+        }
         #[cfg(exact_engine_development)]
         let verdict = self.present_authored(verdict, &mut writes);
         #[cfg(any(exact_native, exact_engine_development))]

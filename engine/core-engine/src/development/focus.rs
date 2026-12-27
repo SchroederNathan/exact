@@ -126,8 +126,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         if self.inspect.dev.as_ref().unwrap().focused == target {
             return Verdict::Accepted;
         }
-        if let Some((old, _)) = self.live_focus() {
-            let verdict = self.dispatch_focus(old, false, None, writes, Verdict::Accepted);
+        let from = self.live_focus().map(|(id, _)| id);
+        if let Some(old) = from {
+            let next = target.map(|t| t.0);
+            let verdict = self.dispatch_focus(old, false, next, writes, Verdict::Accepted);
             if verdict != Verdict::Accepted {
                 return verdict;
             }
@@ -139,7 +141,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         }
         self.inspect.dev.as_mut().unwrap().focused = None;
         if let Some((id, _)) = target {
-            let verdict = self.dispatch_focus(id, true, None, writes, Verdict::Accepted);
+            let verdict = self.dispatch_focus(id, true, from, writes, Verdict::Accepted);
             if verdict != Verdict::Accepted {
                 return verdict;
             }

@@ -348,7 +348,8 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
     if CARRY {
         if let Some(seed) = carry.as_deref_mut() {
             seed.boot_inits.reserve(p.slots.len());
-            state.open_modals = terminal_reload::filter_open_modals(p, &seed.carry.open_modals);
+            let open = terminal_reload::filter_open_modals(p, &seed.carry.open_modals);
+            state.modals = modals::Modals::new(open);
             if DATA {
                 if let Some(book) = state.data.as_deref_mut() {
                     exact_core_data::terminal_reload::set_initial_terminal_surface(

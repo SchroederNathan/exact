@@ -485,3 +485,54 @@ fn a_slider_marks_its_suggestions_in_a_real_window() {
     let name = "forms::tests::a_slider_marks_its_suggestions_in_a_real_window";
     in_window(name, contract::compile(GOALS).unwrap(), use_marks());
 }
+
+const GROUP: &str = r#"component App
+  state log = ""
+  action left(e: FocusEvent)
+    log = log + " -" + e.target + ">" + (e.relatedTarget ?? "none") + (e.within ? "+" : "")
+  action entered(e: FocusEvent)
+    log = log + " +" + e.target + "<" + (e.relatedTarget ?? "none") + (e.within ? "+" : "")
+  view
+    column width=300 height=300
+      column focusin=entered focusout=left
+        input id="a" value="First" aria-label="First"
+        input id="b" value="Second" aria-label="Second"
+        button id="in" "Inside"
+      input id="c" value="Third" aria-label="Third"
+      text `Log${log}`
+"#;
+
+async fn move_through_a_group() {
+    let hand = Hand::opened("Log").await;
+    hand.click("1", "First").await;
+    let mut log = "Log +a<none".to_string();
+    hand.shows(&log).await;
+    for (key, heard) in [
+        ("Tab", " -a>b+ +b<a+"),
+        ("Tab", " -b>in+"),
+        ("shift+Tab", " +b<in+"),
+        ("Tab", " -b>in+"),
+        ("Tab", ""),
+        ("shift+Tab", ""),
+        ("shift+Tab", " +b<in+"),
+    ] {
+        hand.key(key).await;
+        log.push_str(heard);
+        hand.shows(&log).await;
+    }
+    hand.click("1", "Third").await;
+    log.push_str(" -b>c");
+    hand.shows(&log).await;
+    hand.0.close();
+}
+
+#[test]
+#[ignore = "requires an isolated X11 display with xdotool"]
+fn a_group_hears_whether_the_focus_stays_inside_it_in_a_real_window() {
+    let name = "forms::tests::a_group_hears_whether_the_focus_stays_inside_it_in_a_real_window";
+    in_window(
+        name,
+        contract::compile(GROUP).unwrap(),
+        move_through_a_group(),
+    );
+}

@@ -385,7 +385,7 @@ fn seeded_submit_only_writes_the_current_account_field() {
     signed_in(&source, |input, pages, list, retired, _| {
         let field = target(&list, "New note").unwrap();
         let send = |a| input.send(a).unwrap();
-        send(Action::Editor(field, 1, true));
+        send(Action::Editor(field, 1, true, None));
         send(Action::Edit(field, 1, "Birch".into()));
         send(Action::Submit(
             Target {
@@ -394,8 +394,8 @@ fn seeded_submit_only_writes_the_current_account_field() {
             },
             1,
         ));
-        send(Action::Editor(field, 1, false));
-        send(Action::Editor(field, 2, true));
+        send(Action::Editor(field, 1, false, None));
+        send(Action::Editor(field, 2, true, None));
         send(Action::Submit(field, 1));
         send(Action::Size(520, 460));
         let draft = wait_for(input, pages, |f| f.size == (520, 460));
@@ -916,7 +916,9 @@ fn seeded_field_group_only_sees_the_live_account_visit() {
             (field, 1, false),
             (field, 2, false),
         ] {
-            input.send(Action::Editor(target, serial, entered)).unwrap();
+            input
+                .send(Action::Editor(target, serial, entered, None))
+                .unwrap();
         }
         input.send(Action::Size(520, 460)).unwrap();
         let log = wait_for(input, pages, |f| f.size == (520, 460));

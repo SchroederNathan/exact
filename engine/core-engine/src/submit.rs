@@ -13,6 +13,13 @@ pub(super) fn focus_events(entering: bool) -> (EventKind, EventKind) {
     }
 }
 
+/// The other element of a native focus event, as `node generation`.
+#[cfg(exact_native)]
+pub(super) fn focus_wire(value: &str) -> Option<(u32, u32)> {
+    let (node, generation) = value.split_once(' ').filter(|_| FOCUS_PAIRS)?;
+    Some((node.parse().ok()?, generation.parse().ok()?))
+}
+
 /// Classification of a shown press target against live session state for external `href` dispatch.
 #[cfg(exact_native)]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,6 +33,16 @@ pub enum ExternalHrefOutcome {
 }
 
 type FocusListener = (exact_core::SlotId, EventKind, Option<Value>);
+
+/// Whether the host names the other element of a focus move. A host that never does links no code for it.
+const FOCUS_PAIRS: bool = cfg!(any(
+    not(exact_core_product),
+    exact_host_appkit,
+    exact_focus_pairs
+));
+
+/// Whether an app can read `within`, which AppKit refuses.
+const FOCUS_WITHIN: bool = cfg!(any(not(exact_core_product), exact_focus_pairs));
 
 pub(super) struct Receiver {
     #[cfg(exact_mac_focus)]
@@ -555,6 +572,17 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         verdict
     }
 
+    /// The other element of a focus move, or none if it is gone. A loss names no element that
+    /// is now disabled or inert, because its gain would be dropped.
+    pub(super) fn focus_other(&self, other: Option<(u32, u32)>, entering: bool) -> Option<SlotId> {
+        let (node, generation) = other.filter(|_| FOCUS_PAIRS)?;
+        let (session, id) = self.shown_node(node, generation)?;
+        let reader = session.reader();
+        let takes =
+            entering || !(self.view.slot_disabled(&reader, id) || self.slot_inert(&reader, id));
+        takes.then_some(id)
+    }
+
     pub(super) fn focus_listener_live(&self, slot: exact_core::SlotId) -> bool {
         self.session
             .as_ref()
@@ -567,6 +595,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         entering: bool,
         related: Option<exact_core::SlotId>,
     ) -> Result<impl Iterator<Item = FocusListener>, Verdict> {
+        // The action of a loss can remove either element before the gain.
+        let related =
+            related.filter(|&other| FOCUS_PAIRS && other != id && self.focus_listener_live(other));
         let (direct, bubble) = focus_events(entering);
         let session = self.session.as_ref().expect("mounted focus target");
         let listener = |slot, kind| {
@@ -583,7 +614,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 false
             });
         }
-        let mut record = None;
+        let mut names = None;
+        let mut around = Vec::new();
         if first.iter().chain(&route).any(|(_, _, wants)| *wants) {
             let name = |slot| {
                 session
@@ -601,13 +633,21 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 .flatten()
                 .filter(|id| !id.is_empty())
                 .map_or(Value::NONE, |id| Value::some(Value::str(&id)));
-            record = Some(Value::record(vec![target, other, Value::Bool(false)]));
+            names = Some((target, other));
+            if let Some(other) = related.filter(|_| FOCUS_WITHIN) {
+                session.reader().ancestor(other, |slot| {
+                    around.push(slot);
+                    false
+                });
+            }
         }
         Ok(first
             .into_iter()
             .chain(route)
             .map(move |(slot, kind, wants)| {
-                let payload = if wants { record.clone() } else { None };
+                let payload = names.clone().filter(|_| wants).map(|(target, other)| {
+                    Value::record(vec![target, other, Value::Bool(around.contains(&slot))])
+                });
                 (slot, kind, payload)
             }))
     }

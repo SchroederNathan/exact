@@ -2055,6 +2055,12 @@
               },
               "x-ios-impact": "stamp-entitlements"
             },
+            "widgetBundle": {
+              "description": "Folder beside app.json with the Swift files and resources of the app's own WidgetKit extension.",
+              "type": "string",
+              "minLength": 1,
+              "x-ios-impact": "native-binary"
+            },
             "associatedDomains": {
               "description": "Associated domains entitlement (`com.apple.developer.associated-domains`), or false.",
               "oneOf": [
