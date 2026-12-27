@@ -320,6 +320,7 @@ pub fn evaluate_scripted(
         let reads_layout = matches!(
             action,
             ScriptAction::ForceLayout
+                | ScriptAction::ForceLayoutTarget { .. }
                 | ScriptAction::Check { .. }
                 | ScriptAction::CheckTargets { .. }
         );
@@ -576,6 +577,13 @@ pub fn evaluate_scripted(
                 continue;
             }
             ScriptAction::ForceLayout => continue,
+            ScriptAction::ForceLayoutTarget { target } => {
+                let target = resolve_target(target)?;
+                if removed.contains(&target) {
+                    return Err("script".into());
+                }
+                continue;
+            }
             ScriptAction::Check { selectors, .. } => {
                 let indices = doc.select_indices(selectors);
                 if let Some(ScriptAction::SetViewportSize { target, .. }) = doc.actions.first() {

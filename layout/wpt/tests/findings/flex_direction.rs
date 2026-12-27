@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn nested_column_overlap_script_is_admitted_only_after_text_flush_support() {
+fn nested_column_overlap_admits_one_space_write_and_refuses_variants() {
     let page = r#"<style>
       html { line-height:1; font-size:18px }
       .flex { flex:1; min-height:0 }
@@ -48,6 +48,46 @@ fn nested_column_overlap_script_is_admitted_only_after_text_flush_support() {
     refuse(&page.replace("top:1px", "top:2px"), script, "script");
     refuse(
         &page.replace("top:1px", "left:5px;top:1px"),
+        script,
+        "script",
+    );
+    refuse(
+        &page.replace("top:1px", "top:1px;white-space:pre"),
+        script,
+        "script",
+    );
+    refuse(
+        &page.replace("#relpos { position", "#relpos { white-space:pre; position"),
+        script,
+        "script",
+    );
+    refuse(
+        &page.replace("top:1px", "top:1px;overflow-wrap:anywhere"),
+        script,
+        "script",
+    );
+    refuse(
+        &page.replace("top:1px", "top:1px;aspect-ratio:1"),
+        script,
+        "script",
+    );
+    refuse(
+        &page.replace("top:1px", "top:1px;overflow:auto"),
+        script,
+        "script",
+    );
+    refuse(
+        &page.replace("top:1px", "top:1px;writing-mode:vertical-lr"),
+        script,
+        "script",
+    );
+    refuse(&page.replace("flex:1", "flex:1 2 0"), script, "script");
+    refuse(&page.replace("flex:1", "flex:1 1 10px"), script, "script");
+    refuse(
+        &page.replace(
+            "</style>",
+            "#relpos::before { content:''; display:block } </style>",
+        ),
         script,
         "script",
     );
@@ -123,5 +163,28 @@ fn nested_column_overlap_script_is_admitted_only_after_text_flush_support() {
         &page.replace("<div>YYY</div>", "<div style=\"font-size:30px\">YYY</div>"),
         script,
         "font",
+    );
+    refuse(
+        page,
+        &script.replace("checkLayout(\"#container\")", "checkLayout(\"#relpos\")"),
+        "script",
+    );
+    refuse(
+        page,
+        &script.replace(
+            "document.body.offsetHeight",
+            "document.getElementById(\"missing\").offsetHeight",
+        ),
+        "script",
+    );
+    refuse(
+        page,
+        &script.replace("document.getElementById(\"relpos\")", "relpos"),
+        "script",
+    );
+    refuse(
+        page,
+        &script.replace("innerText = \" \";", "innerText = \" \" "),
+        "script",
     );
 }

@@ -275,7 +275,9 @@ pub(in crate::mutations) fn track_edits(body: &str, doc: &Document<'_>) -> Optio
         return None;
     }
     input.expect(";")?;
-    let mut actions = vec![ScriptAction::ForceLayout];
+    let mut actions = vec![ScriptAction::ForceLayoutTarget {
+        target: target.clone(),
+    }];
     while !input.eat("checkLayout(") {
         if actions.len() >= MAX_ACTIONS - 1 {
             return None;

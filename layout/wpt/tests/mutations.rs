@@ -79,9 +79,12 @@ pub enum ScriptAction {
         probe: usize,
         targets: Vec<select::Target>,
     },
-    /// Force a synchronous layout flush (e.g. `document.body.offsetTop;`), which
-    /// commits the pending transaction and runs a real incremental relayout step.
+    /// Force a synchronous layout flush from an older specialized parser.
     ForceLayout,
+    /// Force a synchronous layout flush for a statically resolved target.
+    ForceLayoutTarget {
+        target: ElementRef,
+    },
     /// `checkLayout(selector, done)` call.
     Check {
         selectors: Selectors,
@@ -829,7 +832,9 @@ impl<'a> SizeStep<'a> {
             value,
         } = *self
         else {
-            return Some(ScriptAction::ForceLayout);
+            return Some(ScriptAction::ForceLayoutTarget {
+                target: ElementRef::Index(index),
+            });
         };
         let target = if first_child {
             doc.elements[index]
@@ -949,7 +954,9 @@ pub fn synchronous_test(source: &str, doc: &Document<'_>) -> Option<ParsedScript
     }
     Some(ParsedScript {
         actions: vec![
-            ScriptAction::ForceLayout,
+            ScriptAction::ForceLayoutTarget {
+                target: ElementRef::Index(index),
+            },
             edit,
             ScriptAction::Check {
                 selectors,
@@ -1270,6 +1277,9 @@ fn parse_mutation_body(
             continue;
         }
         if let Some(after_text) = dot.strip_prefix("innerText") {
+            if !body.trim_start().starts_with("document.getElementById") {
+                return Err("script".into());
+            }
             let after_eq = after_text
                 .trim_start_matches(js_space)
                 .strip_prefix('=')
@@ -1278,8 +1288,8 @@ fn parse_mutation_body(
             if value != " " {
                 return Err("script".into());
             }
-            let rest = skip_comments(rest)?;
-            body = skip_comments(rest.strip_prefix(';').unwrap_or(rest))?;
+            let rest = skip_comments(rest)?.strip_prefix(';').ok_or("script")?;
+            body = skip_comments(rest)?;
             actions.push(ScriptAction::SetText {
                 target,
                 value: value.to_owned(),
@@ -1321,7 +1331,7 @@ fn parse_mutation_body(
         ) {
             let rest = dot[prop_len..].trim_start_matches(js_space);
             if rest.is_empty() || rest.starts_with(';') {
-                actions.push(ScriptAction::ForceLayout);
+                actions.push(ScriptAction::ForceLayoutTarget { target });
                 body = skip_comments(rest.strip_prefix(';').unwrap_or(rest))?;
                 continue;
             }

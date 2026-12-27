@@ -9,6 +9,8 @@ use std::{
 
 fn independent_axes(style: &BoxStyle) -> bool {
     style.aspect_ratio.is_none()
+        && style.position == Position::Static
+        && style.writing == Writing::default()
         && style.block.is_none()
         && style.float == FloatSide::None
         && style.overflow == [Overflow::Visible; 2]
@@ -132,10 +134,12 @@ fn single_baseline_row(container: &BoxStyle) -> bool {
 
 impl Build<'_, '_, '_> {
     pub(super) fn flex_overlap_lines(&mut self) -> Option<BTreeMap<usize, LeafMetrics>> {
-        let [ScriptAction::ForceLayout, ScriptAction::SetText {
+        let [ScriptAction::ForceLayoutTarget {
+            target: force_target,
+        }, ScriptAction::SetText {
             target: ElementRef::Id(relpos),
-            value: _,
-        }, ScriptAction::Check { .. }] = self.doc.actions.as_slice()
+            value,
+        }, ScriptAction::Check { selectors, .. }] = self.doc.actions.as_slice()
         else {
             return None;
         };
@@ -151,11 +155,23 @@ impl Build<'_, '_, '_> {
                 && style.flex_direction == direction
                 && style.flex_wrap == FlexWrap::Nowrap
                 && style.writing == Writing::default()
+                && style.position == Position::Static
+                && style.float == FloatSide::None
+                && style.overflow == [Overflow::Visible; 2]
+                && self.computed[id].text.white_space == WhiteSpace::Normal
+                && self.computed[id].text.overflow_wrap == OverflowWrap::Normal
         };
         if !is_flex(inner, FlexDirection::Column)
             || !is_flex(row, FlexDirection::Row)
             || !is_flex(outer, FlexDirection::Column)
             || self.doc.elements[body].name != "body"
+        {
+            return None;
+        }
+        if force_target.resolve(self.doc)? != body
+            || value != " "
+            || self.doc.select_indices(selectors) != vec![outer]
+            || self.before_boxes.iter().any(Option::is_some)
         {
             return None;
         }
@@ -165,7 +181,21 @@ impl Build<'_, '_, '_> {
         let item = &self.computed[flex].style;
         if item.display != Display::Block
             || item.flex_grow != 1.
+            || item.flex_shrink != 1.
+            || !matches!(
+                item.flex_basis,
+                LengthValue::AuthoredPercent(percent) if percent.is_zero()
+            )
             || item.min_size[1] != LengthValue::Px(0.)
+            || item.position != Position::Static
+            || item.writing != Writing::default()
+            || item.overflow != [Overflow::Visible; 2]
+            || item.aspect_ratio.is_some()
+            || !item.margin.iter().all(|v| v.is_nonneg_finite_px())
+            || !item.padding.iter().all(|v| v.is_nonneg_finite_px())
+            || !item.gap.iter().all(|v| v.is_nonneg_finite_px())
+            || self.computed[flex].text.white_space != WhiteSpace::Normal
+            || self.computed[flex].text.overflow_wrap != OverflowWrap::Normal
             || self.doc.elements[flex]
                 .attrs
                 .get("data-expected-height")
@@ -191,6 +221,12 @@ impl Build<'_, '_, '_> {
             || rel_style.margin != [LengthValue::Px(0.); 4]
             || rel_style.padding != [LengthValue::Px(0.); 4]
             || rel_style.border != LayoutSides::default()
+            || rel_style.writing != Writing::default()
+            || rel_style.overflow != [Overflow::Visible; 2]
+            || rel_style.aspect_ratio.is_some()
+            || self.computed[relpos].text.white_space != WhiteSpace::Normal
+            || self.computed[relpos].text.overflow_wrap != OverflowWrap::Normal
+            || self.computed[relpos].text.word_break != WordBreak::Normal
         {
             return None;
         }
@@ -231,6 +267,7 @@ impl Build<'_, '_, '_> {
         if height <= LayoutUnit::ZERO || height.raw() % LayoutUnit::SCALE != 0 {
             return None;
         }
+        // The scripted write lays out a single collapsible space.
         self.glyphs.entry(' ').or_insert(self.font.glyph(' ')?);
         let line = LeafMetrics::fixed([LayoutUnit::ZERO, height]);
         let mut lines: BTreeMap<usize, LeafMetrics> = [(flex, line)].into();
@@ -244,6 +281,12 @@ impl Build<'_, '_, '_> {
                 && matches!(self.doc.elements[*id].children[0], Child::Text(ref text) if text == "YYY")
                 && self.computed[*id].text.font == self.computed[flex].text.font
                 && self.computed[*id].text.used_line_height() == Some(height)
+                && self.computed[*id].text.white_space == WhiteSpace::Normal
+                && self.computed[*id].text.overflow_wrap == OverflowWrap::Normal
+                && self.computed[*id].text.word_break == WordBreak::Normal
+                && self.computed[*id].style.writing == Writing::default()
+                && self.computed[*id].style.position == Position::Static
+                && self.computed[*id].style.overflow == [Overflow::Visible; 2]
             {
                 lines.insert(*id, line);
             }
@@ -257,7 +300,20 @@ impl Build<'_, '_, '_> {
                 && self.computed[*id].style.display == Display::Block
                 && self.doc.elements[*id].attrs.is_empty()
                 && self.doc.elements[*id].children.len() == 1
-                && matches!(self.doc.elements[*id].children[0], Child::Text(_))
+                // Body paragraphs retain their default margins, so only their
+                // text and flow style are checked here.
+                && self.computed[*id].text.font == self.computed[flex].text.font
+                && self.computed[*id].text.used_line_height() == Some(height)
+                && self.computed[*id].text.white_space == WhiteSpace::Normal
+                && self.computed[*id].text.overflow_wrap == OverflowWrap::Normal
+                && self.computed[*id].text.word_break == WordBreak::Normal
+                && matches!(
+                    self.doc.elements[*id].children[0],
+                    Child::Text(ref text)
+                        if text.is_ascii()
+                            && !text.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
+                            && text.chars().count() <= 128
+                )
             {
                 lines.insert(*id, line);
             }
