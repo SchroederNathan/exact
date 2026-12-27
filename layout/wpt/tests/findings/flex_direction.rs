@@ -129,6 +129,19 @@ fn nested_column_overlap_admits_one_space_write_and_refuses_variants() {
         "script",
     );
     refuse(
+        &page.replace(
+            "#relpos { position",
+            "#relpos { font-family:monospace; position",
+        ),
+        script,
+        "script",
+    );
+    refuse(
+        &page.replace("#relpos { position", "#relpos { font-weight:700; position"),
+        script,
+        "script",
+    );
+    refuse(
         &page.replace("#relpos { position", "#relpos { padding:20px; position"),
         script,
         "script",

@@ -226,6 +226,8 @@ impl Build<'_, '_, '_> {
                     LengthValue::Auto,
                 ]
             || self.computed[relpos].text.font != self.computed[flex].text.font
+            || self.styles[relpos].font.family != self.styles[flex].font.family
+            || self.styles[relpos].font.weight != self.styles[flex].font.weight
             || self.doc.elements[relpos].name != "span"
             || self.styles[relpos].replaced.is_some()
             || self.computed[relpos].text.line_height != self.computed[flex].text.line_height
@@ -294,6 +296,8 @@ impl Build<'_, '_, '_> {
                 && self.doc.elements[*id].children.len() == 1
                 && matches!(self.doc.elements[*id].children[0], Child::Text(ref text) if text == "YYY")
                 && self.computed[*id].text.font == self.computed[flex].text.font
+                && self.styles[*id].font.family == self.styles[flex].font.family
+                && self.styles[*id].font.weight == self.styles[flex].font.weight
                 && self.computed[*id].text.used_line_height() == Some(height)
                 && self.computed[*id].text.white_space == WhiteSpace::Normal
                 && self.computed[*id].text.overflow_wrap == OverflowWrap::Normal
@@ -362,6 +366,8 @@ impl Build<'_, '_, '_> {
                 && self.doc.elements[*id].children.len() == 1
                 // No check reads these paragraphs' positions, so their default margins are safe.
                 && self.computed[*id].text.font == self.computed[flex].text.font
+                && self.styles[*id].font.family == self.styles[flex].font.family
+                && self.styles[*id].font.weight == self.styles[flex].font.weight
                 && self.computed[*id].text.used_line_height() == Some(height)
                 && self.computed[*id].text.white_space == WhiteSpace::Normal
                 && self.computed[*id].text.overflow_wrap == OverflowWrap::Normal
