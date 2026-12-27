@@ -197,6 +197,7 @@ impl Build<'_, '_, '_> {
             || !item.gap.iter().all(|v| v.is_nonneg_finite_px())
             || self.computed[flex].text.white_space != WhiteSpace::Normal
             || self.computed[flex].text.overflow_wrap != OverflowWrap::Normal
+            || self.computed[flex].text.word_break != WordBreak::Normal
             || self.doc.elements[flex]
                 .attrs
                 .get("data-expected-height")

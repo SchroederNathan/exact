@@ -67,6 +67,11 @@ fn nested_column_overlap_admits_one_space_write_and_refuses_variants() {
         "script",
     );
     refuse(
+        &page.replace(".flex { flex:1;", ".flex { word-break:break-all; flex:1;"),
+        script,
+        "property word-break",
+    );
+    refuse(
         &page.replace("top:1px", "top:1px;aspect-ratio:1"),
         script,
         "script",
@@ -174,6 +179,14 @@ fn nested_column_overlap_admits_one_space_write_and_refuses_variants() {
         &script.replace(
             "document.body.offsetHeight",
             "document.getElementById(\"missing\").offsetHeight",
+        ),
+        "script",
+    );
+    refuse(
+        page,
+        &script.replace(
+            "document.body.offsetHeight",
+            "let missing = document.getElementById(\"missing\"); missing.offsetHeight",
         ),
         "script",
     );
