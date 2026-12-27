@@ -562,24 +562,29 @@ impl HybridGestureSession {
         ))
     }
 
-    /// Samples additive vertical sibling offsets as `[row0, dy0, ..., active_flag]`.
+    /// Samples additive sibling offsets as `[row0, dy0, ..., active_flag]`. With a grid they are
+    /// `[row0, dx0, dy0, ..., active_flag + 2]`.
     pub fn reorder_sibling_offsets(&mut self, now_s: f64) -> Vec<f64> {
         if now_s > self.engine.now() {
             let _ = self.engine.advance(now_s);
             let _ = self.engine.frame();
         }
         let rows = self.runtime.reorder().active_sibling_nodes();
-        let mut out = Vec::with_capacity(rows.len() * 2 + 1);
+        let grid = TILES && self.runtime.reorder().has_grid();
+        let mut out = Vec::with_capacity(rows.len() * (2 + usize::from(grid)) + 1);
         let mut active = self.runtime.reorder().is_active();
         for row in rows {
             active |= self
                 .engine
                 .is_active(REORDER_OFFSET_NODE_BIT | row, Property::Translate);
-            let dy = self.runtime.reorder().sibling_offset(row, &self.engine);
+            let [dx, dy] = self.runtime.reorder().sibling_shift(row, &self.engine);
             out.push(row as f64);
+            if grid {
+                out.push(dx);
+            }
             out.push(dy);
         }
-        out.push(if active { 1.0 } else { 0.0 });
+        out.push(f64::from(u8::from(active) + 2 * u8::from(grid)));
         out
     }
 
@@ -754,6 +759,8 @@ pub(crate) fn encode_gesture_tail(
     }
 }
 
+const TILES: bool = cfg!(any(not(exact_core_product), exact_tile_reorder));
+
 fn decode_reorder_sync(bytes: &[u8]) -> Option<(Vec<ReorderListDesc>, Vec<ReorderHandleDesc>)> {
     let mut off = 0usize;
     let read_u32 = |o: &mut usize| -> Option<u32> {
@@ -783,13 +790,23 @@ fn decode_reorder_sync(bytes: &[u8]) -> Option<(Vec<ReorderListDesc>, Vec<Reorde
         let list_id = read_str(&mut off)?;
         let group_raw = read_str(&mut off)?;
         let group = (!group_raw.is_empty()).then_some(group_raw);
-        let slot_count = read_u32(&mut off)? as usize;
+        // The high bit marks a grid, whose slots also carry a left edge and a width.
+        let slot_count = read_u32(&mut off)?;
+        let grid = TILES && slot_count >> 31 != 0;
+        let slot_count = (slot_count & !(1 << 31)) as usize;
         let mut slots = Vec::with_capacity(slot_count.min(256));
+        let mut tiles = Vec::new();
         for _ in 0..slot_count {
             let row_node = u64::from(read_u32(&mut off)?);
             let logical_index = read_u32(&mut off)? as usize;
             let y = f64::from(read_f32(&mut off)?);
             let height = f64::from(read_f32(&mut off)?);
+            if grid {
+                tiles.push([
+                    f64::from(read_f32(&mut off)?),
+                    f64::from(read_f32(&mut off)?),
+                ]);
+            }
             let key = read_str(&mut off)?;
             slots.push(ReorderSlot {
                 row_node,
@@ -800,6 +817,7 @@ fn decode_reorder_sync(bytes: &[u8]) -> Option<(Vec<ReorderListDesc>, Vec<Reorde
                 selected: false,
             });
         }
+        // The host sends a grid in order, so `tiles` matches the sorted slots.
         slots.sort_by_key(|s| s.logical_index);
         lists.push(ReorderListDesc {
             list_node,
@@ -815,7 +833,9 @@ fn decode_reorder_sync(bytes: &[u8]) -> Option<(Vec<ReorderListDesc>, Vec<Reorde
             content_extent,
             total_count,
             slots,
-            several: false,
+            #[cfg(any(not(exact_core_product), exact_tile_reorder))]
+            tiles,
+            ..Default::default()
         });
     }
     let handle_count = read_u32(&mut off)? as usize;

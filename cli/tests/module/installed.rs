@@ -846,3 +846,69 @@ test "a folder is listed and kept":
     let (passed, said) = run(&["test"]);
     assert!(passed, "{said}");
 }
+
+/// The page of the guide. `exact-linux` runs it too.
+#[test]
+fn the_process_module_checks_for_linux_and_compares_each_program_with_the_grant() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path();
+    let write = |grants: &str| {
+        let manifest = format!(
+            r#"{{"app":{{"id":"example.site","name":"Site"}},"packages":["local/process"],"grants":[{grants}]}}"#
+        );
+        fs::write(app.join("app.json"), manifest).unwrap();
+    };
+    fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"example.site","name":"Site"}}"#,
+    )
+    .unwrap();
+    let install = ["module", "install", "process"].map(String::from);
+    let out = exact_cli::run(&install, app);
+    assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
+    let guide = include_str!("../../../modules/AUTHORING.md");
+    let (_, section) = guide.split_once("## Run a command-line tool\n").unwrap();
+    let (_, page) = section.split_once("```contract\n").unwrap();
+    let (page, _) = page.split_once("```").unwrap();
+    let ran = include_str!("../../../modules/schema/src/local/install/process/build.contract");
+    assert_eq!(page, ran);
+    let check = |page: &str, host: &str| {
+        fs::write(app.join("app.contract"), page).unwrap();
+        let out = exact_cli::run(&["check".into(), host.into()], app);
+        (out.verdict == Verdict::Pass, format!("{:?}", out.findings))
+    };
+    for (grants, remedy) in [
+        ("", "as in `process.run git node`"),
+        (r#""process.run""#, "as in `process.run git node`"),
+        (r#""process.run git""#, "Add `node` to `process.run git`"),
+        (r#""process.run node""#, "Add `git` to `process.run node`"),
+        (
+            r#""process.run node","process.run /usr/bin/git""#,
+            "Add `git` to",
+        ),
+    ] {
+        write(grants);
+        let (passed, said) = check(page, "linux");
+        assert!(!passed && said.contains(remedy), "{grants}: {said}");
+    }
+    write(r#""process.run git","process.run node""#);
+    let (passed, said) = check(page, "linux");
+    assert!(passed, "{said}");
+    let computed = page.replace(r#"command="git""#, r#"command=folder + "/git""#);
+    assert_ne!(computed, page);
+    let (passed, said) = check(&computed, "linux");
+    assert!(passed, "{said}");
+    for (host, instead) in [
+        ("macos", "with `Process`"),
+        ("windows", "with `std::process::Command`"),
+        ("ios", "on a server"),
+        ("android", "on a server"),
+        ("web", "on a server"),
+    ] {
+        let (passed, said) = check(page, host);
+        assert!(
+            !passed && said.contains("runs programs on Linux") && said.contains(instead),
+            "{host}: {said}"
+        );
+    }
+}

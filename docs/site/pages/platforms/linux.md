@@ -118,6 +118,10 @@ For an app with a collection, add `origin` to the features, and for one with an 
 
 It adds about 85 KB to every app you build that opens a window with commands. Leave it out if none of your apps has a status item.
 
+## Start a command-line tool
+
+An app can run a program that is installed on the computer, such as `git`, and show its output line by line. Install the `process` module and [name the programs in `app.json`](../../../@main/modules/AUTHORING.md#run-a-command-line-tool).
+
 ## Show a page in an iframe
 
 An `iframe` shows an HTML file of the app, a `data:text/html` source or a page of the web between the native elements.

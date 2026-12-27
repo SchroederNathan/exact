@@ -1770,7 +1770,7 @@ These events end a drag that resizes or moves an element:
 | `reorderdrop` | A vertical virtualized `list` | `item: string`, `before: string?` | `ReorderEvent` | All five |
 | `reorderdrop` | A vertical virtualized `list` whose `bind` selects [several rows](interactions.md#drag-and-drop) | `keys: string[]`, `before: string?` | `ReorderEvent` | iOS, macOS |
 | `reorderdrop` | One keyed section in a `grouped` or `inset-grouped` list | `item: string`, `before: string?` | `ReorderEvent` | Web, iOS |
-| `reorderdrop` | A [fully mounted grid of tiles](interactions.md#reorder-a-grid-of-tiles-on-the-web) | `item: string`, `before: string?` | `ReorderEvent` | Web |
+| `reorderdrop` | A [fully mounted grid of tiles](interactions.md#reorder-a-grid-of-tiles) | `item: string`, `before: string?` | `ReorderEvent` | Web, Android |
 | `delete` | A `list` row, or a [card](interactions.md#let-people-swipe-a-card-to-delete-it) in a box that runs down the page (swipe to delete) | | `ListActionEvent` | iOS, macOS, Android. Android refuses the record. A card takes none. |
 
 On iOS and macOS, a button’s `press` or a row’s `delete` in a list keyed by strings can call `action archive(e: ListActionEvent)`. Pass no arguments at the call site. The action receives the row key in `e.keys`.

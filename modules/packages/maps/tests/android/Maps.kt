@@ -22,8 +22,9 @@ class MapLibreMapOptions {
 
     lateinit var start: CameraPosition
     var texture = false
+    var cover = 0
     fun textureMode(on: Boolean) = apply { texture = on }
-    fun foregroundLoadColor(color: Int) = this
+    fun foregroundLoadColor(color: Int) = apply { cover = color }
     fun camera(position: CameraPosition) = apply { start = position }
 }
 

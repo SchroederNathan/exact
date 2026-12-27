@@ -89,25 +89,16 @@ component App:
     let manifest = r#"{"app":{"id":"dev.exact.test","name":"Test"},
       "event_streams":{"value":{"on_event":"record"}}}"#;
     app.write("app.json", manifest);
-    for (target, read) in [
-        ("ios", true),
-        ("macos", true),
-        ("android", false),
-        ("linux", true),
-        ("windows", true),
-    ] {
+    for target in ["ios", "macos", "android", "linux", "windows"] {
         let mut args = PLAIN.to_vec();
         args.extend(["--target", target]);
         let run = app.run(&args);
-        if read {
-            assert!(run.status.success(), "{target}: {run:?}");
-            continue;
-        }
-        let errors = diagnostics(&run, 1);
-        assert_eq!(errors[0]["id"], "event-stream-target", "{target}");
-        let message = errors[0]["message"].as_str().unwrap();
-        assert!(message.contains("Android") && message.contains("answers once"));
+        assert!(run.status.success(), "{target}: {run:?}");
     }
+    let errors = diagnostics(&app.run(PLAIN), 1);
+    assert_eq!(errors[0]["id"], "event-stream-target");
+    let message = errors[0]["message"].as_str().unwrap();
+    assert!(message.contains("answers once"));
     // A name outside the root component is an error on a native target too.
     app.write("app.json", &manifest.replace("\"value\"", "\"other\""));
     let mut args = PLAIN.to_vec();

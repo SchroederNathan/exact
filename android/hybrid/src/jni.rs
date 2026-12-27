@@ -84,6 +84,8 @@ mod placement;
 #[cfg(all(exact_native, exact_audio_reports))]
 mod player;
 mod raw;
+#[cfg(exact_event_streams)]
+mod streams;
 #[cfg(test)]
 mod strings_tests;
 #[cfg(exact_wakelock)]

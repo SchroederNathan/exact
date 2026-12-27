@@ -1498,7 +1498,9 @@ Set the list and row heights to at least 44. Put the 44 by 44 grip first and the
 
 The action receives `none` after the last row with a grip, even when “Add…” or another section follows. Both `from` and `to` are `"choices"`. Leave `virtualized` and `reorderGroup` unset.
 
-### Reorder a grid of tiles on the web
+### Reorder a grid of tiles
+
+On Android and the web, people can drag a tile to another place in a grid. The other hosts refuse the grid when you check the app.
 
 For a small grid, leave all the tiles mounted. Give the `list` one direct `for` with a unique string key per tile. Each iteration draws one element in normal flow. Give the tiles the same numeric width and height, inline or in a shared style. Put any padding or borders that vary by tile on a child. Leave `virtualized` and `reorderGroup` unset.
 
@@ -1520,7 +1522,7 @@ component App:
 
 For three fixed columns, replace `display="flex" flex-wrap="wrap"` with `display="grid" grid-template-columns="100px 100px 100px"`. Drag **b** to the first position in the second row. **c** moves left and **d** moves up to the end of the first row. Releasing calls `move("b", some("e"))` once.
 
-With a handle focused, press Space to lift, use the arrows to move, then press Enter to drop or Escape to cancel.
+On the web, focus a handle and press Space to lift, use the arrows to move, then press Enter to drop or Escape to cancel. On Android, TalkBack offers “Move earlier” and “Move later” on each handle.
 
 ## Gestures and pointer events
 

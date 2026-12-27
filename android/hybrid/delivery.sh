@@ -53,6 +53,7 @@ delivery_assets() {
         done 3< "$stage/plan-queries"
         # The build can add these to what the plan asked for.
         printf 'fonts=%s\ntier2-text=%s\n' "$has_fonts" "$has_tier2"
+        [ -z "${EXACT_EVENT_STREAMS-}" ] || printf 'event-streams=%s\n' "$(printf '%s' "$EXACT_EVENT_STREAMS" | tr '\n' ';')"
         # The least API and the module count follow from the module sources. The general engine
         # encodes the outlines of all plans.
         grep -v -e '^min_sdk=' -e '^staged_native_views=' -e '^text_root=' -e '^bound_outlines=' \

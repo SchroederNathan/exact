@@ -1,3 +1,4 @@
+use super::tiles::{grid, Shift};
 use super::*;
 
 impl ReorderSession {
@@ -62,7 +63,7 @@ impl ReorderSession {
         let bottom = top + list.viewport_size[1];
         for slot in list.slots.iter().filter(|s| s.selected) {
             let moved = self.displaced_targets.get(&slot.row_node);
-            let y = list.document_y() + slot.y + moved.copied().unwrap_or(0.0);
+            let y = list.document_y() + slot.y + moved.map_or(0.0, |shift| shift.y);
             if drag.joined(&slot.key) || y >= bottom || y + slot.height <= top {
                 continue;
             }
@@ -156,7 +157,13 @@ impl ReorderSession {
         } else {
             None
         };
-        let gap = resolve_gap(target, content_y, same_list.then_some(drag), cur_before);
+        let gap = if target.is_grid() {
+            let left = drag.origin_rect[0] + drag.dx - target.document_x;
+            let top = content_y - drag.origin_rect[3] * 0.5;
+            target.nearest_gap(&drag.origin_key, cur_before, [left, top])
+        } else {
+            resolve_gap(target, content_y, same_list.then_some(drag), cur_before)
+        };
         let resolved = gap.is_some();
         let new_before = gap.flatten();
         let before_changed = drag.target_before_key.as_deref() != new_before;
@@ -210,9 +217,17 @@ impl ReorderSession {
         });
 
         // Apply non-zero targets.
-        for (row, dy) in desired {
-            let prev = self.displaced_targets.get(&row).copied().unwrap_or(0.0);
-            if (prev - dy).abs() < 1e-6 && self.seeded_siblings.contains(&row) {
+        for (row, shift) in desired {
+            let prev = self
+                .displaced_targets
+                .get(&row)
+                .copied()
+                .unwrap_or_default();
+            let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+            if near(prev.x(), shift.x())
+                && near(prev.y, shift.y)
+                && self.seeded_siblings.contains(&row)
+            {
                 continue;
             }
             let key = REORDER_OFFSET_NODE_BIT | row;
@@ -236,10 +251,10 @@ impl ReorderSession {
             let _ = engine.observe(Change {
                 node: key,
                 property: Property::Translate,
-                value: Value::new(0.0, dy),
+                value: Value::new(shift.x(), shift.y),
                 velocity: None,
             });
-            self.displaced_targets.insert(row, dy);
+            self.displaced_targets.insert(row, shift);
         }
         let _ = engine.frame();
         self.place_companions(engine, now_s);
@@ -451,7 +466,14 @@ pub(super) fn find_row_root_rect(
     if list.viewport_size.contains(&0.) {
         return None;
     }
-    let slot = list.slots.iter().find(|s| s.key == drag.origin_key)?;
+    let (pos, slot) = list
+        .slots
+        .iter()
+        .enumerate()
+        .find(|(_, s)| s.key == drag.origin_key)?;
+    if list.is_grid() {
+        return Some(list.slot_rect(pos));
+    }
     Some([
         drag.landing_x(list),
         list.document_y() + slot.y,
@@ -527,14 +549,17 @@ pub(super) fn resolve_gap<'a>(
     }
 }
 
-/// Computes exact Y displacement offsets for all mounted sibling rows in origin and target lists.
+/// Computes exact displacement offsets for all mounted sibling rows in origin and target lists.
 pub(super) fn compute_sibling_offsets(
     lists: &BTreeMap<u64, ReorderListDesc>,
     drag: &ActiveDrag,
-) -> BTreeMap<u64, f64> {
+) -> BTreeMap<u64, Shift> {
     let mut out = BTreeMap::new();
     if !drag.gap_resolved {
         return out;
+    }
+    if let Some(grid) = grid(lists, drag.origin_list_node) {
+        return grid.make_room(&drag.origin_key, drag.target_before_key.as_deref());
     }
     let h = drag.lift_height();
     if drag.target_list_node == drag.origin_list_node {
@@ -558,7 +583,7 @@ pub(super) fn compute_sibling_offsets(
             let room = if r >= before_idx { h } else { 0.0 };
             let offset = room - drag.lifted_above(r);
             if offset != 0.0 {
-                out.insert(slot.row_node, offset);
+                out.insert(slot.row_node, Shift::new(0.0, offset));
             }
         }
     } else {
@@ -567,7 +592,7 @@ pub(super) fn compute_sibling_offsets(
             for slot in &origin.slots {
                 let above = drag.lifted_above(slot.logical_index);
                 if !drag.joined(&slot.key) && above != 0.0 {
-                    out.insert(slot.row_node, -above);
+                    out.insert(slot.row_node, Shift::new(0.0, -above));
                 }
             }
         }
@@ -582,7 +607,7 @@ pub(super) fn compute_sibling_offsets(
             };
             for slot in &target.slots {
                 if slot.logical_index >= before_idx {
-                    out.insert(slot.row_node, h);
+                    out.insert(slot.row_node, Shift::new(0.0, h));
                 }
             }
         }
@@ -597,6 +622,11 @@ pub(super) fn compute_destination_delta(
     let Some(target) = lists.get(&drag.target_list_node) else {
         return [0.0, 0.0];
     };
+    if target.is_grid() {
+        let place = target.place(&drag.origin_key, drag.target_before_key.as_deref());
+        let [x, y, ..] = place.map_or(drag.origin_rect, |(_, to)| target.slot_rect(to));
+        return [x - drag.origin_rect[0], y - drag.origin_rect[1]];
+    }
     let dest_x = drag.landing_x(target);
     let same_list = drag.target_list_node == drag.origin_list_node;
     let holes = |index| {

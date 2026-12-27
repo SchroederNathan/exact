@@ -614,16 +614,13 @@ pub extern "C" fn m_order_list(
         list_id: id.to_string(),
         group: (group != 0).then(|| group.to_string()),
         document_x: x,
-        top_clip: 0.,
         viewport_origin: [x, y],
         viewport_size: [width, height],
         scroll_y: scroll,
         max_scroll_y: (extent - height).max(0.),
         content_extent: extent,
         total_count: count as usize,
-        first_y: 0.,
-        slots: Vec::new(),
-        several: false,
+        ..Default::default()
     });
 }
 

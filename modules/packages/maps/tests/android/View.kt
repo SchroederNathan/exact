@@ -49,6 +49,7 @@ object Window {
     lateinit var root: View
     var insets: WindowInsets? = null
     val frames = mutableListOf<Runnable>()
+    val later = mutableListOf<Runnable>()
     var held = false
     val parent = object : ViewParent {
         override fun requestDisallowInterceptTouchEvent(disallow: Boolean) { held = disallow }
@@ -99,6 +100,7 @@ open class View(val context: Context) {
     fun performClick(): Boolean { press?.invoke(this); return press != null }
     fun setPadding(left: Int, top: Int, right: Int, bottom: Int) { sides = left + right }
     fun postOnAnimation(task: Runnable) { Window.frames.add(task) }
+    fun postDelayed(task: Runnable, delay: Long) = Window.later.add(task)
     fun getLocationInWindow(at: IntArray) { at[0] = x; at[1] = y }
     fun measure(width: Int, height: Int) {
         val exact = MeasureSpec.EXACTLY

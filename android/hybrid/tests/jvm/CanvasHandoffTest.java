@@ -1370,6 +1370,7 @@ final class CanvasHandoffTest {
         new CanvasHandoffTest().detachBreaksClickCount();
         MovingPanelTest.rippleHostReportsItsFrames();
         new MovingPanelTest(new CanvasHandoffTest(false)).rippleWhileItsPanelMoves();
+        for (var end : MovingPanelTest.End.values()) new MovingPanelTest(new CanvasHandoffTest(false)).releasedRipple(end);
         new MovingPanelTest(new CanvasHandoffTest(false)).boundsInsideAMovingPanel();
         ScaledField.run();
         new FadedHolesTest(new CanvasHandoffTest(false)).fadeOverlay(KIND_NATIVE_VIEW, true);

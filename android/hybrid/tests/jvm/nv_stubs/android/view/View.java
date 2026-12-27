@@ -191,8 +191,11 @@ public class View {
     private java.util.List<Rect> gestureExclusions = java.util.List.of();
     public java.util.List<Rect> getSystemGestureExclusionRects() { return gestureExclusions; }
     public void setSystemGestureExclusionRects(java.util.List<Rect> rects) { gestureExclusions = rects; }
-    public void setTranslationX(float value) {}
-    public void setTranslationY(float value) {}
+    private float translationX, translationY;
+    public void setTranslationX(float value) { translationX = value; }
+    public void setTranslationY(float value) { translationY = value; }
+    public float getTranslationX() { return translationX; }
+    public float getTranslationY() { return translationY; }
     public void setLayerType(int type, android.graphics.Paint paint) {}
     public void layout(int l, int t, int r, int b) {
         setPositionForTest(l, t);
@@ -287,7 +290,8 @@ public class View {
     public void sendAccessibilityEventUnchecked(AccessibilityEvent event) {
         if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) contentChangesForTest++;
     }
-    public void announceForAccessibility(CharSequence text) {}
+    public CharSequence announcedForTest;
+    public void announceForAccessibility(CharSequence text) { announcedForTest = text; }
     public void draw(Canvas canvas) { onDraw(canvas); }
     protected void onDraw(Canvas canvas) {}
     public void detachForTest() { onDetachedFromWindow(); }

@@ -288,6 +288,41 @@ func applyButtonTitleAttributes(
   }
 }
 
+/// Layout measures a title in the system font of its size. UIKit's text styles have the same
+/// glyphs, but at large sizes UIKit hyphenates a word that is wider than the button, and the title
+/// would need more lines than layout counted. Only the text style changes: the face, the slant and
+/// the figures stay. The system font has the weight of the Bold Text setting, but not the one that
+/// a view's own `legibilityWeight` gives a text style, so such a view keeps UIKit's font.
+@MainActor
+func measuredTitleFont(_ font: UIFont, _ traits: UITraitCollection) -> UIFont {
+  hasSettingsWeight(traits) ? withoutTextStyle(font) : font
+}
+
+@MainActor
+func applyMeasuredTitleFont(_ config: inout UIButton.Configuration, _ traits: UITraitCollection) {
+  guard hasSettingsWeight(traits) else { return }
+  config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+    var out = incoming
+    if let font = incoming.uiKit.font { out.uiKit.font = withoutTextStyle(font) }
+    return out
+  }
+}
+
+@MainActor
+private func hasSettingsWeight(_ traits: UITraitCollection) -> Bool {
+  (traits.legibilityWeight == .bold) == UIAccessibility.isBoldTextEnabled
+}
+
+private func withoutTextStyle(_ font: UIFont) -> UIFont {
+  let (old, size) = (font.fontDescriptor, font.pointSize)
+  let style = old.object(forKey: .textStyle) as? String
+  guard style?.hasPrefix("UICTFontTextStyle") == true else { return font }
+  let italic = old.symbolicTraits.contains(.traitItalic)
+  let system = italic ? UIFont.italicSystemFont(ofSize: size) : .systemFont(ofSize: size)
+  guard let plain = system.fontDescriptor.object(forKey: .textStyle) else { return font }
+  return UIFont(descriptor: old.addingAttributes([.textStyle: plain]), size: size)
+}
+
 #if VISUAL_STYLE
   @MainActor
   func applyDisabledButtonStyle(

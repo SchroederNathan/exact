@@ -23,7 +23,9 @@ class ReorderListMeta(
     val group: String,
     val totalCount: Int,
     val slots: ArrayList<ReorderSlotMeta> = ArrayList(16),
-)
+) {
+    var tiles = false
+}
 
 class ReorderHandleMeta(
     val handleNode: Int,

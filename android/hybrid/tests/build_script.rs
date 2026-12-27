@@ -1016,6 +1016,11 @@ echo "$f"
             "scroll/ScrollDrags.kt",
         ),
         (
+            "TileReorderStub.kt",
+            "has_tile_reorder",
+            "gestures/TileReorder.kt",
+        ),
+        (
             "SnapChangesStub.kt",
             "has_snap_changes",
             "scroll/SnapChanges.kt",
@@ -1069,8 +1074,9 @@ echo "$f"
 #[test]
 fn only_a_fixed_build_without_a_latest_value_stream_omits_the_sharing_of_its_calls() {
     let script = include_str!("../build.sh");
-    let from =
-        script.find("if [ \"$has_native_views$has_local_calls\" != \"00\" ]; then\n    cargo_");
+    let from = script.find(
+        "if [ \"$has_native_views$has_local_calls$has_event_streams\" != 000 ]; then\n    cargo_",
+    );
     let block = &script[from.unwrap()..];
     let block = &block[..block.find("\nfi\n").unwrap() + 4];
     let probe = format!("set -eu\ncargo_feature_flags= rustflags=\n{block}echo \"$rustflags\"\n");
@@ -1084,6 +1090,7 @@ fn only_a_fixed_build_without_a_latest_value_stream_omits_the_sharing_of_its_cal
         let output = std::process::Command::new("/bin/sh")
             .args(["-c", &probe])
             .envs([("has_native_views", "1"), ("has_local_calls", "1")])
+            .env("has_event_streams", "0")
             .envs([("profile", profile), ("shared_streams", shares)])
             .output()
             .unwrap();
@@ -1174,7 +1181,7 @@ plan_answers() {{
     done
     echo
 }}
-rustflags= app_dir=app has_audio_level=0
+rustflags= app_dir=app has_audio_level=0 has_event_streams=0
 {questions}
 {flags}
 done

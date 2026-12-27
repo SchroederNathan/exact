@@ -414,6 +414,20 @@ pub fn uses_section_reorder(plan: &Plan) -> bool {
         .any(|(id, _)| is_grouped(plan, &plan.node(id)))
 }
 
+/// Whether a build links the lists that drag their mounted tiles.
+pub const TILE_REORDER: bool = cfg!(any(not(exact_core_product), exact_tile_reorder));
+
+/// A list that takes a drop, keeps every row mounted and has no sections is a grid of tiles.
+pub(crate) fn is_tile_grid(plan: &Plan, id: NodesId) -> bool {
+    crate::handles(plan, &plan.node(id), EventKind::Reorderdrop)
+        && !enabled(plan, id)
+        && !is_grouped(plan, &plan.node(id))
+}
+
+pub fn uses_tile_reorder(plan: &Plan) -> bool {
+    (0..plan.nodes.len() as u32).any(|id| is_tile_grid(plan, NodesId(id)))
+}
+
 pub fn is_grouped(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
     matches!(
         crate::sites::literal_text(plan, node, PropId::ListStyle),
@@ -724,7 +738,9 @@ pub(super) fn inspect<const SELECT: u32>(
         let web =
             host == AdmissionHost::Portable && links.style_column == Some(crate::StyleColumn::Web);
         let section = || host.uikit_viewport(links.style_column) && is_grouped(p, &n);
-        if crate::handles(p, &n, EventKind::Reorderdrop) && !(SECTION_REORDER && (web || section()))
+        let tiles = || host.presenter() == AdmissionHost::AndroidCanvas && is_tile_grid(p, id);
+        if crate::handles(p, &n, EventKind::Reorderdrop)
+            && !(SECTION_REORDER && (web || section()) || TILE_REORDER && tiles())
         {
             count("list.section-reorder".into(), AdmissionSite::Node(id));
         }

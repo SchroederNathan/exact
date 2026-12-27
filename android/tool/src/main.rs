@@ -6,7 +6,7 @@ use exact_android_tool::{
 use std::path::Path;
 use std::process::ExitCode;
 
-const USAGE: &str = "use exact-android-tool preflight, exact-android-tool hybrid-manifest <app-dir> <apk|play>, exact-android-tool stage-icon <app-dir> <res-dir>, exact-android-tool package-hybrid <stage> <app-dir> (Windows), exact-android-tool build <hello|reference> <build-directory>, exact-android-tool game <build-directory>, exact-android-tool gen-world-table <app-dir> <out-dir>, exact-android-tool ibex-links <bytecode>, exact-android-tool ibex-features <bytecode>, exact-android-tool gen-launch-exls <plan-file> <out-file>, exact-android-tool bake-vectors <plan-file> <out-file>, exact-android-tool stage-native-views <plan-file> <app-dir> <out-dir> [<bytecode>], exact-android-tool build-rust-modules <plan-file> <app-dir> <cache-dir> <out-dir>, exact-android-tool stage-delivery <app-dir> <stage> <facts-file> <module-sources-dir>, exact-android-tool check-hybrid-entries <apk> | --play-input <stage>, or exact-android-tool verify-hybrid <apk> [--host-dev] [--app-dir <dir>] [--package <pkg>] [--expect-world <name> | --no-world] [--expect-native-views | --no-native-views] [--unstripped-android <so>] [--unstripped-surface <so>] [--allow-cleartext] [--expect-dynamic-colours] [--expect-delivery]";
+const USAGE: &str = "use exact-android-tool preflight, exact-android-tool hybrid-manifest <app-dir> <apk|play>, exact-android-tool stage-icon <app-dir> <res-dir>, exact-android-tool package-hybrid <stage> <app-dir> (Windows), exact-android-tool build <hello|reference> <build-directory>, exact-android-tool game <build-directory>, exact-android-tool gen-world-table <app-dir> <out-dir>, exact-android-tool ibex-links <bytecode>, exact-android-tool ibex-features <bytecode>, exact-android-tool event-streams <plan-file> <app-dir>, exact-android-tool gen-launch-exls <plan-file> <out-file> [<event-streams>], exact-android-tool bake-vectors <plan-file> <out-file>, exact-android-tool stage-native-views <plan-file> <app-dir> <out-dir> [<bytecode>], exact-android-tool build-rust-modules <plan-file> <app-dir> <cache-dir> <out-dir>, exact-android-tool stage-delivery <app-dir> <stage> <facts-file> <module-sources-dir>, exact-android-tool check-hybrid-entries <apk> | --play-input <stage>, or exact-android-tool verify-hybrid <apk> [--host-dev] [--app-dir <dir>] [--package <pkg>] [--expect-world <name> | --no-world] [--expect-native-views | --no-native-views] [--unstripped-android <so>] [--unstripped-surface <so>] [--allow-cleartext] [--expect-dynamic-colours] [--expect-delivery]";
 
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -82,10 +82,20 @@ fn run() -> Result<()> {
             println!("app_upload={}", u8::from(grants("fs.read ")));
             println!("app_download={}", u8::from(grants("fs.write ")));
         }
-        [command, plan_file, out_file] if command == "gen-launch-exls" => {
+        [command, plan_file, app] if command == "event-streams" => {
+            let plan = read_plan(Path::new(plan_file))?;
+            let manifest = contract::Manifest::read(Path::new(app))?;
+            print!("{}", manifest.native_streams(&plan, true)?);
+        }
+        [command, plan_file, out_file, streams @ ..]
+            if command == "gen-launch-exls" && streams.len() <= 1 =>
+        {
+            let streams = streams.first().map(|s| s.to_string_lossy());
             let plan = std::fs::read(plan_file)
                 .map_err(|e| format!("read plan {}: {e}", Path::new(plan_file).display()))?;
-            if let Some(exls) = exact_loader::exls::encode_for_plan(&plan) {
+            if let Some(exls) =
+                exact_loader::exls::encode_without(&plan, streams.as_deref().unwrap_or_default())
+            {
                 std::fs::write(out_file, &exls)
                     .map_err(|e| format!("write exls {}: {e}", Path::new(out_file).display()))?;
                 println!("exls_bytes={}", exls.len());

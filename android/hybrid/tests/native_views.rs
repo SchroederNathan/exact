@@ -1063,6 +1063,7 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
             .arg(root.join("app/src/main/java/exact/android/KeyboardMotionStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/KeyboardDismissalStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/ScrollDragsStub.kt"))
+            .arg(root.join("app/src/main/java/exact/android/TileReorderStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/SnapChangesStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/KeySurfaceStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/ShortcutsStub.kt"))

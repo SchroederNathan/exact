@@ -688,6 +688,7 @@ pub unsafe extern "C" fn exact_gesture_reorder_sync_snapshot(
                 total_count: row.index as usize,
                 slots: rows,
                 several: row.flags & 2 != 0,
+                ..Default::default()
             }
         })
         .collect();

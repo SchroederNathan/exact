@@ -124,6 +124,16 @@ component App:
 - In a navigation bar or a toolbar, the spinner stands alone, as a symbol does there, and the title names the button.
 - Android, Linux and Windows refuse it. Put the `progress` beside the button there.
 
+A native button without a width is as wide as its title. In a narrower one, the title takes more lines or ends with an ellipsis:
+
+| Host | A title that is wider than the button |
+| --- | --- |
+| Web, iOS | It wraps, and the button grows to hold every line, at every text size. |
+| macOS | It keeps one line, as an [AppKit push button](https://developer.apple.com/documentation/appkit/nsbutton/bezelstyle-swift.enum/push) does, and ends with an ellipsis. With `white-space="normal"` on the button, it wraps and the button grows. |
+| Android, Linux, Windows | It keeps one line. Android and Linux end it with an ellipsis. |
+
+A translation or a larger text size can make a title wider, so give a button a `width` only where a second line has room, and none on macOS, Android, Linux and Windows. For one line on iOS too, write `line-clamp=1` or `white-space="nowrap"`. A `height` of your own stays as it is and can cut the title off. For a title that wraps on every host, use `appearance="none"`.
+
 A button whose title changes can keep one width: see [Keep a button as wide as its longest title](styles.md#keep-a-button-as-wide-as-its-longest-title).
 
 Linux refuses `buttonStyle`. A `buttonStyle` with a `background-color` is refused on every host (`lower-button-style`).

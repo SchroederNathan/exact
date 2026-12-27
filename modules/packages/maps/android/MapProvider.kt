@@ -1,7 +1,8 @@
 package exact.modules.exact_maps
 
+import android.app.ActivityManager
 import android.content.Context
-import android.graphics.Color
+import android.content.res.Configuration
 import android.graphics.Insets
 import android.os.Build
 import android.os.SystemClock
@@ -93,6 +94,13 @@ internal open class MapCamera(protected val context: Context, events: ExactNativ
     private var padding = 0.0
     private var placed: Pair<Insets, Pair<Int, Int>>? = null
     private var unstyled = false
+    /** Without OpenGL ES 3 the library throws on its thread for drawing, which ends the app. */
+    private val supported by lazy {
+        val version = context.getSystemService(ActivityManager::class.java).deviceConfigurationInfo.reqGlEsVersion
+        (version >= 0x30000).also {
+            if (!it) events.event("unavailable", "The map needs OpenGL ES 3, which this device does not have")
+        }
+    }
     private var shown = false
 
     /** Reads and checks what stands on the map. Returns the step that draws it. */
@@ -151,7 +159,7 @@ internal open class MapCamera(protected val context: Context, events: ExactNativ
         val camera = requested ?: return
         val size = view.width to view.height
         if (size.first == 0 || size.second == 0) return
-        if (surface == null) open(camera)
+        if (surface == null && supported) open(camera)
         val map = map ?: return
         val safe = view.safe()
         val free = size.second - safe.top - safe.bottom
@@ -202,25 +210,30 @@ internal open class MapCamera(protected val context: Context, events: ExactNativ
 
     private fun open(camera: Camera) {
         MapLibre.getInstance(context)
+        // The texture is black until the style is there. The page's default color covers it, since nothing is behind it.
+        val mode = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        val cover = if (mode == Configuration.UI_MODE_NIGHT_YES) 0xff0f172a else 0xfff8fafc
         // A texture, unlike a surface, takes the clip, opacity and place of the view.
         val options = MapLibreMapOptions.createFromAttributes(context).textureMode(true)
-            .foregroundLoadColor(Color.TRANSPARENT)
+            .foregroundLoadColor(cover.toInt())
             .camera(CameraPosition.Builder().target(camera.center.point).zoom(camera.zoom).build())
         val surface = MapView(context, options).also { this.surface = it }
         surface.onCreate(null)
         view.addView(surface, 0, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         surface.addOnCameraIsChangingListener { moved() }
         surface.addOnCameraDidChangeListener { moved() }
-        surface.addOnDidFailLoadingMapListener {
-            if (!unstyled && map?.style == null) {
-                unstyled = true
-                events.event("unavailable", "Check the map style URL and access to its resources")
-            }
-        }
+        surface.addOnDidFailLoadingMapListener { unstyled() }
         // The library tries again after a failure, and then calls only this listener.
         surface.addOnDidFinishLoadingStyleListener { map?.style?.let(::styled) }
         surface.getMapAsync(::ready)
         if (shown) start(surface)
+    }
+
+    private fun unstyled() {
+        if (!unstyled && map?.style == null) {
+            unstyled = true
+            events.event("unavailable", "Check the map style URL and access to its resources")
+        }
     }
 
     private fun ready(map: MapLibreMap) {
@@ -242,6 +255,8 @@ internal open class MapCamera(protected val context: Context, events: ExactNativ
         pending = true
         place()
         map.setStyle(Style.Builder().fromUri(STYLE))
+        // While the device is offline, the library looks into its cache and reports no failure.
+        view.postDelayed({ if (this.map === map && !MapLibre.isConnected()) unstyled() }, 3000)
     }
 
     private fun start(surface: MapView) {

@@ -162,8 +162,15 @@ fn mounted_grid_reorder_requires_one_keyed_tile_and_a_host_that_moves_it() {
     let source = tile_grid();
     let app = crate::diagnostics::App::new("tile-order");
     let path = app.write("app.contract", &source);
-    contract::compile_path_ported_for_target(&path, "web").unwrap();
-    for target in ["ios", "android", "macos", "linux", "windows"] {
+    for target in ["android", "web"] {
+        contract::compile_path_ported_for_target(&path, target).unwrap();
+    }
+    for (target, remedy) in [
+        ("ios", "virtualized=true"),
+        ("macos", "virtualized=true"),
+        ("linux", "`box` handles"),
+        ("windows", "buttons"),
+    ] {
         let errors = contract::compile_path_ported_for_target(&path, target)
             .err()
             .expect("native grid drag needs horizontal sibling offsets");
@@ -172,7 +179,7 @@ fn mounted_grid_reorder_requires_one_keyed_tile_and_a_host_that_moves_it() {
             (e.id.as_str(), e.span.line),
             ("lower-reorder-collection", 7)
         );
-        for hint in [target, "reorderdrop", "virtualized=true"] {
+        for hint in [target, "reorderdrop", remedy, "target Android or web"] {
             assert!(e.message.contains(hint), "{e}");
         }
     }
@@ -243,7 +250,9 @@ fn saved_plans_require_a_grid_capable_host_even_without_locations() {
     for opt in ["", "virtualized=false"] {
         let grid = tile_grid().replace("display=", &format!("{opt} display="));
         let plan = exact_plan::Plan::decode(&contract::compile(&grid).unwrap().encode()).unwrap();
-        contract::check_plan_target(&plan, "web", None, path).unwrap();
+        for target in ["web", "android"] {
+            contract::check_plan_target(&plan, target, None, path).unwrap();
+        }
         let errors = contract::check_plan_target(&plan, "linux", None, path).unwrap_err();
         assert_eq!(errors[0].id, "lower-reorder-collection");
     }
@@ -296,7 +305,7 @@ fn preview_and_native_admission_locate_each_grid() {
         let errors = session
             .check_target(path, host, &mut Default::default())
             .err()
-            .expect("web only");
+            .expect("grid reorder needs a host that moves tiles");
         let lines: Vec<_> = errors
             .iter()
             .filter(|e| e.id == "lower-reorder-collection")

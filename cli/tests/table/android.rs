@@ -109,6 +109,39 @@ component App:
 }
 
 #[test]
+fn android_check_admits_a_declared_stream_but_not_beside_a_sign_in() {
+    let contract = br#"source prices() -> string:
+  url "https://example.test/prices"
+component App:
+  state log = ""
+  resource event = prices() as shape string else empty()
+  action record:
+    log = log + event
+  view:
+    text log
+"#;
+    let check = |more: &str| {
+        let manifest = format!(
+            r#"{{"app":{{"id":"dev.exact.feed","name":"Feed"}}{more},"event_streams":{{"event":{{"on_event":"record"}}}}}}"#
+        );
+        let files: [(&str, &[u8]); 2] = [
+            ("app.contract", contract),
+            ("app.json", manifest.as_bytes()),
+        ];
+        run("exact check android", &files).0
+    };
+    let plain = check("");
+    assert_eq!(plain.exit_code, 0, "{:?}", plain.findings);
+    let account = check(r#","auth":{"scope":"signed-in"}"#);
+    assert_eq!(account.exit_code, 1);
+    let named = format!("{:?}", account.findings);
+    assert!(
+        named.contains("event_streams needs a standalone app"),
+        "{named}"
+    );
+}
+
+#[test]
 fn android_check_admits_dialog_detents_and_refuses_non_dialog_targets() {
     let valid = br#"component App:
   state compact = false

@@ -368,6 +368,55 @@ private func checkProminentGlassInk(_ host: SessionView, _ snap: Snapshot) {
   host.views[30] = nil
 }
 
+/// A title is drawn in the font that layout measures, with all that its own font says.
+@MainActor
+private func checkTitleFont(_ host: SessionView, _ snap: Snapshot) {
+  let button = SceneButton(type: .system)
+  host.addSubview(button)
+  host.views[40] = button
+  snap.nodes[40] = ExactSceneNode(node: 40, flags: SceneFlag.pressable)
+  snap.captions[40] = (first: 41, title: "Save 11")
+  func title() -> UIFont {
+    host.buttonFace(40)
+    button.updateConfiguration()
+    button.layoutIfNeeded()
+    return button.titleLabel!.font
+  }
+  let words = NSAttributedString.Key.font
+  func width(_ font: UIFont) -> CGFloat {
+    ("Save 11" as NSString).size(withAttributes: [words: font]).width
+  }
+  let style = { (font: UIFont) in font.fontDescriptor.object(forKey: .textStyle) as? String }
+  let system = UIFont.systemFont(ofSize: 17)
+  check(style(title()) == style(system), "a title kept the font that UIKit hyphenates")
+
+  // A font of its own keeps its face and its figures.
+  let body = UIFont.preferredFont(forTextStyle: .body).fontDescriptor
+  let tabular: [UIFontDescriptor.FeatureKey: Int] = [
+    .type: kNumberSpacingType, .selector: kMonospacedNumbersSelector,
+  ]
+  snap.fonts[41] = 20
+  for descriptor in [
+    body.withDesign(.serif)!, body.withSymbolicTraits(.traitItalic)!,
+    body.addingAttributes([.featureSettings: [tabular]]),
+  ] {
+    let font = UIFont(descriptor: descriptor, size: 20)
+    host.platformFonts[41] = font
+    check(style(title()) != style(font), "a title kept the font that UIKit hyphenates")
+    check(abs(width(title()) - width(font)) < 0.01, "a title lost its face or its figures")
+  }
+  snap.fonts.removeValue(forKey: 41)
+  if #available(iOS 17.0, *) {
+    host.traitOverrides.legibilityWeight = .bold
+    host.layoutIfNeeded()
+    check(width(title()) > width(system) + 1, "a bold title became regular")
+    host.traitOverrides.legibilityWeight = .regular
+    host.layoutIfNeeded()
+  }
+  button.removeFromSuperview()
+  host.views.removeValue(forKey: 40)
+}
+
 /// A spinner stands beside the title in the place of the symbol, and says what it waits for.
 @MainActor
 private func checkSpinner(_ host: SessionView, _ snap: Snapshot) {
@@ -605,6 +654,7 @@ struct GlassButtonProbeMain {
 
       checkSubtitle(host, snap)
       checkSpinner(host, snap)
+      checkTitleFont(host, snap)
 
       // 3. Hit slop updates alongside unified configuration.
       snap.captions[1] = (first: 2, title: "Configured")

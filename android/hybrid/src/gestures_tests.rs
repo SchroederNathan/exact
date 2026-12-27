@@ -698,6 +698,45 @@ fn hybrid_reorder_delta_and_gesture_session_round_trip() {
     assert_eq!(commits[0].format_payload(), r#"["a","c","tasks","tasks"]"#);
 }
 
+#[test]
+fn a_grid_is_read_with_its_sides_and_answers_in_both_directions() {
+    let mut buf = Vec::new();
+    let words = |buf: &mut Vec<u8>, words: &[u32]| {
+        buf.extend(words.iter().flat_map(|w| w.to_le_bytes()));
+    };
+    let dp = f32::to_bits;
+    // One list of five tiles in a page of 400 by 300 that is scrolled by 50.
+    words(&mut buf, &[1, 2, 5]);
+    words(&mut buf, &[0., 0., 400., 300., 50., 400., 700.].map(dp));
+    words(&mut buf, &[1]);
+    buf.push(b'g');
+    // No group, and the count of a grid.
+    words(&mut buf, &[0, 5 | 1 << 31]);
+    for i in 0..5 {
+        let [column, row] = [i % 3, i / 3].map(|n| n as f32 * 108.);
+        let [top, height, left, width] = [60. + row, 100., 20. + column, 100.].map(dp);
+        words(&mut buf, &[10 + i, i, top, height, left, width, 1]);
+        buf.push(b'a' + i as u8);
+    }
+    words(&mut buf, &[1, 21, 11, 2]);
+    buf.push(0);
+
+    let mut g = HybridGestureSession::new(8.0);
+    g.sync_reorder_bytes(&buf, 0.0);
+    assert_eq!(g.reorder_sibling_offsets(0.0), [2.], "a grid at rest");
+    // `b` stands at (128, 10) in the window. Take it to the first place of the second row.
+    g.reorder_step_pointer(1, 0, 178., 60., 0.0, &[21]);
+    g.reorder_step_pointer(1, 1, 70., 168., 0.05, &[]);
+    let (_, lifted) = g.reorder_lifted(0.05).expect("lifted");
+    assert_eq!(lifted[..6], [128., 10., 100., 100., -108., 108.]);
+    let offsets = g.reorder_sibling_offsets(1.5);
+    assert_eq!(offsets, [12., -108., 0., 13., 216., -108., 3.]);
+    g.reorder_step_pointer(1, 2, 70., 168., 1.6, &[]);
+    let commits = g.take_commits();
+    assert_eq!(commits.len(), 1);
+    assert_eq!(commits[0].format_payload(), r#"["b","e","g","g"]"#);
+}
+
 #[cfg(all(exact_native, exact_android_canvas))]
 #[test]
 fn layout_pan_final_movement_and_release_share_the_shown_revision_until_acknowledgement() {

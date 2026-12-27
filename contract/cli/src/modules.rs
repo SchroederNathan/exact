@@ -724,6 +724,58 @@ pub(crate) fn service_types(
     }
 }
 
+/// The app grants each program that a call names as text. The host refuses any other one when the
+/// call runs. The calls of `file` hold their options as one record.
+pub(crate) fn programs(
+    file: &File,
+    manifest: Option<&serde_json::Value>,
+) -> Result<(), Vec<CompileError>> {
+    let granted: Vec<_> = manifest.into_iter().flat_map(local::programs).collect();
+    if granted.is_empty() {
+        // The check of the package's grants says so.
+        return Ok(());
+    }
+    let mut errors = Vec::new();
+    let mut check = |name: &str, args: &[Expr]| {
+        let starts = |m: &ModuleDecl| m.name == name && m.package == local::PROCESS;
+        let Some(Expr::Call(_, options, _)) = args.first() else {
+            return;
+        };
+        if !file.modules.iter().any(starts) {
+            return;
+        }
+        let program = options.iter().find_map(|option| match option {
+            Expr::NamedArg(name, value, _) if name == local::PROGRAM => match &**value {
+                Expr::Str(program, at) => Some((program, *at)),
+                _ => None,
+            },
+            _ => None,
+        });
+        let Some((program, at)) = program.filter(|(name, _)| !granted.contains(&name.as_str()))
+        else {
+            return;
+        };
+        errors.push(error(
+            "manifest-grant-missing",
+            format!(
+                "Add `{program}` to `{} {}` in grants of app.json.",
+                local::PROCESS_RUN,
+                granted.join(" ")
+            ),
+            at,
+        ));
+    };
+    calls(file, &mut check);
+    for resource in file.components.iter().flat_map(|c| &c.resources) {
+        check(&resource.source, &resource.args);
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
 /// A value written out as JSON: a literal, `some` of one or `none`, a
 /// record of them (`Shape(field=…)`), or a list of these; `None` for one
 /// that computes anything.

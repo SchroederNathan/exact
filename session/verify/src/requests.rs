@@ -204,7 +204,7 @@ impl Checks {
             .chain(&self.app.gap)
             .map(|why| format!("unread outcome in a failure probe: {why}"))
             .collect();
-        let mut replay_gaps = std::collections::BTreeSet::new();
+        let mut replay_gaps = std::collections::BTreeMap::new();
         for failure in candidates {
             let written = match (self.seed, failure.kind) {
                 (Some(Seed::RequestWrongFailureWord), Failure::Fetch(FailureKind::Network)) => {
@@ -229,7 +229,10 @@ impl Checks {
             match failure.reproduce(replay, app, ctx, written) {
                 Ok(test) => return Claim::refuted(Fact::Requests, evidence, test, detail, limits),
                 Err(why) => {
-                    replay_gaps.insert(why);
+                    replay_gaps
+                        .entry(why)
+                        .or_insert_with(std::collections::BTreeSet::new)
+                        .insert(failure.work.target.as_str());
                     if self.seed == Some(Seed::RequestStopsAtFirstFailure) {
                         break;
                     }
@@ -237,7 +240,14 @@ impl Checks {
             }
         }
         if !replay_gaps.is_empty() {
-            let reasons = replay_gaps.into_iter().collect::<Vec<_>>().join("; ");
+            let reasons = replay_gaps
+                .into_iter()
+                .map(|(why, targets)| {
+                    let names = targets.into_iter().collect::<Vec<_>>().join(", ");
+                    format!("{why} (targets: {names})")
+                })
+                .collect::<Vec<_>>()
+                .join("; ");
             obligations.push(format!("a replayable failure-presentation test ({reasons})"));
             coverage
                 .push_str("; no active failure presentation for at least one delivered outcome");

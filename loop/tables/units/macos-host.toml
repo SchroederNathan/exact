@@ -98,6 +98,7 @@ paths = [
     "apple/tool/tests/accessibility/sizing-titles.contract",
     "apple/tool/tests/accessibility/title-first.contract",
     "apple/tool/tests/accessibility/turned.contract",
+    "apple/tool/tests/accessibility/wrapped-title.contract",
     "apple/tool/tests/appearance/glyph-inks.contract",
     "apple/tool/tests/carrier/server.rs",
     "apple/tool/tests/fields/composition-start.contract",

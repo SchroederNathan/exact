@@ -64,6 +64,7 @@ impl Lift {
             total_count,
             several: true,
             slots,
+            ..Default::default()
         };
         let events = (self.reorder).sync_lists(vec![list], handles, &mut self.engine, self.now);
         drops(&events)

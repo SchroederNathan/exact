@@ -1299,7 +1299,9 @@ the polygon. Use positive widths in logical pixels and `#rrggbb` or
 polygons first. Markers sit above both and send their ID to `markerpress`.
 Invalid data on first use prevents the map from opening. Once the map is
 open, an invalid center or child sends a message to `unavailable` and
-leaves the last valid map in place.
+leaves the last valid map in place. On Android, `unavailable` also says once
+that the style did not load, and the map appears by itself when the network
+returns. On a device without OpenGL ES 3 it says so, and no map appears.
 
 ### `@exact/media`
 

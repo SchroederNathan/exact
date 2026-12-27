@@ -102,6 +102,42 @@ const SEEDS: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "MapProvider.kt",
+        "version >= 0x30000",
+        "version > 0",
+        "the map opened without OpenGL ES 3",
+    ),
+    (
+        "MapProvider.kt",
+        "== Configuration.UI_MODE_NIGHT_YES",
+        "== 0",
+        "another color in mode 33",
+    ),
+    (
+        "MapProvider.kt",
+        "0xfff8fafc",
+        "0L",
+        "another color in mode 17",
+    ),
+    (
+        "MapProvider.kt",
+        "this.map === map && !MapLibre",
+        "!MapLibre",
+        "the map reported [",
+    ),
+    (
+        "MapProvider.kt",
+        "this.map === map && !MapLibre.isConnected()",
+        "false",
+        "no single unavailable arrived",
+    ),
+    (
+        "MapProvider.kt",
+        "this.map === map && !MapLibre.isConnected()",
+        "true",
+        "the map reported [",
+    ),
+    (
+        "MapProvider.kt",
         "isRotateGesturesEnabled = false",
         "",
         "a gesture can turn the map",

@@ -1028,12 +1028,13 @@ fn check_grant(
         GrantSpec::Capability { name } => {
             // `modules::service_types` names the type that each search needs.
             if name != local::local_network::GRANT && !local::approves(manifest, name) {
-                issues.named(
-                    "manifest-grant-missing",
-                    "/grants/-",
-                    name,
-                    format!("Add `{name}` to grants."),
-                );
+                let remedy = match &**name {
+                    local::PROCESS_RUN => format!(
+                        "Add `{name}` and the programs that the app runs to grants, as in `{name} git node`."
+                    ),
+                    _ => format!("Add `{name}` to grants."),
+                };
+                issues.named("manifest-grant-missing", "/grants/-", name, remedy);
             }
         }
         GrantSpec::UrlOrigin { capability, arg } | GrantSpec::PathPrefix { capability, arg } => {

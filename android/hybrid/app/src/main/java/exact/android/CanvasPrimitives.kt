@@ -61,6 +61,11 @@ internal inline fun Canvas.drawLabel(
     if (saved >= 0) restoreToCount(saved)
 }
 
+internal val SceneNode.isRound: Boolean get() = radiusTL > 0f || radiusTR > 0f || radiusBR > 0f || radiusBL > 0f
+
+/** Whether the clip box cuts the content. A scroller with square corners cuts to its whole viewport instead. */
+internal val SceneNode.cutsToClipBox: Boolean get() = clipEnabled && (isRound || !isScrollable)
+
 /**
  * Reusable HWUI drawing primitives and scratch buffers owned per [ExactCanvasView] instance:
  * fills, borders, video cutout shapes, rounded hardware `BitmapShader` images, and single-line /
@@ -383,8 +388,7 @@ internal class CanvasPrimitives(
     /** Cuts to what [node] shows of its content: its viewport, its clip box or both. */
     fun clipContent(canvas: Canvas, node: SceneNode, wPx: Float, hPx: Float) {
         if (node.isScrollable) canvas.clipRect(0f, 0f, wPx, hPx)
-        val hasRadius = node.radiusTL > 0f || node.radiusTR > 0f || node.radiusBR > 0f || node.radiusBL > 0f
-        if (node.clipEnabled && (hasRadius || !node.isScrollable)) clipChildren(canvas, node, wPx, hPx, hasRadius)
+        if (node.cutsToClipBox) clipChildren(canvas, node, wPx, hPx, node.isRound)
     }
 
     /** Cuts to the clip box of [node], or to the inner edge of its borders after its last child has left. */

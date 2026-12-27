@@ -85,6 +85,8 @@ mod sizes;
 pub mod sounds;
 #[cfg(exact_rust_sources)]
 mod sources;
+#[cfg(exact_event_streams)]
+mod streams;
 #[cfg(exact_canvas_images)]
 pub mod symbols;
 #[cfg(all(feature = "tier2-text", exact_tier2_text))]

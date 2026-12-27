@@ -35,9 +35,8 @@ pub(crate) struct Script {
     pub(crate) inert: Inert,
     /// A tab can replace another in its list. The one that names the same panel keeps the stop.
     pub(crate) replace: bool,
-    /// The page has a menu with roving focus, a supplied toolbar or a grid, so Home and End
-    /// move in it.
-    pub(crate) ends: bool,
+    /// A menu takes Home, End, Page Up and Page Down.
+    pub(crate) menu_ends: bool,
     /// Exact supplies the keys of a toolbar or a grid.
     pub(crate) widgets: bool,
     pub(crate) grid: bool,
@@ -443,7 +442,7 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
     let supplied = &supplied - &keyed;
     let widgets = !supplied.is_empty();
     let grid = supplied.iter().any(|id| lists[id].contains("grid"));
-    let (mut keys, mut ends) = (None, widgets);
+    let (mut keys, mut menu_ends) = (None, false);
     let menu = !automatic.is_disjoint(&held);
     for (id, groups) in lists {
         if authored.contains(&id) {
@@ -451,7 +450,7 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
         }
         if roving.contains(&id) || supplied.contains(&id) {
             keys = Some(Keys::Roving);
-            ends |= groups.contains("menu");
+            menu_ends |= groups.contains("menu");
         } else if panels.contains(&id) && keys != Some(Keys::Roving) {
             keys = Some(Keys::Panels);
         } else if groups.contains("tablist") && keys.is_none() {
@@ -476,7 +475,7 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
         fieldset,
         inert: Inert::for_plan(plan),
         replace: !replacing.is_subset(&authored),
-        ends,
+        menu_ends,
         widgets,
         grid,
         press,
@@ -657,11 +656,12 @@ fn install(script: Script, fragment: bool) -> String {
     for (part, selected) in [
         // These parts hold others in their second half. A toolbar and a grid hear the arrows
         // themselves too, because a `keydown` action around them can end the key's propagation.
+        ("pages", script.menu_ends),
         ("widgets", script.widgets),
         ("grid", script.grid),
         ("fragment", fragment),
         // This part is also inside the next one, so it is selected first.
-        ("ends", script.ends),
+        ("ends", script.menu_ends || script.widgets),
         ("menus", menus),
         ("guarded", selected != Keys::Tabs),
         ("roving", roving),

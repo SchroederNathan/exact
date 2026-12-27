@@ -207,7 +207,7 @@ internal class PressFeedback(
         val dropped = tracks.removeAll {
             scene.pressStyle(it.node) == null || scene.nodes[it.id] !== it.node ||
                 it.node.generation != it.generation || scene.nodes[it.controlId] !== it.control ||
-                !ExactCanvasView.isRippleTargetLive(scene, it.controlId, it.controlGeneration, view.renderRootOverride)
+                !ExactCanvasView.isRippleTargetLive(scene, it.controlId, it.controlGeneration, view.renderRootOverride, released = it !in held)
         }
         if (dropped) {
             held = held.filter { it in tracks }

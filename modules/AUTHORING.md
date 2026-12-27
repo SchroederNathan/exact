@@ -160,6 +160,7 @@ key a sentence in `apple.permissions` explaining how the app uses the data.
 | [`maps`](#draw-routes-and-areas-on-the-web) | web | None | None |
 | [`microphone`](#hear-the-microphone) | Android, web | `media.microphone` | None |
 | [`midi`](#read-notes-from-a-midi-keyboard) | Standalone iOS, Android, web | `device.midi` | None |
+| [`process`](#run-a-command-line-tool) | Linux | `process.run` and the programs, as in `process.run git node` | None |
 | `reminders` | iOS 17+, macOS 14+ | `reminders.write` | `NSRemindersFullAccessUsageDescription` |
 | `scanner` | iOS, macOS | None for image bytes | None |
 | [`screen-capture`](https://exact.expo.dev/docs/platforms/windows#take-a-picture-of-every-display) | Windows | `device.screen-capture` | None |
@@ -539,6 +540,96 @@ On Windows:
 
 On Linux `exact check linux` refuses the module, since Wayland does not let
 an app place its window.
+
+## Run a command-line tool
+
+Run `exact module install process` for a Linux app. In the `grants` of
+`app.json`, name the programs that the app may start, as in
+`"process.run git node"`. A name there matches the same name in a call, and an
+absolute path matches that path. Spaces separate the names, so a path with a
+space in it cannot be named. This page lists the changed files of a folder
+and shows the output of a build while it runs:
+
+```contract
+use run, start, ProcessResult, ProcessLine from "local/process"
+
+component App:
+  state folder = "/srv/site"
+  state building = false
+  state lines: ProcessLine[] = []
+  mutation listed as shape ProcessResult
+  resource line = start(command="node", args=["build.mjs"], cwd=folder, env="login") when building as shape ProcessLine else empty()
+  derive ended = current(line) && line.stream == "exit"
+  task follow when building && current(line) key=line.number:
+    change(show)
+  action show:
+    lines = lines.slice(-199).concat([line])
+  action list:
+    send listed = run(command="git", args=["status", "--short"], cwd=folder)
+  action build:
+    lines = []
+    if building:
+      refresh line
+    building = true
+  action stop:
+    building = false
+  view:
+    column:
+      button "Changed files" press=list
+      match listed:
+        case some(result):
+          text (result.code == 0 ? result.stdout : result.stderr)
+        case none:
+          text (failed(listed) ? "git did not run" : "")
+      if building && !ended:
+        button "Stop" press=stop
+      else:
+        button "Build" press=build
+      for entry in lines key=entry.number:
+        text (entry.stream == "exit" ? `Ended with ${entry.text}` : entry.text)
+```
+
+`run` waits for the program and answers once. Use it for a command that is
+soon done, because the module's next call waits for it. `start` returns at once
+and streams the lines, and several can run together. Both take these arguments:
+
+| Argument | Value |
+| --- | --- |
+| `command` | The name or absolute path of a program. No shell reads it, so `git status` is not a name. |
+| `args` | A list of texts. The program gets each one as it is. |
+| `cwd` | The absolute path of the folder to run in. Without it, the program runs in the home folder. |
+| `env` | `"minimal"` or `"login"`. Without it, `"minimal"`. |
+
+`"minimal"` passes on `HOME`, `USER`, `LANG` and `TMPDIR`, with the system's own
+folders in `PATH`. A tool that the person installed under the home folder is
+often not on that `PATH`. `"login"` asks the person's `$SHELL` for its
+environment, once in each session. If the shell does not answer within five
+seconds, the program gets the minimal environment.
+
+| Result | Value |
+| --- | --- |
+| `run`: `code`, `stdout`, `stderr` | The exit code and both outputs, which can each hold 1 MiB. The call fails with `TooLarge` if there is more. |
+| `run`: `env` | The environment that the program got, `"minimal"` or `"login"`. |
+| `start`: `stream` | `"stdout"` or `"stderr"` for a line of output. The last value has `"exit"`, with the exit code in `text`. The first has `"env"`, with `"minimal"` in `text`, if you asked for `"login"` and the shell did not answer. |
+| `start`: `text` | The line without its end. A line of more than 64 KiB arrives in parts. |
+| `start`: `number` | 1 for the first value, then 2 and so on. Two equal lines differ in it, so use it as a `key`. |
+
+A program that a signal ended has the exit code 128 plus the number of the
+signal. When the page takes lines more slowly than the program writes them, the
+program waits.
+
+The program and everything that it started get `SIGTERM` when its resource
+closes, its call is cancelled or the app ends, even in a crash. After two
+seconds, those that still run get `SIGKILL`. A program that moved to a process
+group of its own goes on.
+
+`exact check linux` refuses a `command` in quotes that the grant does not name. A
+computed one fails when the call runs. Granting a program that runs others, such
+as `sh`, `env` or `node`, grants those too.
+
+The program has no terminal and an empty input. Other hosts refuse the module by
+name. On macOS, start the program from Swift in a module of your own, with
+[`Process`](https://developer.apple.com/documentation/foundation/process).
 
 ## Highlight the spoken text
 
@@ -975,7 +1066,7 @@ must be listed. An import used only for its type brings in no provider.
   Except on the web, declare the resource of a stream in the root component.
   `provide` its value there for a screen in an `outlet` to `inject`, or pass
   it as a prop to a component inside a `for`.
-  On every host but Linux and tvOS a stream can take arguments, as in
+  On every host but tvOS a stream can take arguments, as in
   `stream observeDeck(deck: string, search: string): DeckPage latest-value`.
 - A view has typed props, events with zero or one payload, and commands.
   Give each command target a literal `id`. Call
@@ -1361,7 +1452,7 @@ The first page now shows “blue jay”. Changing an operation from `async`
 to `read` changes the module interface and requires a new app build.
 
 Android, the web and Linux use their own [provider entries](#implement-the-same-member-on-each-host)
-with the same Contract. Linux supports required scalar arguments.
+with the same Contract.
 
 ## Give a module a server address
 
@@ -1529,7 +1620,7 @@ import against its own `packages` list in `app.json` and its own
 | Web | Export operations from one `web/index.mjs`, `index.js` or `index.ts`. Each receives an options object and a context with an abort signal. Export `implementation(context)` for per-session state. | Use statically resolvable imports within the app. A library that few visits need can wait for a lazy import with a literal path, as in `await import("room-client")`. The publisher keeps it in a file of its own, which the page requests at the first call. If the request fails or the file has changed, the import rejects, and the next call tries again. A release build minifies the provider and its libraries, as it does `app.ts`, and `process.env.NODE_ENV` is `"production"`; with `--dev` they stay readable. Exports keep their names, but functions and classes do not. Set an error's `name` to a string, not to `this.constructor.name`. A second output such as an extracted CSS file requires separate packaging. |
 | iOS and macOS | Put shared Swift in `apple/`, and platform-specific files in `ios/` or `macos/`. Give each selected file a distinct name. Import `ExactAppModules`, subclass `ExactModule` and implement the generated method signature. An operation, stream or published value named after a Swift keyword keeps its name, written in backticks, as in `` func `import`(context: CallContext, args: LocalMeter_ImportArgs) async throws -> String ``. The generator also puts backticks around Swift keywords used to name arguments, record types and fields, view properties or view commands, as in `` public let `default`: String ``. Wire keys and argument validation errors use the declared names without backticks. | Put a Swift package under `SDK/<Product>/Package.swift` in the platform directory. Use the product name for its directory. [Pin Swift dependencies](#pin-swift-dependencies) in `modules/Package.resolved`. Use `Resources/*.bundle` and `Frameworks/<sdk>/*.framework` for native inputs. Put Metal shaders (`.metal`) and their headers beside the Swift files. A shader in `ios/` or `macos/` includes a shared header as `"../apple/Name.h"`. The build compiles the shaders of all selected modules into the app's default library, which [`makeDefaultLibrary()`](https://developer.apple.com/documentation/metal/mtldevice/makedefaultlibrary()) and SwiftUI's [`ShaderLibrary.default`](https://developer.apple.com/documentation/swiftui/shaderlibrary) open, so give each function a name of its own. A module without Swift sources can [answer its operations in Rust](#write-a-provider-in-rust). |
 | Android | Put Kotlin sources under `android/` in the generated package. Implement a suspending function with `ExactModuleContext` first, followed by the declared arguments in order. A record type is a data class whose constructor takes its fields in the order of `module.contract`. The class path holds Kotlin's standard library without `kotlinx.coroutines`: to wait, use `suspendCoroutine` with an Android callback or a `Handler`. | Place JARs and AARs alongside the Kotlin provider. Give resource libraries distinct namespaces. A byte-identical shared archive is packaged once. A module without Kotlin sources can [answer its operations in Rust](#write-a-provider-in-rust). |
-| Linux | Put the provider in one `linux/lib.rs`. Any other file or directory in `linux/` is refused. Import the generated `super::api` module. For `async` and `read` operations, implement `Operations` on a `pub struct Provider` that implements `Default`. For `present` operations, implement `Presentations` on a `pub struct Presenter`. For a view, implement the view's `Implementation` on a `pub struct` named after the view in PascalCase, such as `ItemEntry`. Its `widget` method returns a `gtk::Widget`. | The provider builds against the `exact-linux` crate alone, and any other compiler input is refused. Keep it self-contained in `lib.rs`. A module without `linux/lib.rs` can [answer its operations in Rust](#write-a-provider-in-rust) with other crates. Use GTK from `exact_linux::desktop::views::gtk`. Operation arguments and view props must be required `bool`, `number`, `string` or `Id<T>` values, and view events take no payload or one of those types. A result, also that of a view command, can be `unit`, one of those types or a record, and a record can hold lists, optional fields and other records. A Linux module can require at most one capability: `clipboard.write` or `media.camera`. With a capability, it needs at least one operation, and every operation must be `present` and return `bool` (`media.camera` also allows `string` or `Id<T>` and needs a view). A view command must use `once` and take only required `bool`, `number`, `string` or `Id<T>` arguments, none named `target`. Streams and published values are refused. An app that uses Linux modules cannot also use an `app.ts` worker, a Rust query worker or custom protocol handlers. |
+| Linux | Put the provider in one `linux/lib.rs`. Any other file or directory in `linux/` is refused. Import the generated `super::api` module. For `async` and `read` operations, implement `Operations` on a `pub struct Provider` that implements `Default`. For `present` operations, implement `Presentations` on a `pub struct Presenter`. For a view, implement the view's `Implementation` on a `pub struct` named after the view in PascalCase, such as `ItemEntry`. Its `widget` method returns a `gtk::Widget`. | The provider builds against the `exact-linux` crate alone, and any other compiler input is refused. Keep it self-contained in `lib.rs`. A module without `linux/lib.rs` can [answer its operations in Rust](#write-a-provider-in-rust) with other crates. Use GTK from `exact_linux::desktop::views::gtk`. Operation arguments can be `bool`, `number`, `string` or `Id<T>` values, lists of them, and optional. View props must be required values of those four types, and view events take no payload or one of them. A result, also that of a view command, can be `unit`, one of those types or a record, and a record can hold lists, optional fields and other records. A Linux module can require at most one capability: `clipboard.write`, `media.camera` or `process.run`. Each operation and stream of a module that requires `process.run` takes the program as `command: string`, and the app's grant decides [which programs it may start](#run-a-command-line-tool). With another capability, a module needs at least one operation, and every operation must be `present` and return `bool` (`media.camera` also allows `string` or `Id<T>` and needs a view). A view command must use `once` and take only required `bool`, `number`, `string` or `Id<T>` arguments, none named `target`. For a stream, the function also takes a [`Sender`](#send-a-stream-from-rust). Published values are refused. An app that uses Linux modules cannot also use an `app.ts` worker, a Rust query worker or custom protocol handlers. |
 | Windows | Put the provider in one `windows/lib.rs`, written as for Linux. For `async` and `read` operations, implement `Operations` on a `pub struct Provider` that implements `Default`. Any other file or directory in `windows/` is refused. | Call Win32 through `super::api::windows_sys`, the [`windows-sys`](https://docs.rs/windows-sys) crate. The provider can use no other crate. A module without `windows/lib.rs` can [answer its operations in Rust](#write-a-provider-in-rust) with other crates, `windows-sys` among them. Arguments and results are those of a Linux operation. A module can require `clipboard.write` and `device` grants that the app lists. An `image` can show a file that the provider saved in `data_dir()`, as `app:/data/modules/<name>/<file>`. For a stream, the function also takes a `Sender`, and a stream can have arguments. `present` operations, published values and views are refused. The app can also have an `app.ts`, though `app.ts` cannot call the module. |
 
 `ExactModule` runs on the main actor, and so does a closure written inside one
@@ -1639,7 +1730,8 @@ directory first. On Windows, `context.app_window()` is the app’s window, for
 [a dialog that needs an owner](https://exact.expo.dev/docs/platforms/windows#open-a-dialog-over-the-apps-window).
 
 Arguments and results are those of a Linux operation, as in
-`type Page = { rows: Row[], best: Row? }`. A result has no enums.
+`type Page = { rows: Row[], best: Row? }`. A result has no enums. Only Linux and
+Windows take lists and optional values as arguments.
 
 On Android, `bytes` can also be an argument, a result, or part of a result,
 as in `type Thumbnail = { pixels: bytes, width: number }`. In Rust they are a
@@ -1651,8 +1743,8 @@ under `context.data_dir()` and pass its name. On iOS and macOS, a module whose
 operations use `bytes` needs a provider in Swift. Linux and Windows refuse such
 a module, because `app.ts` cannot call a module there.
 
-A provider in Rust can [send a stream](#send-a-stream-from-rust) on Android and
-Windows. On iOS and macOS, streams need Swift. Views, published values and
+A provider in Rust can [send a stream](#send-a-stream-from-rust) on Android,
+Linux and Windows. On iOS and macOS, streams need Swift. Views, published values and
 `present` operations need a provider in the host’s own folder on every host.
 
 The build needs [Rust](https://rustup.rs) and the target
@@ -1738,9 +1830,9 @@ version of the library or raise the app minimum and rebuild.
 
 ### Send a stream from Rust
 
-On Android and Windows, a provider in `rust/` can keep one connection open and
-send what arrives to the page. On iOS and macOS, write the stream in Swift.
-Linux has no streams. The check names a stream that a host refuses.
+On Android, Linux and Windows, a provider in `rust/` can keep one connection
+open and send what arrives to the page. On iOS and macOS, write the stream in
+Swift. The check names a stream that a host refuses.
 
 Declare the stream in `modules/room/module.contract`, with what happens when
 messages arrive faster than the page takes them:

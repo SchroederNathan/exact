@@ -1341,6 +1341,11 @@ impl<'a> Reader<'a> {
         ) && !crate::lists::enabled(self.plan, id)
     }
 
+    /// Whether the list drags its tiles, all of them mounted.
+    pub fn tile_reorder(&self, declaration: u32) -> bool {
+        crate::lists::TILE_REORDER && crate::lists::is_tile_grid(self.plan, NodesId(declaration))
+    }
+
     /// The innermost string identity, excluding numbered duplicate occurrences.
     pub fn row_string_key(&self, id: SlotId) -> Option<&str> {
         let exact_core::keyed::Scalar::Utf8(path) = self.repeated_row(id)?.key(0)? else {

@@ -1,6 +1,8 @@
 package exact.modules.exact_maps
 
 import android.content.Context
+import android.content.pm.ConfigurationInfo
+import android.content.res.Configuration
 import android.graphics.Insets
 import android.os.Build
 import android.os.Handler
@@ -15,6 +17,7 @@ import exact.android.ExactNativeEvents
 import exact.android.ExactNativeInstance
 import kotlin.math.abs
 import org.json.JSONObject
+import org.maplibre.android.MapLibre
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.sources.GeoJsonSource
@@ -109,6 +112,42 @@ private fun open(): Test {
     }
     Window.draw()
     return test
+}
+
+/** Devices on which a map cannot start, or starts without a network. */
+private fun poor() {
+    fun fresh(): Test {
+        MapView.all.clear()
+        Window.later.clear()
+        Window.observer.listeners.clear()
+        return open()
+    }
+
+    ConfigurationInfo.version = 0x20000
+    val old = fresh()
+    check(MapView.all.isEmpty()) { "the map opened without OpenGL ES 3" }
+    check("OpenGL ES 3" in said("unavailable")) { "a device without OpenGL ES 3 gave no reason" }
+    old.props(place(40.0, 0.0))
+    check(sent.isEmpty()) { "the reason came again" }
+    old.frame.detach()
+    ConfigurationInfo.version = 0x30000
+
+    for ((mode, color) in listOf(0x21 to 0xff0f172a, 0x11 to 0xfff8fafc)) {
+        Configuration.mode = mode
+        check(fresh().library.options.cover == color.toInt()) { "a map without a style has another color in mode $mode" }
+    }
+    for (online in listOf(true, false)) for (styled in listOf(true, false)) for (gone in listOf(true, false)) {
+        val test = fresh()
+        val library = test.library
+        library.ready!!.onMapReady(library.map)
+        sent.clear()
+        MapLibre.online = online
+        if (styled) library.load(Style())
+        if (gone) test.map.destroy()
+        Window.later.forEach { it.run() }
+        if (online || styled || gone) check(sent.isEmpty()) { "the map reported $sent" } else said("unavailable")
+    }
+    MapLibre.online = true
 }
 
 private fun camera(test: Test) {
@@ -337,5 +376,6 @@ fun main() {
     Handler.run()
     Window.draw()
     check(MapView.all.size == 1 && sent.isEmpty()) { "the map did something after its end" }
+    poor()
     println("passed")
 }

@@ -224,7 +224,10 @@ impl CoreLeaf {
                     }
                     if !label.is_empty() {
                         let measurer = self.measurer.borrow();
-                        if let Ok((measured, pts)) = measurer.unwrapped(label, font, i32::MAX) {
+                        // The size of the title and the distances around it.
+                        let sized = |room: Option<i32>| {
+                            let (measured, pts) =
+                                Self::title_text(&measurer, label, font, room).ok()?;
                             let mut text_w = measured.width.max(0);
                             let mut text_h = measured.height.max(0);
                             if let Some([exact_w, exact_h, _]) = pts {
@@ -233,51 +236,62 @@ impl CoreLeaf {
                             }
                             if SIZING_TITLES {
                                 let size = [&mut text_w, &mut text_h];
-                                self.fit_sizing_titles(&measurer, font, size);
+                                self.fit_sizing_titles(&measurer, font, room, size);
                             }
                             let mut chrome_size = chrome.dimensions(def_h);
-                            // UIKit breaks a title that is wider than its button into lines.
-                            #[cfg(any(target_os = "ios", test))]
-                            if let Some(room) = known[0]
-                                .map(|w| w.raw() - chrome_size[0])
-                                .filter(|&room| chrome.standard && 0 < room && room < text_w)
-                            {
-                                let offer = exact_scene::text::line_offer(room);
-                                let (lines, _) = measurer
-                                    .receipt(label, font, offer)
-                                    .map_err(|_| LeafFailure::InvalidReply)?;
-                                text_h = text_h.max(lines.height);
-                            }
                             if BUTTON_SUBTITLES {
                                 let size = [&mut text_w, &mut text_h];
-                                self.add_subtitle(&measurer, size, &mut chrome_size);
+                                self.add_subtitle(&measurer, room, size, &mut chrome_size);
                             }
+                            Some((text_w, text_h, chrome_size, pts.is_some()))
+                        };
+                        if let Some((mut text_w, text_h, chrome_size, exact)) = sized(None) {
                             // Native titles round outward. A fractional button can round
                             // inward on the pixel grid and wrap even a single short word.
                             let [chrome_x, chrome_y, floor] = chrome_size;
-                            if chrome.standard && pts.is_some() {
+                            let exact_w = text_w;
+                            if chrome.standard && exact {
                                 text_w = text_w.saturating_add(63) / 64 * 64;
                             }
-                            let (content_w, content_h) =
-                                if face_w == 0 && face_h == 0 && chrome.symbol_extent > 0 {
-                                    let sym = chrome.symbol_extent;
-                                    if chrome.column {
-                                        (
-                                            text_w.max(sym),
-                                            text_h.saturating_add(sym).saturating_add(chrome.gap),
-                                        )
-                                    } else {
-                                        (
-                                            text_w.saturating_add(sym).saturating_add(chrome.gap),
-                                            text_h.max(sym),
-                                        )
-                                    }
+                            let sym = chrome.symbol_extent;
+                            let gap = if sym > 0 { chrome.gap } else { 0 };
+                            let beside_symbol = sym.saturating_add(gap);
+                            let with_symbol = |text_h: i32| {
+                                if chrome.column {
+                                    text_h.saturating_add(beside_symbol)
                                 } else {
-                                    (text_w, text_h)
-                                };
+                                    text_h.max(sym)
+                                }
+                            };
+                            let (content_w, content_h) = if face_w > 0 || face_h > 0 {
+                                (text_w, text_h)
+                            } else if chrome.column {
+                                (text_w.max(sym), with_symbol(text_h))
+                            } else {
+                                (text_w.saturating_add(beside_symbol), with_symbol(text_h))
+                            };
                             let min_h = if face_h > 0 { face_h } else { floor };
                             w = content_w.saturating_add(chrome_x).max(face_w);
                             h = content_h.saturating_add(chrome_y).max(min_h);
+                            let beside = if !chrome.column && w == face_w {
+                                // The host's face holds the title without the rounding above.
+                                w - exact_w
+                            } else {
+                                let own = if chrome.column { chrome_x } else { w - text_w };
+                                // The box has already taken the side that the author padded.
+                                own - if chrome.one_side { chrome_x / 2 } else { 0 }
+                            };
+                            let room = known[0].filter(|offer| chrome.wraps && offer.raw() < w);
+                            let room = room.map(|offer| offer.raw() - beside);
+                            // UIKit measures one line where nothing is left for the title.
+                            if let Some(room) = room.filter(|&room| room > 0) {
+                                let lines = sized(Some(room)).map_or(text_h, |size| size.1);
+                                if lines > text_h {
+                                    // The host's face tells its own distance above and below.
+                                    let around = chrome_y.max(face_h - with_symbol(text_h));
+                                    h = with_symbol(lines).saturating_add(around).max(min_h);
+                                }
+                            }
                         }
                     } else if face_w == 0 && face_h == 0 && chrome.symbol_extent > 0 {
                         let [chrome_x, chrome_y, floor] = chrome.dimensions(def_h);
@@ -971,3 +985,5 @@ mod one_line_tests;
 mod tests;
 #[cfg(test)]
 pub(crate) use tests::styled;
+#[cfg(test)]
+mod wrap_tests;

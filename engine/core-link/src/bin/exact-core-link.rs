@@ -150,6 +150,7 @@ const FLAGS: &[(&str, Predicate)] = &[
     ("--has-text-language", features::text_language),
     ("--has-text-selection", features::uses_text_selection),
     ("--has-tier2", link::plan_needs_tier2_text),
+    ("--has-tile-reorder", features::lists::uses_tile_reorder),
     ("--has-time-picker", features::needs_time_picker),
     ("--has-toggles", features::needs_toggle),
     ("--has-transforms", link::plan_uses_android_transforms),

@@ -357,3 +357,40 @@ fn a_failed_expectation_after_deferred_replies_is_false_and_a_failed_step_unknow
         }
     }
 }
+
+#[test]
+fn a_later_unmodeled_input_keeps_an_earlier_replayed_failure() {
+    let dir = crate::replay::Dir(crate::replay::fresh().unwrap());
+    std::fs::write(
+        dir.0.join("app.contract"),
+        r#"component App:
+  view:
+    text "Open" testId="status"
+"#,
+    )
+    .unwrap();
+    let carrier = exact_session::built_carrier();
+    let app = super::TestApp::new(&dir.0, &carrier);
+    for expected in ["Closed", "Open"] {
+        // The test stops before the request that this failure waits for.
+        let test = format!(
+            r#"test "status"
+  fail fetch "https://a.test/more" as timeout times 1
+  expect text "status" == "{expected}"
+  tap "status" drag 0 50
+"#
+        );
+        let tests = contract::tests(&test).unwrap();
+        let claim = super::check(&tests[0], app, false, &super::Journal::default());
+        match claim.outcome() {
+            super::Outcome::False { .. } if expected == "Closed" => {
+                let report = claim.to_string();
+                assert!(report.contains("Closed") && report.contains("drag"), "{claim}");
+            }
+            super::Outcome::Unknown { obligation } if expected == "Open" => {
+                assert!(obligation.contains("drag"), "{claim}")
+            }
+            _ => panic!("{claim}"),
+        }
+    }
+}

@@ -8,18 +8,10 @@ impl ReorderSession {
         now_s: f64,
         engine: &mut Engine,
     ) -> Vec<GestureProgramEvent> {
-        if self.phase() == ReorderPhase::Settling {
-            self.finish_to_idle(engine);
-        }
-        if self.phase() != ReorderPhase::Idle {
+        if !self.ready_to_lift(engine) {
             return Vec::new();
         }
-        let Some(handle) = self
-            .handles
-            .get(&handle_node)
-            .filter(|h| !h.disabled)
-            .cloned()
-        else {
+        let Some(handle) = self.handles.get(&handle_node).filter(|h| !h.disabled) else {
             return Vec::new();
         };
         let Some(list) = self.lists.get(&handle.list_node) else {
@@ -36,6 +28,7 @@ impl ReorderSession {
         if !slot.height.is_finite() || slot.height <= 0.0 {
             return Vec::new();
         }
+        let origin_rect = list.slot_rect(pos);
         let next_key = list.next_key(pos);
         let row_node = slot.row_node;
         self.active = Some(ActiveDrag {
@@ -48,12 +41,7 @@ impl ReorderSession {
             origin_key: slot.key.clone(),
             origin_index: slot.logical_index,
             origin_height: slot.height,
-            origin_rect: [
-                list.document_x,
-                list.document_y() + slot.y,
-                list.viewport_size[0],
-                slot.height,
-            ],
+            origin_rect,
             group: list.group.clone(),
             row_x: 0.,
             before_drop: list.neighbors(&slot.key, None),

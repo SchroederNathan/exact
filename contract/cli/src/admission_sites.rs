@@ -601,7 +601,7 @@ pub(crate) fn check_saved_host_support(
             errors.extend(list_look_error(target, word, Span::default()));
         }
     }
-    if target != "web" && crate::has_mounted_reorder(plan) {
+    if !crate::collection::drags_tiles(target) && crate::has_mounted_reorder(plan) {
         errors.push(crate::collection::grid_refusal(target, Span::default()).into());
     }
     if !matches!(target, "macos" | "web") && exact_core_plan::alert_checkboxes(plan) {
@@ -950,7 +950,8 @@ impl SourceMap {
                 .collect();
             errors.push(error);
         }
-        for &span in &sites.grid_reorder {
+        let grids = (sites.grid_reorder.iter()).filter(|_| !crate::collection::drags_tiles(target));
+        for &span in grids {
             errors.push(crate::collection::grid_refusal(target, span).into());
         }
         let unfitted = sites.frame_sizing.iter().filter(|_| target != "android");

@@ -164,9 +164,8 @@ fn a_zero_inset_caption_replaces_and_restores_the_default() {
         let driver = driver.downcast_ref::<CoreLayoutDriver>().unwrap();
         let held = &driver.nodes.find(&crate::slot_key(button)).unwrap().style;
         assert_eq!(held.written(padding), authored);
-        if !cfg!(target_os = "ios") || !authored {
-            assert_eq!(session.layout_output(button).unwrap().rect, initial);
-        }
+        let rect = session.layout_output(button).unwrap().rect;
+        assert_eq!(rect != initial, crate::flush::UIKIT && authored);
     }
 }
 

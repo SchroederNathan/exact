@@ -218,3 +218,37 @@ fn seeded_linux_provider_is_one_rooted_source_bound_to_the_release() {
         assert!(linux().is_err());
     }
 }
+
+#[test]
+fn a_program_joins_the_grant_only_with_a_new_release() {
+    let app = App::new();
+    let declare = |operation: &str| {
+        let text = format!("module:\n  requires process.run\n  async {operation} -> string\n");
+        app.file("modules/scanner/module.contract", &text);
+    };
+    app.file("modules/scanner/linux/lib.rs", "");
+    let record = |grants: &[&str]| {
+        let doc = serde_json::json!({"packages":["local/scanner"],"grants":grants});
+        app.file("app.json", &doc.to_string());
+        release_for(&app.0, Target::Linux, "shop", &["local/scanner"])
+    };
+    declare("scan(command: string)");
+    let linked = record(&["process.run git node"]).unwrap();
+    let programs: Vec<_> = linked.programs.iter().collect();
+    assert_eq!(programs, ["git", "node"]);
+    assert!(linked
+        .check(&record(&["process.run node"]).unwrap())
+        .is_ok());
+    let more = record(&["process.run git node", "process.run sh"]).unwrap();
+    assert!(linked.check(&more).unwrap_err().contains("adding sh"));
+    let capabilities = more.delivery_capabilities();
+    assert!(!capabilities.is_subset(&linked.delivery_capabilities()));
+    assert!(record(&["process.run"]).is_err());
+
+    let access = || linux_access(&load(&app.0, "local/scanner", Target::Linux).unwrap());
+    assert_eq!(access(), Ok(LinuxAccess::Plain));
+    for operation in ["scan()", "scan(command: string?)", "scan(program: string)"] {
+        declare(operation);
+        assert!(access().unwrap_err().contains("`command: string`"));
+    }
+}

@@ -91,6 +91,7 @@ pub fn run_providers(
     let schemas = packages.iter().map(|p| &p.schema).collect::<Vec<_>>();
     let grants = exact_module_door::SessionGrants {
         capabilities: release.linux_capabilities(&schemas)?,
+        programs: release.programs.clone(),
         ..Default::default()
     };
     let mut calls = crate::providers::Services::start(
