@@ -47,12 +47,31 @@ fn nested_column_overlap_script_is_admitted_only_after_text_flush_support() {
     );
     refuse(&page.replace("top:1px", "top:2px"), script, "script");
     refuse(
+        &page.replace("top:1px", "left:5px;top:1px"),
+        script,
+        "script",
+    );
+    refuse(
+        &page.replace(
+            "flex-direction:column",
+            "flex-direction:column;flex-wrap:wrap",
+        ),
+        script,
+        "script",
+    );
+    refuse(&page.replace("flex:1", "flex:2"), script, "script");
+    refuse(
+        &page.replace("min-height:0", "min-height:auto"),
+        script,
+        "script",
+    );
+    refuse(
         &page.replace(
             "id=\"relpos\"></span>",
             "id=\"relpos\"><span></span></span>",
         ),
         script,
-        "font",
+        "script",
     );
     refuse(
         &page.replace("#relpos { position", "#relpos { font-size:100px; position"),
@@ -66,6 +85,16 @@ fn nested_column_overlap_script_is_admitted_only_after_text_flush_support() {
     );
     refuse(
         &page.replace("#relpos { position", "#relpos { padding:20px; position"),
+        script,
+        "script",
+    );
+    refuse(
+        &page.replace("#relpos { position", "#relpos { margin:0 20px; position"),
+        script,
+        "script",
+    );
+    refuse(
+        &page.replace("#relpos { position", "#relpos { border:3px solid; position"),
         script,
         "script",
     );
@@ -89,5 +118,10 @@ fn nested_column_overlap_script_is_admitted_only_after_text_flush_support() {
         ),
         script,
         "script",
+    );
+    refuse(
+        &page.replace("<div>YYY</div>", "<div style=\"font-size:30px\">YYY</div>"),
+        script,
+        "font",
     );
 }

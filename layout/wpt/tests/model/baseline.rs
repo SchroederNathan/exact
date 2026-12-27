@@ -217,6 +217,7 @@ impl Build<'_, '_, '_> {
                 .children
                 .iter()
                 .any(|child| matches!(child, Child::Text(text) if text == "XXX"))
+            || !self.doc.elements[relpos].children.is_empty()
             || self.doc.elements[flex]
                 .children
                 .iter()
@@ -226,7 +227,6 @@ impl Build<'_, '_, '_> {
         {
             return None;
         }
-        self.overlap_span = Some(relpos);
         let height = self.computed[flex].text.used_line_height()?;
         if height <= LayoutUnit::ZERO || height.raw() % LayoutUnit::SCALE != 0 {
             return None;
@@ -242,10 +242,13 @@ impl Build<'_, '_, '_> {
                 && self.computed[*id].style.display == Display::Block
                 && self.doc.elements[*id].children.len() == 1
                 && matches!(self.doc.elements[*id].children[0], Child::Text(ref text) if text == "YYY")
+                && self.computed[*id].text.font == self.computed[flex].text.font
+                && self.computed[*id].text.used_line_height() == Some(height)
             {
                 lines.insert(*id, line);
             }
         }
+        self.overlap_span = Some(relpos);
         for child in &self.doc.elements[body].children {
             let Child::Element(id) = child else {
                 continue;
@@ -500,7 +503,7 @@ impl Build<'_, '_, '_> {
             return Ok(false);
         };
         for word in text.split('\u{2028}') {
-            let paragraph = self.doc.elements[index].name == "p";
+            let paragraph = self.overlap_span.is_some() && self.doc.elements[index].name == "p";
             if paragraph {
                 if word.is_empty()
                     || !word

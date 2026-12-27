@@ -524,9 +524,7 @@ impl Build<'_, '_, '_> {
                             }
                             needs_inline_font |= (!independent_labels
                                 || !self.independent_text.contains(id))
-                                && !self.overlap_span.is_some_and(|span| {
-                                    span == *id && self.doc.elements[*id].parent == Some(index)
-                                });
+                                && self.overlap_span != Some(*id);
                         } else {
                             has_inline_atom = true;
                             if !(cs.font.ready(self.doc) && cs.font.size >= style.font.size) {
@@ -649,10 +647,7 @@ impl Build<'_, '_, '_> {
                     self.node(
                         *id,
                         Some(key),
-                        independent
-                            || self.overlap_span.is_some_and(|span| {
-                                span == *id && self.doc.elements[*id].parent == Some(index)
-                            }),
+                        independent || self.overlap_span == Some(*id),
                     )?;
                     if self.doc.elements[*id].name == "br"
                         && self.styles[*id].clear == ClearSide::None
