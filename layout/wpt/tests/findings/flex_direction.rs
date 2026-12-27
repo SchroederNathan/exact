@@ -29,18 +29,65 @@ fn nested_column_overlap_script_is_admitted_only_after_text_flush_support() {
     );
     refuse(
         page,
+        &script.replace(
+            "checkLayout(\"#container\")",
+            "document.getElementById(\"relpos\").innerText = \" \"; checkLayout(\"#container\")",
+        ),
+        "script",
+    );
+    refuse(
+        page,
         &script.replace("getElementById(\"relpos\")", "getElementById(\"missing\")"),
-        "font",
+        "script",
     );
     refuse(
         &page.replace("flex-direction:column", "flex-direction:row"),
         script,
+        "script",
+    );
+    refuse(&page.replace("top:1px", "top:2px"), script, "script");
+    refuse(
+        &page.replace(
+            "id=\"relpos\"></span>",
+            "id=\"relpos\"><span></span></span>",
+        ),
+        script,
         "font",
     );
-    refuse(&page.replace("top:1px", "top:2px"), script, "font");
+    refuse(
+        &page.replace("#relpos { position", "#relpos { font-size:100px; position"),
+        script,
+        "script",
+    );
+    refuse(
+        &page.replace("#relpos { position", "#relpos { line-height:50px; position"),
+        script,
+        "script",
+    );
+    refuse(
+        &page.replace("#relpos { position", "#relpos { padding:20px; position"),
+        script,
+        "script",
+    );
     refuse(
         &page.replace("<p>", "<p data-expected-height=\"18\">"),
         script,
-        "font",
+        "script",
+    );
+    refuse(
+        &page.replace(
+            "id=\"container\">",
+            "id=\"container\" data-offset-y=\"54\">",
+        ),
+        script,
+        "script",
+    );
+    refuse(
+        &page.replace(
+            "<div>YYY</div>",
+            "<div data-expected-height=\"18\">YYY</div>",
+        ),
+        script,
+        "script",
     );
 }

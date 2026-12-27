@@ -7,6 +7,7 @@ use crate::{
         atomic, bidi_name, blockify, browser_css, clear_name, display_from, flex, float_name,
         font_face, grid, heading, inline, intrinsic_keyword, overflow_name, size_keyword, Family,
     },
+    mutations::ScriptAction,
     parity,
     replaced::{self, ReplacedInfo},
     values::{self, LineHeight, TextAlign, Units},
@@ -325,11 +326,20 @@ pub fn convert_with_overrides(
         nodes: &mut nodes,
         fixed_grids: vec![false; styles.len()],
         fixed_lines: BTreeMap::new(),
+        overlap_span: None,
         single_lines: &formatted.lines,
         atomic_tables: BTreeSet::new(),
     };
     add.fixed_lines = add.baseline_lines().unwrap_or_default();
     let overlap_lines = add.flex_overlap_lines().unwrap_or_default();
+    if doc
+        .actions
+        .iter()
+        .any(|action| matches!(action, ScriptAction::SetText { .. }))
+        && add.overlap_span.is_none()
+    {
+        return Err("script".into());
+    }
     add.fixed_lines.extend(overlap_lines);
     add.atomic_tables = add.atomic_table_offsets().unwrap_or_default();
     add.validate_stretched_parts()?;
@@ -403,6 +413,7 @@ struct Build<'a, 'doc, 'font> {
     nodes: &'a mut [NodeKey],
     fixed_grids: Vec<bool>,
     fixed_lines: BTreeMap<usize, LeafMetrics>,
+    overlap_span: Option<usize>,
     single_lines: &'a BTreeMap<usize, LeafMetrics>,
     atomic_tables: BTreeSet<usize>,
 }
@@ -476,15 +487,15 @@ impl Build<'_, '_, '_> {
             node.name == "body" && !maintained_space && self.local_scroll_checks(index);
         let mut independent_labels = self.independent_text.contains(&index)
             || (node.name == "body" && self.anonymous_body_lines(index));
-        // Even an empty inline contributes its font's metrics. An unmeasured
-        // paragraph must cover both the parent line and every inline in it.
+        // Even an empty inline contributes its font's metrics. The sole
+        // admitted relative span is checked by flex_overlap_lines.
         if !style.hidden
             && !verified_font
             && !independent_labels
             && style.display == Display::Inline
             && style.replaced.is_none()
             && node.name != "br"
-            && !unmeasured_text
+            && self.overlap_span != Some(index)
         {
             return Err("font".into());
         }
@@ -513,7 +524,9 @@ impl Build<'_, '_, '_> {
                             }
                             needs_inline_font |= (!independent_labels
                                 || !self.independent_text.contains(id))
-                                && !self.flex_overlap_span(index, *id);
+                                && !self.overlap_span.is_some_and(|span| {
+                                    span == *id && self.doc.elements[*id].parent == Some(index)
+                                });
                         } else {
                             has_inline_atom = true;
                             if !(cs.font.ready(self.doc) && cs.font.size >= style.font.size) {
@@ -636,7 +649,10 @@ impl Build<'_, '_, '_> {
                     self.node(
                         *id,
                         Some(key),
-                        independent || self.flex_overlap_span(index, *id),
+                        independent
+                            || self.overlap_span.is_some_and(|span| {
+                                span == *id && self.doc.elements[*id].parent == Some(index)
+                            }),
                     )?;
                     if self.doc.elements[*id].name == "br"
                         && self.styles[*id].clear == ClearSide::None

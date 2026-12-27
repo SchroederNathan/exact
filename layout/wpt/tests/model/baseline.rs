@@ -131,31 +131,14 @@ fn single_baseline_row(container: &BoxStyle) -> bool {
 }
 
 impl Build<'_, '_, '_> {
-    // This bounded flex pattern uses measured line heights so serif glyph advances
-    // stay outside the geometry that the checker observes.
-    pub(super) fn flex_overlap_span(&self, parent: usize, child: usize) -> bool {
-        self.fixed_lines.contains_key(&parent)
-            && self.doc.elements[parent]
-                .children
-                .iter()
-                .any(|item| matches!(item, Child::Element(id) if *id == child))
-            && self.doc.elements[child].name == "span"
-            && self.styles[child].display == Display::Inline
-            && self.computed[child].style.position == Position::Relative
-            && self.doc.elements[child].children.is_empty()
-    }
-
     pub(super) fn flex_overlap_lines(&mut self) -> Option<BTreeMap<usize, LeafMetrics>> {
         let [ScriptAction::ForceLayout, ScriptAction::SetText {
             target: ElementRef::Id(relpos),
-            value,
+            value: _,
         }, ScriptAction::Check { .. }] = self.doc.actions.as_slice()
         else {
             return None;
         };
-        if value != " " {
-            return None;
-        }
         let relpos = self.doc.unique_id(relpos)?;
         let flex = self.doc.elements[relpos].parent?;
         let inner = self.doc.elements[flex].parent?;
@@ -176,6 +159,9 @@ impl Build<'_, '_, '_> {
         {
             return None;
         }
+        if !crate::compare::only_element_height(self.doc, flex) {
+            return None;
+        }
         let item = &self.computed[flex].style;
         if item.display != Display::Block
             || item.flex_grow != 1.
@@ -190,7 +176,21 @@ impl Build<'_, '_, '_> {
         let rel_style = &self.computed[relpos].style;
         if rel_style.display != Display::Inline
             || rel_style.position != Position::Relative
-            || rel_style.inset[0] != LengthValue::Px(1.)
+            || rel_style.inset
+                != [
+                    LengthValue::Px(1.),
+                    LengthValue::Auto,
+                    LengthValue::Auto,
+                    LengthValue::Auto,
+                ]
+            || self.computed[relpos].text.font != self.computed[flex].text.font
+            || self.computed[relpos].text.line_height != self.computed[flex].text.line_height
+            || self.computed[relpos].text.letter_spacing != self.computed[flex].text.letter_spacing
+            || self.computed[relpos].text.word_spacing != self.computed[flex].text.word_spacing
+            || self.computed[relpos].text.vertical_align != self.computed[flex].text.vertical_align
+            || rel_style.margin != [LengthValue::Px(0.); 4]
+            || rel_style.padding != [LengthValue::Px(0.); 4]
+            || rel_style.border != LayoutSides::default()
         {
             return None;
         }
@@ -226,6 +226,7 @@ impl Build<'_, '_, '_> {
         {
             return None;
         }
+        self.overlap_span = Some(relpos);
         let height = self.computed[flex].text.used_line_height()?;
         if height <= LayoutUnit::ZERO || height.raw() % LayoutUnit::SCALE != 0 {
             return None;
@@ -239,10 +240,8 @@ impl Build<'_, '_, '_> {
             };
             if *id != flex
                 && self.computed[*id].style.display == Display::Block
-                && self.doc.elements[*id]
-                    .children
-                    .iter()
-                    .any(|child| matches!(child, Child::Text(text) if text == "YYY"))
+                && self.doc.elements[*id].children.len() == 1
+                && matches!(self.doc.elements[*id].children[0], Child::Text(ref text) if text == "YYY")
             {
                 lines.insert(*id, line);
             }

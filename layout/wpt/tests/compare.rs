@@ -269,6 +269,14 @@ pub fn only_box_sizes(doc: &Document<'_>, allow: impl Fn(usize, usize) -> bool) 
     doc.actions.is_empty() && box_size_attributes(doc, allow)
 }
 
+pub fn only_element_height(doc: &Document<'_>, element: usize) -> bool {
+    doc.elements.iter().enumerate().all(|(index, node)| {
+        ATTRIBUTES.iter().all(|&(name, metric)| {
+            !node.attrs.contains_key(name) || (index == element && metric == Metric::OffsetSize(1))
+        })
+    })
+}
+
 pub fn box_size_attributes(doc: &Document<'_>, allow: impl Fn(usize, usize) -> bool) -> bool {
     doc.elements.iter().enumerate().all(|(i, node)| {
         ATTRIBUTES.iter().all(|&(name, metric)| {
