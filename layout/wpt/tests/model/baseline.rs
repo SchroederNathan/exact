@@ -9,8 +9,6 @@ use std::{
 
 fn independent_axes(style: &BoxStyle) -> bool {
     style.aspect_ratio.is_none()
-        && style.position == Position::Static
-        && style.writing == Writing::default()
         && style.block.is_none()
         && style.float == FloatSide::None
         && style.overflow == [Overflow::Visible; 2]
@@ -134,9 +132,7 @@ fn single_baseline_row(container: &BoxStyle) -> bool {
 
 impl Build<'_, '_, '_> {
     pub(super) fn flex_overlap_lines(&mut self) -> Option<BTreeMap<usize, LeafMetrics>> {
-        let [ScriptAction::ForceLayoutTarget {
-            target: force_target,
-        }, ScriptAction::SetText {
+        let [force_action, ScriptAction::SetText {
             target: ElementRef::Id(relpos),
             value,
         }, ScriptAction::Check { selectors, .. }] = self.doc.actions.as_slice()
@@ -144,6 +140,11 @@ impl Build<'_, '_, '_> {
             return None;
         };
         let relpos = self.doc.unique_id(relpos)?;
+        let force_target = match force_action {
+            ScriptAction::ForceLayout => None,
+            ScriptAction::ForceLayoutTarget { target } => Some(target),
+            _ => return None,
+        };
         let flex = self.doc.elements[relpos].parent?;
         let inner = self.doc.elements[flex].parent?;
         let row = self.doc.elements[inner].parent?;
@@ -168,7 +169,7 @@ impl Build<'_, '_, '_> {
         {
             return None;
         }
-        if force_target.resolve(self.doc)? != body
+        if force_target.is_some_and(|target| target.resolve(self.doc) != Some(body))
             || value != " "
             || self.doc.select_indices(selectors) != vec![outer]
             || self.before_boxes.iter().any(Option::is_some)

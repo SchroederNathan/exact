@@ -832,9 +832,7 @@ impl<'a> SizeStep<'a> {
             value,
         } = *self
         else {
-            return Some(ScriptAction::ForceLayoutTarget {
-                target: ElementRef::Index(index),
-            });
+            return Some(ScriptAction::ForceLayout);
         };
         let target = if first_child {
             doc.elements[index]
@@ -954,9 +952,7 @@ pub fn synchronous_test(source: &str, doc: &Document<'_>) -> Option<ParsedScript
     }
     Some(ParsedScript {
         actions: vec![
-            ScriptAction::ForceLayoutTarget {
-                target: ElementRef::Index(index),
-            },
+            ScriptAction::ForceLayout,
             edit,
             ScriptAction::Check {
                 selectors,
@@ -1331,7 +1327,12 @@ fn parse_mutation_body(
         ) {
             let rest = dot[prop_len..].trim_start_matches(js_space);
             if rest.is_empty() || rest.starts_with(';') {
-                actions.push(ScriptAction::ForceLayoutTarget { target });
+                let action = if body.trim_start().starts_with("document.getElementById") {
+                    ScriptAction::ForceLayoutTarget { target }
+                } else {
+                    ScriptAction::ForceLayout
+                };
+                actions.push(action);
                 body = skip_comments(rest.strip_prefix(';').unwrap_or(rest))?;
                 continue;
             }
