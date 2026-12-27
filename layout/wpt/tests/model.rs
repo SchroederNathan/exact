@@ -31,6 +31,7 @@ mod controls;
 mod definite;
 mod fieldset;
 mod first_line;
+mod flex_overlap;
 mod flex_percentages;
 mod flow;
 mod grid_labels;
@@ -339,16 +340,13 @@ pub fn convert_with_overrides(
         atomic_tables: BTreeSet::new(),
     };
     add.fixed_lines = add.baseline_lines().unwrap_or_default();
-    let overlap_lines = add.flex_overlap_lines().unwrap_or_default();
     if doc
         .actions
         .iter()
         .any(|action| matches!(action, ScriptAction::SetText { .. }))
-        && add.overlap_span.is_none()
     {
-        return Err("script".into());
+        add.flex_overlap().ok_or("script")?;
     }
-    add.fixed_lines.extend(overlap_lines);
     add.atomic_tables = add.atomic_table_offsets().unwrap_or_default();
     add.validate_stretched_parts()?;
     add.flex_progress = add.flex_progress_log();
@@ -421,6 +419,7 @@ struct Build<'a, 'doc, 'font> {
     nodes: &'a mut [NodeKey],
     fixed_grids: Vec<bool>,
     fixed_lines: BTreeMap<usize, LeafMetrics>,
+    /// The span in a [`flex_overlap`] item. It shares the item's line metrics.
     overlap_span: Option<usize>,
     single_lines: &'a BTreeMap<usize, LeafMetrics>,
     atomic_tables: BTreeSet<usize>,
@@ -495,8 +494,8 @@ impl Build<'_, '_, '_> {
             node.name == "body" && !maintained_space && self.local_scroll_checks(index);
         let mut independent_labels = self.independent_text.contains(&index)
             || (node.name == "body" && self.anonymous_body_lines(index));
-        // Even an empty inline contributes its font's metrics. The sole
-        // admitted relative span is checked by flex_overlap_lines.
+        // Even an empty inline contributes its font's metrics. An unmeasured
+        // paragraph must cover both the parent line and every inline in it.
         if !style.hidden
             && !verified_font
             && !independent_labels

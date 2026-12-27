@@ -58,7 +58,7 @@ pub enum ScriptAction {
         attr: String,
         value: String,
     },
-    /// Replace an element's text through the bounded `innerText` mutation.
+    /// `<target>.innerText = "<value>";`, admitted by `model/flex_overlap.rs`.
     SetText {
         target: ElementRef,
         value: String,
@@ -79,7 +79,8 @@ pub enum ScriptAction {
         probe: usize,
         targets: Vec<select::Target>,
     },
-    /// Force a synchronous layout flush before the checker reads geometry.
+    /// Force a synchronous layout flush (e.g. `document.body.offsetTop;`), which
+    /// commits the pending transaction and runs a real incremental relayout step.
     ForceLayout,
     /// `checkLayout(selector, done)` call.
     Check {
@@ -1307,8 +1308,19 @@ fn parse_mutation_body(
             body = skip_comments(rest.strip_prefix(';').unwrap_or(rest))?;
             continue;
         }
-        if dot.strip_prefix("innerText").is_some() {
-            return parse_flex_overlap_script(source, doc).ok_or_else(|| "script".into());
+        if let Some(after_text) = dot.strip_prefix("innerText") {
+            let after_eq = after_text
+                .trim_start_matches(js_space)
+                .strip_prefix('=')
+                .ok_or("script")?;
+            let (value, rest) = parse_string_lit(after_eq).ok_or("script")?;
+            actions.push(ScriptAction::SetText {
+                target,
+                value: value.to_owned(),
+            });
+            let rest = skip_comments(rest)?;
+            body = skip_comments(rest.strip_prefix(';').unwrap_or(rest))?;
+            continue;
         }
         if let Some(after_set) = dot.strip_prefix("setAttribute") {
             let after_set = after_set
@@ -1348,69 +1360,6 @@ fn parse_mutation_body(
     Ok(ParsedScript {
         actions,
         has_done_call,
-        guards: vec![],
-        grid_resize: None,
-    })
-}
-
-fn parse_flex_overlap_script(source: &str, doc: &Document<'_>) -> Option<ParsedScript> {
-    let mut rest = skip_comments(source).ok()?;
-    rest = rest.strip_prefix("document.body")?.strip_prefix('.')?;
-    let property_len = rest
-        .bytes()
-        .take_while(|byte| byte.is_ascii_alphanumeric())
-        .count();
-    if !matches!(
-        &rest[..property_len],
-        "offsetTop" | "offsetLeft" | "offsetWidth" | "offsetHeight"
-    ) {
-        return None;
-    }
-    rest = skip_comments(&rest[property_len..])
-        .ok()?
-        .strip_prefix(';')?;
-    rest = skip_comments(rest)
-        .ok()?
-        .strip_prefix("document.getElementById")?;
-    rest = rest.trim_start_matches(js_space).strip_prefix('(')?;
-    let (id, tail) = parse_string_lit(rest)?;
-    rest = skip_comments(tail).ok()?.strip_prefix(')')?;
-    rest = skip_comments(rest)
-        .ok()?
-        .strip_prefix('.')?
-        .strip_prefix("innerText")?;
-    rest = rest.trim_start_matches(js_space).strip_prefix('=')?;
-    let (value, tail) = parse_string_lit(rest)?;
-    if value != " " {
-        return None;
-    }
-    rest = skip_comments(tail).ok()?.strip_prefix(';')?;
-    rest = skip_comments(rest).ok()?.strip_prefix("checkLayout")?;
-    rest = rest.trim_start_matches(js_space).strip_prefix('(')?;
-    let (selector, tail) = parse_string_lit(rest)?;
-    rest = skip_comments(tail).ok()?.strip_prefix(')')?;
-    rest = skip_comments(rest).ok()?;
-    if let Some(tail) = rest.strip_prefix(';') {
-        rest = tail;
-    }
-    if !skip_comments(rest).ok()?.is_empty() {
-        return None;
-    }
-    let target = ElementRef::Id(id.to_owned());
-    target.resolve(doc)?;
-    Some(ParsedScript {
-        actions: vec![
-            ScriptAction::ForceLayout,
-            ScriptAction::SetText {
-                target,
-                value: value.to_owned(),
-            },
-            ScriptAction::Check {
-                selectors: Selectors::parse(selector).ok()?,
-                done: true,
-            },
-        ],
-        has_done_call: false,
         guards: vec![],
         grid_resize: None,
     })
