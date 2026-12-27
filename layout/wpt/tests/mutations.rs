@@ -1327,7 +1327,9 @@ fn parse_mutation_body(
         ) {
             let rest = dot[prop_len..].trim_start_matches(js_space);
             if rest.is_empty() || rest.starts_with(';') {
-                let action = if matches!(target, ElementRef::Id(_)) {
+                let action = if body.trim_start().starts_with("document.getElementById")
+                    || (matches!(target, ElementRef::Id(_)) && body.contains(".innerText"))
+                {
                     ScriptAction::ForceLayoutTarget { target }
                 } else {
                     ScriptAction::ForceLayout
