@@ -9,6 +9,9 @@ mod crossing;
 #[path = "android/events.rs"]
 mod events;
 mod input;
+#[cfg(any(test, target_os = "android"))]
+#[path = "android/java_events.rs"]
+mod java_events;
 pub mod post;
 #[cfg(any(
     target_os = "android",

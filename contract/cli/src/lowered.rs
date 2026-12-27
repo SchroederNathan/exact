@@ -472,7 +472,7 @@ fn compile_loaded_once(
             related: Box::new([]),
         }]);
     }
-    if let Err(error) = manifest.check_sockets(&file, sources.allow_web_options) {
+    if let Err(error) = manifest.check_sockets(&file, host, sources.allow_web_options) {
         return Err(vec![sources.resolve(error.into())]);
     }
     let tests = host.is_none() && (cx.authored_test || capture == CaptureSites::Verification);

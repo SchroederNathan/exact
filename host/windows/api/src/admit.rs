@@ -722,6 +722,9 @@ impl Report<'_> {
                                 .expect("a repair")
                                 .into()
                         }
+                        None if prop == PropId::TransferType => {
+                            "Windows does not drag an item from one element to another. Put a Move button beside it.".into()
+                        }
                         None => format!("Windows does not support the property {prop:?} yet."),
                     },
                     Some(site),

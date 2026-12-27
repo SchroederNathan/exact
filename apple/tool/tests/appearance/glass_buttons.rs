@@ -99,7 +99,7 @@ const SEEDS: &[Seed] = &[
     Seed {
         name: "spinner_without_words",
         file: SPINNER,
-        find: "button.accessibilityValue = words.flatMap(spokenProgress)",
+        find: "words.flatMap(spokenProgress) ?? ",
         replace: "",
         expected: "the button says -",
     },

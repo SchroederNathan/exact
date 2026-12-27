@@ -4,6 +4,26 @@ use super::*;
 mod sheets;
 
 #[test]
+fn only_a_stack_with_shared_elements_links_the_flight() {
+    for (attr, shared) in [("", false), (r#"sharedElement="photo""#, true)] {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    box {attr} width=40 height=40\n"
+        ))
+        .unwrap();
+        for (navigation, reloadable) in [(false, false), (true, false), (true, true)] {
+            let mut hooks = super::super::SwiftHooks::default();
+            hooks.configure_window_hosts(&plan, navigation, false, false, false, reloadable);
+            let mut source = String::new();
+            emit_owner_hooks(&mut source, &hooks);
+            assert_eq!(
+                source.contains("class SharedElements"),
+                navigation && (shared || reloadable)
+            );
+        }
+    }
+}
+
+#[test]
 fn placed_buttons_select_menu_commands_independently_of_shortcuts() {
     let app = |attr: &str| {
         contract::compile(&format!(

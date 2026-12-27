@@ -1,6 +1,8 @@
 //! Check literal media sources in the app's bundled folders. For UIKit,
 //! also collect complete SVG paths an image can select (LLP 1240.003 D4).
 
+mod points;
+
 use crate::LowerError;
 use contract_syntax::{Component, Expr, File, Node, Span};
 use std::collections::{HashMap, HashSet};
@@ -25,9 +27,12 @@ pub(crate) fn check(
         if !seen.insert((what, source.clone(), span)) {
             return;
         }
-        if what == MARKER {
-            out.extend(marker_refusal(root, &source, span));
-            return;
+        match what {
+            MARKER => return out.extend(marker_refusal(root, &source, span)),
+            points::SOURCE | points::COLOR => {
+                return out.extend(points::refusal(what, root, &source, span));
+            }
+            _ => {}
         }
         out.extend(refusal(what, &source, span));
         if what != "image source" {
@@ -238,17 +243,18 @@ fn sources(view: &[Node], mut visit: impl FnMut(&'static str, String, Span)) {
             continue;
         };
         // The view of `@exact/maps`, whose records have no element of their own.
-        for markers in attrs
-            .iter()
-            .filter(|a| tag == "exact-map" && a.name == "markers")
-        {
-            for part in markers.value.walk() {
-                match part {
-                    Expr::NamedArg(name, value, _) if name == "image" => {
-                        literals(value, &mut |source, span| visit(MARKER, source, span));
-                    }
-                    _ => {}
-                }
+        for list in attrs.iter().filter(|_| tag == "exact-map") {
+            for part in list.value.walk() {
+                let Expr::NamedArg(name, value, _) = part else {
+                    continue;
+                };
+                let what = match (list.name.as_str(), name.as_str()) {
+                    ("markers", "image") => MARKER,
+                    ("points", "src") => points::SOURCE,
+                    ("points", "color") => points::COLOR,
+                    _ => continue,
+                };
+                literals(value, &mut |source, span| visit(what, source, span));
             }
         }
     }

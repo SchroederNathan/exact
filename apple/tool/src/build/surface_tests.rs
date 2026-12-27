@@ -295,6 +295,9 @@ fn an_app_that_hears_only_its_surface_links_the_native_events() {
         ..Default::default()
     };
     assert!(!crate::selection::native_hints(&plan) && hooks.needs_native_hints(&plan));
+    // A canvas without listeners can be the only view in an app with no native events.
+    let silent = swift_hooks("WorldView", false, "true", "send(kind)");
+    assert!(!silent.contains("SceneNativeEvent") && !silent.contains("send(kind)"));
 }
 
 #[test]

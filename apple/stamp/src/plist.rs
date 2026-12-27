@@ -15,6 +15,10 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+mod keys;
+
+pub use keys::{language_keys, languages, write_info_keys};
+
 const PLIST_HEADER: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
 <plist version=\"1.0\">";
@@ -423,6 +427,8 @@ pub struct PlistOptions {
     pub info_keys: BTreeMap<String, Value>,
     pub background_modes: Vec<String>,
     pub background_task_identifiers: Vec<String>,
+    /// The app's languages, the one it falls back to first.
+    pub languages: Vec<String>,
     pub sdk: Option<SdkMetadata>,
     pub usage_descriptions: BTreeMap<String, String>,
 }
@@ -654,38 +660,6 @@ pub fn write_transport_security(xml: &mut String, local: bool, arbitrary: bool) 
     );
 }
 
-/// Append the literal keys of app.json to a property list dictionary.
-pub fn write_info_keys(xml: &mut String, keys: &BTreeMap<String, Value>) {
-    fn write_value(xml: &mut String, value: &Value) {
-        let _ = match value {
-            // `info_keys` refuses null.
-            Value::Null => Ok(()),
-            Value::Bool(on) => write!(xml, "<{on}/>"),
-            Value::Number(n) if n.is_f64() => write!(xml, "<real>{n}</real>"),
-            Value::Number(n) => write!(xml, "<integer>{n}</integer>"),
-            Value::String(text) => write!(xml, "<string>{}</string>", xml_escape(text)),
-            Value::Array(items) => {
-                xml.push_str("<array>");
-                items.iter().for_each(|item| write_value(xml, item));
-                xml.write_str("</array>")
-            }
-            Value::Object(entries) => {
-                xml.push_str("<dict>");
-                for (key, value) in entries {
-                    let _ = write!(xml, "<key>{}</key>", xml_escape(key));
-                    write_value(xml, value);
-                }
-                xml.write_str("</dict>")
-            }
-        };
-    }
-    for (key, value) in keys {
-        let _ = write!(xml, "<key>{}</key>", xml_escape(key));
-        write_value(xml, value);
-        xml.push('\n');
-    }
-}
-
 pub fn render_info_plist(opts: &PlistOptions) -> String {
     let mut w = XmlPlist(String::new());
     w.str_line("CFBundleIdentifier", &opts.bundle_id);
@@ -846,6 +820,7 @@ pub fn render_info_plist(opts: &PlistOptions) -> String {
     if opts.game_mode {
         w.bool_entry("LSSupportsGameMode", true);
     }
+    write_info_keys(&mut w.0, &language_keys(&opts.languages));
     write_info_keys(&mut w.0, &opts.info_keys);
     format!("{PLIST_HEADER}<dict>\n{}</dict></plist>\n", w.0)
 }
@@ -876,6 +851,13 @@ pub struct Entitlements {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub application_groups: Vec<String>,
+    /// Lets a person choose the app as their mail app. Only the app itself may carry it.
+    #[serde(
+        rename = "com.apple.developer.mail-client",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub mail_client: bool,
     /// What the app's device grants sign.
     #[serde(flatten)]
     pub devices: BTreeMap<String, Value>,
@@ -927,6 +909,7 @@ impl Entitlements {
             team: "$(TeamIdentifier)".into(),
             get_task_allow: device && development,
             apple_sign_in: Vec::new(),
+            mail_client: ios["mailClient"] == true,
             devices: BTreeMap::new(),
             aps_environment: None,
             associated_domains: strings(&ios["associatedDomains"])
@@ -980,6 +963,7 @@ impl Entitlements {
             application_groups,
             associated_domains: Vec::new(),
             apple_sign_in: Vec::new(),
+            mail_client: false,
             devices: BTreeMap::new(),
             aps_environment: None,
         }
@@ -1052,6 +1036,9 @@ impl Entitlements {
             "com.apple.security.application-groups",
             &self.application_groups,
         );
+        if self.mail_client {
+            w.bool_entry("com.apple.developer.mail-client", true);
+        }
         write_info_keys(&mut w.0, &self.devices);
         format!("{PLIST_HEADER}\n<dict>\n{}</dict>\n</plist>\n", w.0)
     }

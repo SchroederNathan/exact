@@ -50,6 +50,10 @@ private final class MacButtonSpinner: NSProgressIndicator {
   return spinner.fit(face.cell.controlSize)
 }
 
+@MainActor func hasMacButtonSpinner(_ face: MacButtonFace?) -> Bool {
+  face?.subviews.first is MacButtonSpinner
+}
+
 /// AppKit writes a dark title on a bezel with a relative luminance above one half.
 @MainActor private func titleAppearance(_ face: MacButtonFace) -> NSAppearance? {
   let cell = face.cell

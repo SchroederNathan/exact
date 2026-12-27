@@ -283,9 +283,11 @@ impl SwiftHooks {
         header.when(self.gestures, super::GESTURE_BRIDGE_C_HEADER);
         self.gesture_companions(plan, reloadable, sources);
         sources.swift(self.gestures, "swift/GestureBridge");
-        // Raster rows dispatch a node id without the touch that ended on the button.
+        // Raster rows dispatch a node id without the touch that ended on the button, and hold no
+        // view that could fly to another page.
         self.row_raster = self.row_recycle
             && !self.press_detail
+            && !exact_core_plan::shared_elements(plan)
             && !exact_core_plan::lists::uses_selection(plan)
             && enabled(
                 app_dir,

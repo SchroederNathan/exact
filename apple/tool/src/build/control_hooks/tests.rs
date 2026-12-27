@@ -173,6 +173,7 @@ fn a_control_description_links_just_the_hint_reader() {
         let names = source.contains("applyAccessAdvice(");
         let options = [
             "-exact-input-labels",
+            "-exact-accessibility-value",
             "-exact-accessibility-activation-point",
         ];
         let used = options.iter().any(|option| element.contains(option));
@@ -191,6 +192,10 @@ fn a_control_description_links_just_the_hint_reader() {
     ));
     assert!(reader(r#"button "Favorites""#, true));
     assert!(!reader(r#"button "Favorites""#, false));
+    assert!(reader(
+        r#"button "Favorites" -exact-accessibility-value="Three""#,
+        false
+    ));
     assert!(reader(
         r#"button "Favorites" -exact-input-labels=["Starred"]"#,
         false

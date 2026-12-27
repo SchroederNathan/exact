@@ -1,7 +1,7 @@
 //! `Info.plist` generation for native macOS `.app` bundles (`LLP 1252` D1/D3).
 
 use crate::MacosAppConfig;
-use exact_apple_stamp::plist::{write_info_keys, write_transport_security};
+use exact_apple_stamp::plist::{language_keys, write_info_keys, write_transport_security};
 use exact_apple_tool::build::native_views::local::Packages;
 use exact_apple_tool::build::xml_escape;
 use std::fmt::Write;
@@ -26,11 +26,12 @@ pub fn render_info_plist_with_fonts(
     config: &MacosAppConfig,
     has_bundled_fonts: bool,
 ) -> Result<String, String> {
-    render(config, has_bundled_fonts, "")
+    render(config, has_bundled_fonts, "", &[])
 }
 
 /// Root menu attributes are literals. Stamp each bundle, including clones of
 /// the cached development host, without changing the host executable.
+/// `languages` are the ones the app's own files declare.
 pub(crate) fn render_plan_plist(
     config: &MacosAppConfig,
     has_bundled_fonts: bool,
@@ -38,6 +39,7 @@ pub(crate) fn render_plan_plist(
     packages: &Packages,
     digest: Option<&str>,
     icon: bool,
+    languages: &[String],
 ) -> Result<String, String> {
     use exact_plan::BindingKind::Prop;
     use exact_schema::PropId;
@@ -76,10 +78,15 @@ pub(crate) fn render_plan_plist(
     }
     let mut config = config.clone();
     packages.list_service_types(&mut config.info_keys);
-    render(&config, has_bundled_fonts, &menus)
+    render(&config, has_bundled_fonts, &menus, languages)
 }
 
-fn render(config: &MacosAppConfig, has_bundled_fonts: bool, menus: &str) -> Result<String, String> {
+fn render(
+    config: &MacosAppConfig,
+    has_bundled_fonts: bool,
+    menus: &str,
+    languages: &[String],
+) -> Result<String, String> {
     config.validate()?;
     let mut xml = String::from(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -89,8 +96,7 @@ fn render(config: &MacosAppConfig, has_bundled_fonts: bool, menus: &str) -> Resu
 "#,
     );
     for (key, value) in [
-        ("CFBundleDevelopmentRegion", config.lang.as_str()),
-        ("CFBundleDisplayName", &config.name),
+        ("CFBundleDisplayName", config.name.as_str()),
         ("CFBundleExecutable", &config.executable_name()),
         ("CFBundleIdentifier", &config.bundle_id),
         ("CFBundleInfoDictionaryVersion", "6.0"),
@@ -163,6 +169,10 @@ fn render(config: &MacosAppConfig, has_bundled_fonts: bool, menus: &str) -> Resu
         config.transport_security.allows_local_networking,
         config.transport_security.allows_arbitrary_loads,
     );
+    if languages.is_empty() {
+        string_entry(&mut xml, "CFBundleDevelopmentRegion", &config.lang);
+    }
+    write_info_keys(&mut xml, &language_keys(languages));
     write_info_keys(&mut xml, &config.info_keys);
     string_entry(&mut xml, "ExactStartURL", &config.start_url);
     xml.push_str("  <key>ExactWindow</key>\n  <dict>\n");

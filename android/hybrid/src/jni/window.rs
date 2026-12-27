@@ -139,6 +139,20 @@ unsafe fn create_app(
     }
 }
 
+/// # Safety
+/// The delivery host must own the new app exclusively and bind it before opening any window.
+#[cfg(exact_android_delivery)]
+#[no_mangle]
+pub unsafe extern "C" fn Java_exact_android_ExactDelivery_bindRelease(
+    _env: JNIEnv,
+    _delivery: JObject,
+    app: JLong,
+    sequence: JLong,
+) {
+    let app = &mut *(app as *mut crate::window::AndroidApp);
+    app.release_sequence = sequence as u64;
+}
+
 #[cfg(exact_root_settings)]
 #[no_mangle]
 pub unsafe extern "C" fn Java_exact_android_SettingsNative_createApp(

@@ -380,7 +380,7 @@ component Banner:
 
 ### Move an element to the next screen
 
-Give a small picture and its large version the same `sharedElement` name. When you open the detail screen on Android, the picture grows from its place in the list to its place at the top. On Back it returns. The page around it changes at once.
+Give a small picture and its large version the same `sharedElement` name. When you open the detail screen, the picture grows from its place in the list to its place at the top. On Back it returns. On iOS it travels with the screen that slides, so a Back swipe carries it. On Android the page around it changes at once.
 
 ```contract
 routes nav:
@@ -418,14 +418,16 @@ component App:
 
 | Attribute | Web | iOS | macOS | Android | Linux |
 | --- | --- | --- | --- | --- | --- |
-| `sharedElement` | Refused | Not yet | Not yet | Yes | Refused |
+| `sharedElement` | Refused | Between screens | Not yet | Yes | Refused |
 
-- On iOS and macOS `exact check` warns, and the element shows in its new place at once.
-- In an app that is also for a host that refuses the attribute, write the element twice, with the attribute in the arm of `if page.platform == "android":`, where `page` comes from `exactPage()`.
+- On macOS `exact check` warns, and the element shows in its new place at once.
+- iOS moves an element between a screen and the one beneath it in the same stack, for as long as the screen slides. Cancelling a Back swipe returns the element to its place. A sheet never pairs with the screen that presents it. Two screens in the same sheet can pair. If either element has a transform, it stays on its own screen.
+- In an app that is also for a host that refuses the attribute, write the element twice, with the attribute in the arm of `if page.platform == "android" || page.platform == "ios":`, where `page` comes from `exactPage()`.
 - A name must belong to one element on each screen. While two elements of a screen have it, neither moves. In a list, put the row's id in the name.
-- The names can also be in the two arms of an `if` on one screen.
-- The element, its corners and its background change over 250 ms with the `ease` curve, and what is inside grows with it. An `-exact-layout-transition` on the element in the new place sets another time and curve. A new tap or Back turns it around from where it is. After a Back gesture it starts from where the finger left the page. An image shows the last picture of its name until its own is decoded.
-- A screen with [`navigationSource`](navigation.md#grow-a-screen-out-of-what-was-pressed) does not grow out of its card while an element flies.
+- On Android the names can also be in the two arms of an `if` on one screen. iOS shows the new arm at once.
+- On Android the screens change at once while the element moves. The element, its corners and its background change over 250 ms with the `ease` curve, and what is inside grows with it. An `-exact-layout-transition` on the element in the new place sets another time and curve. A new tap or Back turns it around from where it is. After a Back gesture it starts from where the finger left the page.
+- An image shows the last picture of its name until its own is decoded.
+- With [`navigationSource`](navigation.md#grow-a-screen-out-of-what-was-pressed) on the same screen, Android moves the element and iOS grows the screen out of its card.
 - The element appears in its new place at once when its old place is scrolled out of view, when the new one is, and when animations are off in the settings of the device. This is also so for an element in a dialog, and for one that is or holds a field, a video, a frame or another platform view.
 
 ### Move a label between two layouts

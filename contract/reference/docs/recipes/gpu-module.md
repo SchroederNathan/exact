@@ -354,6 +354,15 @@ is a guess from the size of the step: a mouse wheel on a Mac or on a zoomed page
 A screen reader reads the canvas's `aria-label`, then the text that you gave last with
 `cx.describe("Level 40 %")`.
 
+On iOS and macOS, give a grid an `aria-label` such as `"Shell"`. While VoiceOver or Switch
+Control runs, `grid.upload` supplies the visible lines for you. Return the `Next` it gives you
+unless you need to draw sooner. This lets the reader get the last change when output stops,
+even if the grid has already sent an update in the past second.
+
+On iOS, the reader moves from line to line and marks the row with the cursor or the selected
+rows. On macOS, the canvas gives the reader the text, the range of each line and the selected
+range. An empty selection marks the cursor. The text can hold up to 65,536 bytes of UTF-8.
+
 On Linux, the screen reader reads both when the canvas has no elements inside it.
 
 ## Show several at once

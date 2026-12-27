@@ -143,6 +143,69 @@ fn an_account_collection_needs_a_standalone_ios_link() {
 }
 
 #[test]
+fn a_websocket_source_needs_its_grant_and_a_filled_header() {
+    let app = TempDir::new().unwrap();
+    let dir = app.path();
+    let check = |url: &str, header: &str, grant: &str| {
+        let source = format!(
+            r#"source updates() -> string:
+  url "{url}/updates"
+{header}component App:
+  resource value = updates() as shape string else empty()
+  state count = 0
+  action record:
+    count = count + 1
+  view:
+    text `${{count}} ${{value}}`
+"#
+        );
+        fs::write(dir.join("app.contract"), source).unwrap();
+        let manifest = serde_json::json!({
+            "app": {"id": "dev.exact.live", "name": "Live"},
+            "grants": [grant],
+            "event_streams": {"value": {"on_event": "record"}}
+        });
+        fs::write(dir.join("app.json"), manifest.to_string()).unwrap();
+        ["check ios", "check macos"].map(|command| mobile(dir, command, false))
+    };
+    let (feed, grant) = ("wss://feed.example", "net.websocket wss://feed.example");
+    let token = "  header \"Authorization\" \"Bearer key\"\n";
+    // `exact check` admits what a development build opens.
+    let (local, local_grant) = ("ws://127.0.0.1", "net.websocket ws://127.0.0.1");
+    for (url, grant) in [(feed, grant), (local, local_grant)] {
+        for run in check(url, token, grant) {
+            assert_eq!(run["exit_code"], 0, "{run}");
+        }
+    }
+    let secret = "  header \"Authorization\" \"Bearer {secret:feed.key}\"\n";
+    for (url, header, grant, why) in [
+        (
+            feed,
+            "",
+            "net.fetch https://feed.example",
+            "Add `net.websocket wss://feed.example`",
+        ),
+        (
+            "ws://feed.example",
+            "",
+            "net.websocket ws://feed.example",
+            "needs wss://",
+        ),
+        (
+            feed,
+            secret,
+            grant,
+            "cannot fill the kept secret `feed.key`",
+        ),
+    ] {
+        for run in check(url, header, grant) {
+            assert_eq!(run["exit_code"], 1, "{run}");
+            assert!(run["findings"].to_string().contains(why), "{run}");
+        }
+    }
+}
+
+#[test]
 fn an_event_stream_needs_a_standalone_app_without_a_sign_in_or_a_world() {
     let app = TempDir::new().unwrap();
     let dir = app.path();

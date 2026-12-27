@@ -95,6 +95,107 @@ private fun glyphInks(
     return painted
 }
 
+internal fun testGlyphUnits() {
+    val shaper = Tier2Shaper()
+    fun check(
+        text: String, x: FloatArray, units: FloatArray, vararg expected: Int, fonts: Int = 2, rtl: Boolean = false,
+    ) {
+        requireHybridEquals(text.length, units.size, text)
+        val advances = FloatArray(x.size)
+        val positions = x.clone()
+        val offsets = shaper.glyphUnits("...$text", 3, text.length, fonts, rtl, positions, advances, units.sum()) { units }
+        var pen = 0f
+        for (i in x.indices) {
+            requireHybridEquals(x[i], pen + positions[i], "glyph $i of $text")
+            pen += advances[i]
+        }
+        requireHybridEquals(units.sum(), pen, "width of $text")
+        requireHybridEquals(expected.map { it + 3 }, offsets.toList(), text)
+    }
+    // The ffi ligature takes one glyph. The c still starts at offset 6.
+    check(
+        "n office", floatArrayOf(0f, 9f, 13f, 22f, 39f, 47f), floatArrayOf(9f, 4f, 9f, 17f, 0f, 0f, 8f, 8f),
+        0, 1, 2, 3, 6, 7, fonts = 1,
+    )
+    // Lam-alef takes one glyph in a right-to-left run.
+    check(
+        "\u0633\u0644\u0627\u0645", floatArrayOf(0f, 10f, 24f), floatArrayOf(18f, 14f, 0f, 10f),
+        3, 1, 0, fonts = 1, rtl = true,
+    )
+    for ((rtl, order) in listOf(false to listOf(3, 4), true to listOf(4, 3))) {
+        val plain = shaper.glyphUnits("🌱 aZé", 3, 2, 1, rtl, floatArrayOf(0f, 9f), FloatArray(2), 18f) {
+            error("measured ASCII")
+        }
+        requireHybridEquals(order, plain.toList(), "rtl $rtl")
+    }
+    check("A🌱B", floatArrayOf(0f, 46f, 134f), floatArrayOf(46f, 88f, 0f, 44f), 0, 1, 3)
+    check("👩‍🔬 X", floatArrayOf(0f, 88f, 106f), floatArrayOf(88f, 0f, 0f, 0f, 0f, 18f, 45f), 0, 5, 6)
+    check("fi🌱x", floatArrayOf(0f, 39f, 127f), floatArrayOf(39f, 0f, 88f, 0f, 35f), 0, 2, 4)
+    check("दी🌊x", floatArrayOf(0f, 37f, 55f, 143f), floatArrayOf(55f, 0f, 88f, 0f, 35f), 0, 0, 2, 4)
+    check("दी क्ष", floatArrayOf(0f, 33f, 50f, 66f), floatArrayOf(50f, 0f, 16f, 46f, 0f, 0f), 0, 0, 2, 3, fonts = 1)
+    check(
+        "मात्रा है", floatArrayOf(0f, 38f, 55f, 90f, 107f, 123f, 157f),
+        floatArrayOf(55f, 0f, 52f, 0f, 0f, 0f, 16f, 34f, 0f), 0, 0, 2, 2, 6, 7, 7,
+    )
+    // On Android 16 the mark in है and the following space both start at x = 34.
+    check("है दी", floatArrayOf(0f, 34f, 34f, 50f, 83f), floatArrayOf(34f, 0f, 16f, 50f, 0f), 0, 0, 2, 3, 3)
+    check(
+        "x\u0302\u0302y", floatArrayOf(0f, 9.097656f, 9.097656f, 8f), floatArrayOf(8f, 0f, 0f, 8f),
+        0, 0, 0, 3, fonts = 1,
+    )
+    // The shin dot comes before its base and sits on the right arm of the letter.
+    for (fonts in 1..2) {
+        check(
+            "אש\u05C1ב\u05BC", floatArrayOf(0f, 68f, 30f, 83f), floatArrayOf(30f, 53f, 0f, 30f, 0f),
+            3, 1, 1, 0, fonts = fonts, rtl = true,
+        )
+    }
+    // The point comes first. Its x must not add 38 px to the preceding letter.
+    val positions = floatArrayOf(0f, 68f, 30f, 83f)
+    val advances = FloatArray(4)
+    shaper.glyphUnits("...אש\u05C1ב\u05BC", 3, 5, 1, true, positions, advances, 113f) {
+        floatArrayOf(30f, 53f, 0f, 30f, 0f)
+    }
+    requireHybridEquals(listOf(30f, 0f, 53f, 30f), advances.toList(), "pointed Hebrew advances")
+    requireHybridEquals(listOf(0f, 38f, 0f, 0f), positions.toList(), "pointed Hebrew offsets")
+    // A mark can also precede its base and overhang it to the left.
+    check("אש\u05C1ב", floatArrayOf(0f, 27f, 30f, 83f), floatArrayOf(30f, 53f, 0f, 30f), 3, 1, 1, 0, rtl = true)
+    // Android 16 draws the Tamil conjunct with one glyph and each syllable after it with three.
+    check(
+        "க்ஷபொபொ", floatArrayOf(0f, 31f, 46f, 59f, 70f, 85f, 98f), floatArrayOf(31f, 0f, 0f, 39f, 0f, 39f, 0f),
+        0, 3, 3, 3, 5, 5, 5, fonts = 1,
+    )
+    check("A🌱B", floatArrayOf(0f, 46.1f, 133.9f), floatArrayOf(46f, 88f, 0f, 44f), 0, 1, 3)
+    check("🌱กำ", floatArrayOf(0f, 88f, 132f, 132f), floatArrayOf(88f, 0f, 78f, 0f), 0, 2, 2, 2)
+    check("กำ", floatArrayOf(0f, 44f, 44f), floatArrayOf(78f, 0f), 0, 0, 0, fonts = 1)
+    check("A🌱\u200Bz", floatArrayOf(0f, 46f, 134f, 134f), floatArrayOf(46f, 88f, 0f, 0f, 35f), 0, 1, 4, 4)
+    // The two APIs can round differently. The space must not share the emoji's offset.
+    check("A🌱\u200Bz", floatArrayOf(0f, 46.1f, 133.9f, 133.9f), floatArrayOf(46f, 88f, 0f, 0f, 35f), 0, 1, 4, 4)
+    // The mark starts to the left of its letter.
+    check("🌱x\u0302", floatArrayOf(0f, 88f, 85f), floatArrayOf(88f, 0f, 35f, 0f), 0, 2, 2)
+    // Android 15 places the point before its letter and 26 px to its right.
+    check(
+        "🌱 \u05E9\u05C1\u05B8\u05DC", floatArrayOf(0f, 91f, 134.66f, 109f, 162f),
+        floatArrayOf(91f, 0f, 18f, 53f, 0f, 0f, 39f), 0, 2, 3, 3, 6,
+    )
+    // The emoji glyph already includes its variation selector. The next glyph is the shin's point.
+    check(
+        "❤\uFE0F\u05E9\u05C1\u05B8\u05DC", floatArrayOf(0f, 113.66f, 88f, 141f),
+        floatArrayOf(88f, 0f, 53f, 0f, 0f, 39f), 0, 2, 2, 5,
+    )
+    check("❤\uFE0F\u200Bz", floatArrayOf(0f, 88f, 88f), floatArrayOf(88f, 0f, 0f, 35f), 0, 3, 3)
+    // One glyph can also draw a composed letter, or a bet with its dagesh.
+    check("e\u0301\u05E9\u05C1", floatArrayOf(0f, 61f, 35f), floatArrayOf(35f, 0f, 53f, 0f), 0, 2, 2)
+    check(
+        "🌱\u05D1\u05BC\u05E9\u05C1", floatArrayOf(0f, 88f, 156f, 118f),
+        floatArrayOf(88f, 0f, 30f, 0f, 53f, 0f), 0, 2, 4, 4,
+    )
+    val empty = shaper.glyphUnits("...\u200B", 3, 1, 0, false, floatArrayOf(), floatArrayOf(), 0f) {
+        error("measured an empty run")
+    }
+    requireHybridEquals(0, empty.size, "empty run")
+}
+
 internal fun testGlyphBackgrounds() {
     // Android draws glyphs from API 31. The JVM's android.jar reports a lower level.
     val sdk = Build.VERSION::class.java.getField("SDK_INT")

@@ -864,6 +864,14 @@ class RouteStack: UINavigationController {
 }
 "#] else "typealias RouteStack = UINavigationController\n";
         hooks.route_zoom => [include_str!("../../../swift/RouteZoom.swift")];
+        hooks.shared_elements => [include_str!("../../../motion/SharedElements.swift")];
+        hooks.shared_elements && hooks.images => [r#"
+/// Until it has its own pixels, an image shows those of the one that it shares a name with.
+func lendPixels(_ view: UIView, from source: UIView) {
+  guard let view = view as? SceneImageView, view.displayedImage == nil else { return }
+  view.displayedImage = (source as? SceneImageView)?.displayedImage
+}
+"#];
         route_bar => [include_str!("../../../panes/RouteBar.swift")]
             else "typealias WindowScreen = ClockScreen\n";
         hooks.page_grounds && hooks.appearance => [include_str!("../../../swift/ClockScreen.swift")]

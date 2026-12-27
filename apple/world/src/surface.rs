@@ -5,10 +5,34 @@ use exact_game_mount::Posted;
 pub use exact_game_os_text::Face;
 use exact_game_surface::HostEvent;
 pub use exact_gpu_surface::Surface;
-use exact_gpu_surface::{Glyphs, Input, Key, Phase, Pointer};
+use exact_gpu_surface::{Glyphs, Input, Key, Phase, Pointer, Rows};
 
 /// The places of the queue that moves leave free, for the presses and keys that must end.
 const KEPT: usize = 16;
+
+/// The row geometry and UTF-16 offsets that Apple accessibility APIs use.
+#[repr(C)]
+pub struct WorldRows {
+    top: f32,
+    height: f32,
+    selected: isize,
+    selected_len: isize,
+}
+impl From<&Rows> for WorldRows {
+    fn from(rows: &Rows) -> Self {
+        let units = |text: &str| text.encode_utf16().count() as isize;
+        let (selected, selected_len) = rows.selected.as_ref().map_or((-1, 0), |range| {
+            let (before, inside) = (&rows.text[..range.start], &rows.text[range.clone()]);
+            (units(before), units(inside))
+        });
+        Self {
+            top: rows.top,
+            height: rows.height,
+            selected,
+            selected_len,
+        }
+    }
+}
 
 impl HostEvent for AppleDeviceEvent {
     fn input(&self) -> Option<Input<'_>> {
@@ -70,8 +94,14 @@ impl WorldSession {
         self.draw.request_draw();
     }
     /// The text that the surface described last, if it is a new one.
-    pub fn take_description(&self) -> Option<String> {
-        self.link.take_description()
+    pub fn take_description(&self) -> Option<Rows> {
+        self.link.take_rows()
+    }
+    /// Wakes a resting canvas when a reader starts or stops.
+    pub fn read(&self, active: bool) {
+        if self.link.read(active) {
+            self.draw.request_draw();
+        }
     }
     /// The oldest message that the surface sent and no call has taken.
     pub fn take_message(&self) -> Option<String> {

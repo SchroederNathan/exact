@@ -8,7 +8,9 @@ const IOS: Hosts = (&["ios"], "an iOS");
 const APPLE: Hosts = (&["ios", "macos"], "an iOS or macOS");
 const APPLE_AND_WEB: Hosts = (&["ios", "macos", "web"], "an iOS, macOS or web");
 
-/// What the UIKit and AppKit hosts do, some of it also in a browser.
+const APPLE_AND_ANDROID: Hosts = (&["ios", "macos", "android"], "an iOS, macOS or Android");
+
+/// What the UIKit and AppKit hosts do, some of it also in a browser or on Android.
 pub(crate) struct AppleOnly {
     hosts: Hosts,
     pub(super) used: fn(&Plan) -> bool,
@@ -17,7 +19,7 @@ pub(crate) struct AppleOnly {
     message: &'static str,
 }
 
-pub(crate) const APPLE_ONLY: [AppleOnly; 12] = [
+pub(crate) const APPLE_ONLY: [AppleOnly; 13] = [
     AppleOnly {
         hosts: APPLE,
         used: exact_core_plan::button_role,
@@ -41,6 +43,12 @@ pub(crate) const APPLE_ONLY: [AppleOnly; 12] = [
         used: exact_core_plan::input_labels,
         site: |sites| sites.input_labels,
         message: "takes no other spoken names for a button. Remove `-exact-input-labels` and keep one concise `aria-label`",
+    },
+    AppleOnly {
+        hosts: APPLE_AND_ANDROID,
+        used: exact_core_plan::button_value,
+        site: |sites| sites.button_value,
+        message: "has no value for a button. Remove `-exact-accessibility-value` and put the value into `aria-label`",
     },
     AppleOnly {
         hosts: APPLE,

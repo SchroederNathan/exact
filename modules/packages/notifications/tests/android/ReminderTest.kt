@@ -84,6 +84,8 @@ private class Session(val android: Activity = Activity()) {
     fun post(id: String): Notification = manager.shown.getValue("exact.reminder.$id")
 }
 
+private fun Result<*>.denied() = exceptionOrNull() is ExactPermissionDenied
+
 private fun Notification.opens(path: String?) {
     val open = tap.intent
     check(open.data?.text == path?.let { "https://localhost$it" }) { "opens ${open.data}" }
@@ -138,17 +140,17 @@ fun main() {
     check(allowed.asked == listOf("android.permission.POST_NOTIFICATIONS") && allowed.manager.shown.size == 1)
     for (answer in listOf(false, null)) {
         val refused = off(answer)
-        check(refused.send("a", ask = true).isFailure) { "a dropped reminder was reported as sent" }
+        check(refused.send("a", ask = true).denied()) { "a dropped reminder was reported as sent" }
         check(refused.asked.size == 1)
     }
     val lost = off(true)
     check(lost.send("a", ask = true, channel = "alarm").isFailure && lost.asked.isEmpty()) { "asked for a post that cannot show" }
     val quiet = off(true)
-    check(quiet.send("a").isFailure && quiet.asked.isEmpty()) { "asked without requestPermission" }
+    check(quiet.send("a").denied() && quiet.asked.isEmpty()) { "asked without requestPermission" }
     val muted = Session()
     muted.send("a").getOrThrow()
     muted.manager.channels.getValue("default").importance = NotificationManager.IMPORTANCE_NONE
-    check(muted.send("b").isFailure) { "a reminder on a blocked channel was reported as sent" }
+    check(muted.send("b").denied()) { "a reminder on a blocked channel was reported as sent" }
     muted.send("c", channel = "alarms").getOrThrow()
 
     val own = Session()
@@ -197,7 +199,7 @@ fun main() {
     // Android 12 has no permission to ask for.
     Build.VERSION.SDK_INT = 32
     val earlier = off(true)
-    check(earlier.send("a", ask = true).isFailure && earlier.asked.isEmpty())
+    check(earlier.send("a", ask = true).denied() && earlier.asked.isEmpty())
 
     // A later run of the app removes what an earlier one posted. It needs no permission for that.
     val later = off(null)

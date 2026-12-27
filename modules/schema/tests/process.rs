@@ -9,7 +9,7 @@ use std::{
     path::Path,
     process::Command,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc,
     },
     thread,
@@ -238,6 +238,80 @@ fn a_long_line_comes_in_parts_that_keep_their_characters() {
     assert_eq!(long, format!("a{}", "é".repeat(80_000)));
     assert_eq!(lines.len(), 5);
     assert_eq!(lines[3].2, "end");
+}
+
+#[test]
+fn a_line_of_the_greatest_length_is_one_line() {
+    let script = "line() { head -c $1 /dev/zero | tr '\\0' a; }; line 65536; echo; line 65536; printf '\\r\\n'; line 65537; echo; echo; printf end";
+    let page = Page::open(&mut Provider::default(), asks("sh", &["-c", script], None));
+    let lengths: Vec<_> = page.rest().iter().map(|line| line.2.len()).collect();
+    assert_eq!(lengths, [65_536, 65_536, 65_536, 1, 0, 3, 1]);
+}
+
+/// Set in a second process of this test, whose threads all get a signal.
+const SIGNALLED: &str = "EXACT_PROCESS_SIGNALLED";
+
+unsafe extern "C" {
+    fn signal(number: i32, handler: extern "C" fn(i32)) -> usize;
+    fn siginterrupt(number: i32, flag: i32) -> i32;
+    fn tgkill(process: i32, thread: i32, number: i32) -> i32;
+}
+
+#[test]
+fn a_signal_to_the_app_does_not_end_the_reading() {
+    if env::var_os(SIGNALLED).is_none() {
+        let mut test = Command::new(env::current_exe().unwrap());
+        test.args(["--exact", "a_signal_to_the_app_does_not_end_the_reading"]);
+        let ran = test.env(SIGNALLED, "").output().unwrap();
+        return assert!(ran.status.success(), "{ran:?}");
+    }
+    static HANDLED: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn count(_: i32) {
+        HANDLED.fetch_add(1, Ordering::SeqCst);
+    }
+    const SIGUSR1: i32 = 10;
+    // SAFETY: the handler changes an atomic alone. The second call makes system calls end early.
+    unsafe {
+        signal(SIGUSR1, count);
+        assert_eq!(siginterrupt(SIGUSR1, 1), 0);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let go = dir.path().join("go");
+    let script = "echo one; until [ -e \"$1\" ]; do sleep 0.05; done; echo two; exit 3";
+    let args = ["-c", script, "sh", go.to_str().unwrap()];
+    let page = Page::open(&mut Provider::default(), asks("sh", &args, None));
+    assert_eq!(page.next().1, "one");
+
+    let me = fs::read_link("/proc/thread-self").unwrap();
+    let me = me.file_name().unwrap().to_str().unwrap();
+    let mut others: Vec<String> = fs::read_dir("/proc/self/task")
+        .unwrap()
+        .map(|task| task.unwrap().file_name().into_string().unwrap())
+        .collect();
+    others.retain(|id| id != me);
+    let sleeps = |id: &String| {
+        let row = fs::read_to_string(format!("/proc/self/task/{id}/stat"));
+        row.map_or(true, |row| {
+            row.rsplit_once(") ").unwrap().1.starts_with('S')
+        })
+    };
+    until("each thread to wait", || others.iter().all(sleeps));
+    for id in &others {
+        let process = std::process::id() as i32;
+        // SAFETY: the call takes numbers alone.
+        assert_eq!(unsafe { tgkill(process, id.parse().unwrap(), SIGUSR1) }, 0);
+    }
+    until("each handler", || {
+        HANDLED.load(Ordering::SeqCst) == others.len()
+    });
+    // By then, a reader that took the signal for the end of the command has stopped.
+    until("each thread to wait again or end", || {
+        others.iter().all(sleeps)
+    });
+    fs::write(go, "").unwrap();
+    let rest = page.rest();
+    let rest: Vec<_> = rest.iter().map(|(_, o, text)| (&**o, &**text)).collect();
+    assert_eq!(rest, [("stdout", "two"), ("exit", "3")]);
 }
 
 #[test]

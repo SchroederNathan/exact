@@ -3,7 +3,8 @@ use exact_core_plan::AdmissionSite;
 
 fn compile(value: &str, field: &str, state: &str, store: &str) -> exact_plan::Plan {
     contract::compile(&format!(
-        r#"component App:
+        r#"fn size(a: number, b: number) -> string = `clamp(${{a}}px, 3vw, ${{b}}px)`
+component App:
   state n = 0
   state tag = "a"
 {state}  action more:
@@ -68,15 +69,18 @@ fn refusals(plan: &exact_plan::Plan) -> Vec<String> {
 fn a_calculation_without_a_reader_is_refused_at_its_property() {
     let live = "`calc(10vw + ${n}px)`";
     for (field, names) in [
-        ("padding-top", "padding-top"),
-        ("margin-top", "margin-top"),
-        ("max-height", "max-height"),
+        ("padding-top", ""),
+        ("max-height", ""),
+        ("margin", ""),
+        ("margin-top", ""),
+        ("flex-basis", ""),
+        // A gap takes a number, so no host can read a calculation there.
         ("gap", "column-gap, row-gap"),
         ("line-height", "line-height"),
     ] {
         for value in [live.into(), format!("(n == 0 ? \"24px\" : {live})")] {
             let plan = compile(&value, field, "", "");
-            if matches!(field, "padding-top" | "max-height") {
+            if names.is_empty() {
                 assert!(refusals(&plan).is_empty(), "{field}={value}");
                 assert!(exact_core_link::emit(&plan)
                     .unwrap()
@@ -99,7 +103,7 @@ fn a_calculation_without_a_reader_is_refused_at_its_property() {
         "",
     );
     assert!(refusals(&plan).is_empty());
-    let bad = live.replace("px)", "rem)");
+    let bad = live.replace("px)", "em)");
     let plan = compile(
         &format!("{bad} padding-bottom={bad}"),
         "padding-top",
@@ -113,25 +117,66 @@ fn a_calculation_without_a_reader_is_refused_at_its_property() {
     );
     for (value, refused) in [
         ("`calc(10vw + ${sum([n, 8])}px)`", 0),
-        ("`${n == 0 ? \"min(\" : \"max(\"}${n}px, 10vw)`", 1),
+        ("`${n == 0 ? \"min(\" : \"max(\"}${n}px, 10vw)`", 0),
+        ("`${n == 0 ? \"min(\" : \"max(\"}${n}em, 10vw)`", 1),
+        // The condition chooses the number and never keeps the calculation out.
+        ("(n == 0 ? \"24px\" : late)", 1),
         ("`CALC(10vw + ${n}px)`", 0),
         ("(n == 0 ? \"calc(10vw + 8px)\" : `calc(10vw + ${n}px)`)", 0),
     ] {
         assert_eq!(
-            refusals(&compile(value, "padding-top", "", "")).len(),
+            refusals(&compile(
+                value,
+                "padding-top",
+                "  derive late = `calc(10vw + ${n == 1 ? 8 : n}em)`\n",
+                ""
+            ))
+            .len(),
             refused,
             "{value}"
         );
     }
-    // A height links one live pixel term. It has no reader for another unit.
     for value in [
-        "`calc(10vw + ${n}rem)`",
-        "`${n}vw`",
+        "`calc(10vw + ${n}em)`",
+        "`calc(${n}px + ${n}px)`",
+        "`calc(${n}px * ${n}px)`",
+        "`calc(1${n}px + 1vw)`",
         "`calc(env(viewport-segment-width 1 0, 17px) + ${n}px)`",
     ] {
         let plan = compile(value, "height", "", "");
         assert_eq!(refusals(&plan).len(), 1, "{value}");
     }
+}
+
+/// A live number is the amount of any unit, or a factor.
+#[test]
+fn a_live_number_is_linked_in_each_unit() {
+    for (value, op) in [
+        ("`calc(${n}% - 8px)`", "PercentF64"),
+        ("`calc(10vw + ${n}rem)`", "Rem"),
+        ("`${n}vw`", "ViewportF64"),
+        ("`calc(${n}cqw + 1px)`", "Container"),
+        ("`calc(100% / ${n})`", "Number"),
+        ("`calc(${n} * 8px)`", "Number"),
+    ] {
+        let plan = compile(value, "height", "", "");
+        assert_eq!(refusals(&plan), [""; 0], "{value}");
+        let links = exact_core_link::emit(&plan).unwrap();
+        assert!(links.contains(&format!("Op::{op}(")), "{value}");
+        assert!(links.contains("Op::Input("), "{value}");
+    }
+    for (value, refused) in [
+        ("`${n}vw`", 0),
+        ("`calc(${n}cqw + 1px)`", 1),
+        ("`calc(${n}lh + 1px)`", 1),
+    ] {
+        let plan = compile(value, "font-size", "", "");
+        assert_eq!(refusals(&plan).len(), refused, "{value}");
+    }
+    // Both calculations begin alike.
+    let value = "(n == 0 ? `calc(10vw + ${n}px)` : `calc(10vw + ${n}rem)`)";
+    let links = exact_core_link::emit(&compile(value, "width", "", "")).unwrap();
+    assert!(links.contains("Op::InputPx") && links.contains("Op::Input("));
 }
 
 /// The condition contains a call, so the values are not a closed choice.
@@ -181,15 +226,23 @@ fn a_size_the_source_writes_is_linked_whatever_chooses_it() {
     }
 }
 
-/// The host's column decides a theme length, and only a literal declaration asks for it.
+/// A chosen theme length has the value of a literal declaration. Both Apple hosts open a session
+/// in the web column.
 #[test]
-fn a_theme_length_behind_a_call_is_refused_on_apple_hosts() {
-    let value = "(tag.length > 8 ? \"space.sm\" : \"space.md\")";
-    let plan = compile(value, "padding-top", "", "");
-    let (mac, _) = exact_core_link::appkit_presenter_refusals(&plan, false);
-    assert_eq!(mac.len(), 1);
-    exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap_err();
-    exact_core_link::emit_android(&plan).unwrap();
+fn a_theme_length_behind_a_call_is_linked_in_the_column_of_the_session() {
+    let value = "(tag.length > 8 ? \"space.lg\" : \"4px\")";
+    let state = "  state kept = \"4px\"\n";
+    for (field, value) in [("padding-top", value), ("gap", value), ("width", "kept")] {
+        let plan = compile(value, field, state, "    kept = \"space.lg\"\n");
+        assert_eq!(refusals(&plan), [""; 0], "{field}");
+        for links in [
+            exact_core_link::emit_uikit(&plan, false, false, true, false),
+            exact_core_link::emit_appkit(&plan, false, false, true, true),
+        ] {
+            let arm = format!("Some(\"space.lg\") => Some(Set(Length({})))", 24 * 64);
+            assert!(links.unwrap().contains(&arm), "{field}");
+        }
+    }
     // An open line height reads the words of literal declarations.
     for (other, refused) in [("20px", 1), ("space.sm", 0)] {
         let value = format!(
@@ -324,50 +377,133 @@ fn a_text_kept_in_state_is_not_refused() {
     }
 }
 
+/// Each text that the pieces of a length can form has a reader of its own.
 #[test]
-fn a_reader_that_another_node_links_serves_the_same_property() {
-    for (field, value, other) in [
+fn a_length_joined_from_pieces_links_every_text_it_can_have() {
+    let state = r#"  state big = false
+  state name = "min"
+  state held = "8px"
+  derive gutter = "max(0px, calc((100% - 480px) / 2))"
+  derive edge = big ? "0px" : gutter
+  derive live = `max(${n}px, 1vw)`
+  derive head = "calc(20vw - "
+  derive tail = `${n}px)`
+"#;
+    let store = "    name = \"max\"\n    held = `calc(1vw + ${n}px)`\n";
+    for (value, texts) in [
         (
-            "padding-top",
-            "`calc(10vw + ${n == 0 ? 8 : 16}px)`",
-            "(n == 0 ? \"calc(10vw + 8px)\" : \"calc(10vw + 16px)\")",
-        ),
-        ("margin-top", "size(n == 0 ? 8 : 12, 20)", "size(8, 20)"),
-        ("height", "`calc(10vw + -${n}px)`", "`calc(10vw + ${n}px)`"),
-        (
-            "height",
-            "`min(${n == 0 ? \"8px\" : \"16px\"}, calc(20vw + 3rem))`",
-            "`min(${n}px, calc(20vw + 3rem))`",
+            "`calc(max(0px, env(safe-area-inset-right) - ${edge}) + 16px)`",
+            &["calc(max(0px, env(safe-area-inset-right) - 0px) + 16px)",
+              "calc(max(0px, env(safe-area-inset-right) - max(0px, calc((100% - 480px) / 2))) + 16px)"][..],
         ),
         (
-            "height",
-            "`min(${n}px, ${n == 0 ? \"calc(20vw + 3rem)\" : \"calc(20vw + 3rem)\"})`",
-            "`min(${n}px, calc(20vw + 3rem))`",
+            "`calc(${big ? \"1rem\" : \"4vw\"} - 4px)`",
+            &["calc(1rem - 4px)", "calc(4vw - 4px)"],
         ),
+        (
+            "`calc(${big ? \"1rem\" : `${n}px`} - 4vw)`",
+            &["calc(1rem - 4vw)", "\"calc(\", \"px - 4vw)\""],
+        ),
+        ("`min(${live}, 50%)`", &["\"min(max(\", \"px, 1vw), 50%)\""]),
+        ("`${head}${tail}`", &["\"calc(20vw - \", \"px)\""]),
+        (
+            "`${name}(${n}px, 10vw)`",
+            &["\"min(\", \"px, 10vw)\"", "\"max(\", \"px, 10vw)\""],
+        ),
+        (
+            "`min(${held}, 50%)`",
+            &["min(8px, 50%)", "\"min(calc(1vw + \", \"px), 50%)\""],
+        ),
+        ("`calc(10vw + -${n}px)`", &["\"calc(10vw + \", \"px)\""]),
+        // The source writes the upper bound, which leaves one live number.
+        ("size(n, 20)", &["\"clamp(\", \"px, 3vw, 20px)\""]),
     ] {
-        let derive = format!("  derive late = {value}\n");
-        let plan = |value: &str| {
-            let app = "component App:\n  state n = 0\n";
-            let size = "fn size(a: number, b: number) -> string = `clamp(${a}px, 3vw, ${b}px)`\n";
-            let source = format!(
-                r#"{size}{app}{derive}  action more:
-    n = n + 1
+        for field in ["height", "margin-top"] {
+            let plan = compile(value, field, state, store);
+            assert_eq!(refusals(&plan), [""; 0], "{field}={value}");
+            let links = exact_core_link::emit(&plan).unwrap();
+            for text in texts {
+                assert!(links.contains(text), "{field}={value}: {text}");
+            }
+        }
+    }
+    // A recursive write has no last text.
+    let store = "    held = `calc(${held} + 1px)`\n";
+    let plan = compile("`min(${held}, 50%)`", "height", state, store);
+    assert_eq!(refusals(&plan).len(), 1);
+}
+
+/// A guard excuses only the texts it can keep out, not a piece that stands beside them.
+#[test]
+fn a_guarded_piece_does_not_hide_a_text_without_a_reader() {
+    let state = r#"  state big = false
+  state held = "8px"
+  derive kept = big ? "1em" : "2px"
+"#;
+    let store = "    held = \"9px\"\n";
+    for (value, refused) in [
+        ("`calc(${big ? kept : \"3px\"} + 1vw)`", 0),
+        ("`calc(10vw + ${big ? held : `${n}em`})`", 1),
+        ("`calc(${big ? held : \"1px\"} + ${n}em)`", 1),
+        ("(big ? \"3px\" : `calc(${held} + ${n}em)`)", 1),
+        ("`calc(${held} + ${big ? \"1em\" : \"2px\"})`", 1),
+        // One of the texts is no length, so the parts have to be readable.
+        ("`${big ? \"bad\" : \"calc(\"}${n}px + 1vw)`", 1),
+    ] {
+        let plan = compile(value, "height", state, store);
+        assert_eq!(refusals(&plan).len(), refused, "{value}");
+    }
+}
+
+/// A component's action prop passes its arguments behind those bound at the use.
+#[test]
+fn a_length_that_an_action_prop_passes_is_linked() {
+    for (unit, refused) in [("vw", 0), ("em", 1)] {
+        let source = format!(
+            r#"component App:
+  state n = 1
+  state size = "1px"
+  action keep(head: string, end: string):
+    size = head + end
   view:
     column:
-      button "More" press=more
-      column {field}={value}:
-        text "Row"
+      Pick(end=`${{n}}px)`, pick=keep("calc(2{unit} - "))
+      view height=size
+component Pick(end: string, pick: action(string)):
+  view:
+    button "Pick" press=pick(end)
 "#
-            );
-            contract::compile(&source).unwrap()
-        };
-        assert_eq!(
-            refusals(&plan("late")).len(),
-            usize::from(field != "padding-top"),
-            "{field}={value}"
         );
-        let both = format!("late:\n        text \"Row\"\n      column {field}={other}");
-        assert_eq!(refusals(&plan(&both)), [""; 0], "{field}={value}");
+        let plan = contract::compile(&source).unwrap();
+        assert_eq!(refusals(&plan).len(), refused, "{unit}");
+        if refused == 0 {
+            let links = exact_core_link::emit(&plan).unwrap();
+            assert!(links.contains("\"calc(2vw - \", \"px)\""));
+        }
+    }
+}
+
+/// The host passes the reply of a mutation, so the source does not write every text.
+#[test]
+fn a_length_joined_with_a_reply_is_refused() {
+    let reply = r#"component App:
+  state size = "1px"
+  mutation saved as shape string then landed
+  action save:
+    send saved = store()
+  action landed(end: string):
+    size = "calc(2vw - " + end
+  view:
+    column height=size:
+      button "Save" press=save
+"#;
+    // A press that writes its text does not answer for the reply.
+    let both = reply.to_owned() + "      button \"Set\" press=landed(\"4px)\")\n";
+    for source in [reply, &both] {
+        for (end, refused) in [("+ end", 1), ("+ \"4px)\"", 0)] {
+            let plan = contract::compile(&source.replace("+ end", end)).unwrap();
+            assert_eq!(refusals(&plan).len(), refused, "{source}");
+        }
     }
 }
 
@@ -441,7 +577,7 @@ fn an_app_that_reads_its_platform_can_keep_a_calculation_for_the_web() {
     ] {
         for (property, web, own, refused) in [
             ("padding-top", "`calc(10vw + ${n}px)`", "`${n}px`", 0),
-            ("margin-top", "`calc(10vw + ${n}px)`", "`${n}px`", refused),
+            ("margin-top", "`calc(10vw + ${n}em)`", "`${n}px`", refused),
             ("height", &unheld, "`${n}px`", refused),
             ("height", live, "`${n}px`", refused),
             // A product links every value of a closed choice before it can start.

@@ -106,7 +106,7 @@ test('WebSocket admission checks the origin, request headers and owner',()=>{
       expect(bad.exitCode).toBe(1);
       expect(bad.stdout.toString()).toContain(why);
     }
-    for(const host of ['windows','ios','macos','android','linux']){
+    for(const host of ['windows','android','linux']){
       expect(check(socketApp(origin),undefined,host).stdout.toString()).toContain('WebSocket');
     }
   }finally{rmSync(root,{recursive:true,force:true});}

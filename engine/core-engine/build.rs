@@ -126,6 +126,12 @@ fn main() {
     // Origin cannot receive copies of pasted or dropped files.
     println!("cargo:rerun-if-env-changed=EXACT_ORIGIN_CODE");
     let uikit = enabled("NATIVE") && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios");
+    println!("cargo:rustc-check-cfg=cfg(exact_route_flights)");
+    if (uikit && enabled("SHARED_ELEMENTS"))
+        || (!product && !enabled("ANDROID_CANVAS") && !enabled("HOST_APPKIT"))
+    {
+        println!("cargo:rustc-cfg=exact_route_flights");
+    }
     if (enabled("HOST_APPKIT") || uikit)
         && (!product || enabled("CORE_DYNAMIC"))
         && env::var_os("EXACT_ORIGIN_CODE").is_none()

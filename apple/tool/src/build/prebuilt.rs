@@ -725,6 +725,8 @@ pub(super) fn stamp_with<'a>(
         app_fonts,
         &manifest,
     )?
+    .with_languages(app, &manifest)
+    .map_err(|error| Failure::check(error.message))?
     .with_protocol_routes(exact_module_schema::local::protocol_routes(app)?);
     opts.app_accent = exact_core_link::app_accent(&plan);
     opts.start_location = opts.start_location.filter(|_| plan.router.is_some());

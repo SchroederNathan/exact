@@ -104,7 +104,7 @@ pub(super) fn attach(
         if !captured {
             *bridge += "const uint8_t *exact_session_surface_args(void *, uint32_t, uint32_t, size_t *, uint32_t *);\n";
         }
-        for name in ["SurfaceView", "TouchInput"] {
+        for name in ["SurfaceView", "TouchInput", "TouchReader"] {
             sources.push(root.join(format!("apple/surface/swift/{name}.swift")));
         }
     }

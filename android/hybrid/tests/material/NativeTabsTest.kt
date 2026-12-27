@@ -104,12 +104,13 @@ class NativeTabsTest {
 
     @Test fun onlyTheProjectedRowMovesToMaterial() {
         root.sync()
-        check(!row.nativeControl && root.childCount == 1)
+        check(!row.nativeControl && scene.isDrawn(row) && root.childCount == 1)
         scene.tabBar = row.id
         root.sync()
         layout(0)
         val bar = root.getChildAt(1) as BottomNavigationView
         check(row.nativeControl && page.bottom == bar.top && bar.bottom == root.height)
+        check(!scene.isDrawn(row)) { "A page that slides would leave the bar behind" }
         check(bar.selectedItemId == 10 && bar.menu.getItem(0).icon != null)
         val next = bar.findViewById<View>(20)
         scene.nodes.getValue(20).testId = "tab-week"

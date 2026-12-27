@@ -12,11 +12,11 @@ import java.nio.ByteOrder
 private const val HEARS_KEYS = 1 shl 14
 private val STEPS = listOf(AccessibilityAction.ACTION_SCROLL_FORWARD, AccessibilityAction.ACTION_SCROLL_BACKWARD)
 
-private fun <T> expect(expected: T, actual: T, what: String) =
+internal fun <T> expect(expected: T, actual: T, what: String) =
     check(expected == actual) { "$what: expected $expected, got $actual" }
 
 /** The app publishes one row of a node again. */
-private fun SceneState.publish(id: Int, mask: Int, row: ByteBuffer.() -> Unit) {
+internal fun SceneState.publish(id: Int, mask: Int, row: ByteBuffer.() -> Unit) {
     val buf = ByteBuffer.allocate(128).order(ByteOrder.LITTLE_ENDIAN)
     buf.putLong(revision + 1).putInt(generation).put(0).putInt(1).putInt(roots.single())
     // Nothing is removed or renewed, and one node changes.

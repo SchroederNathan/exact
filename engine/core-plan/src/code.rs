@@ -899,7 +899,7 @@ mod domain {
     }
 
     // Persisted or host-supplied state can start outside the authored choices.
-    pub(crate) fn external_slot(p: &Plan, slot: SlotsId) -> bool {
+    pub fn external_slot(p: &Plan, slot: SlotsId) -> bool {
         p.surface == "terminal" || host_supplied(p, slot)
     }
 
@@ -932,12 +932,10 @@ mod domain {
 }
 
 pub use domain::{
-    display_toggles, literal_numbers, literal_values, optional_displays, plain_list_border,
-    result_has, result_literals,
+    display_toggles, external_slot, literal_numbers, literal_values, optional_displays,
+    plain_list_border, result_has, result_literals,
 };
-pub(crate) use domain::{
-    external_slot, local_display_guard, scheme_match, value_expr, values as binding_values,
-};
+pub(crate) use domain::{local_display_guard, scheme_match, value_expr, values as binding_values};
 
 pub(crate) use scalar::{boolean_choice, filter_choice};
 #[cfg(not(exact_core_no_std))]

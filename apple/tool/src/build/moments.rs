@@ -15,6 +15,7 @@ const MOMENTS: [(&str, &str, &[&str]); 7] = [
         "closeLinkedHosts",
         HOST,
         &[
+            "closeSharedElements(host)",
             "closeDeliveryHost(host)",
             "closeRowRasterHost(host)",
             "closeWorkerHost(host)",

@@ -55,6 +55,9 @@ pub fn host_note(name: &str) -> Option<&'static str> {
         "-exact-accessibility-activation-point" => Some(
             "Where a double tap and hold of VoiceOver on iOS starts in this element, in the form of `transform-origin`: `-exact-accessibility-activation-point=\"80% 50%\"`. Without it, the touch starts in the middle.",
         ),
+        "-exact-accessibility-value" => Some(
+            "The current value of a button for screen readers on iOS, macOS and Android. Use `button value aria-label=\"Edit reading for 生\" -exact-accessibility-value=value press=edit`. An empty string clears the value.",
+        ),
         "-exact-input-labels" => Some(
             "The names that Voice Control takes for a button on iOS and macOS, in order: `-exact-input-labels=[\"Play pronunciation\", \"Listen\"]`. The first one is shown. VoiceOver keeps the button's own name, and an empty list gives that name back to Voice Control.",
         ),
@@ -343,7 +346,7 @@ pub fn tag_note(name: &str) -> Option<&'static str> {
 }
 
 /// A link offer binds these public field names to private kernel columns.
-pub const TRANSFER_FIELDS: [(&str, PropId); 7] = [
+pub const TRANSFER_FIELDS: [(&str, PropId); 8] = [
     ("text", PropId::TransferText),
     ("html", PropId::TransferHtml),
     ("type", PropId::TransferType),
@@ -351,6 +354,7 @@ pub const TRANSFER_FIELDS: [(&str, PropId); 7] = [
     ("pictures", PropId::TransferPictures),
     ("files", PropId::TransferFiles),
     ("names", PropId::TransferNames),
+    ("effectAllowed", PropId::TransferEffect),
 ];
 
 /// The open set of tags: app modules and declared package views.

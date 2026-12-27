@@ -7,6 +7,7 @@ import android.graphics.Canvas;
 import android.graphics.Insets;
 import android.os.SystemClock;
 import android.view.MotionEvent;
+import android.view.View;
 import android.view.WindowInsets;
 import exact.android.images.ImageStore;
 import java.util.ArrayList;
@@ -289,6 +290,99 @@ final class PullRefreshTest {
         }
     }
 
+    /** The list is too short to scroll, and a native view that takes every touch fills it. */
+    private final class OverNativeView {
+        final List<Integer> heard = new ArrayList<>();
+        final ExactNativeContainer container = new ExactNativeContainer(canvas.getContext());
+
+        OverNativeView(SceneNode parent) {
+            list.setContentHeight(20);
+            var node = new SceneNode(5);
+            node.setKind(KIND_NATIVE_VIEW);
+            node.setParentId(parent.getId());
+            node.setWidth(400);
+            node.setHeight(700);
+            scene.getNodes().put(5, node);
+            scene.setTrackNativeViews(true);
+            parent.setChildren(new int[]{5});
+            var route = new NativeHandoff(scene, canvas, 5);
+            container.setHandoff(route);
+            container.setForwardTouchToCanvas(route::forward);
+            container.setSizeForTest(400, 700);
+            container.addView(new View(canvas.getContext()) {
+                @Override public boolean onTouchEvent(MotionEvent event) {
+                    heard.add(event.getActionMasked());
+                    return true;
+                }
+            });
+        }
+
+        void send(int action, float y) {
+            var event = MotionEvent.obtain(1, now, action, 80, y, 0);
+            container.dispatchTouchEvent(event);
+            event.recycle();
+        }
+
+        /** Drags by this much in two steps. Returns whether the view kept the whole drag. */
+        boolean keeps(float by, Runnable beforeSlop) {
+            heard.clear();
+            send(ACTION_DOWN, 300);
+            beforeSlop.run();
+            send(ACTION_MOVE, 300 + by / 2);
+            send(ACTION_MOVE, 300 + by);
+            send(ACTION_UP, 300 + by);
+            return heard.equals(List.of(ACTION_DOWN, ACTION_MOVE, ACTION_MOVE, ACTION_UP));
+        }
+
+        boolean keeps(float by) {
+            return keeps(by, () -> {});
+        }
+    }
+
+    private static void aNativeViewInAShortListGivesUpOnlyAPull() {
+        var test = new PullRefreshTest();
+        var view = test.new OverNativeView(test.list);
+        check(view.keeps(-300), "the list took a drag up");
+        test.asks(0, "a drag up");
+        check(!view.keeps(300), "the view kept a pull");
+        test.asks(1, "a pull from a native view");
+        check(view.keeps(300), "the list took a pull before the app answered");
+        test.answer(true);
+        check(view.keeps(300), "the list took a pull while the app refreshes");
+        test.asks(1, "pulls before the refresh ended");
+        test.refreshing(false);
+        test.list.setFlags(FLAG_SCROLLS | FLAG_REFRESH | FLAG_DISABLED);
+        check(view.keeps(300), "a disabled list took a pull");
+        test.list.setFlags(FLAG_SCROLLS);
+        check(view.keeps(300), "a list without `refresh` took a pull");
+        test.asks(1, "a list that cannot be pulled");
+
+        // The same finger can pull once the refresh ends, as it can from the canvas.
+        for (boolean fromView : new boolean[]{false, true}) {
+            var ended = new PullRefreshTest();
+            ended.list.setContentHeight(20);
+            ended.refreshing(true);
+            if (fromView) {
+                var over = ended.new OverNativeView(ended.list);
+                check(!over.keeps(300, () -> ended.refreshing(false)), "the view kept a pull after the refresh");
+            } else {
+                ended.send(ACTION_DOWN, 80, 100, false);
+                ended.refreshing(false);
+                ended.move(250);
+                ended.move(400);
+                ended.lift();
+            }
+            ended.asks(1, "a refresh that ended under the finger, from a view: " + fromView);
+        }
+
+        // The nearest scroller with `refresh` answers for those around it.
+        var nested = new PullRefreshTest();
+        var inner = nested.inner(700, 20);
+        inner.setFlags(FLAG_SCROLLS | FLAG_REFRESH | FLAG_REFRESHING);
+        check(nested.new OverNativeView(inner).keeps(300), "an outer list took a pull from a busy inner one");
+        nested.asks(0, "a busy inner list");
+    }
+
     private static void showsWhatTheAppStarts() {
         var test = new PullRefreshTest();
         test.refreshing(true);
@@ -401,6 +495,7 @@ final class PullRefreshTest {
         startsOnlyAtTheTop();
         anInnerScrollerGoesFirst();
         aShortListObeysTouchAction();
+        aNativeViewInAShortListGivesUpOnlyAPull();
         showsWhatTheAppStarts();
         drawsTheRing();
         answersToAnAccessibilityAction();

@@ -1188,10 +1188,10 @@ fn a_call_starts_only_a_program_that_the_grant_names() {
         programs: ["git".to_owned()].into(),
         ..Default::default()
     };
+    let requires = GrantSpec::Capability {
+        name: PROCESS_RUN.into(),
+    };
     let starts = |grants: &SessionGrants, program: &str| {
-        let requires = GrantSpec::Capability {
-            name: PROCESS_RUN.into(),
-        };
         let args = [(PROGRAM.to_owned(), Json::from(program))].into();
         grants.check_spec(&requires, &args)
     };
@@ -1206,4 +1206,35 @@ fn a_call_starts_only_a_program_that_the_grant_names() {
         starts(&SessionGrants::default(), "git"),
         Err(DoorError::GrantDenied { .. })
     ));
+    for args in [
+        json!({}),
+        json!({ PROGRAM: ["git"] }),
+        json!({ PROGRAM: null }),
+    ] {
+        let args = serde_json::from_value(args).unwrap();
+        assert!(matches!(
+            grants.check_spec(&requires, &args),
+            Err(DoorError::InvalidArgument { field, .. }) if field == PROGRAM
+        ));
+    }
+
+    let mut schema = door_test_schema();
+    schema.slices[0].grants = vec![requires];
+    let available = |grants| {
+        let schemas = vec![schema.clone()];
+        let mut door = ModuleDoor::new(1, 1, Target::Ios, schemas, grants, false).unwrap();
+        let (binding, permission) = (Binding::Double, PermissionState::Granted);
+        let slices = ["core".to_owned()].into();
+        door.bind_package("@exact/demo", "default", binding, slices, true, permission)
+            .unwrap();
+        let state = door.availability("@exact/demo", "core", &BTreeMap::new());
+        state.is_callable()
+    };
+    let nothing_named = SessionGrants {
+        programs: BTreeSet::new(),
+        ..grants.clone()
+    };
+    assert!(available(grants));
+    assert!(!available(nothing_named));
+    assert!(!available(SessionGrants::default()));
 }

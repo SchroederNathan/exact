@@ -250,6 +250,7 @@ impl Selected {
         self.config.timer_delays = crate::selection::timer_delays(plan, self.config.any_expression);
         self.config.button_hints = selection::control_hints(plan);
         self.config.access_options = exact_core_plan::access_options(plan);
+        self.config.uikit.shared_elements = exact_core_plan::shared_elements(plan);
         let per_app = standalone && !matches!(self.own, Some(Own::Seed | Own::DynamicCore));
         self.config.uikit.button_metrics = per_app && super::button_metrics::sized(plan);
         self.config.uikit.remote_tab_icons =
@@ -793,6 +794,10 @@ mod orientationlock_tests;
 #[cfg(test)]
 #[path = "audio_tests.rs"]
 mod audio_tests;
+
+#[cfg(test)]
+#[path = "beside_drawing_tests.rs"]
+mod beside_drawing_tests;
 
 #[cfg(test)]
 #[path = "hatches_tests.rs"]

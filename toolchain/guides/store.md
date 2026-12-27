@@ -310,6 +310,11 @@ group in `com.apple.security.application-groups`. An app prepared with
 `ios` is signed with exactly that list. An imported `ios-archive` must
 carry every listed group and may carry others.
 
+If `host.ios.mailClient` is `true`, the profile must set
+`com.apple.developer.mail-client` to `true`. Apple grants this entitlement
+on request. Register `mailto` in every build. The publisher checks both
+the scheme and the entitlement in the archive and the exported app.
+
 If you prepare the input with `ios` and the app's `grants` include
 `notifications.push`, the profile must set `aps-environment` to
 `production`. If an `ios` input links an app-owned provider that

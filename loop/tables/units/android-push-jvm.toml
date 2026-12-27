@@ -1,4 +1,4 @@
-check = "cargo test -p exact-android-tool --lib -- --ignored --nocapture --exact native_views_tests::push_through_generated_calls native_views_tests::only_an_iframe_with_a_tab_setting_links_webkit native_views_tests::scanner::the_view_reports_the_codes_of_a_picture_once native_views_tests::maps::the_view_follows_the_app_and_frees_its_surface"
+check = "cargo test -p exact-android-tool --lib -- --ignored --nocapture --exact native_views_tests::push_through_generated_calls native_views_tests::only_an_iframe_with_a_tab_setting_links_webkit native_views_tests::scanner::the_view_reports_the_codes_of_a_picture_once native_views_tests::maps::the_view_follows_the_app_and_frees_its_surface native_views_tests::maps::the_points_of_a_file_follow_the_filter_and_take_presses"
 
 builds = "Cargo compiles the Android tool. The test resolves the archives of Firebase, AndroidX WebKit, ZXing and MapLibre with Gradle and compiles the staged Kotlin."
 exclusive = ["build-directory"]

@@ -940,6 +940,17 @@ pub fn window() -> Options<GuideGame> {
 
 To time the same route, run `--seconds 20 --input FILE` in a window or add `--offscreen`. Use a start without a persistent store and a script of device events only. The script replaces physical input. Each event reaches its tick even when one frame spans several ticks. Allow time to run past the last event. To check the final simulation hash, repeat with `--held --input FILE --ticks N --hash`, using the reported tick for `N` and the printed `--size` and `--scale`. Keep the window size fixed because pointer positions are in pixels. For display pacing, use a Metal window on a Mac with the game's shader bundle supplied through `Start::shaders`. Read `between confirmed frames, ms` for intervals on the display clock. A frame that never appeared lengthens the interval around it, because the previous picture stayed on the screen. The report leaves out an interval if a turn in it had nothing to draw, or if the game was suspended or its window hidden during it, even between turns. If no interval remains, the report prints `display pacing unavailable` and the reason.
 
+### Android below API 33
+
+If your app declares a game under `worlds`, its minimum Android version defaults to API 33. Set `host.android.minSdkVersion` to `30` in `app.json` to include Android 11. Choose an integer from 30 through 36 supported by your NDK. The app still requires ARM64 and Vulkan 1.1. The standalone `game.apk` built by [`exact-android-tool game`](guide/CRATES.md) requires API 33.
+
+| System | What changes for the game |
+|---|---|
+| Below API 33 | The display reports the frame start time. The game uses a target one sixtieth of a second later. |
+| Below API 31 | Game text can be missing when it needs the system font. Pack a glyph set for consistent text. Touch, key and controller times have millisecond precision. |
+
+On the Android 10 emulator the controls can appear while the game stays blank on launch. Android 11 is the earliest version verified to draw the board on repeated cold starts.
+
 ## 16. When it is slow or large
 
 Run `./game inspect --report --json` for each screenshot's final frame. In `shots[].render_workload`, `render_passes` and `draws` count submitted commands. `direct_indices` and `direct_vertices` count indexed and nonindexed inputs respectively, multiplied by instances. The `indirect_draws` subset has unknown input counts. For animated models, `./game inspect --report` shows current and peak slots, the limit and the number of owners drawing in their rest pose because the slots ran out. When slots open up, waiting owners resume automatically. Read `shots[].look_report.capacities` for each pool and `rejections` for counts by producer and code. Each retained `ModelLook` uses one slot, including rigid scenery and view overlays. The peak covers all views since the producer was created. To fix `A-animate-capacity`, raise the instance capacity in `animated_models` or `socket_models`, or retain fewer owners. Each extra slot reserves 48 GPU bytes per configured matrix row. Socket models also reserve 64 GPU bytes per slot. For timing, measure renderer `sync` and `frame` separately. Check scenario budgets and core counters for row writes, propagation and page copies, and the delivery build for code, data and compressed bytes.

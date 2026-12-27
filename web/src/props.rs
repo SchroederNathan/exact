@@ -133,8 +133,8 @@ pub(crate) fn disposition(id: PropId) -> Disposition {
         P::LiftInset | P::LiftRadius | P::LiftBackground =>
             NotYet("link lifts require browser drag delivery"),
         P::Draggable | P::TransferText | P::TransferHtml | P::TransferType | P::TransferData
-        | P::TransferPictures | P::TransferFiles | P::TransferNames =>
-            NotYet("link transfers require browser drag delivery"),
+        | P::TransferPictures | P::TransferFiles | P::TransferNames | P::TransferEffect =>
+            NotYet("link transfers require browser drag delivery. Put a button beside the link, such as Move or Copy"),
         P::Springload =>
             Inert("the browser owns drag navigation for ordinary links"),
         P::SearchBarPlacement | P::SearchScopeActivation => Inert("the page shows the authored control"),
@@ -324,7 +324,7 @@ pub(crate) fn disposition(id: PropId) -> Disposition {
         P::Partition | P::MessageOrigins | P::AppleAllowsBackForwardNavigationGestures | P::AppleAllowsMagnification | P::AppleInactiveSchedulingPolicy |
         P::Orientationlock |
         P::ParagraphDirs | P::NavigationHistory | P::ReturnPresses | P::SystemBarsHidden |
-        P::AccessibilityDefaultFocus | P::AccessibilityInputLabels | P::AccessibilityActivationPoint | P::ButtonRole | P::NeutralValue | P::Severity | P::Alpha |
+        P::AccessibilityDefaultFocus | P::AccessibilityInputLabels | P::AccessibilityActivationPoint | P::AccessibilityValue | P::ButtonRole | P::NeutralValue | P::Severity | P::Alpha |
         P::SvgRelativeFontWeight | P::GlassInteractive | P::Tip | P::TipMessage |
         P::TipImage | P::TipDone => Behaviour("this property needs host behaviour beyond an HTML attribute"),
     }

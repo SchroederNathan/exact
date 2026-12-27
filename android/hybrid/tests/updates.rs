@@ -260,11 +260,9 @@ fn the_update_client_compiles_and_passes_on_the_jvm() {
             .success());
     };
 
-    javac(
-        &[&android],
-        &shell,
-        &walk(&hybrid.join("../shell/java"), "java"),
-    );
+    let mut java = walk(&hybrid.join("../shell/java"), "java");
+    java.extend(walk(&hybrid.join("tests/jvm/webkit_stubs"), "java"));
+    javac(&[&android], &shell, &java);
     // The host with updates and every other optional part.
     let mut kt = walk(Path::new(HOST), "kt");
     kt.retain(|path| !path.to_str().unwrap().ends_with("Stub.kt"));

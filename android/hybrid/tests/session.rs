@@ -1134,6 +1134,44 @@ fn a_spinbutton_hears_the_arrow_keys_and_publishes_its_value() {
     assert!(!key(&mut mirror, "ArrowDown", 3));
 }
 
+#[cfg(exact_access_options)]
+#[test]
+fn the_value_of_a_button_reaches_the_presenter() {
+    let plan = compile_plan(
+        r#"component App:
+  state reading = "せい"
+  action edit:
+    reading = reading == "せい" ? "なま" : ""
+  view:
+    column:
+      button reading press=edit title="A tip" aria-label="Edit reading for 生" -exact-accessibility-value=reading testId="edit"
+      button "Next" press=edit title="Another tip" testId="next"
+      input value="" placeholder="A reading" aria-label="Search" testId="search"
+"#,
+    );
+    let viewport = Viewport {
+        width: 390.,
+        height: 844.,
+        font: 16.,
+    };
+    let mut session =
+        Session::boot(&plan, 1, viewport, SafeAreaInsets::default(), FixedMeasure).unwrap();
+    let mut mirror = wire::Mirror::default();
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    let ids = ["edit", "next", "search"].map(|name| mirror.by_test_id(name).unwrap());
+    for (time, value) in ["\u{1}せい", "\u{1}なま", ""].into_iter().enumerate() {
+        let texts = ids.map(|id| mirror.nodes[&id].placeholder.as_str());
+        assert_eq!(texts, [value, "", "A reading"]);
+        assert_eq!(mirror.nodes[&ids[0]].label, "Edit reading for 生");
+        if !value.is_empty() {
+            let generation = mirror.nodes[&ids[0]].generation;
+            assert!(session.press(mirror.revision, ids[0], generation, time as u64 + 1));
+            let delta = mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+            assert!(!delta.whole);
+        }
+    }
+}
+
 #[cfg(exact_access_sets)]
 #[test]
 fn the_numbers_of_an_apps_own_list_box_reach_the_presenter() {

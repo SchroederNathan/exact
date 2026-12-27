@@ -40,7 +40,8 @@ fn reached(plan: &Plan) -> impl Iterator<Item = (&str, &str, &str, &str)> {
                 "core",
                 extension
                     .strip_prefix(local::maps::CAMERA)
-                    .or_else(|| extension.strip_prefix(local::maps::OVERLAYS)),
+                    .or_else(|| extension.strip_prefix(local::maps::OVERLAYS))
+                    .or_else(|| extension.strip_prefix(local::maps::POINTS)),
             ),
             _ => {
                 let view = local::standard_view(provider)?;
@@ -288,6 +289,15 @@ fn check_target_with(
     }
     if matches!(target, "android" | "web") && picks_map_type(plan) {
         let message = "`mapType` picks a MapKit look and needs iOS or macOS. On Android and the web, the style file of `styleUrl` sets the look.";
+        return Err(vec![name_error(
+            "contract-view-prop",
+            message.into(),
+            Span::default(),
+        )]);
+    }
+    let points = local::maps::Level::of(plan) == local::maps::Level::Points;
+    if points && matches!(target, "ios" | "macos") {
+        let message = "`map-points` needs Android or the web. On iOS and macOS, draw the places that `onregionchange` shows, up to about 200, with `map-marker`.";
         return Err(vec![name_error(
             "contract-view-prop",
             message.into(),

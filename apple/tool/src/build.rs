@@ -166,7 +166,7 @@ pub(crate) mod sharing;
 mod swift_flags;
 mod swift_hooks;
 mod swift_link;
-mod watch;
+pub(crate) mod watch;
 #[cfg(test)]
 use launch_link_tests::plist;
 pub use paths::{build_scroll_only_automation_seed, catalogue_archive, fold_sdk_source};

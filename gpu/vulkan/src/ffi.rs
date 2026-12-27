@@ -26,6 +26,9 @@ mod legacy_barriers;
 #[cfg(target_os = "android")]
 pub(super) mod pacing;
 mod pipelines;
+#[cfg(any(target_os = "android", test))]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod platform;
 pub(crate) mod present_draw;
 #[cfg(all(test, feature = "corpus"))]
 pub(crate) use pipelines::{Call, Turn, cpu};

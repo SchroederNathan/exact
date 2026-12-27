@@ -20,12 +20,26 @@ func closeEventStreams(_ view: SessionView) {
   objc_setAssociatedObject(view, streamsKey, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
 }
 
+/// What the engine hears. The number is the input's kind at the engine's boundary.
+enum StreamInput: UInt32 {
+  case open, bytes, closed, idle, failed, message, sent, refused
+}
+
+/// One connection, which tells its owner what it hears until it is cancelled.
+protocol StreamConnection: AnyObject {
+  func open(_ client: URLSession, _ request: URLRequest)
+  /// The engine has read the last piece.
+  func read()
+  func send(_ text: String)
+  func cancel()
+}
+
 /// Carries the connections of a session's declared streams (LLP 1016.000 D3). The engine decides
 /// when each one opens and ends. Everything here runs on the main thread.
-private final class EventStreams: NSObject {
+final class EventStreams: NSObject {
   private weak var view: SessionView?
   private var observer: CFRunLoopObserver?
-  private var connections: [UInt64: EventStream] = [:]
+  private var connections: [UInt64: any StreamConnection] = [:]
   private let client: URLSession
   private let started = ContinuousClock.now
 
@@ -61,7 +75,10 @@ private final class EventStreams: NSObject {
       Unmanaged<EventStreams>.fromOpaque(context).takeUnretainedValue()
         .run(kind, id, idle, wait, request)
     }
-    if ran { view?.take() }
+    guard ran else { return }
+    view?.take()
+    // The turn can release a request. The carrier takes it in another pass of the run loop.
+    CFRunLoopWakeUp(CFRunLoopGetMain())
   }
 
   private func run(
@@ -73,30 +90,47 @@ private final class EventStreams: NSObject {
       // The address, then each header's name and value, all ended by a zero byte.
       let parts = request.split(separator: 0, omittingEmptySubsequences: false)
         .map { String(decoding: $0, as: UTF8.self) }
-      let stream = EventStream(self, id, .milliseconds(Int(idle)))
+      let limit = Duration.milliseconds(Int(idle))
+      let socket = parts[0].lowercased().hasPrefix("ws") ? webSocket(self, id, limit) : nil
+      let stream = socket ?? EventStream(self, id, limit)
       connections[id] = stream
       // The wall clock also counts while the device sleeps.
       DispatchQueue.main.asyncAfter(wallDeadline: .now() + .milliseconds(Int(wait))) {
         [weak self, weak stream] in
         guard let self, let stream else { return }
-        stream.open(self.client, parts)
+        self.open(stream, id, parts)
       }
     case 1: connections[id]?.read()
+    case 3: connections[id]?.send(String(decoding: request, as: UTF8.self))
     default: drop(id)
     }
+  }
+
+  private func open(_ stream: any StreamConnection, _ id: UInt64, _ parts: [String]) {
+    guard let url = URL(string: parts[0]) else {
+      end(id, .failed, "The address is not a URL")
+      return
+    }
+    // The engine names the idle limit. Foundation's own would end a quiet stream.
+    var request = URLRequest(
+      url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 604_800)
+    for at in stride(from: 1, to: parts.count - 1, by: 2) {
+      request.addValue(parts[at + 1], forHTTPHeaderField: parts[at])
+    }
+    stream.open(client, request)
   }
 
   private func drop(_ id: UInt64) {
     connections.removeValue(forKey: id)?.cancel()
   }
 
-  func end(_ id: UInt64, _ kind: EventStream.Input, _ text: String = "") {
+  func end(_ id: UInt64, _ kind: StreamInput, _ text: String = "") {
     drop(id)
     send(id, kind, 0, Data(text.utf8))
   }
 
   /// The engine answers through `poll`, which waits for the input already in the queue.
-  func send(_ id: UInt64, _ kind: EventStream.Input, _ status: Int, _ bytes: Data) {
+  func send(_ id: UInt64, _ kind: StreamInput, _ status: Int, _ bytes: Data) {
     guard let session = view?.session else { return }
     let now = (.now - started) / .milliseconds(1)
     let ran = bytes.withUnsafeBytes {
@@ -109,17 +143,13 @@ private final class EventStreams: NSObject {
   }
 }
 
-private final class EventStream: NSObject, URLSessionDataDelegate {
-  enum Input: UInt32 {
-    case open, bytes, closed, idle, failed
-  }
-
+private final class EventStream: NSObject, StreamConnection, URLSessionDataDelegate {
   private weak var owner: EventStreams?
   private let id: UInt64, idle: Duration
   private var task: URLSessionDataTask?
   private var heard = ContinuousClock.now
-  private var unread = Data(), reading = false
-  private var ended: (Input, String)?
+  private var unread = Data(), reading = false, watching = false
+  private var ended: (StreamInput, String)?
 
   init(_ owner: EventStreams, _ id: UInt64, _ idle: Duration) {
     (self.owner, self.id, self.idle) = (owner, id, idle)
@@ -131,18 +161,12 @@ private final class EventStream: NSObject, URLSessionDataDelegate {
     task?.cancel()
   }
 
-  func open(_ client: URLSession, _ parts: [String]) {
-    guard let url = URL(string: parts[0]),
-      ["https", "http"].contains(url.scheme?.lowercased() ?? "")
-    else {
+  func send(_: String) {}
+
+  func open(_ client: URLSession, _ request: URLRequest) {
+    guard ["https", "http"].contains(request.url?.scheme?.lowercased() ?? "") else {
       owner?.end(id, .failed, "The address is not an HTTP URL")
       return
-    }
-    // The engine names the idle limit. Foundation's own would end a quiet stream.
-    var request = URLRequest(
-      url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 604_800)
-    for at in stride(from: 1, to: parts.count - 1, by: 2) {
-      request.addValue(parts[at + 1], forHTTPHeaderField: parts[at])
     }
     let task = client.dataTask(with: request)
     task.delegate = self
@@ -153,20 +177,22 @@ private final class EventStream: NSObject, URLSessionDataDelegate {
   }
 
   /// One timer follows the last byte that the engine has read. The continuous clock also counts while the device sleeps.
+  /// `read` starts it again after a turn.
   private func watch() {
+    watching = owner != nil && !reading
+    guard watching else { return }
     let left = heard + idle - .now
-    if left <= .zero, !reading {
+    if left <= .zero {
       owner?.end(id, .idle)
       return
     }
-    guard owner != nil else { return }
     let seconds = max(left, .milliseconds(100)) / .seconds(1)
     DispatchQueue.main.asyncAfter(wallDeadline: .now() + seconds) { [weak self] in self?.watch() }
   }
 
-  /// The engine has read the last piece.
   func read() {
     (reading, heard) = (false, .now)
+    if !watching { watch() }
     pump()
   }
 

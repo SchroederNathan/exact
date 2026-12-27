@@ -1488,6 +1488,37 @@ On Linux, an app with drags needs [presenters with the `transfers` feature](plat
 
 On Linux the drop target needs a source in the same app. Give both the same literal type, such as `dataTransfer=DataTransfer(text="Peak", type="x-exact/card", data="item-41")` on the link and `dropAccept="x-exact/card"` on the target.
 
+The `text` is public: any app can take it. On Linux, leave it out to keep the item inside the app. Such an item can also move. This app moves a card between two decks:
+
+```contract
+component App:
+  state draws: string[60] = ["Oak", "Elm"]
+  state keeps: string[60] = []
+  state status = ""
+  action keep(e: DragEvent):
+    draws = draws.filter((card) => !e.items.some((item) => item.data == card))
+    keeps = keeps.concat(e.items.map((item) => item.data))
+  action finish(e: DragEvent):
+    status = (e.dropEffect == "none" ? "The card stays where it was" : "")
+  view:
+    column gap=12:
+      for card in draws key=card:
+        link href="/" draggable=true dataTransfer=DataTransfer(type="x-exact/card", data=card, effectAllowed="move") dragend=finish:
+          text card
+      column padding=24 dropAccept="x-exact/card" dropReject=keeps drop=keep:
+        text "Move here"
+        for card in keeps key=card:
+          text card
+      text status
+```
+
+- `effectAllowed` is `"copy"`, the default, or `"move"`. The pointer shows that operation over a target that accepts the item. An item with `text`, `html` or `files` can only be copied.
+- Change both decks in the `drop` action. It runs once for each drop.
+- `dragend` can take a `DragEvent`. Its `dropEffect` is `"move"` or `"copy"` after a drop, and `"none"` after a drag that was cancelled or refused. Do not remove the card there. If the drop has already removed the link, `dragend` does not run.
+- Another app cannot read the item or its type.
+
+`exact check` refuses such an item, and a `dragend` action that takes a `DragEvent`, on the other hosts. There, add `text` for a copy that other apps can also take, or offer a Move button.
+
 On macOS, a target with `dropAccept="x-exact/file"` receives regular files from Finder, without a drag source in the app:
 
 ```contract

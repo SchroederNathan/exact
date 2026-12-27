@@ -883,6 +883,7 @@ internal class CanvasAccessibility(
             info.isScreenReaderFocusable = node.isPressable || sb.isNotEmpty()
         }
         if (SPINBUTTONS) node.describeSpinbutton(info)
+        if (BUTTON_VALUES) node.describeButtonValue(info)
         if (node.label.isNotEmpty()) {
             info.contentDescription = node.label
         }

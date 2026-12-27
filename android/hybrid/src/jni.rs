@@ -1390,6 +1390,7 @@ session_jni!(Java_exact_android_LocalCalls_complete(
     let failure = match failure {
         1 => Some("targetGone"),
         2 => Some("TooLarge"),
+        3 => Some("PermissionDenied"),
         _ => None,
     };
     session.answer_local_call(id as u64, bytes.ok_or(failure), now as u64) as JBoolean

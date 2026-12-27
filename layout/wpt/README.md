@@ -373,17 +373,32 @@ refuse lost matches by name, and the ordinary replay names new matches.
   border and padding. At an interior edge a 12 px gap inside a 4 px gap
   adds 4 px to each adjoining item. The subgrid itself stretches on both
   axes regardless of self-alignment.
-  Each shared span needs fixed pixel tracks with room for the edges, or
-  automatic tracks with a real item at each edge, one track per leaf and
-  no reduction of the parent gap. Require matching writing modes, normal
-  item alignment on the containers and numeric or automatic local placement.
+  Fixed pixel tracks need room for the edges. Automatic tracks need a
+  real item at each edge, one track per leaf and no reduction of the
+  parent gap. A span with a flexible track needs zero edges and the
+  same gap as the parent on that axis. Require matching
+  writing modes and normal item alignment on the containers. In addition
+  to numeric and automatic placement, allow line names when every subgrid
+  in the chain shares that axis and the item’s grid covers the explicit
+  tracks in the outer grid’s direction.
   A reversed subgrid can align items to either edge, use the start edge
   for a definite size in the grid’s inline axis, or share orthogonal line
   baselines. When another box can use the grid’s baselines, require a
   nonempty subgrid. A subgrid spanning multiple cells must then be the
   only item in its grid and follow the outer grid’s direction.
   Keep both templates, all box edges and the original nesting in the browser
-  reading. Allow only offsets and border-box dimensions on static pages.
+  reading. Check only offsets and border-box dimensions.
+
+  A block grid directly under the body can have a column subgrid as its
+  only item. The subgrid must stretch across one parent row and have one
+  implicit automatic row. For a fixed parent row, require empty block
+  items that fit without first or last baseline alignment. A baseline
+  group can grow the automatic row even when each item fits by itself.
+
+  A script can read offsets, set `grid-template-columns` and call
+  `checkLayout`. Resolve line names again after each edit. An offset
+  binding must read from an element. Refuse reassignment to a `const`.
+
   Between text-free inline grids, collapsible body spaces at zero font size
   have zero advance. Keep their line breaks even when no font is ready.
   [CSS Grid 2 §9](https://www.w3.org/TR/css-grid-2/#subgrids)

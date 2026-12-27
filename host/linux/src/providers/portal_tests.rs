@@ -163,7 +163,11 @@ fn call(
             panic!("expected a module reply")
         };
         assert_eq!(key, k);
-        result.map(|_| ()).map_err(|e| e.message)
+        result.map(|_| ()).map_err(|e| {
+            let denied = e.message.starts_with("PermissionDenied");
+            assert_eq!(e.failure_code() == "PermissionDenied", denied, "{e:?}");
+            e.message
+        })
     }
 }
 

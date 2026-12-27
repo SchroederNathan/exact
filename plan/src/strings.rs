@@ -205,6 +205,16 @@ pub fn valid_preference(tag: &str) -> bool {
                 .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric())))
 }
 
+/// `language(-subtag)*`, the shape of a language that an app declares (LLP 1027.000.000).
+pub fn is_language_tag(tag: &str) -> bool {
+    let mut subtags = tag.split('-');
+    let language = subtags.next().unwrap_or_default();
+    (2..=8).contains(&language.len())
+        && language.bytes().all(|b| b.is_ascii_alphabetic())
+        && subtags
+            .all(|s| (1..=8).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
 /// The hour cycle `tag`'s Unicode extension forces (`en-US-u-hc-h23`).
 fn tag_hour_cycle(tag: &str) -> Option<&str> {
     hour_cycle(tag.find("-u-").map_or("", |at| &tag[at + 3..]))

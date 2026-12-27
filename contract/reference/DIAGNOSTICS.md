@@ -6164,6 +6164,7 @@ an arrow function is only the argument of `xs.map(…)` or `xs.filter(…)`
 ```text
 … `…` is a role. On a map, write its SF Symbol, `symbol:sf/…`.
 … `…` is no SF Symbol. Write `symbol:sf/<name>`.
+… `…` is not a file of the app. Add a GeoJSON file under assets/ and write "assets/<name>", or write an https:// address.
 … `…` is not a file of the app. Add a PNG or JPEG file under assets/ and write "assets/<name>".
 … `…` is outside assets/, the folder every host ships the app's pictures and media from; move the file under assets/ and write "assets/…"
 … `…` spells the …/ folder in another case, which a case-sensitive file system (Linux, a web server) does not find; write it "…/…" in lowercase
@@ -10274,10 +10275,12 @@ No `…` has id `…`
 ```text
 Give map either `…` or the corresponding children.
 Invalid default for `…` prop `…`
-Use map-marker, map-polyline or map-polygon under map. An if or a for can hold them, and nothing can be inside them.
+Use map-marker, map-polyline, map-polygon or map-points under map. An if or a for can hold them, and nothing can be inside them.
+`map-points` needs Android or the web. On iOS and macOS, draw the places that `onregionchange` shows, up to about 200, with `map-marker`.
 `mapType` picks a MapKit look and needs iOS or macOS. On Android and the web, the style file of `styleUrl` sets the look.
 `…` on `…` is `…`, as its package declares it, not `…`
 `…` requires the prop `…`
+… `…` is not one that every map draws. Write `AccentColor`, a color such as `#d42e12`, or a `light-dark()` of two.
 ```
 
 ## First frame

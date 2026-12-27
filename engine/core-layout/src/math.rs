@@ -208,6 +208,8 @@ pub enum MathOp {
     Auto,
     /// One finite px value supplied by the mounted binding.
     InputPx,
+    /// The same value as the amount of the number or length at this index.
+    Input(u16),
     Points(f32),
     Percent(f32),
     Number(f64),
@@ -359,8 +361,26 @@ fn px_leaf(op: MathOp, env: &MathEnv<'_>) -> Option<Option<f64>> {
     })
 }
 
-fn eval_scalar(ops: &[MathOp], idx: u16, env: &MathEnv<'_>) -> Option<f64> {
+/// The operation at `idx`, with the binding's number as its amount where it takes one.
+fn operation(ops: &[MathOp], idx: u16, env: &MathEnv<'_>) -> Option<MathOp> {
     let op = *ops.get(usize::from(idx))?;
+    let MathOp::Input(leaf) = op else {
+        return Some(op);
+    };
+    let n = env.input_px;
+    Some(match *ops.get(usize::from(leaf))? {
+        MathOp::Number(_) => MathOp::Number(n),
+        MathOp::PercentF64(_) => MathOp::PercentF64(n),
+        MathOp::Rem(_) => MathOp::Rem(n),
+        MathOp::Lh(_) => MathOp::Lh(n),
+        MathOp::ViewportF64(axis, _) => MathOp::ViewportF64(axis, n),
+        MathOp::Container(axis, _) => MathOp::Container(axis, n),
+        _ => return None,
+    })
+}
+
+fn eval_scalar(ops: &[MathOp], idx: u16, env: &MathEnv<'_>) -> Option<f64> {
+    let op = operation(ops, idx, env)?;
     if let Some(px) = px_leaf(op, env) {
         return px;
     }
@@ -463,7 +483,7 @@ fn linear_px(px: f64) -> CalcValue {
 }
 
 fn eval_calc(ops: &[MathOp], idx: u16, env: &MathEnv<'_>) -> Option<CalcValue> {
-    let op = *ops.get(usize::from(idx))?;
+    let op = operation(ops, idx, env)?;
     if let Some(px) = px_leaf(op, env) {
         return px.map(linear_px);
     }
@@ -592,6 +612,7 @@ fn scalar_check(ops: &[MathOp], idx: u16, percent: &mut bool) -> Option<(i8, usi
         | MathOp::TitleBar(..)
         | MathOp::Auto => None,
         MathOp::Number(_) => Some((0, 1)),
+        MathOp::Input(i) => scalar_check(ops, i, percent),
         MathOp::Negate(i) | MathOp::Invert(i) => {
             let (p, n) = scalar_check(ops, i, percent)?;
             let pow = if matches!(op, MathOp::Invert(_)) {
@@ -649,7 +670,7 @@ fn expression(
     signed: bool,
     intern_calc: &mut dyn FnMut(CalcValue) -> CalcId,
 ) -> Option<LengthValue> {
-    let op = *ops.get(usize::from(root))?;
+    let op = operation(ops, root, env)?;
     if let Some(px) = px_leaf(op, env) {
         return clamp_px(narrow_px(px?), signed);
     }

@@ -30,6 +30,7 @@ mod build_warnings;
 mod button_migration;
 mod button_role;
 mod button_spinner;
+mod button_value;
 mod byte_bound;
 mod calls;
 mod child_looks;

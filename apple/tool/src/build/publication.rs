@@ -519,7 +519,7 @@ pub(super) fn extension_info(
     suffix: &str,
     extension: serde_json::Value,
 ) -> serde_json::Value {
-    serde_json::json!({
+    let mut info = serde_json::json!({
         "CFBundleIdentifier": format!("{}.{suffix}", opts.bundle_id),
         "CFBundleName": name,
         "CFBundleDisplayName": opts.display_name.as_ref().unwrap_or(&opts.bundle_name),
@@ -530,7 +530,19 @@ pub(super) fn extension_info(
         "MinimumOSVersion": opts.minimum_os,
         "UIDeviceFamily": opts.device_family,
         "NSExtension": extension
-    })
+    });
+    declare_languages(&mut info, opts);
+    info
+}
+
+/// An extension or a watch app has a bundle of its own, with the languages of the app.
+pub(super) fn declare_languages(
+    info: &mut serde_json::Value,
+    opts: &exact_apple_stamp::plist::PlistOptions,
+) {
+    if let Some(info) = info.as_object_mut() {
+        info.extend(exact_apple_stamp::plist::language_keys(&opts.languages));
+    }
 }
 
 pub(super) fn write_pretty(path: impl AsRef<Path>, value: &impl Serialize) -> Result<()> {

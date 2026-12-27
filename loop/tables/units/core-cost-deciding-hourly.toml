@@ -1,6 +1,10 @@
 check = "cargo test --release --config toolchain/device/release.toml -p exact-core-cost --test deciding -- --ignored --exact rows_within_their_bounds cost_rows_turns notes_within_their_bounds consecutive_turns_within_their_bounds notes_consecutive_turns_within_their_bounds --test-threads=1 --nocapture"
 
+builds = "Compiles the engine by the recipe that ships (`toolchain/device/release.toml`), which no development build does."
+
 requires = ["test $(uname -s) = Darwin"]
+
+exclusive = ["build-directory"]
 
 gate = false
 platform = "macos"

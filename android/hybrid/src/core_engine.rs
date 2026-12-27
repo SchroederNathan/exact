@@ -187,6 +187,11 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
     {
         "An app's own list box, tree or grid requires --cfg exact_native --cfg exact_access_sets"
     } else if cfg!(target_os = "android")
+        && !(native && cfg!(exact_access_options))
+        && exact_core_plan::button_value(plan)
+    {
+        "-exact-accessibility-value requires --cfg exact_native --cfg exact_access_options"
+    } else if cfg!(target_os = "android")
         && !(native && cfg!(exact_android_shortcuts))
         && exact_core_plan::key_shortcuts(plan)
     {
@@ -345,6 +350,10 @@ pub(crate) fn boot_in_app(
 ) -> Result<CoreEngine, String> {
     let mut engine = from_plan(&app.app.plan_input(), session_id, platform, viewport)?;
     engine.set_rooted(rooted);
+    #[cfg(any(test, exact_android_delivery))]
+    if app.release_sequence != 0 {
+        engine.update_host_facts(|facts| facts.delivery.seq = app.release_sequence);
+    }
     // Attaching shares the installed store with the app's other windows (LLP 1172.009 E7).
     #[cfg(any(test, exact_root_settings))]
     if let Some(settings) = &app.settings {

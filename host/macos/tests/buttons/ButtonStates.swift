@@ -48,6 +48,9 @@ extension ExactMacAppDelegate {
     let height = view("save").frame.height
     check(view("save").accessibilityPerformPress(), "Save takes no press")
     says("busy", busy)
+    guard let refresh = view("refresh") as? SceneControlView else { fatalError("no Refresh") }
+    refresh.clearNativeButton()
+    check(refresh.accessibilityValue() == nil, "a removed spinner kept its value")
     check(view("save").frame.height == height, "the spinner changed the height")
     check(!view("save").accessibilityPerformPress(), "a disabled button was pressed")
     check(view("refresh").accessibilityPerformPress(), "Refresh takes no press")

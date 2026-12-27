@@ -2,7 +2,8 @@ import Foundation
 
 /// The view of each canvas in an app with `surfaces` (LLP 1009). It passes the canvas's
 /// arguments in, and raises what the surface sends as `message=` and why it ended as `error=`.
-/// `TouchInput.swift` and `MouseInput.swift` pass each platform's devices.
+/// `TouchInput.swift` and `MouseInput.swift` pass each platform's devices, and `TouchReader.swift`
+/// and `MouseReader.swift` what VoiceOver reads.
 @MainActor
 final class SurfaceView: SessionView.SurfaceBase {
   private weak var host: SessionView?
@@ -15,6 +16,7 @@ final class SurfaceView: SessionView.SurfaceBase {
   /// The scrolls that stay with the page: 1 for left and right, plus 2 for up and down.
   private var pans: UInt32 = 0
   let input = SurfaceInput()
+  let reader = SurfaceReader()
   /// Each has a device and a thread of its own.
   private static let most = 4
 
@@ -34,6 +36,7 @@ final class SurfaceView: SessionView.SurfaceBase {
     let running = host?.views.values.lazy.filter { ($0 as? SurfaceView)?.handle != nil }.count ?? 0
     if running < Self.most {
       super.mountIfNeeded()
+      if handle != nil { observeReader() }
     } else {
       fail(
         """
@@ -64,13 +67,16 @@ final class SurfaceView: SessionView.SurfaceBase {
 
   override func drainWorldOutputs() {
     while let host = ready, let message = take(exact_world_take_message) {
-      host.postSurfaceEvent(node, .message, message)
+      host.postSurfaceEvent(node, message)
     }
-    if let text = take(exact_world_take_description) { describe(text) }
+    var rows = ExactWorldRows()
+    if let text = take({ exact_world_take_description($0, $1, $2, $3, &rows) }) {
+      describe(text, rows)
+    }
     super.drainWorldOutputs()
     if let host = ready, let failure, !told {
       told = true
-      host.postSurfaceEvent(node, .imageerror, failure)
+      host.postSurfaceEvent(node, failure, failed: true)
     }
     waits = ready == nil
   }

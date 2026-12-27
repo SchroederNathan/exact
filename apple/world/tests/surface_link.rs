@@ -2,8 +2,8 @@
 use exact_apple_world::{surface, AppleWindow, Sides, WorldRow, WorldSession};
 use exact_game_host::ViewFacts;
 use exact_gpu_surface::{
-    Arg, Args, Cx, Font, Glyphs, Gpu, Input, Next, Phase, Pipeline, Pointer, Refusal, Surface,
-    View, Wheel,
+    Arg, Args, Cx, Font, Glyphs, Gpu, Input, Next, Phase, Pipeline, Pointer, Refusal, Rows,
+    Surface, View, Wheel,
 };
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -27,7 +27,15 @@ impl Surface for Echo {
             _ => Ok(()),
         }
     }
-    fn draw(&mut self, _view: &View, _gpu: &mut Gpu<'_>) -> Result<Next, Refusal> {
+    fn draw(&mut self, view: &View, gpu: &mut Gpu<'_>) -> Result<Next, Refusal> {
+        if view.read {
+            gpu.describe(Rows {
+                text: "📁abc".into(),
+                selected: Some(4..7),
+                height: 10.0,
+                top: -1.5,
+            });
+        }
         Ok(Next::Rest)
     }
 }
@@ -237,4 +245,17 @@ fn a_busy_surface_hears_one_wheel_step_and_the_end_of_a_touch() {
         assert_eq!(next(), "Move");
     }
     assert_eq!([next(), next()], ["KeyA", "Cancel"]);
+}
+
+#[test]
+fn a_reader_wakes_a_surface_at_rest() {
+    let session = mounted(&ROW);
+    pass(&session, 1.0);
+    wait("arguments", || session.take_message());
+    assert!(session.take_description().is_none());
+    session.read(true);
+    let rows = wait("rows", || session.take_description());
+    assert_eq!(rows.text, "📁abc");
+    assert_eq!(rows.selected, Some(4..7));
+    assert_eq!((rows.height, rows.top), (10.0, -1.5));
 }

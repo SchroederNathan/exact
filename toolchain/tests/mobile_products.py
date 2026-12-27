@@ -648,6 +648,9 @@ class Products(ActivityRepack, AppleSigning, ArchiveIcons, AndroidDebugMetadata,
         for old, bad in [(vulkan, ""), ("33", "29"), ("0x00401000", "0x00400000"), ("true", "false")]:
             with self.subTest(old=old), self.assertRaises(ValueError):
                 release.android_manifest(xml.replace(old, bad), game)
+        release.android_manifest(xml.replace("33", "30"), dict(game, minSdkVersion=30))
+        with self.assertRaisesRegex(ValueError, "host.android.minSdkVersion"):
+            release.android_manifest(xml.replace("33", "29"), dict(game, minSdkVersion=29))
 
     def test_android_minimum_comes_from_approved_app(self):
         root, meta = self.prepared("android")

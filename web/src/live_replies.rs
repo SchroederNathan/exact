@@ -265,29 +265,7 @@ impl Replies {
         result.sends = sends(plan);
         for (name, spec) in map.event_streams()? {
             let stream = spec.resolve(plan, name)?;
-            if let Some(url) = stream.socket_url {
-                let url = url::Url::parse(plan.str(url)).map_err(|e| e.to_string())?;
-                let loopback = match url.host() {
-                    Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-                    Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-                    host => host == Some(url::Host::Domain("localhost")),
-                };
-                if url.scheme() == "ws" && !(development && loopback) {
-                    return Err(format!(
-                        "{name} needs wss:// outside a loopback development build"
-                    ));
-                }
-                let grants = crate::modules::grant_lines(manifest)
-                    .filter(|g| g.split_whitespace().next() == Some("net.websocket"))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                if exact_data_seam::grants::admitting(&grants, None, url.as_str()).is_none() {
-                    return Err(format!(
-                        "Add `net.websocket {}` to grants in app.json for `{name}`",
-                        url.origin().ascii_serialization()
-                    ));
-                }
-            }
+            stream.check_socket(plan, manifest, development)?;
             result.streams.insert(stream.resource, stream);
         }
         Ok(result)

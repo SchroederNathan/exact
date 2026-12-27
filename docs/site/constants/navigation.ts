@@ -346,7 +346,7 @@ export const sections: NavSection[] = [
         route: 'accessibility',
         path: '/docs/learn/accessibility',
         source: 'site/pages/accessibility.md',
-        description: 'Name controls, group rows, announce results and adapt to a reader who uses VoiceOver, TalkBack or Orca.',
+        description: 'Name controls, give a button a separate value, group rows and announce results for readers who use VoiceOver, TalkBack or Orca.',
       },
       {
         route: 'iosHaptics',
@@ -443,7 +443,7 @@ export const sections: NavSection[] = [
           'saves-checkpoints-and-replays': 'Tell a durable save from a cheap checkpoint, move old saves to a new build and record a replay capsule.',
           'testing-a-game': 'Write a scenario with a start, drives and expectations, then compare native and Wasm runs of the same script.',
           'a-page': "Describe a game's web page in page.mjs, pick its size tier, build it and connect its canvas, sound and refusals.",
-          'a-window': 'Open a game in a native window, repeat a scripted run with no window, and write its hash, screenshot, report or save.',
+          'a-window': 'Run a game in a native window, replay a script without a window, or choose the minimum Android version for an embedded game.',
           'when-it-is-slow-or-large': 'Measure draws, animation slots and visited cells, then fix the usual causes: cell size, rewritten looks and allocation.',
           'paged-state-and-tiles': 'Keep large collections in paged vectors and maps that share memory between checkpoints, and draw and collide with tiles.',
           'when-every-entity-moves': 'Write whole runs of rows with for_each_run when nearly every entity changes on each tick.',

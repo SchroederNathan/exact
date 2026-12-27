@@ -1143,3 +1143,50 @@ component Home
         assert_eq!(report.used.get("routes.render.cached"), Some(&1));
     }
 }
+
+#[test]
+fn only_linux_keeps_a_dragged_item_in_the_app() {
+    use AdmissionHost::*;
+    let plan = |offer: &str, action: &str| {
+        contract::compile(&format!(
+            r#"component App:
+  state done = ""
+  action finish{action}
+  view:
+    link href="/a" draggable=true dataTransfer=DataTransfer({offer}) dragend=finish:
+      text done
+"#
+        ))
+        .unwrap()
+    };
+    let private = r#"type="x-exact/card", data="a", effectAllowed="move""#;
+    let public = r#"text="A", type="x-exact/card", data="a""#;
+    let reads = "(e: DragEvent):\n    done = e.dropEffect";
+    let plain = ":\n    done = \"yes\"";
+    let (item, record) = ("value.prop.dataTransfer", "handlers.dragend-event");
+    for (offer, action, keys) in [
+        (private, reads, vec![record, item]),
+        (private, plain, vec![item]),
+        (public, reads, vec![record]),
+        (public, plain, vec![]),
+    ] {
+        let plan = plan(offer, action);
+        for host in [UIKit, AppKit, AndroidCanvas, AndroidHybrid, Gtk, Portable] {
+            let mut sites = Vec::new();
+            let admitted = DYNAMIC.admit_on(host, &plan, |_, key| sites.push(key.to_owned()));
+            let missing = admitted.unwrap().missing;
+            let expected = if matches!(host, Gtk | Portable) {
+                vec![]
+            } else {
+                keys.clone()
+            };
+            let ours: Vec<_> = missing
+                .keys()
+                .map(String::as_str)
+                .filter(|key| [item, record].contains(key))
+                .collect();
+            assert_eq!(ours, expected, "{} {offer} {action}", host as u8);
+            assert!(expected.iter().all(|key| sites.iter().any(|s| s == key)));
+        }
+    }
+}

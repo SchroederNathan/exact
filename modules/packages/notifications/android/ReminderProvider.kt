@@ -11,6 +11,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import exact.android.ExactModuleContext
+import exact.android.ExactPermissionDenied
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
@@ -100,9 +101,9 @@ internal class ReminderProvider(private val declared: List<ReminderChannel> = em
         if (Build.VERSION.SDK_INT >= 33 && !manager.areNotificationsEnabled()) permit(context, requestPermission == true)
         manager.prepare(activity, declared, standard = channel == CHANNEL)
         // Android drops a post that the person turned off, without an error.
-        check(manager.areNotificationsEnabled()) { "Allow notifications for this app in Settings" }
-        check(manager.getNotificationChannel(channel).importance != NotificationManager.IMPORTANCE_NONE) {
-            "Allow the channel $channel of this app in Settings"
+        if (!manager.areNotificationsEnabled()) throw ExactPermissionDenied("Allow notifications for this app in Settings")
+        if (manager.getNotificationChannel(channel).importance == NotificationManager.IMPORTANCE_NONE) {
+            throw ExactPermissionDenied("Allow the channel $channel of this app in Settings")
         }
         val post = note(activity, channel, tag, title, body, tapUrl)
             .setGroup(group)

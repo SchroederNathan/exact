@@ -22,6 +22,7 @@ CONTAINERS = "com.apple.developer.icloud-container-identifiers"
 ENVIRONMENT = "com.apple.developer.icloud-container-environment"
 UBIQUITY = "com.apple.developer.ubiquity-container-identifiers"
 APP_GROUPS = "com.apple.security.application-groups"
+MAIL_CLIENT = "com.apple.developer.mail-client"
 PREFIX = "$(AppIdentifierPrefix)"
 LIMIT = 2 * 1024 * 1024
 
@@ -158,6 +159,11 @@ def grants(profile, required, device, now):
             require(strings(grant) and all(v in grant for v in value), field,
                     f"Enable App Groups for the App ID, assign it {', '.join(value)} "
                     "and regenerate the development profile.")
+        elif key == MAIL_CLIENT:
+            require(value is grant is True, field,
+                    "Apple grants this entitlement on request. Ask Apple for the default mail app "
+                    "entitlement for this App ID, add it to the development profile and regenerate "
+                    "the profile, or remove host.ios.mailClient.")
         else:
             raise Refusal(field)
         result[key] = value

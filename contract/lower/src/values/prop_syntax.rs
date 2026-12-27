@@ -47,6 +47,7 @@ pub(crate) fn prop_syntax(name: &str, prop: PropId) -> PropSyntax {
         PropId::ButtonRole => PropSyntax::Words(&["close", "cancel", "confirm"], "`-exact-button-role` takes \"close\", \"cancel\" or \"confirm\""),
         PropId::AppRegion => PropSyntax::Words(&["drag", "no-drag"], "`app-region` takes \"drag\" or \"no-drag\""),
         PropId::Severity => PropSyntax::Words(&["critical"], "`-exact-severity` takes \"critical\""),
+        PropId::TransferEffect => PropSyntax::Words(&["copy", "move"], "`effectAllowed` takes \"copy\" (the default) or \"move\""),
         PropId::Alpha => PropSyntax::Words(&["stacked"], "`alpha` takes \"stacked\""),
         PropId::SearchBarPlacement => PropSyntax::Words(&["automatic", "stacked"], "`searchBarPlacement` takes \"stacked\" (the field has a row of its own below the title) or \"automatic\" (the default)"),
         PropId::SearchScopeActivation => PropSyntax::Words(&["text-entry"], "`searchScopeActivation` takes \"text-entry\". Without it, the scopes appear with the search"),

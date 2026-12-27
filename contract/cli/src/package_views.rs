@@ -493,10 +493,15 @@ pub(crate) fn local(
     Ok(exported)
 }
 
-/// Check every component, but link layers only for placements reachable
+/// Check every component, but link layers and points only for placements reachable
 /// from the entry or a route. Both arms of a live condition can appear.
-pub(crate) fn map_layers(file: &contract_syntax::File, tag: &str) -> bool {
+pub(crate) fn map_level(
+    file: &contract_syntax::File,
+    tag: &str,
+) -> exact_module_schema::local::maps::Level {
     use contract_syntax::Node;
+    use exact_module_schema::local::maps::Level;
+    let mut level = Level::Camera;
     let mut views: BTreeMap<_, _> = file
         .components
         .iter()
@@ -525,6 +530,7 @@ pub(crate) fn map_layers(file: &contract_syntax::File, tag: &str) -> bool {
                 nodes.extend(if *test { then } else { otherwise });
                 continue;
             }
+            Node::Element { tag: name, .. } if name == "map-points" => return Level::Points,
             Node::Element {
                 tag: name,
                 attrs,
@@ -535,19 +541,19 @@ pub(crate) fn map_layers(file: &contract_syntax::File, tag: &str) -> bool {
                     Node::When { cond, .. } => !matches!(cond, Expr::Bool(false, _)),
                     _ => true,
                 };
-                if children.iter().any(live)
-                    || attrs
-                        .iter()
-                        .any(|a| matches!(a.name.as_str(), "markers" | "polygons" | "polylines"))
-                {
-                    return true;
+                let has = |names: &[&str]| attrs.iter().any(|a| names.contains(&a.name.as_str()));
+                if has(&["points"]) {
+                    return Level::Points;
+                }
+                if children.iter().any(live) || has(&["markers", "polygons", "polylines"]) {
+                    level = Level::Layers;
                 }
             }
             _ => {}
         }
         nodes.extend(node.children());
     }
-    false
+    level
 }
 
 /// A map is one native leaf. Bind its children to the provider's scoped record
@@ -696,7 +702,7 @@ fn map_record(
     let span = node.span();
     let invalid = || {
         crate::sources::name_error("contract-view-prop",
-        "Use map-marker, map-polyline or map-polygon under map. An if or a for can hold them, and nothing can be inside them.".into(), span)
+        "Use map-marker, map-polyline, map-polygon or map-points under map. An if or a for can hold them, and nothing can be inside them.".into(), span)
     };
     let contract_syntax::Node::Element {
         tag,
@@ -715,6 +721,7 @@ fn map_record(
         "map-polyline" => "polylines",
         "map-polygon" => "polygons",
         "map-marker" => "markers",
+        "map-points" => "points",
         _ => return Err(invalid()),
     };
     let record = view
@@ -723,7 +730,8 @@ fn map_record(
         .get(prop)
         .and_then(|s| s.strip_prefix("option<")?.strip_suffix("[]>"))
         .ok_or_else(invalid)?;
-    let id = key.filter(|_| attrs.iter().all(|a| a.name != "id"));
+    // A file of points is known by its address.
+    let id = key.filter(|_| prop != "points" && attrs.iter().all(|a| a.name != "id"));
     let fields = attrs
         .into_iter()
         .map(|a| {

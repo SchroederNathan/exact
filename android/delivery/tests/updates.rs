@@ -130,21 +130,30 @@ const TWO: Files = &[("app.plan", b"plan two"), ("app.ibc", b"code two")];
 
 #[test]
 fn an_update_runs_from_the_next_launch_with_both_its_files() {
+    let sequence = |updates: &Updates| {
+        let status: serde_json::Value = serde_json::from_str(&updates.status()).unwrap();
+        status["sequence"].as_u64()
+    };
     let app = App::new();
     let updates = app.launch();
     assert_eq!(running(&updates), None);
     app.update(&updates, 1, ONE);
     assert_eq!(running(&updates), None, "an update never enters a launch");
+    assert_eq!(sequence(&updates), None);
     drop(updates);
 
     let updates = app.launch();
     assert_eq!(running(&updates), pair(b"plan one", b"code one"));
+    assert_eq!(sequence(&updates), Some(1));
     app.update(&updates, 2, TWO);
     assert_eq!(
         running(&updates),
         pair(b"plan one", b"code one"),
         "both files stay those of the release that launched"
     );
+    assert_eq!(sequence(&updates), Some(1));
+    drop(updates);
+    assert_eq!(sequence(&app.launch()), Some(2));
 }
 
 #[test]

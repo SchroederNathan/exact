@@ -82,28 +82,27 @@ impl super::Manifest {
     ) -> Result<u32, String> {
         let requested = config.pointer(Self::ANDROID_MINIMUM);
         let rule = resolve("/properties/host/properties/android/properties/minSdkVersion").unwrap();
-        let default = rule["minimum"].as_u64().unwrap() as u32;
         let target = rule["maximum"].as_u64().unwrap() as u32;
         let maximum = ndk_max.unwrap_or(target).min(target);
-        let minimum = if world {
-            resolve("/then/properties/host/properties/android/properties/minSdkVersion/const")
-                .and_then(Value::as_u64)
-                .unwrap() as u32
+        let range = if world {
+            resolve("/then/properties/host/properties/android/properties/minSdkVersion").unwrap()
+        } else {
+            rule
+        };
+        let minimum = range["minimum"].as_u64().unwrap() as u32;
+        let default = range["default"].as_u64().map_or(minimum, |n| n as u32);
+        let needed = if requested.is_some() {
+            minimum
         } else {
             default
         };
-        if maximum < minimum {
-            return Err(format!("The installed NDK supports up to API {maximum}. Install an NDK supporting API {minimum} through {target}."));
+        if maximum < needed {
+            return Err(format!("The installed NDK supports up to API {maximum}. Install an NDK supporting API {needed} through {target}."));
         }
         let Some(value) = requested else {
-            return Ok(minimum);
+            return Ok(default);
         };
         let selected = value.as_u64().and_then(|n| u32::try_from(n).ok());
-        if world && selected != Some(minimum) {
-            return Err(format!(
-                "Set host.android.minSdkVersion to the integer {minimum} for an embedded world."
-            ));
-        }
         selected.filter(|n| (minimum..=maximum).contains(n)).ok_or_else(|| {
             let reason = if maximum < target { " with the installed NDK" } else { "" };
             format!("Set host.android.minSdkVersion to an integer from {minimum} to {maximum}{reason}. Omit the decimal point.")

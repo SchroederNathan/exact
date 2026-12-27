@@ -714,8 +714,11 @@ fn native_products_refuse_a_partial_position_calculation() {
 component App:
   state gap = 12
   state suffix = ""
+  action pad:
+    suffix = suffix + " "
   view:
-    view position="absolute" top=`calc(env(safe-area-inset-top) + ${gap}px)${suffix}`
+    view position="absolute" top=`calc(env(safe-area-inset-top) + ${gap}px)${suffix}`:
+      button "Pad" press=pad
 "#;
     let plan = contract::compile(source).unwrap();
     for result in [
@@ -728,8 +731,7 @@ component App:
         assert!(
             problem.contains("top")
                 && problem.contains("calc()")
-                && problem.contains("px")
-                && problem.contains("pixel")
+                && problem.contains("one live number")
         );
     }
 }

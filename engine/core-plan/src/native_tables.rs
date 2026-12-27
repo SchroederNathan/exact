@@ -32,9 +32,16 @@ pub fn transfer_property(prop: PropId) -> bool {
             | TransferNames
             | TransferType
             | TransferData
+            | TransferEffect
             | DropAccept
             | DropReject
     )
+}
+
+/// The type of a drag item without public data, which only this app can take (LLP 1263.003 D1).
+pub fn private_item(p: &Plan, n: &NodesRow) -> Option<exact_plan::BindingsId> {
+    let find = |prop| n.bindings.iter().find(|&id| p.binding(id).is_prop(prop));
+    find(PropId::TransferType).filter(|_| find(PropId::TransferText).is_none())
 }
 
 /// Ordinals of the lift background on a native DragOffer (LLP 1263.003).

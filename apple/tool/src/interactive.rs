@@ -13,6 +13,9 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
+mod watch;
+pub use watch::WatchApp;
+
 const MIN_IOS_MAJOR: u32 = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

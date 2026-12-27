@@ -290,6 +290,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     gestures.push(root.join("android/hybrid/tests/jvm/PullRefreshTest.java"));
     gestures.push(root.join("android/hybrid/tests/jvm/TileReorderTest.java"));
     gestures.push(root.join("android/hybrid/tests/jvm/ExitMotionTest.java"));
+    gestures.push(root.join("android/hybrid/tests/jvm/SlidingPagesTest.java"));
     gestures
         .push(root.join("android/hybrid/tests/jvm/gesture_stubs/exact/android/ExitNative.java"));
     gestures.push(root.join("android/hybrid/tests/jvm/ScrollClipTest.java"));
@@ -631,6 +632,7 @@ object PlainStubParityTest {
         "AtomsStubKt.class",
         "BorderPatternStubKt.class",
         "BoxShadowStubKt.class",
+        "ButtonValueStubKt.class",
         "CaretStubKt.class",
         "ChildOrderStubKt.class",
         "CompositionStubKt.class",
@@ -751,6 +753,7 @@ object PlainStubParityTest {
                 "HitSlopStubKt",
                 "ElementActionsStubKt",
                 "AccessSetsStubKt",
+                "ButtonValueStubKt",
                 "SharedElementsStub",
                 "ExitMotionStub",
                 "NodeViewsStubKt",

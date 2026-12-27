@@ -194,12 +194,13 @@ fn checks_locate_the_android_minimum_and_respect_the_installed_ndk() {
         }
     };
     check("36", false, &[]);
+    check("30", true, &[]);
     check("33", true, &[]);
     for value in ["30.0", "28", "37", r#""30""#, "null", "false", "30.5"] {
         check(value, false, &["29", "36", "integer"]);
     }
-    for value in ["30", "34", "33.0"] {
-        check(value, true, &["33", "world"]);
+    for value in ["29", "33.0"] {
+        check(value, true, &["30", "36", "integer"]);
     }
     let meta = sdk.join("ndk/27.1.12297006/meta");
     std::fs::create_dir_all(&meta).unwrap();

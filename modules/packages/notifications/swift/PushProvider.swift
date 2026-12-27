@@ -15,7 +15,9 @@ private final class Registration: NSObject {
     ])
     try Task.checkCancellation()
     guard !cancelled else { throw CancellationError() }
-    guard granted else { throw ModuleCallError.grantDenied(capability: "notifications.push") }
+    guard granted else {
+      throw ModuleCallError.permissionDenied(detail: "Notifications are off.")
+    }
     return try await withCheckedThrowingContinuation { continuation in
       pending = continuation
       NotificationCenter.default.addObserver(

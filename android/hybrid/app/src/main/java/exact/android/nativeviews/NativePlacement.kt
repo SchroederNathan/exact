@@ -138,7 +138,7 @@ internal class NativeHandoff(private val scene: SceneState, private val canvas: 
             return 0
         }
         if (LAYOUT_PANS && hasLayoutPan(scene, id, root, dx, dy)) return HANDOFF_PAN
-        return scrollableAncestorAxes(scene, id, root)
+        return scrollableAncestorAxes(scene, id, root, down = dy > 0f)
     }
 }
 

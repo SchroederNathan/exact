@@ -4,7 +4,7 @@ use exact_core_engine::{StreamCommand, StreamInput};
 
 /// Kind 0 opens connection `id` after `wait` milliseconds, with `idle` as its silent limit. The
 /// bytes hold the address, then each header's name and value, each before a zero byte. Kind 1
-/// asks for the next bytes, and 2 closes the connection.
+/// asks for the next bytes, 2 closes the connection, and 3 sends the bytes as a text message.
 pub type StreamEmit = Option<extern "C" fn(*mut c_void, u32, u64, u32, u32, *const u8, usize)>;
 
 /// Poll the carrier first. Return whether a turn ran.
@@ -43,6 +43,8 @@ pub unsafe extern "C" fn exact_session_take_streams(
             }
             StreamCommand::Read(id) => (1, id, 0, 0, String::new()),
             StreamCommand::Stop(id) => (2, id, 0, 0, String::new()),
+            #[cfg(exact_socket_streams)]
+            StreamCommand::Send(id, text) => (3, id, 0, 0, text),
         };
         emit(
             context,
@@ -57,7 +59,8 @@ pub unsafe extern "C" fn exact_session_take_streams(
     matches!(ran, Ok((_, true)))
 }
 
-/// Kinds 0 to 4 are `StreamInput` in order. The bytes are a content type, a read or a reason,
+/// Kinds 0 to 4 are `StreamInput` in order. Kind 5 is a message, 6 a sent message, with status
+/// 0 if it was lost, and 7 a refusal. The bytes are a content type, a read, a text or a reason,
 /// and `now` counts the host's uptime in milliseconds. Return whether a turn ran.
 ///
 /// # Safety
@@ -87,6 +90,12 @@ pub unsafe extern "C" fn exact_session_stream_input(
         1 => StreamInput::Bytes(bytes),
         2 => StreamInput::Closed,
         3 => StreamInput::Idle,
+        #[cfg(exact_socket_streams)]
+        5 => StreamInput::Message(&text),
+        #[cfg(exact_socket_streams)]
+        6 => StreamInput::Sent(status != 0),
+        #[cfg(exact_socket_streams)]
+        7 => StreamInput::Refused(&text),
         _ => StreamInput::Failed(&text),
     };
     let ran = (raw.as_mut())

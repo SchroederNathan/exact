@@ -125,14 +125,4 @@ extension SurfaceView {
     let at = at(event)
     exact_world_pinch(handle, phase, Float(at.x), Float(at.y), Float(1 + event.magnification))
   }
-
-  func describe(_ text: String) {
-    setAccessibilityValue(text)
-    NSAccessibility.post(element: self, notification: .valueChanged)
-  }
-  override func accessibilityRole() -> NSAccessibility.Role? { .image }
-  override func isAccessibilityElement() -> Bool {
-    let value = accessibilityValue() as? String
-    return !(accessibilityLabel() ?? "").isEmpty || !(value ?? "").isEmpty
-  }
 }

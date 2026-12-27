@@ -89,6 +89,26 @@ component App:
 - macOS reads the list from version 14.
 - The web, Android, Linux and Windows refuse the attribute. Give the button one short `aria-label` there.
 
+### Keep a button's name while its value changes
+
+On iOS, macOS and Android, use `aria-label` for the name of a button and `-exact-accessibility-value` for the current choice. Here the name stays “Edit reading for 生” as the reading changes between せい and なま.
+
+```contract
+component App:
+  state reading = "せい"
+  action edit:
+    reading = reading == "せい" ? "なま" : "せい"
+  view:
+    main:
+      button reading press=edit aria-label="Edit reading for 生" -exact-accessibility-value=reading
+```
+
+- Use the attribute on a `button` or an element with `role="button"`. Reserve `aria-valuetext` for controls such as sliders and spinbuttons.
+- Keep the choice out of the label so VoiceOver and TalkBack get it only once. Set the value to `""` to clear it.
+- While a native button shows a `progress` spinner, its description takes the place of the value.
+- On iOS and macOS, a navigation bar button exposes only its name. Put the choice into `aria-label` there.
+- The web, Linux and Windows refuse `-exact-accessibility-value`. Include the choice in the name on those hosts, as in `` aria-label=`Edit reading for 生, ${reading}` ``.
+
 ## Read a title before the label above it
 
 A screen reader follows the order of the elements in the view, not where they are drawn. Write a row in the order it should be read, then use CSS `order` to move an element on screen:

@@ -1,5 +1,5 @@
 use crate::steps::Steps;
-use crate::{Input, Refusal};
+use crate::{Input, Refusal, Rows};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -43,7 +43,10 @@ struct Passed {
     messages: VecDeque<String>,
     bytes: usize,
     steps: Steps,
-    described: Option<String>,
+    described: Option<Rows>,
+    read: bool,
+    /// Whether the last reader has stopped since the last frame.
+    stopped: bool,
 }
 impl Link {
     pub fn new(tell: Arc<dyn Fn() + Send + Sync>) -> Self {
@@ -76,13 +79,50 @@ impl Link {
     pub fn take_steps(&self) -> Vec<Input<'static>> {
         self.passed().steps.take()
     }
-    pub(crate) fn describe(&self, text: String) {
-        self.passed().described = Some(text);
+    pub(crate) fn describe(&self, rows: Rows) {
+        let rows = rows.cut();
+        let mut passed = self.passed();
+        // A service can stop while a frame is drawing.
+        if rows.height > 0.0 && !passed.read {
+            return;
+        }
+        passed.described = Some(rows);
+        drop(passed);
         (self.tell)();
     }
     /// The text that the surface described last, if it is a new one.
     pub fn take_description(&self) -> Option<String> {
+        self.take_rows().map(|rows| rows.text)
+    }
+    /// The same text with its line and selection information.
+    pub fn take_rows(&self) -> Option<Rows> {
         self.passed().described.take()
+    }
+    /// A change in whether a service reads the canvas asks the host for a draw.
+    pub fn read(&self, read: bool) -> bool {
+        let mut passed = self.passed();
+        if !read
+            && passed
+                .described
+                .as_ref()
+                .is_some_and(|rows| rows.height > 0.0)
+        {
+            passed.described = None;
+        }
+        passed.stopped |= !read;
+        std::mem::replace(&mut passed.read, read) != read
+    }
+    /// What the next frame says after one that said `seen`. A reader that stopped and started
+    /// between two frames is new, so one frame says that nobody reads.
+    pub(crate) fn is_read(&self, seen: bool) -> bool {
+        let passed = self.passed();
+        passed.read && !(seen && passed.stopped)
+    }
+    /// The same, for the frame that is drawn now.
+    pub(crate) fn take_read(&self, seen: bool) -> bool {
+        let mut passed = self.passed();
+        let stopped = std::mem::take(&mut passed.stopped);
+        passed.read && !(seen && stopped)
     }
     pub(crate) fn send(&self, text: String) -> Result<(), Full> {
         let mut passed = self.passed();

@@ -800,7 +800,7 @@ pub fn apple_provider(
             {
                 return Err(format!("Reinstall {MAPS} with the matching MapLayers.swift.").into());
             }
-            (maps::projected(layers), folder)
+            (maps::projected(maps::Level::of(plan)), folder)
         } else {
             (load(app, id, target)?, app.join("modules").join(slug(id)?))
         };

@@ -404,6 +404,12 @@ book! {
         }
     }
 
+    /// Send the messages of later actions to connection `id` of this resource.
+    #[cfg(any(not(exact_core_product), exact_socket_streams))]
+    fn connected(&mut self, index: usize, id: u64) {
+        self.resources[index].sample = SampleKind::Socket(id);
+    }
+
     /// Whether the value on screen is an answer, perhaps to earlier arguments.
     #[cfg(any(not(exact_core_product), exact_event_streams))]
     fn has_answer(&self, index: usize) -> bool {
@@ -753,6 +759,8 @@ book! {
         let res = &self.resources[index];
         let sample = layout.or_else(|| match res.sample {
             SampleKind::None | SampleKind::Stream(_) => None,
+            #[cfg(any(not(exact_core_product), exact_socket_streams))]
+            SampleKind::Socket(_) => None,
             SampleKind::Viewport => self
                 .viewport
                 .as_ref()

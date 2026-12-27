@@ -755,6 +755,7 @@ has_pan=0
 has_route_sheets=0
 has_native_views=0
 has_local_calls=0
+has_clipboard_html=0
 has_color_scheme=0
 has_accent_color=0
 has_head=0

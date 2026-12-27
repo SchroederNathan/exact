@@ -44,6 +44,18 @@ fn an_app_sets_the_keys_that_the_build_does_not_write() {
                 "control characters",
             ),
             (
+                serde_json::json!({(LOCALIZATIONS):["en", "Japanese language"]}),
+                "BCP 47 language tags",
+            ),
+            (serde_json::json!({(LOCALIZATIONS):"ja"}), "BCP 47"),
+            (serde_json::json!({(LOCALIZATIONS):[]}), "BCP 47"),
+            (serde_json::json!({"CFBundleLocalizations~ipad":"bad"}), "BCP 47"),
+            (serde_json::json!({"CFBundleLocalizations-iphoneos":[]}), "BCP 47"),
+            (
+                serde_json::json!({"CFBundleDevelopmentRegion":"ja"}),
+                "Set strings.base or lang",
+            ),
+            (
                 serde_json::json!({"CFBundleIdentifier":"other"}),
                 "Set app.id",
             ),
@@ -142,7 +154,7 @@ const GUARDED: &str = "\
 const OPEN: &[(&str, &str, &str)] = &[
     (
         "ios macos",
-        "no setting or grant decides it",
+        "no setting or grant decides it, or the app's value replaces the derived one",
         "CFBundleLocalizations ITSAppUsesNonExemptEncryption LSSupportsOpeningDocumentsInPlace \
          NSAccentColorName NSBonjourServices NSSupportsLiveActivitiesFrequentUpdates \
          UIApplicationShortcutItems UIRequiredDeviceCapabilities UTImportedTypeDeclarations \
@@ -152,8 +164,8 @@ const OPEN: &[(&str, &str, &str)] = &[
     (
         "ios",
         "only the Mac build writes it",
-        "CFBundleDevelopmentRegion CFBundleDocumentTypes LSMinimumSystemVersion LSUIElement \
-         NSHighResolutionCapable NSLocationUsageDescription UTExportedTypeDeclarations",
+        "CFBundleDocumentTypes LSMinimumSystemVersion LSUIElement NSHighResolutionCapable \
+         NSLocationUsageDescription UTExportedTypeDeclarations",
     ),
     (
         "macos",
@@ -187,7 +199,11 @@ fn seeded_a_key_that_exact_decides_is_refused_with_a_route() {
             let open = OPEN.iter().any(|(hosts, _, keys)| {
                 hosts.split(' ').any(|h| h == host) && keys.split(' ').any(|k| k == key)
             });
-            let error = match keys(host, serde_json::json!({(key):"x"})) {
+            let value = match key {
+                LOCALIZATIONS => serde_json::json!(["en", "pt-BR"]),
+                _ => serde_json::json!("x"),
+            };
+            let error = match keys(host, serde_json::json!({(key):value})) {
                 Ok(_) => {
                     assert!(open, "{host} accepts {key}");
                     continue;

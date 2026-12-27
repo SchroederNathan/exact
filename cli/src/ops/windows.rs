@@ -72,7 +72,7 @@ pub(super) fn setup() -> Result<Option<String>, String> {
 
 /// The streams that the app declares, as its package holds them.
 fn streams(root: &Path, plan: &Plan) -> Result<String, String> {
-    contract::Manifest::read(root)?.native_streams(plan, true)
+    contract::Manifest::read(root)?.native_streams(plan, true, false)
 }
 
 pub(super) fn select_scroll_views(root: &Path, map: &contract::SourceMap, plan: &mut Plan) {

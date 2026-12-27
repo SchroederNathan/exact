@@ -1,3 +1,5 @@
+import AppKit
+
 /// What the session and the surfaces of one check have heard, in place of the C functions.
 struct Heard {
   var posts: [(String, String)] = []
@@ -29,9 +31,19 @@ func exact_world_take_message(
   _ = UnsafeMutableBufferPointer(start: buffer, count: room).update(fromContentsOf: text.utf8)
   return true
 }
+struct ExactWorldRows {
+  var top: Float = 0
+  var height: Float = 0
+  var selected = 0
+  var selected_len = 0
+}
+/// What the views told a screen reader, in place of `NSAccessibility.post`.
+nonisolated(unsafe) var noted: [NSAccessibility.Notification] = []
+func note(element: Any, notification: NSAccessibility.Notification) { noted.append(notification) }
+func exact_world_read(_ handle: OpaquePointer, _ active: Bool) {}
 func exact_world_take_description(
   _ handle: OpaquePointer, _ buffer: UnsafeMutablePointer<UInt8>?, _ room: Int,
-  _ length: UnsafeMutablePointer<Int>
+  _ length: UnsafeMutablePointer<Int>, _ rows: UnsafeMutablePointer<ExactWorldRows>
 ) -> Bool { false }
 
 nonisolated(unsafe) private var post: ([UInt8], [UInt8]) = ([], [])

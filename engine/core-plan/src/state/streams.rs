@@ -39,6 +39,15 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         Ok(Some(writes))
     }
 
+    /// Send the messages of later actions to this connection of a WebSocket stream.
+    #[cfg(any(not(exact_core_product), exact_socket_streams))]
+    pub fn connect_stream(&mut self, cap: Capability, id: u64) -> Result<(), ActionError> {
+        let index = self.stream_index(cap)?;
+        let data = self.data_mut().ok_or(ActionError::MissingRouter)?;
+        data.connected(index, id);
+        Ok(())
+    }
+
     /// Wait for the next connection of a stream that opens again by itself.
     pub fn lose_stream(&mut self, cap: Capability) -> Result<Vec<SlotsId>, ActionError> {
         let index = self.stream_index(cap)?;

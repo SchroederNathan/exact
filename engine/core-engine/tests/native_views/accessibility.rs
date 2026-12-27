@@ -99,6 +99,34 @@ fn the_other_names_of_a_button_follow_its_description() {
     }
 }
 
+#[cfg(exact_access_options)]
+#[test]
+fn the_value_of_a_button_leaves_its_name_alone() {
+    let plan = contract::compile(include_str!(
+        "../../../../apple/tool/tests/accessibility/button-value.contract"
+    ))
+    .unwrap();
+    let (mut engine, mut scene, nodes) = mount(plan, &["edit", "meaning", "next"]);
+    for (value, meaning) in [("せい", "raw"), ("なま, 100%", ""), ("", "")] {
+        let row = |node| {
+            let row = scene.row::<exact_scene::AdvisoryTitle>(node);
+            row.map(|r| r.1.to_string())
+        };
+        // An empty value keeps its part, so that a host drops the last one.
+        assert_eq!(row(nodes[0]), Some(format!("\u{1}\u{1}\u{1}{value}")));
+        assert_eq!(row(nodes[1]), Some(format!("\u{1}\u{1}\u{1}{meaning}")));
+        assert_eq!(row(nodes[2]), None);
+        let label = scene.row::<exact_scene::Label>(nodes[0]);
+        assert_eq!(label.unwrap().1, "Edit reading for 生");
+        if !value.is_empty() {
+            let press = Event::Press { node: nodes[0] };
+            assert_eq!(engine.post(press), Verdict::Queued);
+            assert_eq!(engine.run(), Verdict::Accepted);
+            apply_next(&mut engine, &mut scene);
+        }
+    }
+}
+
 #[cfg(all(exact_access_options, not(exact_host_appkit)))]
 #[test]
 fn the_start_of_a_touch_follows_the_page() {

@@ -78,6 +78,7 @@ mod reader {
         );
         let mut events = String::new();
         match path.as_str() {
+            "/stalled" => events += "data: 1\n\n",
             "/two" | "/held" | "/late" => events += "data: 1\n\ndata: 2\n\n",
             "/flood" => events.extend((0..20_000).map(|i| format!("data: {i}\n\n"))),
             _ => {}
@@ -89,7 +90,7 @@ mod reader {
                 let _ = stream.write_all(b":\n");
             }
         }
-        if !matches!(path.as_str(), "/two" | "/held" | "/late") {
+        if !matches!(path.as_str(), "/two" | "/held" | "/late" | "/stalled") {
             return;
         }
         // The client closes a connection that it no longer reads.
@@ -111,10 +112,16 @@ mod reader {
         std::fs::write(&reader, source.replace(change.0, change.1)).unwrap();
         let main = dir.path().join("main.swift");
         std::fs::write(&main, include_str!("EventStreams.swift")).unwrap();
+        let stub = dir.path().join("Stub.swift");
+        let (mut header, mut links) = Default::default();
+        exact_apple_tool::build::streams::register("", super::STREAMS, &mut header, &mut links);
+        let stub_line = links.lines().find(|line| line.contains("func webSocket"));
+        std::fs::write(&stub, stub_line.unwrap()).unwrap();
         let binary = dir.path().join("reader");
         let status = Command::new("xcrun")
             .args(["swiftc", "-swift-version", "5", "-suppress-warnings"])
-            .args([&reader, &main])
+            .args([&reader, &main, &stub])
+            .arg(root.join("tests/StreamHost.swift"))
             .arg("-o")
             .arg(&binary)
             .status()
@@ -151,7 +158,8 @@ mod reader {
 4 open 200, closed 0 248890
 5 open 200 18
 6 open 200, idle 0 18
-7 failed The address is not an HTTP URL 0
+7 open 200, idle 0 9
+8 failed The address is not an HTTP URL 0
 two [\"data: 1\", \"data: 2\"]
 in order true
 largest 1024
@@ -176,13 +184,17 @@ largest 1024
                 "bytes do not renew the deadline",
                 ("(reading, heard) = (false, .now)", "reading = false"),
             ),
+            (
+                "the timer does not start again after a long turn",
+                ("if !watching { watch() }", ""),
+            ),
         ] {
             assert_ne!(read(change).0, READ, "{seed}");
         }
         // Without the check of the address, the answer still ends the stream.
         let (text, _) = read((r#"["https", "http"]"#, r#"["file", "http"]"#));
         assert!(
-            text.contains("7 failed The answer is not HTTP 0\n"),
+            text.contains("8 failed The answer is not HTTP 0\n"),
             "{text}"
         );
     }

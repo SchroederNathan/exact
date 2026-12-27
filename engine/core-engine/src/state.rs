@@ -194,6 +194,7 @@ impl WindowState {
 pub(super) struct KeptStore {
     pub(super) image: exact_core_plan::kept::KeptImage,
     pub(super) dirty: bool,
+    pub(super) sizes: exact_core_plan::kept::Sizes,
     /// Outbound non-forced launch refresh tickets carrying `If-None-Match` / `If-Modified-Since`
     /// derived from `image`, mapped to `(res_idx, expected_request_key)`.
     pub(super) conditional: BTreeMap<Ticket, (usize, [u8; 32])>,

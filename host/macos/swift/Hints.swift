@@ -23,7 +23,7 @@ func macAdvisoryTitle(_ snapshot: Snapshot, _ id: UInt32) -> String? {
   setHelp(view, help)
   if control !== view { setHelp(control, help) }
   if let cell = (control as? NSControl)?.cell { setHelp(cell, help) }
-  applyMacInputLabels(control, snapshot, id)
+  applyMacAccessOptions(control, snapshot, id)
 }
 
 @MainActor private func setHelp(_ element: any NSAccessibilityProtocol, _ help: String?) {

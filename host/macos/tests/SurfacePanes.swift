@@ -3,7 +3,6 @@ import AppKit
 final class SurfaceInput {}
 extension SurfaceView {
   func listen() {}
-  func describe(_ text: String) {}
 }
 
 /// The view under the surface's, with a handle in place of a mounted surface.
@@ -25,7 +24,6 @@ class MacWorldView: NSView {
 
 final class SessionView: NSView {
   typealias SurfaceBase = MacWorldView
-  enum Event { case message, imageerror }
   struct Node { let generation: UInt32 = 1 }
   struct Snapshot { func node(_ id: UInt32) -> Node? { Node() } }
   let session = OpaquePointer(bitPattern: 1)
@@ -33,7 +31,8 @@ final class SessionView: NSView {
   var views: [UInt32: NSView] = [:]
   var takesSurfaceEvents = true
   var events: [String] = []
-  func postSurfaceEvent(_ id: UInt32, _ kind: Event, _ value: String) {
+  func postSurfaceEvent(_ id: UInt32, _ value: String, failed: Bool = false) {
+    let kind = failed ? "imageerror" : "message"
     events.append("\(id) \(kind) \(value)")
   }
 }
@@ -50,6 +49,28 @@ final class SessionView: NSView {
     return view
   }
   let (first, second, log) = (add(1), add(2), add(3, "log"))
+  first.setAccessibilityLabel("Shell")
+  for start in 0...1 {
+    let lines = (start..<start + 60).map { "📁 \($0)" }
+    let text = lines.joined(separator: "\n")
+    let cursor = lines[0].utf16.count + 1
+    first.describe(text, ExactWorldRows(height: 10, selected: cursor, selected_len: start * 2))
+    guard first.accessibilityRole() == .staticText, first.accessibilityLabel() == "Shell",
+      first.accessibilityValue() as? String == text,
+      first.accessibilityInsertionPointLineNumber() == 1,
+      first.accessibilitySelectedText() == (start == 0 ? "" : "📁")
+    else { return false }
+    for (i, line) in lines.enumerated() {
+      let range = first.accessibilityRange(forLine: i)
+      guard first.accessibilityLine(for: range.location) == i,
+        first.accessibilityString(for: range) == line + (i < 59 ? "\n" : "")
+      else { return false }
+    }
+  }
+  // The reader stops while text is selected.
+  noted = []
+  first.describe("", ExactWorldRows())
+  guard first.accessibilityRole() == .image, noted == [.valueChanged] else { return false }
   let given = [first, second, log].map { heard.args[$0.handle!] }
 
   heard.sent[second.handle!] = ["title"]

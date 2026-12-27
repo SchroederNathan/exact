@@ -127,6 +127,15 @@ fn is_string_list(ty: &Ty) -> bool {
     matches!(ty, Ty::List(t) | Ty::BoundedList(t, _) if matches!(**t, Ty::String | Ty::Unknown))
 }
 
+/// Whether an author writes this element as a button in every state, so that no other role
+/// gives it a value of its own.
+fn is_button(tag: &str, attrs: &[Attr]) -> bool {
+    match attrs.iter().find(|a| a.name == "role") {
+        Some(role) => matches!(&role.value, Expr::Str(word, _) if word == "button"),
+        None => tag == "button",
+    }
+}
+
 /// The paths that `files` can hold, as far as the source says them.
 fn drag_paths(files: &Expr, found: &mut Vec<DragPath>) {
     let (text, whole) = match files {
@@ -251,14 +260,14 @@ impl Lowerer<'_> {
     ) -> Result<(), LowerError> {
         use exact_kernel_style::PropId::*;
         const GUIDE: &str =
-            "use DataTransfer(text=...) with optional html, pictures for html and paired type and data, or DataTransfer(files=..., names=...)";
+            "use DataTransfer(text=...) with optional html, pictures for html and paired type and data, DataTransfer(type=..., data=...) for an item that stays in the app, or DataTransfer(files=..., names=...)";
         let Expr::Call(name, fields, _) = &a.value else {
             return err("lower-attr-value", GUIDE, a.span);
         };
         if name != "DataTransfer" {
             return err("lower-attr-value", GUIDE, a.span);
         }
-        let mut seen = Vec::new();
+        let (mut seen, mut local_type, mut moves) = (Vec::new(), false, None);
         for field in fields {
             let Expr::NamedArg(key, value, span) = field else {
                 return err("lower-attr-value", GUIDE, field.span());
@@ -281,6 +290,15 @@ impl Lowerer<'_> {
                 );
             }
             seen.push(prop);
+            match prop {
+                TransferType => {
+                    local_type = matches!(&**value, Expr::Str(s, _) if s.starts_with("x-exact/") && crate::controls::drop_token(s))
+                }
+                // The default needs no column.
+                TransferEffect if matches!(&**value, Expr::Str(s, _) if s == "copy") => continue,
+                TransferEffect => moves = Some(*span),
+                _ => {}
+            }
             if let (TransferFiles, Some(sites)) = (prop, &mut self.sites) {
                 sites.drag_files.push(value.span());
                 drag_paths(value, &mut sites.drag_paths);
@@ -294,6 +312,25 @@ impl Lowerer<'_> {
                 compile_positional_prop(self, &a.name, value, prop, scope, locals)?
             };
             bindings.push(prop_row(prop, code, a.written));
+        }
+        seen.retain(|prop| *prop != TransferEffect);
+        // The absence of a public field decides, so an empty text never makes an export private.
+        if seen.len() == 2 && seen.contains(&TransferType) && seen.contains(&TransferData) {
+            if !local_type {
+                return err(
+                    "lower-attr-value",
+                    "write the type of an item that stays in the app as a literal, such as type=\"x-exact/card\"",
+                    a.span,
+                );
+            }
+            return Ok(());
+        }
+        if let Some(span) = moves {
+            return err(
+                "lower-attr-value",
+                "an item can move only inside the app. Remove its text, html, pictures or files and keep type and data, or remove effectAllowed",
+                span,
+            );
         }
         let files = seen.contains(&TransferFiles) || seen.contains(&TransferNames);
         let valid = if files {
@@ -851,6 +888,25 @@ impl Lowerer<'_> {
                     let code = self.input_labels(tag, a, scope, locals)?;
                     bindings.push(prop_row(prop, code, a.written));
                     return Ok(());
+                }
+                if prop == PropId::AccessibilityValueText && is_button(tag, siblings) {
+                    return err(
+                        "lower-attr-tag",
+                        "ARIA gives a button no `aria-valuetext`. Write `-exact-accessibility-value` for iOS, macOS and Android, or put the value into `aria-label`.",
+                        a.span,
+                    );
+                }
+                if prop == PropId::AccessibilityValue {
+                    if !is_button(tag, siblings) {
+                        return err(
+                            "lower-attr-tag",
+                            "`-exact-accessibility-value` is the value of a `button`, or of an element with `role=\"button\"`. A slider or a spinbutton takes `aria-valuetext`.",
+                            a.span,
+                        );
+                    }
+                    if let Some(sites) = &mut self.sites {
+                        sites.button_value.get_or_insert(a.span);
+                    }
                 }
                 if prop == PropId::Lang {
                     if let Some(sites) = &mut self.sites {

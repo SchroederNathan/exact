@@ -301,6 +301,11 @@ class ScreenController: WindowScreen {
           sessions.enumerated().map { idx, s in s.resize(slot(idx, of: area)) }.contains(true))
       #endif
     }
+    openSessions(in: area)
+  }
+
+  /// Called at each layout that finds no session.
+  func openSessions(in area: CGRect) {
     count = CommandLine.arguments.contains("--two") ? 2 : 1
     let appDelegate = UIApplication.shared.delegate as? AppDelegate
     let sharedApp = appDelegate?.sharedExactApp()

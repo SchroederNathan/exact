@@ -11,12 +11,26 @@ bool exact_world_take_message(
     size_t out_cap,
     size_t *out_len);
 
+/* The rows of a described text, in points from the canvas's top. A text that is not in rows has
+   the height 0. selected and selected_len are UTF-16 units of the text, and a selected_len of 0
+   is the cursor. selected is -1 when there is neither. */
+typedef struct {
+    float top;
+    float height;
+    ptrdiff_t selected;
+    ptrdiff_t selected_len;
+} ExactWorldRows;
+
 /* Takes the text that the surface described last, if it is a new one. As above. */
 bool exact_world_take_description(
     ExactWorldHandle *handle,
     uint8_t *out_buf,
     size_t out_cap,
-    size_t *out_len);
+    size_t *out_len,
+    ExactWorldRows *out_rows);
+
+/* A service such as VoiceOver started or stopped reading the canvas. */
+void exact_world_read(ExactWorldHandle *handle, bool active);
 
 /* Passes a finger or the mouse, in points from the canvas's top left corner. phase is 0 for
    down, 1 move, 2 up, 3 cancel, 4 hover and 5 leave. modifiers adds 1 for shift, 2 for

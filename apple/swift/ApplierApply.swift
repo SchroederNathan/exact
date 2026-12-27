@@ -141,7 +141,6 @@ extension SessionView {
     }
     let newRoots = Array(revision.children.prefix(Int(header.roots)))
     let movedRoots = newRoots.filter { snapshot.parent($0) >= 0 }
-    let movingRoot = !movedRoots.isEmpty
     geometry += movedRoots
     #if CANVAS_DEVELOPMENT
       let oldRoots = snapshot.all.filter {
@@ -301,6 +300,8 @@ extension SessionView {
       try snapshot.apply(revision)
     #endif
     snapshot.updateGrid(revision, traitCollection.displayScale, &geometry)
+    syncSharedElements(self, applying: true)
+    defer { syncSharedElements(self, applying: false) }
     if applyTransformOnlyHook(self, revision, header.tables, whole || !geometry.isEmpty) {
       settleFoldDisplay(self)
       return []
@@ -320,7 +321,7 @@ extension SessionView {
     defer { clearDepartingLayers() }
     var touched = Set(withLanguages(revision.presented, revision))
     #if APPEARANCE
-      for id in revision.raising + movedChildren {
+      for id in raisedNodes(self, revision, revision.raising) + movedChildren {
         let view = views[id]
         let mounted: SceneTier = view != nil ? .view : layers[id] != nil ? .layer : .nothing
         let next = snapshot.node(id).map { presentationTier($0, snapshot) } ?? .nothing
@@ -587,7 +588,7 @@ extension SessionView {
       orderKeeps.removeAll(keepingCapacity: true)
       var (lastView, lastLayer) = ([ObjectIdentifier: UIView](), [ObjectIdentifier: CALayer]())
       for id in mountOrder(
-        movingMountRoots(self, ordered + tailOrdered + frames, moving, movingRoot))
+        movingMountRoots(self, ordered + tailOrdered + frames, moving, !movedRoots.isEmpty))
       where frameSet.contains(id) || orderSet.contains(id) || tailSet.contains(id) {
         let framing = frameSet.contains(id)
         #if SCROLL || NOTES
@@ -989,7 +990,7 @@ extension SessionView {
     }
   }
   private func presentationTier(_ n: ExactSceneNode, _ snapshot: Snapshot) -> SceneTier {
-    if contextView(self, n) || keySurfaceView(self, n) { return SceneTier.view }
+    if contextView(self, n) || keySurfaceView(self, n) || sharesElement(self, n) { return .view }
     #if APPEARANCE && HOVER
       return n.flags & SceneFlag.nativeHover != 0 ? SceneTier.view : snapshot.tier(n)
     #elseif APPEARANCE
@@ -1417,6 +1418,9 @@ private func bindPressFeedback(_: some UIView, _: UInt32) {}
 private func applyTransformOnlyHook(_: some UIView, _: SceneRevision, _: UInt64, _: Bool) -> Bool {
   false
 }
+private func raisedNodes<T>(_: some UIView, _: SceneRevision, _ ids: T) -> T { ids }
+private func sharesElement(_: some UIView, _: ExactSceneNode) -> Bool { false }
+private func syncSharedElements(_: some UIView, applying: Bool) {}
 private func applyRouteSources(_: some UIView, _: SceneRevision) {}
 private func syncTransformHook(_: some UIView, _: UInt32) {}
 private func listSizeHook(_: some UIView, _: UIScrollView, _: UInt32, _ size: CGSize) -> CGSize {

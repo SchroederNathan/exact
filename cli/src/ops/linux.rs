@@ -102,7 +102,7 @@ pub(super) fn collection(
         ));
     }
     let root = map.compiled_app_root();
-    contract::Manifest::read(root)?.native_streams(plan.plan(), false)?;
+    contract::Manifest::read(root)?.native_streams(plan.plan(), false, false)?;
     if updates::setting(root, plan.plan())?.is_some() {
         return Err("Linux updates do not support collections.".into());
     }
@@ -191,7 +191,7 @@ fn ordinary(
     release: Option<api::delivery::Release<'_>>,
 ) -> Result<(api::App, Option<exact_plan::Plan>), String> {
     let manifest = contract::Manifest::read(map.compiled_app_root())?;
-    let streams = manifest.native_streams(plan, true)?;
+    let streams = manifest.native_streams(plan, true, false)?;
     let (mut app, folded) = described(map, plan, dev, release)?;
     app.streams = streams;
     app.drag_reads = drag_reads(map, plan, &app)?;

@@ -40,6 +40,8 @@ private class Watch(private val answer: Boolean? = null) {
     }
 }
 
+private fun Result<*>.denied() = exceptionOrNull() is ExactPermissionDenied
+
 /** Android makes the service for each message, also in a process that never had an activity. */
 private fun deliver(message: RemoteMessage, service: PushService = PushService().also { it.onCreate() }) =
     service.apply { onMessageReceived(message) }.notifications
@@ -67,10 +69,10 @@ fun main() {
     check(allowed.subscribe().isSuccess && allowed.asked == listOf("android.permission.POST_NOTIFICATIONS"))
     val before = FirebaseMessaging.asked
     val refused = Watch(false)
-    check(refused.subscribe().isFailure && refused.asked.size == 1 && FirebaseMessaging.asked == before) { "subscribed without permission" }
+    check(refused.subscribe().denied() && refused.asked.size == 1 && FirebaseMessaging.asked == before) { "subscribed without permission" }
     Build.VERSION.SDK_INT = 32
     val earlier = Watch(true)
-    check(earlier.subscribe().isFailure && earlier.asked.isEmpty()) { "asked for a permission that Android 12 does not have" }
+    check(earlier.subscribe().denied() && earlier.asked.isEmpty()) { "asked for a permission that Android 12 does not have" }
     Build.VERSION.SDK_INT = 33
 
     val front = deliver(

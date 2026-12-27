@@ -72,16 +72,26 @@ struct Provider {
     library: Option<Library>,
 }
 
-pub fn has_calls(plan: &Plan) -> bool {
+/// The calls of the app's own modules and of the packages whose Swift the build links.
+pub(crate) fn calls(plan: &Plan) -> impl Iterator<Item = &exact_plan::ModulesRow> {
     plan.modules
         .iter()
-        .any(|m| plan.str(m.package).starts_with("local/"))
+        .filter(|m| plan.str(m.package).starts_with("local/"))
+}
+
+/// The views of the same modules and packages.
+pub(crate) fn views(plan: &Plan) -> impl Iterator<Item = &exact_plan::ViewsRow> {
+    plan.views
+        .iter()
+        .filter(|v| plan.str(v.package).starts_with("local/"))
+}
+
+pub fn has_calls(plan: &Plan) -> bool {
+    calls(plan).next().is_some()
 }
 
 pub fn has_views(plan: &Plan) -> bool {
-    plan.views
-        .iter()
-        .any(|v| plan.str(v.package).starts_with("local/"))
+    views(plan).next().is_some()
 }
 
 /// Whether the Mac shows definitions beside the words of its views.

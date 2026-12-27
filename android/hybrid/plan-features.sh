@@ -15,6 +15,7 @@ read_plan_features() {
         has_border_patterns:--has-border-patterns \
         has_shadows:--has-box-shadows \
         has_bundle_version:--has-bundle-version \
+        has_button_value:--has-button-value \
         has_caret_color:--has-caret-color \
         has_catalogs:--has-catalogs \
         has_clipboard:--has-clipboard-writer= \

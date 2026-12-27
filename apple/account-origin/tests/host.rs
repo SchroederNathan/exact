@@ -610,6 +610,10 @@ final class SessionView: UIView {
   func take() {}
   func dispose() {}
 }
+class ScreenController: UIViewController {
+  var sessions: [SessionView] = []
+  func openSessions(in area: CGRect) {}
+}
 func attachRangeReader(_ view: SessionView, _ session: UnsafeMutableRawPointer) {}
 func measureText(
   _ bytes: UnsafePointer<UInt8>?, _ count: Int, _ size: Float, _ width: Float,

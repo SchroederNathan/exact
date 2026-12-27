@@ -5152,7 +5152,7 @@
         ]
       ],
       "rules": {
-        "source": "The element of the page beneath that `navigationSource` names. No row without one."
+        "source": "The element of the page beneath that `navigationSource` names or, for an element of a page, the one with the same `sharedElement` name. No row without one."
       }
     },
     {

@@ -136,6 +136,7 @@ class SceneBoxView: SceneLayerNode {
     (isPressable, isFocusableNode) = (false, false)
     (isHoveringNode, listensHover, listensKey, listensContextMenu) = (false, false, false, false)
     (pointerTarget, windowRegion, hitSlop) = (MacPointerTarget(), .around, NSEdgeInsets())
+    clearMacAccessValue(self)
     syncAccessibility(role: .group, label: "", identifier: "", enabled: true)
     if appearance != nil { appearance = nil }
     removeAppMaterialFromBox(self)
@@ -577,6 +578,7 @@ class SceneControlView: MacInterestControl {
   var onPress: ((NSEvent?) -> Void)?
   private var pressed = false
   private var face: MacButtonFace?
+  var showsSpinner: Bool { hasMacButtonSpinner(face) }
   private(set) var choiceSelected = false
   var symbol: NSImage? { face?.cell.image }
 
@@ -695,6 +697,7 @@ class SceneControlView: MacInterestControl {
   }
 
   func clearNativeButton() {
+    if showsSpinner { setAccessibilityValue(nil) }
     face?.removeFromSuperview()
     face = nil
   }

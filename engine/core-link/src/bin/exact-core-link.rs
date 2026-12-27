@@ -21,6 +21,7 @@ const FLAGS: &[(&str, Predicate)] = &[
         "--has-bundle-version",
         features::host_facts::reads_bundle_version,
     ),
+    ("--has-button-value", features::button_value),
     ("--has-caret-color", |plan| {
         plan.bindings
             .iter()

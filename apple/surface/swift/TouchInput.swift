@@ -143,14 +143,4 @@ extension SurfaceView {
       input.contacts[contact] = nil
     }
   }
-
-  func describe(_ text: String) { accessibilityValue = text }
-  /// An element hides what is inside it from VoiceOver, so a canvas with children is none.
-  override var isAccessibilityElement: Bool {
-    get {
-      subviews.isEmpty
-        && [accessibilityLabel, accessibilityValue].contains { $0?.isEmpty == false }
-    }
-    set {}
-  }
 }

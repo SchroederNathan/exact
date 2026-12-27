@@ -395,7 +395,9 @@ pub fn check_manifests(plan: &exact_plan::Plan, app: &Path, min_sdk: u32) -> Res
             continue;
         }
         if id == local::MAPS_PROVIDER {
-            maps::style(&crate::hybrid_verify::app_config(app)?, &root)?;
+            let config = crate::hybrid_verify::app_config(app)?;
+            maps::style(&config, &root)?;
+            maps::points(plan, &config)?;
             continue;
         }
         if !local::app_owned(id) {
@@ -693,7 +695,7 @@ pub fn stage_hybrid(
                 write(dir, name, &*source)?;
                 sources += 1;
             }
-            let schema = local::maps::projected(local::maps::has_layers(plan));
+            let schema = local::maps::projected(local::maps::Level::of(plan));
             (schema, maps::KOTLIN_PACKAGE.into(), Vec::new())
         } else {
             if ext != id {

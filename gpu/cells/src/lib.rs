@@ -6,6 +6,7 @@
 
 mod atlas;
 mod shapes;
+mod text;
 
 use atlas::Atlas;
 use exact_gpu_surface::device::{BufferDesc, BufferUsage, Kind};
@@ -155,6 +156,7 @@ pub struct Grid {
     made: Option<Made>,
     /// The cursor of the last upload, and since when it has been so.
     seen: (Option<Cursor>, Duration),
+    told: text::Told,
 }
 
 /// The measures of the font at the display's scale, with the glyphs drawn so far.
@@ -251,6 +253,7 @@ impl Grid {
             face: None,
             made: None,
             seen: (None, Duration::ZERO),
+            told: text::Told::default(),
         };
         grid.resize(columns, rows);
         grid
@@ -328,7 +331,8 @@ impl Grid {
     }
 
     /// Uploads what changed since the last call. Call it in `draw`, before the pass, and
-    /// return the answer from `draw` unless the surface must draw sooner.
+    /// return the answer from `draw` unless the surface must draw sooner. While a screen reader
+    /// reads the canvas it also describes the rows, once a second at most.
     pub fn upload(
         &mut self,
         view: &View,
@@ -342,11 +346,15 @@ impl Grid {
             self.made = Some(make(gpu, layouts));
         }
         self.measure(view.scale, gpu, glyphs);
+        let changed = view.read && self.changed.contains(&true);
         self.write_rows(gpu, glyphs)?;
-        let (shown, next) = self.blink(view);
+        let (shown, blink) = self.blink(view);
         self.write_uniform(view, shown, gpu)?;
         self.bind(gpu);
-        Ok(next)
+        Ok(match (blink, self.tell(view, changed, gpu)) {
+            (Next::At(one), Next::At(other)) => Next::At(one.min(other)),
+            (Next::Rest, next) | (next, _) => next,
+        })
     }
     /// Draws the grid from the top left corner of the canvas.
     pub fn paint(&self, pass: &mut Pass<'_>) {

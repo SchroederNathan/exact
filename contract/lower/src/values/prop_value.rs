@@ -188,6 +188,13 @@ pub(crate) fn check_prop_value(
             return err("lower-attr-value", why, span);
         }
     }
+    if let (PropId::TransferEffect, PropSyntax::Words(allowed, why)) = (prop, syntax) {
+        let mut words = Vec::new();
+        string_leaves(value, &mut words);
+        if let Some((_, at)) = words.into_iter().find(|(word, _)| !allowed.contains(word)) {
+            return err("lower-attr-value", why, at);
+        }
+    }
     // @ref LLP 1053.000 D4 — a material is a name in the schema's table, or
     // `none`, no material; each string a computed value can take is one.
     if syntax == PropSyntax::Material {

@@ -145,11 +145,15 @@ pub(super) fn header() -> &'static str {
 /// Members of `SessionView` that `SurfaceView.swift` needs. `ready` says when the session takes
 /// an event, and `post` sends one.
 pub fn swift_hooks(base: &str, events: bool, ready: &str, post: &str) -> String {
-    let post = if events { post } else { "" };
+    let post = if events {
+        format!("\n    let kind: SceneNativeEvent = failed ? .imageerror : .message{post}")
+    } else {
+        String::new()
+    };
     format!(
         "  typealias SurfaceBase = {base}
   var takesSurfaceEvents: Bool {{ {ready} }}
-  func postSurfaceEvent(_ id: UInt32, _ kind: SceneNativeEvent, _ value: String) {{{post}}}
+  func postSurfaceEvent(_ id: UInt32, _ value: String, failed: Bool = false) {{{post}}}
 "
     )
 }

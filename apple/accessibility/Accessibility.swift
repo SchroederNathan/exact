@@ -342,7 +342,8 @@ import UIKit
                 stateTraits(state))
             syncExpanded(synthesized, state)
             if passive { synthesized.accessibilityTraits.insert(.staticText) }
-            synthesized.accessibilityValue = rangeValue(id, role, state)
+            synthesized.accessibilityValue =
+              rangeValue(id, role, state) ?? authoredValue(self, id)
             synthesized.accessibilityContainerType = .none
             synthesized.accessibilityViewIsModal = false
             clearContainerElements(synthesized)
@@ -733,6 +734,7 @@ private func spokenByParagraph(_: some UIView, _: UInt32, _: Bool) -> Bool { fal
 private func isSystemPicker(_: some UIView, _: UIView) -> Bool { false }
 private func isSpokenSurface(_: some UIView, _: UIView) -> Bool { false }
 private func refreshAccessActions(_: some UIView) {}
+@MainActor private func authoredValue(_: some UIView, _: UInt32) -> String? { nil }
 private func refreshAccessDetails(_: some UIView) {}
 private func refreshSpokenText(_: some UIView, _: Revision?) {}
 

@@ -49,6 +49,8 @@ object Window {
     lateinit var root: View
     var insets: WindowInsets? = null
     val frames = mutableListOf<Runnable>()
+    /** Tasks that other threads leave for the main thread. */
+    val posted = ArrayDeque<Runnable>()
     val later = mutableListOf<Runnable>()
     var held = false
     val parent = object : ViewParent {
@@ -99,6 +101,7 @@ open class View(val context: Context) {
     fun setOnClickListener(listener: (View) -> Unit) { press = listener }
     fun performClick(): Boolean { press?.invoke(this); return press != null }
     fun setPadding(left: Int, top: Int, right: Int, bottom: Int) { sides = left + right }
+    fun post(task: Runnable) = true.also { synchronized(Window.posted) { Window.posted.add(task) } }
     fun postOnAnimation(task: Runnable) { Window.frames.add(task) }
     fun postDelayed(task: Runnable, delay: Long) = Window.later.add(task)
     fun getLocationInWindow(at: IntArray) { at[0] = x; at[1] = y }
@@ -130,6 +133,7 @@ open class ViewGroup(context: Context) : View(context) {
     }
 
     val children = mutableListOf<View>()
+    fun getChildAt(at: Int) = children[at]
     fun addView(view: View) { view.group = this; children.add(view) }
     fun addView(view: View, at: Int, params: LayoutParams) { view.layoutParams = params; children.add(at, view) }
     fun removeView(view: View) { children.remove(view) }

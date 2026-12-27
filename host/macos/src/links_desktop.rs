@@ -79,6 +79,7 @@ pub(crate) fn emit_button_spinner(selected: &SelectedPlan, swift: &mut String) {
         include_str!("../swift/ButtonSpinner.swift")
     ] else r#"@inline(__always) func macButtonSpinner(_ face: MacButtonFace, _ source: String) -> NSImage? { nil }
 @inline(__always) func placeMacButtonSpinner(_ face: MacButtonFace) {}
+@inline(__always) func hasMacButtonSpinner(_ face: MacButtonFace?) -> Bool { false }
 @inline(__always) func isMacToolbarSpinner(_ symbol: String?) -> Bool { false }
 @inline(__always) func showMacToolbarSpinner(_ symbol: String?, in button: NSButton) {}
 "#);
@@ -260,7 +261,8 @@ pub(crate) fn emit_desktop_links(selected: &SelectedPlan, header: &mut String, s
     if selected.archive_plan.event_streams.is_empty() {
         swift.push_str("@inline(__always) func drainEventStreams(_: SessionView) {}\n@inline(__always) func closeEventStreams(_: SessionView) {}\n");
     } else {
-        exact_apple_tool::build::streams::register(prefix, header, swift);
+        let rows = &selected.archive_plan.event_streams;
+        exact_apple_tool::build::streams::register(prefix, rows, header, swift);
     }
     if selected.haptic_commands {
         let prefix = if selected.account.is_some() {

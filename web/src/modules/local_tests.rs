@@ -394,7 +394,7 @@ fn a_map_publishes_its_pictures_and_may_miss_optional_fields() {
     images.sort();
     assert_eq!(images, ["assets/cafe-on.png", "assets/cafe.png"]);
 
-    let api = super::local::provider_api(&maps::projected(true));
+    let api = super::local::provider_api(&maps::projected(maps::Level::Layers));
     let optional = serde_json::json!(TypeRef::Option {
         inner: Box::new(TypeRef::String { max_bytes: None }),
     });

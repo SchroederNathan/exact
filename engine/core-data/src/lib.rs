@@ -231,6 +231,9 @@ enum SampleKind {
     Poll(usize),
     Account,
     Stream(core::cell::Cell<u64>),
+    /// The number of the WebSocket connection that opened last.
+    #[cfg(any(not(exact_core_product), exact_socket_streams))]
+    Socket(u64),
 }
 
 struct Resource {

@@ -1,4 +1,4 @@
-use crate::{Args, Boxes, Format, Frame, Input, Link, Next, Refusal, Runner, Surface};
+use crate::{Args, Boxes, Format, Frame, Input, Link, Next, Refusal, Rows, Runner, Surface};
 use exact_gpu_device::{
     Capabilities, Command, Device, PresentTarget, Recorder, ReplyBody, Submissions, SurfaceId,
 };
@@ -121,6 +121,14 @@ impl<S: Surface> Stage<S> {
     /// Takes the text that the surface described last, if it is a new one.
     pub fn description(&mut self) -> Option<String> {
         self.link.take_description()
+    }
+    /// The same with the places of its rows.
+    pub fn rows(&mut self) -> Option<Rows> {
+        self.link.take_rows()
+    }
+    /// Starts or stops a screen reader.
+    pub fn read(&mut self, read: bool) {
+        self.link.read(read);
     }
     pub fn surface(&self) -> &S {
         &self.runner.surface

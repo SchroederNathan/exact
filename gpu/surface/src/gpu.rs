@@ -1,4 +1,4 @@
-use crate::{Pipeline, Refusal};
+use crate::{Pipeline, Refusal, Rows};
 use exact_gpu_device::*;
 use std::collections::BTreeMap;
 
@@ -107,6 +107,7 @@ pub struct Gpu<'a> {
     size: Option<[u32; 2]>,
     read: usize,
     pub(crate) drawn: bool,
+    pub(crate) described: Option<Rows>,
 }
 impl<'a> Gpu<'a> {
     pub(crate) fn new(
@@ -123,6 +124,7 @@ impl<'a> Gpu<'a> {
             size,
             read,
             drawn: false,
+            described: None,
         }
     }
     /// Makes the declared pipelines, before the surface's own resources.
@@ -269,6 +271,12 @@ impl<'a> Gpu<'a> {
         self.frame.commands.push(Command::EndRenderPass);
         self.drawn = true;
         Ok(())
+    }
+    /// Says which rows of text the picture shows, for a screen reader to read one by one. Give the
+    /// text only while [`View::read`](crate::View::read) is true. A grid of `exact-gpu-cells` does this
+    /// during upload.
+    pub fn describe(&mut self, rows: Rows) {
+        self.described = Some(rows);
     }
     /// Reads the raw commands added since the last pass.
     pub(crate) fn finish(&mut self) -> Result<(), Refusal> {

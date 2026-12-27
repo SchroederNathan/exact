@@ -505,6 +505,66 @@ fn seeded_app_groups_reach_the_app_and_its_extensions() {
 }
 
 #[test]
+fn seeded_a_mail_app_registers_mailto_and_requests_the_entitlement() {
+    use exact_apple_stamp::plist::Entitlements;
+    use serde_json::json;
+
+    let app = TempDir::new().unwrap();
+    let id = "org.example.mail";
+    let manifest = |host: &str, value: bool, protocol: &str| {
+        json!({"app":{"id":id,"name":"Mail"},"host":{(host):{"mailClient":value}},
+            "protocol_handlers":[{"protocol":protocol,"url":"/compose?to=%s"}]})
+    };
+    let mut archived = manifest("ios", true, "mailto");
+    archived["protocol_handlers"][0]["distribution_only"] = true.into();
+    for invalid in [manifest("ios", true, "mail"), archived] {
+        write_hello_app(app.path(), invalid);
+        let error = contract::Manifest::read(app.path()).unwrap_err();
+        assert!(error.contains("/host/ios/mailClient"), "{error}");
+        assert!(error.contains("needs the mailto scheme"), "{error}");
+    }
+    write_hello_app(app.path(), manifest("ios", true, "mailto"));
+    contract::Manifest::read(app.path()).unwrap();
+    for host in [
+        "android", "macos", "linux", "windows", "tvos", "watchos", "web",
+    ] {
+        write_hello_app(app.path(), manifest(host, true, "mailto"));
+        let error = contract::Manifest::read(app.path()).unwrap_err();
+        assert!(
+            error.contains(&format!("/host/{host}/mailClient"))
+                && error.contains("host.ios.mailClient"),
+            "{error}"
+        );
+    }
+    write_hello_app(app.path(), manifest("ios", false, "mail"));
+    contract::Manifest::read(app.path()).unwrap();
+
+    let entitlement = "<key>com.apple.developer.mail-client</key><true/>";
+    let schemes = |value| {
+        json!({"app":{"id":id,"name":"Mail"},
+            "host":{"ios":{"mailClient":value,"urlSchemes":["MailTo"]}}})
+    };
+    for sdk in [SdkTarget::Device, SdkTarget::Simulator] {
+        let plain = development_plan(app.path(), sdk, schemes(false));
+        assert!(plain.stampable && !plain.entitlements.contains("mail-client"));
+        let plan = development_plan(app.path(), sdk, schemes(true));
+        assert!(plan.entitlements.contains(entitlement), "{plan:?}");
+        assert_eq!(plan.stampable, sdk == SdkTarget::Device);
+        assert_eq!(plan.module_link, sdk == SdkTarget::Simulator);
+
+        let source = contract::Manifest::read(app.path()).unwrap();
+        let grants = Entitlements::new(&source, id, sdk, true, false, false);
+        for bundle in [
+            grants.share_extension(&source),
+            grants.widget_extension(&source),
+            grants.watch_app(&source),
+        ] {
+            assert!(!bundle.plist(false).contains("mail-client"));
+        }
+    }
+}
+
+#[test]
 fn seeded_associated_domains_require_a_simulator_link_even_without_keychain() {
     let app = TempDir::new().unwrap();
     let domain = "applinks:example.org";

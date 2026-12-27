@@ -231,3 +231,42 @@ fn a_page_zooms_out_of_its_source_and_a_drag_down_closes_it() -> Result<()> {
     outcome?;
     deleted
 }
+
+#[test]
+#[ignore = "opens and closes photos that fly between two pages on an owned simulator"]
+fn a_photo_flies_between_its_two_places_with_the_page() -> Result<()> {
+    let options = Options {
+        simulator: true,
+        development: false,
+        reference: false,
+    };
+    let source = fixture("shared-elements", include_str!("shared_elements.contract"));
+    // Only the translucent image over its dark red background passes the colour test.
+    let assets = source.parent().unwrap().join("assets");
+    std::fs::create_dir_all(&assets).unwrap();
+    let file = std::fs::File::create(assets.join("mark.png")).unwrap();
+    // A fine line makes a blurred image after a cancelled swipe visible.
+    let mut row = [240, 0, 0, 144].repeat(100);
+    row[200..204].copy_from_slice(&[0, 0, 0, 255]);
+    let mut mark = png::Encoder::new(file, 100, 100);
+    mark.set_color(png::ColorType::Rgba);
+    mark.write_header()
+        .unwrap()
+        .write_image_data(&row.repeat(100))
+        .unwrap();
+    let product = build::build_app_core_from(options, "shared-elements", &source)?;
+    let test = [
+        include_str!("SharedElements.swift").replace("PRODUCT_IDENTIFIER", &product.identifier),
+        include_str!("FlightChecks.swift").to_owned(),
+        include_str!("../../../motion/SharedElements.swift").to_owned(),
+    ]
+    .join("\n");
+    let mut device =
+        Simulator::named_for_automation(&format!("shared-elements-{}", std::process::id()))?;
+    let outcome = device
+        .install(&product)
+        .and_then(|()| ui::run_xctest(&device, "testSharedElements", &test));
+    let deleted = device.delete();
+    outcome?;
+    deleted
+}

@@ -187,12 +187,15 @@ impl JobState {
             {
                 let at = i.checked_sub(newer.below.len());
                 let reuse = at.map_or_else(|| &mut newer.below[i], |i| &mut newer.records[i]);
+                // A general frame in `newer` can have recorded the layout as it found it again. It
+                // names no run then, or this one.
                 debug_assert!(
-                    self.caches
-                        .observation(&rec.child)
-                        .and_then(|obs| obs.accepted())
-                        != Some(rec.fragment),
-                    "a layout of a waiting pass is recorded"
+                    self.caches.observation(&rec.child).is_none_or(|obs| {
+                        obs.accepted() != Some(rec.fragment)
+                            || obs.mixed()
+                            || obs.run_serial == run.get()
+                    }),
+                    "a layout of a waiting pass is recorded with another run"
                 );
                 // Without this the box counts as laid out by an unknown run, and an edit inside
                 // it does not stop there.

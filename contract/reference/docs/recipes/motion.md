@@ -67,11 +67,12 @@ component App:
   transitions. The exit must end. An element in a screen being popped plays none.
 - **Layout:** moves/resizes the surface; children take their final layout and ride with it, unscaled.
   Give the style to each neighbour that moves too.
-- **Shared element:** one `sharedElement` name on an element of each screen, or of each `if` arm.
-  Android flies it from the old box to the new one. A `text` with `-exact-layout-transition`
-  moves without scaling; put the style in both arms. iOS and macOS show the new box at once, and check warns.
-  The web, Linux and Windows refuse it.
-  Put the row id in the name: a name that two visible elements share does not fly.
+- Give the small and large versions of a photo the same `sharedElement` name. Include the row id
+  so each name occurs only once per screen. On iOS the photo moves with the page during a push,
+  a pop or a Back swipe. Android also moves it between two arms of an `if` on one screen.
+  For a label that moves without scaling on Android, put `-exact-layout-transition` on both arms.
+  On macOS and within one iOS screen the element changes place at once and `exact check` warns.
+  The web, Linux and Windows refuse the attribute.
 - **Expand/collapse:** keep content mounted in a clipped wrapper; toggle `height` between `"0px"` and `"auto"`. An `if` row appears at full size; siblings slide over it.
 - **JS target:** bound exit/layout values must be binding literals.
 - **Stagger:** use delays. 

@@ -75,6 +75,13 @@ impl Navigation {
         sides: &Sides,
         scene: &Snapshot,
     ) -> bool {
+        #[cfg(exact_route_flights)]
+        if removed
+            .iter()
+            .any(|&(_, node, _)| self.shared_name(node).is_some())
+        {
+            return false;
+        }
         if self.last_pushed != *pushed
             || removed.iter().any(|&(_, node, _)| {
                 self.routes.contains_key(&node)
@@ -96,6 +103,11 @@ impl Navigation {
 
     /// Whether a row says what it said when the bars were published, or is new and not named.
     fn same_row(&self, node: u32, update: &NavUpdate) -> bool {
+        // An edit can give a row the name a later push will look for.
+        #[cfg(exact_route_flights)]
+        if self.shared_name(node) != update.shared.as_deref() {
+            return false;
+        }
         update.route.is_none()
             && !self.routes.contains_key(&node)
             && self.nodes.get(&node).map_or_else(

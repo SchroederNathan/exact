@@ -806,6 +806,40 @@ fn only_an_own_spinbutton_ships_its_steps() {
 }
 
 #[test]
+fn only_a_button_with_a_value_ships_its_reader() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    let root = crate::workspace().unwrap().join(android::KOTLIN);
+    for (attribute, ships) in [
+        ("title=reading", false),
+        ("-exact-accessibility-value=reading", true),
+    ] {
+        let source = format!(
+            r#"component App:
+  state reading = "a"
+  action edit:
+    reading = "b"
+  view:
+    button "Edit" press=edit {attribute}
+"#
+        );
+        write_contract(app, &source);
+        let plan = android::compile(app, Some(app), false).unwrap();
+        let sources = Features::for_plan(&plan)
+            .kotlin_sources(&root, app)
+            .unwrap();
+        let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
+        assert_eq!(has("controls/ButtonValue.kt"), ships);
+        assert_eq!(has("ButtonValueStub.kt"), !ships);
+        for (class, right) in [("ButtonValueKt", ships), ("ButtonValueStubKt", false)] {
+            let dex = [format!("exact.android.{class}")].into();
+            let verdict = crate::hybrid_verify::jni::verify(&plan, false, &dex, "");
+            assert_eq!(verdict.is_ok(), right, "{attribute}, {class}: {verdict:?}");
+        }
+    }
+}
+
+#[test]
 fn only_a_select_ships_its_menu() {
     let dir = tempfile::tempdir().unwrap();
     let root = crate::workspace().unwrap().join(android::KOTLIN);

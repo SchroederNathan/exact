@@ -151,26 +151,29 @@ pub(crate) fn font_length(text: &str, id: crate::StyleId) -> Option<super::Compa
     font_tree(text, id, None).map(super::Comparison::intern)
 }
 
-/// Parse the complete box calculation so the live pixel token participates in
-/// dimensional checks and keeps its position through simplification.
+/// Parse the complete box length so the live number participates in dimensional
+/// checks and keeps its position through simplification.
 pub fn box_template(prefix: &str, suffix: &str) -> Option<Node> {
     let text = format!("{prefix}0{suffix}");
     let tree = parse_tree(&text, true, Mode::Owner, Some(prefix.len())).ok()?;
-    tree.any(&|n| matches!(n, Node::Env(EnvTerm::InputPx)))
+    tree.any(&|n| matches!(n, Node::Env(EnvTerm::Input(_))))
         .then(|| super::simplify::simplify(tree))
 }
 
 /// Parse a font size around one interpolated CSS number. Only a complete
-/// pixel token at the join can supply the input. Keep it live through folding.
+/// token at the join can supply the input. Keep it live through folding.
 pub fn font_size_template(prefix: &str, suffix: &str) -> Option<Node> {
     let text = format!("{prefix}0{suffix}");
     let tree = font_tree(&text, crate::StyleId::FontSize, Some(prefix.len()))?;
-    tree.any(&|n| matches!(n, Node::Env(EnvTerm::InputPx)))
+    tree.any(&|n| matches!(n, Node::Env(EnvTerm::Input(_))))
         .then_some(tree)
 }
 
 fn font_tree(text: &str, id: crate::StyleId, input: Option<usize>) -> Option<Node> {
-    math_function(text)?;
+    // A live amount needs a reader in every unit, a written one only in a function.
+    if input.is_none() {
+        math_function(text)?;
+    }
     let tree = parse_tree(text, true, Mode::Font, input).ok()?;
     tree.font_operands(id)
         .then(|| super::simplify::simplify(tree))
@@ -383,6 +386,8 @@ impl Calc {
         let start = p.position();
         let token = p.next()?.clone();
         let text = p.slice_from(start);
+        // The live number stands as `0` here. What follows it is its unit.
+        let input = (text.strip_prefix('0')).filter(|_| self.pixel == Some(start.byte_index()));
         if self.mode == Mode::Grid
             && matches!(&token, Token::Dimension { unit, .. }
                 if !unit.eq_ignore_ascii_case("px") && !unit.eq_ignore_ascii_case("rem"))
@@ -427,39 +432,54 @@ impl Calc {
             }
             Token::Number { .. } => {
                 self.count(p)?;
+                if input == Some("") {
+                    return Ok((Node::Env(EnvTerm::Input(Unit::Number)), Ty::Number));
+                }
                 Ok((Node::Value(number_of(text), Unit::Number), Ty::Number))
             }
             Token::Percentage { .. } => {
                 self.count(p)?;
+                if input == Some("%") {
+                    return Ok((Node::Env(EnvTerm::Input(Unit::Percent)), Ty::Length));
+                }
                 Ok((Node::Value(number_of(text), Unit::Percent), Ty::Length))
             }
             Token::Dimension { unit, .. } => {
                 self.count(p)?;
-                if self.pixel == Some(start.byte_index()) && text.eq_ignore_ascii_case("0px") {
-                    return Ok((Node::Env(EnvTerm::InputPx), Ty::Length));
-                }
+                let input = input.is_some_and(|rest| rest == &*unit);
                 let n = number_of(text);
                 let lower = unit.to_ascii_lowercase();
                 let px_per = match lower.as_str() {
                     "ch" => Some(f64::from(super::super::cells::COLUMN)),
                     _ => exact_svg_parse::pixels_per_unit(&lower),
                 };
-                if let Some(scale) = px_per {
-                    Ok((Node::Value(n * scale, Unit::Px), Ty::Length))
+                let (n, unit) = if let Some(scale) = px_per {
+                    if input && scale != 1. {
+                        let px = Node::Env(EnvTerm::Input(Unit::Px));
+                        let scale = Node::Value(scale, Unit::Number);
+                        return Ok((Node::Product(vec![px, scale]), Ty::Length));
+                    }
+                    (n * scale, Unit::Px)
                 } else if let Some(unit) = ViewportUnit::ALL.into_iter().find(|u| u.name() == lower)
                 {
-                    Ok((Node::Value(n, Unit::Viewport(unit)), Ty::Length))
+                    (n, Unit::Viewport(unit))
                 } else if let Some(unit) = super::ContainerUnit::parse(&lower) {
-                    Ok((Node::Value(n, Unit::Container(unit)), Ty::Length))
+                    (n, Unit::Container(unit))
                 } else if lower == "rem" {
-                    Ok((Node::Value(n, Unit::Rem), Ty::Length))
+                    (n, Unit::Rem)
                 } else if lower == "lh" {
-                    Ok((Node::Value(n, Unit::Lh), Ty::Length))
+                    (n, Unit::Lh)
                 } else if lower == "em" {
-                    why(p, refusal::RELATIVE)
+                    return why(p, refusal::RELATIVE);
                 } else {
-                    why(p, refusal::NOT_A_LENGTH)
-                }
+                    return why(p, refusal::NOT_A_LENGTH);
+                };
+                let node = if input {
+                    Node::Env(EnvTerm::Input(unit))
+                } else {
+                    Node::Value(n, unit)
+                };
+                Ok((node, Ty::Length))
             }
             Token::Ident(word) => {
                 self.count(p)?;

@@ -772,10 +772,15 @@ pub(crate) fn service_types(
 pub(crate) fn programs(
     file: &File,
     manifest: Option<&serde_json::Value>,
+    target: Option<&str>,
 ) -> Result<(), Vec<CompileError>> {
-    let granted: Vec<_> = manifest.into_iter().flat_map(local::programs).collect();
-    if granted.is_empty() {
-        // The check of the package's grants says so.
+    let Some(manifest) = manifest else {
+        return Ok(());
+    };
+    let hosts = crate::preflight::selected_targets(manifest, target);
+    let granted: Vec<_> = local::programs(manifest).collect();
+    // The check of the package reports a missing grant and hosts that run no program.
+    if granted.is_empty() || !(hosts.is_empty() || hosts.contains(&"linux")) {
         return Ok(());
     }
     let mut errors = Vec::new();

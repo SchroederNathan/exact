@@ -200,6 +200,8 @@ pub struct Sites {
     pub activation_point: Option<Span>,
     /// First button with other spoken names.
     pub input_labels: Option<Span>,
+    /// First button with a spoken value.
+    pub button_value: Option<Span>,
     /// First slider whose fill starts at a neutral value.
     pub neutral_value: Option<Span>,
     /// First range drawn as a stepper.

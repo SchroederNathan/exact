@@ -109,15 +109,22 @@ internal class ExactDelivery(private val app: ExactDeliveryApplication) {
         })
     }
 
+    private external fun bindRelease(handle: Long, sequence: Long)
+
     @Synchronized
     fun appHandle(plan: ByteArray): Long {
         if (appHandle == 0L) {
             Native.ensureLoaded()
-            appHandle = if (ROOT_SETTINGS) {
+            // A failed read can leave an update selected in the store while the APK runs.
+            val sequence = if (files.update.get() == null) 0L else
+                JSONObject(String(DeliveryNative.status(session))).getLong("sequence")
+            val handle = if (ROOT_SETTINGS) {
                 createApp(plan, app.getSharedPreferences("exact.state", Context.MODE_PRIVATE))
             } else {
                 Native.appCreate(plan)
             }
+            if (handle != 0L && sequence != 0L) bindRelease(handle, sequence)
+            appHandle = handle
         }
         return appHandle
     }

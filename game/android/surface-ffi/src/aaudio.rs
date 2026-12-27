@@ -1,4 +1,4 @@
-//! A world's sound through a low-latency AAudio stream (`minSdk = 33`, LLP 1227 D3).
+//! A world's sound through a low-latency AAudio stream (LLP 1227 D3).
 use crate::stream::{AAudioStream, Output, Stream};
 use exact_game_host::{AudioPull, MobileAudioStream, Refusal};
 use std::sync::Arc;

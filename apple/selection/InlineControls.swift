@@ -24,6 +24,14 @@ func inlineTextType(_ host: SessionView, _ node: ExactSceneNode, _ type: UIView.
   return lineBox(control.fragments, line, host.snapshot, UInt32(control.tag))
 }
 
+/// Keeps the touch point of a control in a paragraph. Its frame also spans words between the lines
+/// of its own, so the point is in its first line.
+@MainActor func keepInlineTouch(_ view: NSObject, _ point: [CGFloat]?) -> Bool {
+  guard let control = view as? InlineControl else { return false }
+  control.touch = point
+  return true
+}
+
 /// The box of an inline element in one line, from its parts, with its border above and below.
 @MainActor func lineBox(_ parts: [CGRect], _ line: CGRect, _ scene: Snapshot?, _ id: UInt32)
   -> CGRect
@@ -79,6 +87,8 @@ final class InlineControl: SceneControlBase {
   }
 
   var fragments: [CGRect] = []
+  /// A share of the width and an offset, then the same of the height.
+  var touch: [CGFloat]?
 
   override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
     fragments.contains { $0.contains(point) }
@@ -96,9 +106,12 @@ final class InlineControl: SceneControlBase {
 
   override var accessibilityActivationPoint: CGPoint {
     get {
-      guard let first = fragments.first else { return super.accessibilityActivationPoint }
-      let rect = UIAccessibility.convertToScreenCoordinates(first, in: self)
-      return CGPoint(x: rect.midX, y: rect.midY)
+      guard let line = fragments.first else { return super.accessibilityActivationPoint }
+      let rect = UIAccessibility.convertToScreenCoordinates(line, in: self)
+      let point = touch ?? [0.5, 0, 0.5, 0]
+      return CGPoint(
+        x: rect.minX + rect.width * point[0] + point[1],
+        y: rect.minY + rect.height * point[2] + point[3])
     }
     set { super.accessibilityActivationPoint = newValue }
   }

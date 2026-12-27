@@ -21,13 +21,20 @@ fn canvases_of_one_name_are_apart_and_a_fifth_is_refused() {
     ];
     let source = [
         include_str!("../../../apple/surface/swift/SurfaceView.swift"),
+        include_str!("../../../apple/surface/swift/MouseReader.swift"),
         &hooks.map(|name| hook(&links, name)).concat(),
         include_str!("SurfacePanes.swift"),
     ]
-    .join("\n");
+    .join("\n")
+    .replace("NSAccessibility.post(", "note(");
     // Each is the source with one fault, under names of its own.
     let variants = [
         ("Whole", "", ""),
+        (
+            "Once",
+            "reader.rows = rows",
+            "if reader.text != nil { return }\n    reader.rows = rows",
+        ),
         (
             "ArgumentsOfTheFirst",
             "surface_args(session, node,",
@@ -35,8 +42,8 @@ fn canvases_of_one_name_are_apart_and_a_fifth_is_refused() {
         ),
         (
             "MessagesOfTheFirst",
-            "postSurfaceEvent(node, .message",
-            "postSurfaceEvent(1, .message",
+            "postSurfaceEvent(node, message",
+            "postSurfaceEvent(1, message",
         ),
         (
             "PostsToOne",
@@ -63,7 +70,13 @@ fn canvases_of_one_name_are_apart_and_a_fifth_is_refused() {
     for (name, from, to) in variants {
         assert!(source.contains(from), "{from}");
         let mut seeded = source.replacen(from, to, 1);
-        let own = ["SurfaceView", "SurfaceInput", "SessionView", "MacWorldView"];
+        let own = [
+            "SurfaceView",
+            "SurfaceInput",
+            "SurfaceReader",
+            "SessionView",
+            "MacWorldView",
+        ];
         for word in own.into_iter().chain(hooks).chain(["panesAreApart"]) {
             seeded = seeded.replace(word, &format!("{word}{name}"));
         }

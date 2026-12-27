@@ -825,6 +825,7 @@ impl Parser<'_> {
         match self.peek_kind() {
             TokenKind::Ident(word) if word == "autofocus" => Some("autofocus"),
             TokenKind::Ident(word) if word == "multiple" && tag == "select" => Some("multiple"),
+            TokenKind::Ident(word) if word == "cluster" && tag == "map-points" => Some("cluster"),
             _ => None,
         }
     }

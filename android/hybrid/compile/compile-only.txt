@@ -8,6 +8,7 @@ BorderPatternStubKt.class
 BoundDashesStubKt.class
 BoundShapesStubKt.class
 BoxShadowStubKt.class
+ButtonValueStubKt.class
 CanvasEffectsKt.class
 CaretStubKt.class
 ChildOrderStubKt.class

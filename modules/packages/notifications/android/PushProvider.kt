@@ -10,6 +10,7 @@ import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import exact.android.ExactModuleContext
+import exact.android.ExactPermissionDenied
 import kotlin.coroutines.suspendCoroutine
 
 /** Where a server reaches this installation. */
@@ -22,7 +23,7 @@ internal class PushProvider(private val reminders: ReminderProvider) {
         val app = checkNotNull(context.androidContext).applicationContext
         val manager = app.getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= 33 && !manager.areNotificationsEnabled()) reminders.permit(context, true)
-        check(manager.areNotificationsEnabled()) { "Allow notifications for this app in Settings" }
+        if (!manager.areNotificationsEnabled()) throw ExactPermissionDenied("Allow notifications for this app in Settings")
         // The person can find the channels in Settings before the first message.
         manager.prepare(app, pushChannels)
         return PushSubscription(messaging(app).token.answer(), null, "fcm")

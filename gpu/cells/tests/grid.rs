@@ -436,3 +436,150 @@ fn rows_that_scroll_in_are_blank() {
     assert_eq!(screen(&|grid| grid.scroll(2)), [b, None, None]);
     assert_eq!(screen(&|grid| grid.scroll(-9)), [None; 3]);
 }
+
+#[test]
+fn a_reader_gets_the_visible_rows_at_rest_and_after_a_scroll() {
+    let mut stage = Stage::<Terminal>::new().unwrap();
+    stage.resize([96, 540], 1.0);
+    edit(&mut stage, |grid| {
+        grid.resize(16, 62);
+        for row in 0..62 {
+            let cells: Vec<_> = format!("line {row}")
+                .chars()
+                .map(|ch| cell(ch.into()))
+                .collect();
+            grid.set(row, 0, &cells);
+        }
+    });
+    // A stream of changes without a reader produces no description or extra frames.
+    for n in 0..5 {
+        edit(&mut stage, |g| g.set(61, 8, &[cell(65 + n)]));
+        assert_eq!(stage.rows(), None);
+    }
+    stage.read(true);
+    stage.run(Duration::ZERO).unwrap();
+    let lines = |start: usize| {
+        (start..start + 60)
+            .map(|n| format!("line {n}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let first = stage.rows().unwrap();
+    assert_eq!(first.text, lines(0));
+    assert_eq!((first.top, first.height, first.selected), (0.0, 9.0, None));
+
+    stage.surface().grid.borrow_mut().scroll(1);
+    stage.input(Input::Message(""));
+    stage.run(SECOND / 2).unwrap();
+    assert_eq!(stage.rows(), None);
+    // No more input follows. The final change must still arrive.
+    stage.run(SECOND / 2).unwrap();
+    let second = stage.rows().unwrap();
+    assert_eq!(second.text, lines(1));
+    let count = stage.frames().len();
+    stage.run(60 * SECOND).unwrap();
+    assert_eq!(stage.frames().len(), count);
+    assert_eq!(stage.rows(), None);
+
+    edit(&mut stage, |g| g.scroll(1));
+    stage.read(false);
+    assert_eq!(stage.rows(), None, "discard the text still in flight");
+    edit(&mut stage, |g| g.scroll(1));
+    assert_eq!(stage.rows(), None);
+}
+
+#[test]
+fn the_cursor_and_selection_follow_visible_text() {
+    let mut stage = Stage::<Terminal>::new().unwrap();
+    stage.resize([96, 18], 1.0);
+    stage.read(true);
+    edit(&mut stage, |g| {
+        g.offset = 10.0;
+        let cluster = g.cluster("e\u{301}");
+        let wide = Cell {
+            flags: WIDE,
+            ..cell('🦀'.into())
+        };
+        g.set(1, 0, &[wide, cell(65), cell(cluster)]);
+        g.set(2, 0, &[cell(66)]);
+        g.cursor = Some(Cursor {
+            row: 2,
+            column: 3,
+            shape: Shape::Bar,
+            blinks: false,
+            color: [255; 4],
+        });
+    });
+    let rows = stage.rows().unwrap();
+    assert_eq!(rows.top, -1.0);
+    assert_eq!(rows.text, "🦀e\u{301}\nB  \n");
+    assert_eq!(rows.selected, Some(11..11));
+    edit(&mut stage, |g| {
+        g.selection = Some(Selection {
+            start: [1, 2],
+            end: [2, 1],
+            color: [0; 4],
+        })
+    });
+    let rows = stage.rows().unwrap();
+    assert_eq!(&rows.text[rows.selected.unwrap()], "e\u{301}\nB");
+    edit(&mut stage, |g| {
+        g.selection = None;
+        g.offset = 27.0;
+    });
+    assert_eq!(
+        stage.rows().unwrap().selected,
+        None,
+        "the cursor scrolled out"
+    );
+}
+
+#[test]
+fn a_reader_that_starts_again_hears_the_rows_at_once() {
+    let mut stage = Stage::<Terminal>::new().unwrap();
+    stage.resize([96, 18], 1.0);
+    stage.read(true);
+    edit(&mut stage, |grid| grid.set(0, 0, &[cell(65)]));
+    let rows = stage.rows().unwrap();
+
+    // The canvas draws while no reader runs.
+    stage.read(false);
+    stage.run(SECOND / 10).unwrap();
+    stage.read(true);
+    stage.run(SECOND / 10).unwrap();
+    assert_eq!(stage.rows().as_ref(), Some(&rows));
+
+    // A hidden canvas draws nothing, so the grid never learns that the reader stopped.
+    stage.hide(true);
+    stage.read(false);
+    stage.run(SECOND / 10).unwrap();
+    stage.read(true);
+    stage.hide(false);
+    stage.run(SECOND / 10).unwrap();
+    assert_eq!(stage.rows(), Some(rows));
+}
+
+#[test]
+fn a_selection_that_starts_past_the_last_column_starts_on_the_next_row() {
+    let mut stage = Stage::<Terminal>::new().unwrap();
+    // Four of the grid's columns fit.
+    stage.resize([24, 18], 1.0);
+    stage.read(true);
+    let mut select = |start, end| {
+        edit(&mut stage, |grid| {
+            grid.resize(8, 2);
+            grid.set(0, 0, &[cell(65)]);
+            grid.set(1, 0, &[cell(66)]);
+            let color = [0; 4];
+            grid.selection = Some(Selection { start, end, color });
+        });
+        stage.rows().unwrap()
+    };
+    let rows = select([0, 6], [1, 1]);
+    assert_eq!(&rows.text[rows.selected.unwrap()], "B");
+    assert_eq!(
+        select([0, 5], [0, 7]).selected,
+        None,
+        "all of it is clipped"
+    );
+}

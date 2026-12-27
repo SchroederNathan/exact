@@ -310,6 +310,7 @@ fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
         (s.worlds, "apple/world/swift/WorldGamepads.swift"),
         (s.surfaces, "apple/surface/swift/SurfaceView.swift"),
         (s.surfaces, "apple/surface/swift/MouseInput.swift"),
+        (s.surfaces, "apple/surface/swift/MouseReader.swift"),
         (
             s.vectors || s.template_icons,
             "apple/vectors/swift/VectorRecord.swift",
@@ -320,6 +321,10 @@ fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
         (
             !s.archive_plan.event_streams.is_empty(),
             exact_apple_tool::build::streams::SOURCE,
+        ),
+        (
+            exact_apple_tool::build::streams::sockets(&s.archive_plan.event_streams),
+            exact_apple_tool::build::streams::SOCKET_SOURCE,
         ),
     ] {
         if enabled {
@@ -619,18 +624,22 @@ impl PresentedApp {
         copy_dir_recursive(&app.join("assets"), &dir.join("assets"))?;
         exact_apple_stamp::stamp::bake_svg_images(&dir, &self.map).map_err(|e| e.to_string())?;
         self.resources.stage(contents)?;
-        let icon = contract::Manifest::read(app)?.png_icon(app, "any")?;
+        let manifest = contract::Manifest::read(app)?;
+        let icon = manifest.png_icon(app, "any")?;
         if let Some(png) = &icon {
             let icns = exact_apple_stamp::icons::icns(png)?;
             write(crate::plist::ICON, &icns)?;
         }
+        let mut config = config.clone();
+        let languages = exact_apple_stamp::plist::languages(app, &manifest, &mut config.info_keys)?;
         let plist = render_plan_plist(
-            config,
+            &config,
             fonts && dir.join("assets/fonts").is_dir(),
             &self.plan,
             &self.packages,
             self.framed().then_some(&self.plan_digest),
             icon.is_some(),
+            &languages,
         )?;
         fs::write(contents.join("Info.plist"), plist).map_err(|e| e.to_string())
     }
@@ -799,7 +808,7 @@ fn build_compiled(
     selected.archive_plan.app_download = exact_apple_tool::build::app_download(ibc.as_deref());
     selected.archive_plan.data_actor = manifest.data_actor();
     selected.archive_plan.event_streams =
-        manifest.native_streams(plan, !use_pack && origin.is_none())?;
+        manifest.native_streams(plan, !use_pack && origin.is_none(), !options.release)?;
     if config.store {
         selected.archive_plan.mac_store = Some(app_dir.join("store.rs"));
         selected.archive_plan.mac_store_package =

@@ -10,6 +10,7 @@ mod gpu;
 mod input;
 mod link;
 mod pipeline;
+mod rows;
 mod runner;
 mod stage;
 mod steps;
@@ -27,6 +28,7 @@ pub use gpu::{Gpu, Pass, VertexBuffer};
 pub use input::{Input, Key, Modifiers, Phase, Pinch, Pointer, Wheel};
 pub use link::{Full, Link, MAX_MESSAGE_BYTES, MAX_MESSAGES};
 pub use pipeline::{Blend, Bundle, Pipeline, Shader};
+pub use rows::Rows;
 pub use runner::{Answer, Runner};
 pub use stage::Stage;
 
@@ -36,7 +38,7 @@ use std::time::Duration;
 
 /// The longest record that [`Cx::publish`] takes, in bytes.
 pub const MAX_RECORD_BYTES: usize = 65_536;
-/// How much of a text [`Cx::describe`] passes on, in bytes.
+/// How much of a text [`Cx::describe`] and [`Gpu::describe`] pass on, in bytes.
 pub const MAX_DESCRIPTION_BYTES: usize = 65_536;
 
 /// Why a surface cannot go on. It ends the surface, not the app.
@@ -108,6 +110,8 @@ pub struct View {
     pub time: Duration,
     /// Whether the surface's window takes input. A surface starts with focus.
     pub focused: bool,
+    /// Whether an assistive service reads the canvas. A change asks for a draw.
+    pub read: bool,
 }
 
 /// What a surface says to the app, and how another thread wakes it.
@@ -139,9 +143,11 @@ impl Cx {
     /// Says in words what the picture shows, for a screen reader. It reads the newest text after
     /// the canvas's `aria-label`. Only the first [`MAX_DESCRIPTION_BYTES`] are passed on.
     pub fn describe(&mut self, text: impl Into<String>) {
-        let mut text = text.into();
-        text.truncate(text.floor_char_boundary(MAX_DESCRIPTION_BYTES));
-        self.link.describe(text);
+        let text = text.into();
+        self.link.describe(Rows {
+            text,
+            ..Rows::default()
+        });
     }
     /// Draws in the platform's fonts: `ui-monospace`, `system-ui`, and each `font` that the
     /// Contract declares, by its name. Take it in [`Surface::new`] and keep it, since it holds

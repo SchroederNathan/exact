@@ -97,5 +97,7 @@ final class Observe: XCTestCase {
     shows("PermissionDenied")
     press("Three")
     icon("")
+    press("Push")
+    shows("Phone PermissionDenied")
   }
 }

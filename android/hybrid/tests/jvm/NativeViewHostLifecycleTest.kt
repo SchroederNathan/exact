@@ -177,6 +177,7 @@ internal object NativeViewHostLifecycleTest {
         testElementActions()
         testAccessSets()
         testSpinbutton()
+        testButtonValue()
         testDisabledDynamicDescendantAndBypassProviderAccessibility()
         testOrdinaryDisabledHideCleanupInertAndFastExitAccessibility()
         testSvgAccessibleName()

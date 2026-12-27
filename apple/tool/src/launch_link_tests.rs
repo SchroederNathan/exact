@@ -410,7 +410,9 @@ fn unsigned_product_separates_app_and_extension_grants() {
     app.enable_push(true);
     app.enable_apple_sign_in();
     app.associated_domains.push("applinks:example.org".into());
-    let opts = publication::plist_options(id, "Sample", false, false, vec![], &manifest).unwrap();
+    let mut opts =
+        publication::plist_options(id, "Sample", false, false, vec![], &manifest).unwrap();
+    opts.languages = vec!["en".into(), "ja".into()];
     let info = |params| share_target::info(&json!({"params": params}), &opts, &app);
     let rule = |info: &serde_json::Value| {
         info["NSExtension"]["NSExtensionAttributes"]["NSExtensionActivationRule"].clone()
@@ -473,6 +475,8 @@ fn unsigned_product_separates_app_and_extension_grants() {
     assert!(info.get("ExactShareParts").is_none());
     assert_eq!(rule(&info), json!({text: true}));
     assert_eq!(info["CFBundleIdentifier"], "org.example.receiver.share");
+    assert_eq!(info["CFBundleDevelopmentRegion"], "en");
+    assert_eq!(info["CFBundleLocalizations"], json!(["en", "ja"]));
     assert_eq!(info["ExactShareGroup"], "group.org.example.receiver.share");
     assert_eq!(
         info["NSExtension"]["NSExtensionPointIdentifier"],

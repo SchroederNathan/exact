@@ -8,6 +8,8 @@
 //! the app's world table ([`crate::world_table`]) over [`mount_c`].
 
 use crate::host::Status;
+#[cfg(feature = "surface")]
+use crate::surface::WorldRows;
 use crate::{WorldAnchor, WorldHaptic, WorldRow, WorldSession, MAX_RECORD_BYTES};
 use exact_game_core::PointerPhase;
 use exact_game_host::{Level, ViewFacts};
@@ -644,16 +646,35 @@ live_world! {
     /// Takes the text that a surface described last; see `exact_world_surface.h`.
     ///
     /// # Safety
-    /// As for `exact_world_take_message`.
+    /// As for `exact_world_take_message`, and `out_rows` must be null or writable for one element.
     #[cfg(feature = "surface")]
     unsafe fn exact_world_take_description(
         &session,
         out_buf: *mut u8,
         out_cap: usize,
         out_len: *mut usize,
+        out_rows: *mut WorldRows,
     ) -> bool {
+        // SAFETY: Caller guarantees `out_rows` is null or writable for one element.
+        let Some(out_rows) = (unsafe { out_rows.as_mut() }) else {
+            return false;
+        };
+        let take = || {
+            let rows = session.take_description()?;
+            *out_rows = WorldRows::from(&rows);
+            Some(rows.text)
+        };
         // SAFETY: The caller's promise is the one that this needs.
-        unsafe { take_text(|| session.take_description(), out_buf, out_cap, out_len) }
+        unsafe { take_text(take, out_buf, out_cap, out_len) }
+    }
+
+    /// Says that a service reads the canvas; see `exact_world_surface.h`.
+    ///
+    /// # Safety
+    /// `handle` must be null or live.
+    #[cfg(feature = "surface")]
+    unsafe fn exact_world_read(&session, active: bool) {
+        session.read(active);
     }
 
     /// Passes a surface a finger or the mouse; see `exact_world_surface.h`.

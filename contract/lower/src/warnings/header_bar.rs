@@ -278,6 +278,8 @@ struct Bar<'a> {
     /// with no heading needs to be the bar.
     placed: bool,
     unplaced: Vec<(Span, String)>,
+    /// What a bar item has for a screen reader and a bar button cannot hold.
+    unspoken: Vec<&'a Attr>,
 }
 
 impl Bar<'_> {
@@ -360,6 +362,16 @@ pub(super) fn route_header<'a>(
         let content: Vec<&Node> = children[1..].iter().chain(after.iter().copied()).collect();
         title::title_twice(title, &content, out);
     }
+    for a in bar.unspoken {
+        out.push(LowerError {
+            id: "lower-header-unplaced",
+            message: format!(
+                "`{}` does nothing on a button in the navigation bar, where iOS and macOS read only the button's name. Put the words into `aria-label`, or move the button below the `header`.",
+                a.name
+            ),
+            span: a.span,
+        });
+    }
     for (span, what) in bar.unplaced {
         out.push(LowerError {
             id: "lower-header-unplaced",
@@ -391,12 +403,23 @@ fn walk<'a>(parent: &'a Node, bar: &mut Bar<'a>, styles: &[StyleDecl]) {
             Part::Tablist => bar
                 .unplaced
                 .push((span, "a second `role=\"tablist\"`".into())),
-            // A pressable box around the heading is the title, tapped.
-            Part::Pressable if !bar.tap && has_press(node) && holds_heading(node, styles) => {
-                bar.tap = true;
-                walk(node, bar, styles);
+            Part::Pressable => {
+                // A pressable box around the heading is the title, tapped.
+                if !bar.tap && has_press(node) && holds_heading(node, styles) {
+                    bar.tap = true;
+                    walk(node, bar, styles);
+                } else {
+                    bar.placed = true;
+                }
+                if let Node::Element { attrs, .. } = node {
+                    bar.unspoken.extend(attrs.iter().filter(|a| {
+                        matches!(
+                            a.name.as_str(),
+                            "-exact-accessibility-value" | "-exact-input-labels"
+                        )
+                    }));
+                }
             }
-            Part::Pressable => bar.placed = true,
             Part::Item | Part::MaybeLink if holds_heading(node, styles) => walk(node, bar, styles),
             Part::Doubt | Part::MaybeLink => bar.doubt = true,
             Part::Item => bar.placed = true,

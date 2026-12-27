@@ -551,3 +551,34 @@ fn a_toggle_in_a_modal_panel_works_over_a_locked_page_each_time_it_opens() {
         app.press("close");
     }
 }
+
+#[test]
+fn the_sheet_root_owns_the_grabber_across_pushes_and_updates() {
+    // Let the Keep button change only the grabber, with no text update.
+    let source = APP
+        .replace(" ${asked}", "")
+        .replace(
+            "column navigationKey=",
+            r#"column navigationGrabber=(e.name == "filters" ? "hidden" : asked == 0 ? "visible" : "auto") navigationKey="#,
+        );
+    let mut app = App::open(&source, "/", false);
+    let grabber = |app: &App| {
+        let [sheet] = app.1.dialogs.as_ref().unwrap().dialogs.as_slice() else {
+            panic!("expected one sheet");
+        };
+        sheet.grabber
+    };
+    app.press("home-filters");
+    assert_eq!(grabber(&app), 2);
+    app.press("filters-range");
+    assert_eq!(
+        grabber(&app),
+        2,
+        "a push keeps the presenting route's choice"
+    );
+    assert!(app.leave(true));
+    app.press("home-draft");
+    assert_eq!(grabber(&app), 1, "one height with an explicit handle");
+    app.press("keep");
+    assert_eq!(grabber(&app), 0, "return to automatic on the mounted sheet");
+}

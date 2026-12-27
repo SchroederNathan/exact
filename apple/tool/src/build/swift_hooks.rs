@@ -358,6 +358,8 @@ pub(super) struct SwiftHooks {
     pub spring_links: bool,
     /// A route names the element that its page grows out of.
     pub route_zoom: bool,
+    /// An element flies between a page and the page beneath it.
+    pub shared_elements: bool,
     pub drag_links: bool,
     pub local_drops: bool,
     pub images: bool,

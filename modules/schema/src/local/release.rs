@@ -350,9 +350,13 @@ fn selected_release(
     let mut speech = None;
     for id in packages {
         if *id == MAPS_PROVIDER {
-            let layers = maps::has_layers(plan);
+            let level = maps::Level::of(plan);
+            let layers = level >= maps::Level::Layers;
             // Apple updates can drop the separately recorded overlay implementation.
-            let schema = maps::projected(target != Target::Web || layers);
+            let schema = maps::projected(match target {
+                Target::Web => level,
+                _ => maps::Level::Layers,
+            });
             let digest = if target == Target::Web {
                 let url = manifest["config"][MAPS]["styleUrl"]
                     .as_str()
@@ -361,7 +365,7 @@ fn selected_release(
                     MAPS.into(),
                     BTreeMap::from([("styleUrl".into(), url.into())]),
                 );
-                crate::digest::sha256_hex(maps::web(layers).as_bytes())
+                crate::digest::sha256_hex(maps::web(level).as_bytes())
             } else {
                 if layers {
                     implementations.insert(

@@ -1038,8 +1038,9 @@ fn check_report(
                 );
             }
             let pack = request.args.get("host-pack").is_some_and(Option::is_some);
-            let streams = (map.admitted_manifest())
-                .map_or(Ok(String::new()), |(m, _)| m.native_streams(&plan, !pack));
+            let streams = (map.admitted_manifest()).map_or(Ok(String::new()), |(m, _)| {
+                m.native_streams(&plan, !pack, false)
+            });
             let installed = std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_some();
             let streams = streams.and_then(|rows| match rows.is_empty() || !installed {
                 true => Ok(()),

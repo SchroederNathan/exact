@@ -703,6 +703,142 @@ fn a_page_names_its_source_on_the_page_beneath_while_that_is_there() {
     assert_eq!(sources(&mut cold), [None, Some("photo-2")]);
 }
 
+#[cfg(exact_route_flights)]
+mod shared {
+    use super::*;
+
+    /// Photos that share a name with the large one of their page, which may come later, and a second
+    /// element that can take a photo's name.
+    const SHARED: &str = r#"routes nav
+  home "/"
+    photo "/photo/:id"
+component App
+  state photos = [1, 2, 3]
+  state loaded = true
+  state extra = "-"
+  action show(id: number)
+    nav = push(nav, path("photo", `${id}`))
+  action close
+    nav = back(nav)
+  action turn
+    photos = [3, 2, 1]
+  action lose
+    photos = [1, 3]
+  action load
+    loaded = !loaded
+  action copy
+    extra = "2"
+  action rename
+    extra = "4"
+  action refill
+    photos = [1, 2, 3]
+    loaded = !loaded
+  view
+    main navigationBack="back"
+      for e in stack(nav) key=e.id
+        column navigationKey=`${e.id}`
+          if e.name == "home"
+            for n in photos key=n
+              box sharedElement=`photo-${n}` testId=`photo-${n}` width=10 height=10
+            box sharedElement=`photo-${extra}` testId="extra" width=5 height=5
+            text extra
+          elif loaded
+            box sharedElement=`photo-${e.params.id}` testId=`large-${e.params.id}` width=90 height=90
+          button "Two" press=show(2) testId=`two-${e.name}`
+          button "Three" press=show(3) testId=`three-${e.name}`
+          button "Four" press=show(4) testId=`four-${e.name}`
+          button "Turn" press=turn testId=`turn-${e.name}`
+          button "Lose" press=lose testId=`lose-${e.name}`
+          button "Load" press=load testId=`load-${e.name}`
+          button "Copy" press=copy testId=`copy-${e.name}`
+          button "Rename" press=rename testId=`rename-${e.name}`
+          button "Refill" press=refill testId=`refill-${e.name}`
+          button "Close" press=close testId=`close-${e.name}`
+"#;
+
+    /// The pairs of shared elements, by `testId`: the one above, then the one it came from.
+    fn pairs(h: &mut Host) -> Vec<(&'static str, &'static str)> {
+        let mut names = BTreeMap::new();
+        for name in [
+            "photo-1", "photo-2", "photo-3", "large-2", "large-3", "extra", "large-4",
+        ] {
+            let question = Question::Find {
+                test_id: name.into(),
+            };
+            if let Ok(Answered::Node(Some(node))) = h.engine.sync(question) {
+                names.insert(node, name);
+            }
+        }
+        let tables = h.scene.tables();
+        let rows = tables.sides.route_sources.values();
+        rows.map(|(row, _)| (names[&row.node], names[&row.source]))
+            .collect()
+    }
+
+    #[test]
+    fn only_pages_in_the_sheet_share_an_element_with_its_first_page() {
+        let source = r#"routes nav:
+  home "/":
+    sheet "/sheet" modal:
+      photo "/sheet/photo"
+component App:
+  action open(url: string):
+    nav = push(nav, url)
+  view:
+    main navigationBack="back":
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}`:
+          box sharedElement="photo" width=20 height=20
+          if e.name == "home":
+            button "Open sheet" press=open("/sheet") testId="open"
+          elif e.name == "sheet":
+            button "Show photo" press=open("/sheet/photo") testId="show"
+"#;
+        let plan = contract::compile(source).unwrap();
+        let mut host = booted(&plan);
+        for (step, expected) in [("open", 0), ("show", 1)] {
+            assert_eq!(host.apply(&Op::Press(step)), "(Queued, Accepted)");
+            present_one(&mut host);
+            assert_eq!(
+                host.scene.tables().sides.route_sources.len(),
+                expected,
+                "{step}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_element_names_the_one_that_shares_its_name_on_the_page_beneath() {
+        let plan = contract::compile(SHARED).unwrap();
+        let (mut delta, mut whole) = (booted(&plan), booted(&plan));
+        whole.engine.tests.seed = Seed::FullProjection;
+        let two = vec![("large-2", "photo-2")];
+        for (step, expected) in [
+            ("rename-home", vec![]),
+            ("four-home", vec![("large-4", "extra")]),
+            ("close-photo", vec![]),
+            ("two-home", two.clone()),
+            ("turn-photo", two.clone()),
+            ("load-photo", vec![]),
+            ("load-photo", two.clone()),
+            // The page beneath has the name twice.
+            ("copy-photo", vec![]),
+            ("rename-photo", two.clone()),
+            ("lose-photo", vec![]),
+            ("load-photo", vec![]),
+            // Both elements come with one change.
+            ("refill-photo", two.clone()),
+            // The third photo is on the first page, which is not beneath the new one.
+            ("three-photo", two.clone()),
+            ("close-photo", two),
+            ("close-photo", vec![]),
+        ] {
+            compare(&mut delta, &mut whole, step);
+            assert_eq!(pairs(&mut delta), expected, "{step}");
+        }
+    }
+}
+
 /// A page with a snap pager and three reorder lists: a plain one, one that shares its items
 /// and can be empty, and a grouped one. Its buttons change a row beside, above or inside them. `ROWS` is the length of the page beside them.
 const LISTS: &str = r#"component App:

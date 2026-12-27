@@ -201,3 +201,36 @@ fn layouts_after(root: &Node, widths: impl Iterator<Item = BoxStyle>) -> usize {
     }
     job.arena().fragment_count()
 }
+
+/// The second width finds a layout again that the first one made. The box around it asks for it
+/// on the fast path and then by the general solver, which records at once.
+#[test]
+fn a_layout_found_by_both_solvers_is_recorded_after_two_widths() {
+    let width = |n| Edit::Style(0, sized(px(n), LengthValue::Auto));
+    let words = |n| text(style(Display::Block), n);
+    let mut full = flex(FlexDirection::Row);
+    full.size[1] = LengthValue::Percent(1.);
+    let mut low = style(Display::Block);
+    low.max_size[1] = px(50.);
+    let half = node(
+        sized(LengthValue::Percent(0.5), LengthValue::Auto),
+        vec![words(1)],
+    );
+    let item = node(
+        style(Display::Block),
+        vec![half, node(full, vec![text(low, 7)])],
+    );
+    let page = node(
+        sized(px(60.), LengthValue::Auto),
+        vec![node(grid(Display::Grid, 2), vec![item])],
+    );
+    let row = Edit::Style(2, flex(FlexDirection::Row));
+    let edits = [
+        row,
+        width(260.),
+        width(165.),
+        Edit::Text(4, 3),
+        Edit::Text(6, 5),
+    ];
+    assert_fresh(page, &edits);
+}

@@ -360,6 +360,17 @@ component App:
                 with self.assertRaisesRegex(dev.Refusal, dev.APP_GROUPS) as refused:
                     dev.grants(profile, required, None, self.now)
                 self.assertIn(shared[1], refused.exception.fix)
+        required = {**REQUIRED, dev.MAIL_CLIENT: True}
+        for allowed in (True, False, None, "true"):
+            entitlements = {**self.profile["Entitlements"], dev.MAIL_CLIENT: allowed}
+            profile = dict(self.profile, Entitlements=entitlements)
+            with self.subTest(allowed=allowed):
+                if allowed is True:
+                    self.assertIs(dev.grants(profile, required, None, self.now)[dev.MAIL_CLIENT], True)
+                    continue
+                with self.assertRaisesRegex(dev.Refusal, dev.MAIL_CLIENT) as refused:
+                    dev.grants(profile, required, None, self.now)
+                self.assertIn("Apple grants this entitlement on request", refused.exception.fix)
         push = "aps-environment"
         required = {**REQUIRED, push: "development"}
         self.assertEqual(dev.grants(self.profile, required, None, self.now)[push], "development")
