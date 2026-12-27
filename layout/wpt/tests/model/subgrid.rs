@@ -47,7 +47,7 @@ struct Area {
     edges: [LayoutUnit; 4],
     gap: [LayoutUnit; 2],
     writing: Writing,
-    axes: [bool; 2],
+    inherited: [bool; 2],
 }
 
 impl Area {
@@ -73,7 +73,7 @@ impl Area {
             edges,
             gap,
             writing: style.writing,
-            axes: shared.axes,
+            inherited: shared.axes,
         })
     }
 
@@ -165,7 +165,7 @@ impl Area {
         outer: &BoxStyle,
     ) -> Result<(), String> {
         let [first, last] = self.lines[1];
-        if !self.axes[0]
+        if !self.inherited[0]
             || last - first != 1
             || !style.grid.rows.is_empty()
             || !style.grid_container.auto_tracks[1].is_empty()
@@ -206,7 +206,12 @@ impl Area {
             let empty = style.display == Display::Block
                 && tree.children(child).is_empty()
                 && tree.text(child).is_empty();
-            if !empty || height > row {
+            // A baseline group can need more space than its tallest member.
+            let baseline = matches!(
+                style.grid_item.align_self,
+                GridAlignment::Standard(AlignSelf::Baseline | AlignSelf::LastBaseline)
+            );
+            if !empty || baseline || height > row {
                 return Err("subgrid row sizing".into());
             }
         }
@@ -321,12 +326,15 @@ impl Projection<'_> {
         for child in tree.children(node).to_vec() {
             let element = self.elements.get(&child).ok_or("subgrid child")?;
             for axis in 0..2 {
-                if !area.axes[axis] || !named(&element.grid_placement_raw[axis]) {
+                if !named(&element.grid_placement_raw[axis]) {
                     continue;
                 }
                 let outer = tree.style(root);
                 let tracks = [outer.grid.columns.len(), outer.grid.rows.len()][axis];
-                if area.lines[axis] != [0, tracks as i64] || area.writing != outer.writing {
+                if !area.inherited[axis]
+                    || area.lines[axis] != [0, tracks as i64]
+                    || area.writing != outer.writing
+                {
                     return Err("subgrid line name".into());
                 }
                 let placement = element.grid_placement(names, &outer.grid)?[axis];
@@ -456,7 +464,13 @@ impl Projection<'_> {
                         return Err("subgrid container".into());
                     }
                     let inherited = parent.as_ref().map_or(root_gap, |p| p.gap);
-                    let area = Area::new(lines, &style, axes, inherited)?;
+                    let mut area = Area::new(lines, &style, axes, inherited)?;
+                    if let Some(parent) = &parent {
+                        // Line names travel only through an unbroken chain of shared tracks.
+                        for axis in 0..2 {
+                            area.inherited[axis] &= parent.inherited[axis];
+                        }
+                    }
                     if axes.axes != [true; 2] {
                         // Peers could share a baseline with the projected items.
                         if parent.is_some() || has_peers {
