@@ -644,11 +644,7 @@ impl Build<'_, '_, '_> {
                             grid_labels::independent(self.doc, self.computed, *id);
                     }
                     let independent = labels_fit || local_scroll && self.plain_text_block(*id);
-                    self.node(
-                        *id,
-                        Some(key),
-                        independent || self.overlap_span == Some(*id),
-                    )?;
+                    self.node(*id, Some(key), independent)?;
                     if self.doc.elements[*id].name == "br"
                         && self.styles[*id].clear == ClearSide::None
                     {
