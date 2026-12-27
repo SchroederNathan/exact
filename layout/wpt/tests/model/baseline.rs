@@ -371,7 +371,7 @@ impl Build<'_, '_, '_> {
                     Child::Text(ref text)
                         if text.is_ascii()
                             && !text.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
-                            && text.chars().count() <= 64
+                            && text.chars().count() <= 128
                 )
                 && self.computed[*id].text.font.size <= 24.
             {
