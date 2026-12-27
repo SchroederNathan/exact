@@ -693,6 +693,13 @@ class ExactNativeEvents internal constructor(
 
 /** Base class for an app-owned Android native view instance (`modules/<slug>/android/`). */
 abstract class ExactNativeInstance(val events: ExactNativeEvents) {
+    /**
+     * Marks an instance that draws above everything Exact draws in its window. Text, images and
+     * controls show through its transparent parts. Use it only for a view with nothing after it
+     * on the page, because it also covers what comes later.
+     */
+    interface WindowOverlay
+
     abstract val view: ExactNativeView
     abstract fun setProps(props: Map<String, String>)
 

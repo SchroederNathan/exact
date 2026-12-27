@@ -1,6 +1,6 @@
 //! The mouse, the fingers, the wheel and the keys of a canvas that a surface draws.
 use super::{library::Point, thread::Input, Live, View};
-use gtk4::{gdk, glib, graphene, prelude::*};
+use gtk4::{gdk, glib, graphene, prelude::*, subclass::prelude::*};
 use std::rc::Rc;
 
 const DOWN: u8 = 0;
@@ -54,15 +54,24 @@ fn place(view: &View, event: &gdk::Event) -> Option<[f32; 2]> {
 }
 
 impl Live {
+    /// Hands a point of the canvas to the surface, which counts from the first pixel of its picture.
+    fn push(&self, mut point: Point) {
+        if let Some(view) = self.view.upgrade() {
+            let [x, y, ..] = view.imp().placed.get();
+            point.at = [point.at[0] - x, point.at[1] - y];
+        }
+        self.inbox.push(Input::Point(point));
+    }
+
     fn point(&self, phase: u8, contact: usize, button: u8, flags: u8, at: [f32; 2]) {
-        self.inbox.push(Input::Point(Point {
+        self.push(Point {
             phase,
             contact: u8::try_from(contact).unwrap_or(u8::MAX),
             button,
             flags,
             at,
             ..Default::default()
-        }));
+        });
     }
 
     /// Cancels each contact.
@@ -105,7 +114,7 @@ impl Live {
         };
         let flags = flags(event.modifier_state());
         let button = event.downcast_ref::<gdk::ButtonEvent>().map(|e| e.button());
-        self.held.borrow_mut().at = at;
+        let before = std::mem::replace(&mut self.held.borrow_mut().at, at);
         let held = self.held.borrow().button;
         match (kind, held) {
             (ButtonPress, None) => {
@@ -124,8 +133,11 @@ impl Live {
             }
             (MotionNotify, Some(button)) => self.point(MOVE, 0, number(button), flags, at),
             (MotionNotify, None) if view.is_under(at) => {
-                self.held.borrow_mut().hovers = true;
-                self.point(HOVER, 0, 0, flags, at);
+                let hovered = std::mem::replace(&mut self.held.borrow_mut().hovers, true);
+                // GTK repeats the last move after each new layout of the window.
+                if !hovered || at != before {
+                    self.point(HOVER, 0, 0, flags, at);
+                }
             }
             (MotionNotify, None) => self.leave(),
             (ButtonRelease, Some(down)) if button == Some(down) => {
@@ -199,14 +211,14 @@ impl Live {
 
     fn wheel(&self, phase: u8, precise: bool, delta: [f32; 2]) {
         let at = self.held.borrow().at;
-        self.inbox.push(Input::Point(Point {
+        self.push(Point {
             kind: 1,
             phase,
             flags: u8::from(precise) << 4,
             at,
             delta,
             ..Default::default()
-        }));
+        });
     }
 
     fn scroll(&self, view: &View, unit: gdk::ScrollUnit, dx: f64, dy: f64) -> glib::Propagation {
@@ -245,13 +257,13 @@ impl Live {
             step as f32
         };
         let at = self.held.borrow().at;
-        self.inbox.push(Input::Point(Point {
+        self.push(Point {
             kind: 2,
             phase,
             at,
             delta: [step, 0.],
             ..Default::default()
-        }));
+        });
     }
 
     fn press_key(&self, keycode: u32, state: gdk::ModifierType) -> glib::Propagation {

@@ -243,6 +243,10 @@ final class SessionView: SessionViewBase {
       heldKeys.release(event, self)
       return event
     }
+    if event.type == .flagsChanged {
+      hearModifier(event)
+      return event
+    }
     pendingContextMenu = nil
     if event.type == .leftMouseDown { cueMacPress(self, event) }
     if event.window === window { editorIdle.activity() }
@@ -1279,6 +1283,10 @@ final class SessionView: SessionViewBase {
           let mid = NSPoint(x: v.bounds.midX, y: v.bounds.midY)
           updatePointerTarget(windowPoint: v.convert(mid, to: nil))
         case "key":
+          if parts.count >= 2, parts[1].count > 1, parts[1].contains("+") {
+            miss("A key step sends one key without modifiers. Write shortcut:\(parts[1]).")
+            continue
+          }
           guard parts.count >= 2,
             let event = NSEvent.keyEvent(
               with: .keyDown, location: .zero, modifierFlags: [],

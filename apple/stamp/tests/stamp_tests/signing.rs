@@ -277,6 +277,7 @@ fn seeded_account_origin_and_hello_request_only_their_own_groups() {
                 manifest: &manifest,
                 part_pin: None,
             }),
+            keeps_secrets: false,
         })
         .unwrap();
         let xml = classified.entitlements;
@@ -322,6 +323,7 @@ component App:
             manifest: &HostPackManifest::default_for(sdk),
             part_pin: None,
         }),
+        keeps_secrets: false,
     })
     .unwrap()
 }

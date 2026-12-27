@@ -179,6 +179,52 @@ fn seeded_a_select_opens_and_takes_an_option() {
 }
 
 #[test]
+fn a_select_with_groups_opens_and_takes_an_option_of_the_second() {
+    let mut display = open(
+        r#"component App:
+  state kind = "basic"
+  view:
+    column align-items="start":
+      select bind=kind aria-label="Type" testId="type":
+        optgroup label="Installed":
+          option "Basic" value="basic"
+        optgroup label="Suggested":
+          option value="listening":
+            text "Listening"
+            text "Audio on front"
+          option "Reading" value="reading"
+      text kind
+"#,
+    );
+    let watch = read(&mut display);
+    let select = |watch: &Watch| {
+        let tree = watch.tree();
+        let e = tree.items.iter().find(|e| e.kind == Kind::Choice).unwrap();
+        (e.id, e.value.clone().unwrap())
+    };
+    let (id, value) = select(&watch);
+    assert_eq!(value, "Basic");
+    click(&mut display, "type");
+    assert_eq!(display.host.take_opened(), Some(id.node));
+    let all = display.host.choices(id.node).unwrap();
+    let labels: Vec<_> = all.groups.iter().map(|g| &*g.label).collect();
+    assert_eq!(labels, ["Installed", "Suggested"]);
+    let choose = Action::Choose(all.options[1].clone());
+    let message = display.targets().act(id, choose);
+    display.deliver(message, |frame, _| Ok(frame)).unwrap();
+    show(&mut display);
+    assert_eq!(
+        (select(&watch).1.as_str(), &*said(&watch)),
+        ("Listening", "listening")
+    );
+    // The keys walk the options and skip the headings.
+    key(&mut display, "ArrowUp");
+    assert_eq!(said(&watch), "basic");
+    key(&mut display, "End");
+    assert_eq!(said(&watch), "reading");
+}
+
+#[test]
 fn a_setting_title_and_gap_activate_the_painted_checkbox_once() {
     let mut display = open(
         r#"component App:

@@ -18,6 +18,7 @@ routes nav:
   modules "/docs/modules" render=build
   docsModulesUseOneModuleInSeveralApps "/docs/modules/use-one-module-in-several-apps" render=build
   docsModulesInstallADeviceModule "/docs/modules/install-a-device-module" render=build
+  docsModulesRunACommandLineTool "/docs/modules/run-a-command-line-tool" render=build
   docsModulesHighlightTheSpokenText "/docs/modules/highlight-the-spoken-text" render=build
   docsModulesPutReadingsAboveASentence "/docs/modules/put-readings-above-a-sentence" render=build
   docsModulesPortALabelScanner "/docs/modules/port-a-label-scanner" render=build

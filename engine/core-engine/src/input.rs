@@ -26,7 +26,7 @@ pub(crate) use windows::WindowCommit;
 pub(super) fn field_kind(action: &FieldAction) -> EventKind {
     use exact_engine_api::FieldAction::*;
     match action {
-        Focus => EventKind::Focus,
+        Focus(_) => EventKind::Focus,
         Hover(_) => EventKind::Hover,
         #[cfg(feature = "contact-input")]
         Contact(contact) => match contact.edge {
@@ -41,7 +41,7 @@ pub(super) fn field_kind(action: &FieldAction) -> EventKind {
         Control(ControlEdit::Adjust { commit: false, .. }) => EventKind::Input,
         Files(wire) if wire.is_empty() => EventKind::Error,
         Change(_) | Control(_) | Choose(_) | Files(_) => EventKind::Change,
-        Blur => EventKind::Blur,
+        Blur(_) => EventKind::Blur,
         Submit => EventKind::Submit,
     }
 }
@@ -348,6 +348,18 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         target: Target,
         kind: exact_scene::NativeEvent,
     ) -> Option<SlotId> {
+        self.admitted(target, kind, false)
+    }
+
+    /// As `navigable`. `reached` says that the control took input when the event was posted, so
+    /// only the mount and the revision are judged.
+    #[cfg(exact_native)]
+    pub(super) fn admitted(
+        &self,
+        target: Target,
+        kind: exact_scene::NativeEvent,
+        reached: bool,
+    ) -> Option<SlotId> {
         use exact_scene::NativeEvent as E;
         // Finishing a drag, hover or scroll needs the original mount, even under a modal.
         let finish = match kind {
@@ -384,6 +396,28 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             if super::tab_bar::owns_image(scene, t.node, kind) {
                 return true;
             }
+            let refused = &self.receiver.refused;
+            (node.kind != Kind::NativeView as u32
+                || refused.binary_search(&target.revision).is_err())
+                && (reached || self.reachable(scene, t, kind))
+        })?;
+        if let Some(handler) = finish {
+            self.session.as_ref()?.handler(id, handler)?;
+        }
+        Some(id)
+    }
+
+    /// Whether the control takes the event: nothing disables it, covers it or makes it inert.
+    #[cfg(exact_native)]
+    pub(super) fn reachable(
+        &self,
+        scene: &Snapshot,
+        t: &Target,
+        kind: exact_scene::NativeEvent,
+    ) -> bool {
+        use exact_scene::NativeEvent as E;
+        scene.item(t.node).is_some_and(|item| {
+            let node = &item.node;
             let field_event = matches!(
                 kind,
                 E::Focus
@@ -399,14 +433,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let chrome = kind == E::Activate
                 || kind == E::Navigate && scene.row::<exact_scene::Href>(t.node).is_some()
                 || field_event && node.kind == Kind::Field as u32;
-            let refused = &self.receiver.refused;
             // A view reports on its own, so another page over it does not stop the report.
             // A search can also close after its field was disabled.
             (node.flags & exact_scene::flag::DISABLED == 0
                 || kind == E::Toggle
-                || self.ends_composition(target, kind))
-                && (node.kind != Kind::NativeView as u32
-                    || refused.binary_search(&target.revision).is_err())
+                || self.ends_composition(*t, kind))
                 && (!scene.inert(t.node)
                     || chrome && scene.accepts_target(t)
                     || matches!(kind, E::Load | E::Message)
@@ -416,11 +447,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                         && matches!(kind, E::ImageError | E::Message)
                         && node.kind == Kind::Canvas as u32
                         && !scene.authored_inert(t.node))
-        })?;
-        if let Some(handler) = finish {
-            self.session.as_ref()?.handler(id, handler)?;
-        }
-        Some(id)
+        })
     }
 
     pub(super) fn accepts_shown(&self, target: Target, input: &Event) -> bool {
@@ -915,20 +942,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                         return verdict;
                     }
                 }
-                // Other hosts send no related control.
-                let related = if check || cfg!(all(exact_core_product, not(exact_host_appkit))) {
-                    None
-                } else {
-                    value.split_once(' ').and_then(|(node, generation)| {
-                        let next = Target::new(
-                            target.revision,
-                            node.parse().ok()?,
-                            generation.parse().ok()?,
-                        );
-                        self.live_native_slot(next, true)
-                            .filter(|other| *other != id)
-                    })
-                };
+                let related = self.focus_other(submit::focus_wire(value), check);
                 self.dispatch_focus(id, check, related, writes, Verdict::Accepted)
             }
             NativeEvent::LocalDrop

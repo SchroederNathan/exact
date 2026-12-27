@@ -165,3 +165,458 @@ fn a_check_observes_the_files_of_other_platforms() {
     let errors = session.compile_path_ported_for_target(&entry, "web");
     assert_eq!(errors.err().unwrap()[0].id, UNUSED);
 }
+
+const HOSTS: [&str; 6] = ["ios", "macos", "web", "android", "linux", "windows"];
+
+/// An app that shows a number on its icon. `body` follows the assignment of its action, and `more`
+/// its button.
+fn counted(body: &str, more: &str) -> App {
+    let app = App::new();
+    let used = [body, more].iter().any(|text| text.contains("show"));
+    let show = match used {
+        true => "  action show:\n    setAppBadge(count=1)\n",
+        false => "",
+    };
+    app.write(
+        "app.contract",
+        &format!(
+            r#"use setAppBadge from "@exact/notifications"
+type Page = {{ platform: string }}
+component App:
+  resource page = exactPage() as shape Page
+  state due = 3
+  action review:
+    let left = due - 1
+    due = left
+{body}
+{show}  view:
+    column:
+      button "Review" press=review disabled=(due == 0)
+{more}
+"#
+        ),
+    );
+    let mut manifest = listed(&["@exact/notifications"]);
+    manifest["grants"] = json!(["notifications.deliver"]);
+    for host in HOSTS {
+        if manifest["host"][host].is_null() {
+            manifest["host"][host] = json!({});
+        }
+    }
+    app.manifest(&manifest);
+    app
+}
+
+/// The names of the packages that the plan for `target` calls.
+fn called(app: &App, target: &str) -> Vec<String> {
+    app.run(&[BUILD, &["--target", target]].concat(), 0);
+    let bytes = std::fs::read(app.0.join("app.plan")).unwrap();
+    let plan = exact_plan::Plan::decode(&bytes).unwrap();
+    let rows = plan.modules.iter();
+    rows.map(|m| format!("{} {}", plan.str(m.package), plan.str(m.declared)))
+        .collect()
+}
+
+#[test]
+fn a_call_is_judged_and_linked_only_where_its_arm_runs() {
+    let badge = |package: &str| vec![format!("{package} setAppBadge")];
+    for (body, more, runs) in [
+        (
+            "    if page.platform == \"ios\":\n      setAppBadge(count=left)",
+            "",
+            &["ios"][..],
+        ),
+        (
+            "    if page.platform != \"android\" && !(page.platform == \"linux\" || page.platform == \"windows\"):\n      setAppBadge(count=left)",
+            "",
+            &["ios", "macos", "web"],
+        ),
+        (
+            "    if left == 0 && page.platform == \"macos\":\n      setAppBadge(count=left)\n    else:\n      due = left",
+            "",
+            &["macos"],
+        ),
+        // An action that only such an arm calls, and one that only a view of such an arm presses.
+        (
+            "    if page.platform == \"ios\":\n      show()",
+            "",
+            &["ios"],
+        ),
+        (
+            "",
+            "      if page.platform == \"ios\":\n        button \"Show\" press=show",
+            &["ios"],
+        ),
+    ] {
+        let app = counted(body, more);
+        assert_eq!(refusals(&app, None), [], "{body}{more}");
+        for host in HOSTS {
+            assert_eq!(refusals(&app, Some(host)), [], "{host}: {body}{more}");
+            let expected = match host {
+                _ if !runs.contains(&host) => vec![],
+                "web" => badge("@exact/notifications"),
+                _ => badge("local/@exact/notifications"),
+            };
+            assert_eq!(called(&app, host), expected, "{host}: {body}{more}");
+        }
+    }
+}
+
+#[test]
+fn a_call_in_a_condition_that_the_platform_does_not_settle_stays_refused() {
+    for body in [
+        // The other arm.
+        "    if page.platform != \"ios\":\n      setAppBadge(count=left)",
+        "    if page.platform == \"ios\":\n      due = 0\n    else:\n      setAppBadge(count=left)",
+        "    if left == 0 || page.platform == \"ios\":\n      setAppBadge(count=left)",
+        "    if left > 0:\n      show()",
+    ] {
+        let app = counted(body, "");
+        let errors = contract::preflight(&app.0, Some("android")).unwrap_err();
+        assert_eq!(errors.len(), 1, "{body}: {errors:?}");
+        assert_eq!(errors[0].code, UNSUPPORTED);
+        let form = "under `if page.platform == \"ios\":`";
+        assert!(errors[0].remedy.contains(form), "{errors:?}");
+        // A check without a host judges the app for each one that it lists.
+        assert!(!refusals(&app, None).is_empty(), "{body}");
+    }
+}
+
+#[test]
+fn a_check_without_a_host_judges_the_file_of_each_listed_platform() {
+    let app = App::new();
+    let main =
+        "use Count from \"./count.contract\" by platform\ncomponent App:\n  view:\n    Count()\n";
+    app.write("app.contract", main);
+    let count = "component Count():\n  view:\n    text \"Due\"\n";
+    app.write("count.android.contract", count);
+    let badge = "use setAppBadge from \"@exact/notifications\"\ncomponent Count():\n  action show:\n    setAppBadge(count=2)\n  view:\n    button \"Due\" press=show\n";
+    app.write("count.contract", badge);
+    let mut manifest = listed(&["@exact/notifications"]);
+    manifest["grants"] = json!(["notifications.deliver"]);
+    manifest["host"]["android"] = json!({});
+    app.manifest(&manifest);
+    assert_eq!(refusals(&app, None), []);
+    manifest["host"]["linux"] = json!({});
+    app.manifest(&manifest);
+    let refused = [(UNSUPPORTED.to_owned(), "@exact/notifications".to_owned())];
+    assert_eq!(refusals(&app, None)[..1], refused);
+}
+
+#[test]
+fn a_component_of_another_platforms_arm_is_not_judged() {
+    let app = App::new();
+    app.write(
+        "app.contract",
+        r#"use IconCount from "./count.contract"
+type Page = { platform: string }
+component App:
+  resource page = exactPage() as shape Page
+  state due = 3
+  provide:
+    apple = page.platform == "ios" || page.platform == "macos"
+  view:
+    column:
+      IconCount(due=due)
+"#,
+    );
+    let count = r#"use setAppBadge from "@exact/notifications"
+component IconCount(due: number):
+  inject:
+    apple: bool
+  view:
+    column:
+      if apple:
+        Show(due=due)
+      text `Due: ${due}`
+
+component Show(due: number):
+  action show:
+    setAppBadge(count=due)
+  view:
+    button "Show on the icon" press=show
+"#;
+    app.write("count.contract", count);
+    let mut manifest = listed(&["@exact/notifications"]);
+    manifest["grants"] = json!(["notifications.deliver"]);
+    app.manifest(&manifest);
+    for host in HOSTS {
+        assert_eq!(refusals(&app, Some(host)), [], "{host}");
+        let apple = ["ios", "macos"].contains(&host);
+        assert_eq!(called(&app, host).len(), usize::from(apple), "{host}");
+    }
+    // A name with another value somewhere in the app decides nothing.
+    let other = count.replace(
+        "  view:\n    button",
+        "  provide:\n    apple = true\n  view:\n    button",
+    );
+    app.write("count.contract", &other);
+    assert_eq!(refusals(&app, Some("android"))[0].0, UNSUPPORTED);
+}
+
+#[test]
+fn a_members_file_and_an_image_follow_the_same_conditions() {
+    let app = App::new();
+    app.write(
+        "app.contract",
+        r#"use setAppBadge from "@exact/notifications"
+type Page = { platform: string }
+component App:
+  members "./more.contract"
+  state due = 3
+  action review:
+    let left = due - 1
+    due = left
+    if page.platform == "ios":
+      setAppBadge(count=left)
+    skip()
+  view:
+    column:
+      if page.platform == "ios":
+        image "assets/cover.svg" alt="Cover"
+      button "Review" press=review
+"#,
+    );
+    app.write(
+        "more.contract",
+        r#"use clearAppBadge from "@exact/notifications"
+type Page = { platform: string }
+members App
+  resource page = exactPage() as shape Page
+  action skip:
+    if page.platform == "ios" || page.platform == "macos":
+      clearAppBadge()
+"#,
+    );
+    let mut manifest = listed(&["@exact/notifications"]);
+    manifest["grants"] = json!(["notifications.deliver"]);
+    manifest["host"]["android"] = json!({});
+    app.manifest(&manifest);
+    assert_eq!(refusals(&app, None), []);
+    let packaged = |call: &str| format!("local/@exact/notifications {call}");
+    let clear = packaged("clearAppBadge");
+    for (host, calls) in [
+        ("ios", vec![clear.clone(), packaged("setAppBadge")]),
+        ("macos", vec![clear]),
+        ("web", vec![]),
+        ("android", vec![]),
+    ] {
+        assert_eq!(refusals(&app, Some(host)), [], "{host}");
+        let mut found = called(&app, host);
+        found.sort();
+        assert_eq!(found, calls, "{host}");
+    }
+}
+
+#[test]
+fn a_saved_web_plan_passes_without_the_package_of_another_arm() {
+    let app = counted(
+        "    if page.platform == \"ios\":\n      setAppBadge(count=left)",
+        "",
+    );
+    let path = app.0.join("app.plan");
+    app.run(&[BUILD, &["--target", "web"]].concat(), 0);
+    let bytes = std::fs::read(&path).unwrap();
+    let plan = exact_plan::Plan::decode(&bytes).unwrap();
+    contract::admit_saved_web_plan(&plan, &bytes, &path, &app.0, None, &[]).unwrap();
+}
+
+const UNLISTED: &str = "manifest-package-unlisted";
+const NO_GRANT: &str = "manifest-grant-missing";
+
+/// Change the app's manifest.
+fn rewrite(app: &App, change: impl FnOnce(&mut Value)) {
+    let text = std::fs::read_to_string(app.0.join("app.json")).unwrap();
+    let mut manifest = serde_json::from_str(&text).unwrap();
+    change(&mut manifest);
+    app.manifest(&manifest);
+}
+
+/// app.json lists packages for every host, so each check names one that is missing.
+#[test]
+fn the_package_of_another_arm_is_still_listed() {
+    let body = "    if page.platform == \"ios\":\n      setAppBadge(count=left)";
+    let app = counted(body, "");
+    rewrite(&app, |manifest| {
+        manifest["packages"] = json!([]);
+        manifest["host"] = json!({"android": {}});
+    });
+    let missing = [(UNLISTED.to_owned(), "@exact/notifications".to_owned())];
+    for target in [None, Some("android"), Some("ios")] {
+        assert_eq!(refusals(&app, target), missing, "{target:?}");
+    }
+}
+
+/// A check without a host gives each refusal of a call as the host that runs it has it.
+#[test]
+fn a_check_without_a_host_blames_only_the_hosts_that_run_the_call() {
+    let ios = "    if page.platform == \"ios\":\n      setAppBadge(count=left)";
+    let app = counted(ios, "");
+    // Another host refuses these icons for a reason of their own.
+    rewrite(&app, |manifest| {
+        manifest["alternate_icons"] =
+            json!([{"name": "Night", "icons": [{"src": "assets/night.png"}]}]);
+    });
+    assert!(!refusals(&app, Some("android")).is_empty());
+    assert_eq!(refusals(&app, None), []);
+
+    let body = "    if page.platform == \"ios\" || page.platform == \"windows\":\n      setAppBadge(count=left)";
+    let app = counted(body, "");
+    let errors = contract::preflight(&app.0, None).unwrap_err();
+    let hosts: Vec<_> = HOSTS
+        .iter()
+        .filter(|host| {
+            errors
+                .iter()
+                .any(|e| e.remedy.contains(&format!("`{host}`")))
+        })
+        .collect();
+    assert_eq!((errors.len(), hosts), (1, vec![&"windows"]), "{errors:?}");
+}
+
+/// A fragment mounts a component whose call the first pass over the files does not see.
+#[test]
+fn a_call_behind_a_fragment_is_judged_where_its_arm_runs() {
+    let app = App::new();
+    app.write(
+        "app.contract",
+        r#"use setAppBadge from "@exact/notifications"
+type Page = { platform: string }
+component App:
+  resource page = exactPage() as shape Page
+  fragment badge():
+    if page.platform == "ios":
+      Show()
+  view:
+    column:
+      badge()
+component Show:
+  action show:
+    setAppBadge(count=1)
+  view:
+    button "Show" press=show
+"#,
+    );
+    app.manifest(&listed(&["@exact/notifications"]));
+    let missing = [(NO_GRANT.to_owned(), "notifications.deliver".to_owned())];
+    assert_eq!(refusals(&app, Some("ios")), missing);
+    assert_eq!(refusals(&app, Some("web")), []);
+}
+
+/// The build of a watch app keeps both arms, and so does its members file.
+#[test]
+fn a_watch_apps_members_file_keeps_both_arms() {
+    let app = App::new();
+    app.write(
+        "app.contract",
+        "component App:\n  view:\n    text \"Hello\"\n",
+    );
+    app.write(
+        "watch.contract",
+        r#"type Page = { platform: string }
+component Wrist:
+  members "./more.contract"
+  resource page = exactPage() as shape Page
+  view:
+    button "Go" press=go
+"#,
+    );
+    app.write(
+        "more.contract",
+        r#"use setAppBadge from "@exact/notifications"
+members Wrist
+  action go:
+    if page.platform == "web":
+      setAppBadge(count=1)
+"#,
+    );
+    let mut manifest = listed(&["@exact/notifications"]);
+    manifest["watch"] = json!({"source": "watch.contract", "component": "Wrist"});
+    app.manifest(&manifest);
+    let missing = (NO_GRANT.to_owned(), "notifications.deliver".to_owned());
+    assert!(refusals(&app, Some("ios")).contains(&missing));
+}
+
+/// app.json starts the action too, on every host.
+#[test]
+fn the_action_of_an_event_stream_is_judged() {
+    let app = counted("    if page.platform == \"web\":\n      show()", "");
+    let missing = (NO_GRANT.to_owned(), "notifications.deliver".to_owned());
+    rewrite(&app, |manifest| manifest["grants"] = json!([]));
+    assert!(!refusals(&app, Some("ios")).contains(&missing));
+    rewrite(&app, |manifest| {
+        manifest["event_streams"] = json!({"page": {"on_event": "show"}});
+    });
+    assert!(refusals(&app, Some("ios")).contains(&missing));
+}
+
+/// Another platform's program is not the web's, also where nothing in it reads `exactPage()`.
+#[test]
+fn a_plan_saved_for_another_platform_is_refused_on_the_web() {
+    let arm = counted(
+        "    if page.platform == \"ios\":\n      setAppBadge(count=left)",
+        "",
+    );
+    let file = links();
+    // The file of Linux uses no package.
+    file.write("links.linux.contract", SHARED);
+    for (app, target) in [
+        (&arm, "android"),
+        (&arm, "ios"),
+        (&file, "linux"),
+        (&file, "ios"),
+    ] {
+        let path = app.0.join("app.plan");
+        let replay = |target: &str| {
+            app.run(&[BUILD, &["--target", target]].concat(), 0);
+            let bytes = std::fs::read(&path).unwrap();
+            let plan = exact_plan::Plan::decode(&bytes).unwrap();
+            contract::admit_saved_web_plan(&plan, &bytes, &path, &app.0, None, &[])
+        };
+        replay("web").unwrap();
+        let errors = replay(target).err().unwrap_or_default();
+        assert_eq!(errors[0].id, "page-platform-target", "{target}: {errors:?}");
+    }
+}
+
+/// Maps on Android and the web need the address of a style, and MapKit does not.
+#[test]
+fn a_map_in_the_arm_of_another_platform_needs_no_settings() {
+    let app = App::new();
+    let source = r#"use Map, MapCenter from "@exact/maps"
+type Page = { platform: string }
+component App:
+  resource page = exactPage() as shape Page
+  view:
+    column:
+      if page.platform != "android" && page.platform != "web":
+        map center=MapCenter(latitude=37.77, longitude=-122.42) zoom=12 width="100%" height=300
+      else:
+        text "Map"
+"#;
+    app.write("app.contract", source);
+    app.manifest(&listed(&["@exact/maps"]));
+    let missing = [("manifest-config-missing".to_owned(), "styleUrl".to_owned())];
+    for host in ["ios", "macos", "web", "android"] {
+        assert_eq!(refusals(&app, Some(host)), [], "{host}");
+        app.run(&[BUILD, &["--target", host]].concat(), 0);
+        let bytes = std::fs::read(app.0.join("app.plan")).unwrap();
+        let plan = exact_plan::Plan::decode(&bytes).unwrap();
+        let apple = ["ios", "macos"].contains(&host);
+        assert_eq!(plan.views.len(), usize::from(apple), "{host}");
+    }
+    app.write(
+        "app.contract",
+        &source.replace(" && page.platform != \"web\"", ""),
+    );
+    assert_eq!(refusals(&app, Some("android")), []);
+    assert_eq!(refusals(&app, Some("web")), missing);
+    // A host that cannot show the map refuses it where it is written.
+    let errors = contract::preflight(&app.0, Some("linux")).unwrap_err();
+    assert_eq!(errors[0].code, UNSUPPORTED);
+    app.write(
+        "app.contract",
+        &source.replace("!= \"android\"", "== \"ios\""),
+    );
+    assert_eq!(refusals(&app, Some("linux")), []);
+}

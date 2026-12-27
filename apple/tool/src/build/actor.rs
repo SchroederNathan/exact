@@ -12,6 +12,9 @@ pub fn check(plan: &exact_plan::Plan, map: &contract::SourceMap) -> Result<(), S
 /// Link the app of `exact dev ios` that no prebuilt host runs. The next build in `out` keeps the
 /// executable while nothing that the link reads changes.
 pub fn link_interactive(app: &Path, out: &Path) -> super::Result<Product> {
+    if !out.exists() {
+        crate::first_build();
+    }
     let action = BuildAction::LinkPath {
         core: true,
         out: Some(out),

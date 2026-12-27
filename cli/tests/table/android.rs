@@ -109,6 +109,39 @@ component App:
 }
 
 #[test]
+fn android_check_admits_a_declared_stream_but_not_beside_a_sign_in() {
+    let contract = br#"source prices() -> string:
+  url "https://example.test/prices"
+component App:
+  state log = ""
+  resource event = prices() as shape string else empty()
+  action record:
+    log = log + event
+  view:
+    text log
+"#;
+    let check = |more: &str| {
+        let manifest = format!(
+            r#"{{"app":{{"id":"dev.exact.feed","name":"Feed"}}{more},"event_streams":{{"event":{{"on_event":"record"}}}}}}"#
+        );
+        let files: [(&str, &[u8]); 2] = [
+            ("app.contract", contract),
+            ("app.json", manifest.as_bytes()),
+        ];
+        run("exact check android", &files).0
+    };
+    let plain = check("");
+    assert_eq!(plain.exit_code, 0, "{:?}", plain.findings);
+    let account = check(r#","auth":{"scope":"signed-in"}"#);
+    assert_eq!(account.exit_code, 1);
+    let named = format!("{:?}", account.findings);
+    assert!(
+        named.contains("event_streams needs a standalone app"),
+        "{named}"
+    );
+}
+
+#[test]
 fn android_check_admits_dialog_detents_and_refuses_non_dialog_targets() {
     let valid = br#"component App:
   state compact = false
@@ -342,6 +375,10 @@ fn check_and_build_locate_unplayed_transitions() {
   state on = false
   action flip:
     on = !on
+  action fit(cw: number, ch: number, w: number, h: number):
+    on = false
+  action place(x: number, y: number, s: number, vx: number, vy: number, vs: number):
+    on = false
   view:
     column:
       button "Flip" press=flip
@@ -352,6 +389,9 @@ fn check_and_build_locate_unplayed_transitions() {
       view gesture="pan" rotate=(on ? "180deg" : "0deg") transition="rotate 200ms ease"
       view transform-origin="top left" scale=(on ? 1.2 : 1) transition="translate 300ms"
       view transform-origin="left top" scale=1.25 transition="scale 200ms, translate 300ms"
+      view:
+        view id="photo" transition="translate 1s, scale 1s, rotate 1s, opacity 1s":
+          view transformDragFor="photo" transformgeometry=fit transformrelease=place
 "##;
     let files = [("app.contract", source.as_bytes())];
     for command in [
@@ -374,19 +414,19 @@ fn check_and_build_locate_unplayed_transitions() {
         };
         check(
             "host.android.transition.translate",
-            &[8, 13, 14],
+            &[17, 18],
             "transition",
             "translate",
         );
         check(
             "host.android.transition.opacity",
-            &[9, 11],
+            &[13, 15, 20],
             "transition",
             "opacity",
         );
         check(
             "host.android.transition.rotate",
-            &[12],
+            &[20],
             "transition",
             "rotate",
         );
@@ -405,6 +445,7 @@ fn immediate_changes_and_played_timings_pass() {
       view translate=(on ? "50% 0px" : "0px 0px") opacity=(on ? 0.1 : 1) transition="opacity 1s, translate -exact-spring()"
       view scale=1.25 transition="scale 150ms ease" -exact-layout-transition="200ms linear"
       view transition="opacity 1s, opacity 0s, translate 0s"
+      view gesture="pan" translate=(on ? "9px 0px" : "0px 0px") scale=(on ? 2 : 1) rotate=(on ? "9deg" : "0deg") transition="translate 1s, scale 1s, rotate 1s, opacity 0s"
       text "Turn" rotate=(on ? "180deg" : "0deg") transition="rotate 200ms ease"
       text "Spin" rotate=(on ? "360deg" : "0deg") scale=(on ? 1.2 : 1) transition="scale 1s, rotate -exact-spring()"
       view transition="none" border-style=(on ? "solid" : "none") border-color="#ffffff"
@@ -1181,6 +1222,58 @@ fn the_web_and_android_hear_a_snap_change_and_the_other_hosts_name_it() {
 }
 
 #[test]
+fn the_web_and_android_report_the_rows_that_show_and_the_other_hosts_name_what_they_have() {
+    let source = br#"type Port = { visibleKeys: string[] }
+type Seen = { scroll: Port? }
+component App:
+  state words = ["A", "B"]
+  resource seen = exactGeometry("words", threshold=0.5) as shape Seen
+  view:
+    column:
+      text (seen.scroll == none ? "none" : "rows") testId="seen"
+      list id="words" virtualized=true height=120 estimated-item-height=40:
+        for word in words key=word:
+          text word
+"#;
+    let check = |host: &str| {
+        let app = br#"{"app":{"id":"example.words","name":"Words"}}"#;
+        run(
+            &format!("exact check {host}"),
+            &[("app.json", app), ("app.contract", source)],
+        )
+        .0
+    };
+    for host in ["web", "android"] {
+        let out = check(host);
+        assert!(out.findings.is_empty(), "{host}: {:?}", out.findings);
+    }
+    for host in ["ios", "macos", "linux"] {
+        let out = check(host);
+        let key = "resource.exactGeometry.visibleKeys";
+        assert_eq!(finding_sites(&out, key), [("app.contract", 5)], "{host}");
+        let hint = finding(&out, key).unwrap().expected.as_deref().unwrap();
+        assert!(
+            hint.contains("web and Android")
+                && hint.contains("`intersect`")
+                && hint.contains("`firstVisibleKey`"),
+            "{hint}"
+        );
+    }
+    let out = run(
+        "exact test app.test.contract",
+        &[
+            ("app.contract", source),
+            (
+                "app.test.contract",
+                b"test \"No layout\":\n  expect text \"seen\" == \"none\"\n",
+            ),
+        ],
+    )
+    .0;
+    assert!(out.findings.is_empty(), "{:?}", out.findings);
+}
+
+#[test]
 fn only_android_wraps_an_input() {
     let app = br#"component App:
   state address = ""
@@ -1270,4 +1363,165 @@ fn android_hears_a_drag_end_and_the_other_hosts_name_it() {
         text.contains("`scrolldragstart`") && text.contains("Only Android"),
         "{text}"
     );
+}
+
+#[test]
+fn linux_check_accepts_a_stopped_key_and_no_stopped_press() {
+    for (handler, code) in [("keydown", 0), ("press", 1)] {
+        let source = format!(
+            r#"component App:
+  state last = ""
+  action stop:
+    last = "x"
+    stopPropagation()
+  view:
+    column:
+      button "Go" {handler}=stop
+      text last
+"#
+        );
+        let source = match handler {
+            "keydown" => source.replace("action stop:", "action stop(key: string):"),
+            _ => source,
+        };
+        let out = run_app("exact check linux", &source);
+        assert_eq!(out.exit_code, code, "{handler}: {:?}", out.findings);
+    }
+}
+
+const COPY: &str = include_str!("../../../modules/packages/clipboard/tests/sensitive/app.contract");
+const COPY_CONFIG: &[u8] =
+    include_bytes!("../../../modules/packages/clipboard/tests/sensitive/app.json");
+
+/// Runs a command on the app that copies HTML and a secret. Each finding must hold every part.
+fn copies(op: &str, entry: &str, found: &[&[&str]]) {
+    let files = [
+        ("app.json", COPY_CONFIG),
+        ("app.contract", entry.as_bytes()),
+    ];
+    let (out, _) = run(op, &files);
+    assert_eq!(out.findings.len(), found.len(), "{op}: {:?}", out.findings);
+    for (finding, parts) in out.findings.iter().zip(found) {
+        let text = format!("{finding:?}");
+        assert!(
+            text.contains("contract-module-target-unsupported"),
+            "{text}"
+        );
+        for part in *parts {
+            assert!(text.contains(part), "{op}: {part} is not in {text}");
+        }
+    }
+}
+
+#[test]
+fn each_host_refuses_the_clipboard_writes_that_it_lacks() {
+    for op in [
+        "exact check android",
+        "exact check linux",
+        "exact check web",
+    ] {
+        copies(op, COPY, &[]);
+    }
+    let html = "`writeHtml` from `@exact/clipboard` is not available on";
+    for (host, instead) in [
+        ("ios", "with `writeText`"),
+        ("macos", "with `writeText`"),
+        ("windows", "with `copyText`"),
+    ] {
+        copies(&format!("exact check {host}"), COPY, &[&[html, instead]]);
+    }
+
+    let text = r#"use writeText as put from "@exact/clipboard"
+component App:
+  state hide = true
+  action copy:
+    put(text="314159"OPTION)
+  view:
+    button "Copy" press=copy
+"#;
+    let secret = text.replace("OPTION", ", sensitive=hide");
+    for host in ["android", "linux", "web"] {
+        copies(&format!("exact check {host}"), &secret, &[]);
+    }
+    for host in ["android", "linux", "web"] {
+        let invalid = secret.replace("sensitive=hide", "sensitive=123");
+        let files = [
+            ("app.json", COPY_CONFIG),
+            ("app.contract", invalid.as_bytes()),
+        ];
+        let (out, _) = run(&format!("exact check {host}"), &files);
+        assert_ne!(out.exit_code, 0, "{host} accepted a number for sensitive");
+    }
+    let sensitive = "Remove `sensitive` from `writeText`";
+    for host in ["ios", "macos"] {
+        copies(
+            &format!("exact check {host}"),
+            &secret,
+            &[&[sensitive, "works on Android"]],
+        );
+    }
+    let marked = r#"    if page.platform == "android":
+      put(text="314159", sensitive=true)
+    else:
+      put(text="314159")"#;
+    let arms = text
+        .replace(r#"    put(text="314159"OPTION)"#, marked)
+        .replace("component App:", "type Page = { platform: string }\ncomponent App:\n  resource page = exactPage() as shape Page");
+    for host in ["android", "ios", "macos"] {
+        copies(&format!("exact check {host}"), &arms, &[]);
+    }
+    let expiring = text.replace("OPTION", ", expiresIn=60000");
+    let expiry = "Remove `expiresIn` from `writeText`";
+    for (host, why) in [
+        (
+            "android",
+            "clears the clipboard by itself after about an hour",
+        ),
+        ("ios", "yet"),
+        ("macos", "has no expiry"),
+        ("linux", "has no expiry"),
+        ("web", "has no expiry"),
+    ] {
+        copies(&format!("exact check {host}"), &expiring, &[&[expiry, why]]);
+    }
+    let markup = COPY.replace(r#", text="Total 42")"#, ", expiresIn=60000)");
+    copies(
+        "exact check android",
+        &markup,
+        &[&["Remove `expiresIn` from `writeHtml`"]],
+    );
+}
+
+/// The host writes plain text without a linked provider, so its record holds the text alone.
+#[test]
+fn a_plain_copy_keeps_the_hosts_own_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("app.contract");
+    std::fs::write(dir.path().join("app.json"), COPY_CONFIG).unwrap();
+    let plan = |options: &str, target: &str| {
+        let source = r#"use writeText from "@exact/clipboard"
+component App:
+  action copy:
+    writeText(text="one"OPTIONS)
+  view:
+    button "Copy" press=copy
+"#;
+        std::fs::write(&entry, source.replace("OPTIONS", options)).unwrap();
+        let contract::PortCompiled::Ordinary(plan, _) =
+            contract::compile_path_ported_for_target(&entry, target).unwrap()
+        else {
+            panic!()
+        };
+        plan
+    };
+    let package = |plan: &exact_plan::Plan| plan.str(plan.modules[0].package).to_owned();
+    let option = b"expiresIn";
+    for target in ["android", "ios", "linux", "web"] {
+        let plain = plan("", target);
+        assert_eq!(package(&plain), "@exact/clipboard");
+        assert!(!plain.encode().windows(option.len()).any(|w| w == option));
+    }
+    let secret = ", sensitive=true";
+    assert_eq!(package(&plan(secret, "android")), "local/@exact/clipboard");
+    assert_eq!(package(&plan(secret, "linux")), "@exact/clipboard");
 }

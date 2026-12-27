@@ -28,6 +28,7 @@ exact-core = { path = "../core" }
 exact-core-data = { path = "../core-data" }
 exact-plan = { path = "../../plan" }
 exact-num = { path = "../../num" }
+exact-color = { path = "../../color" }
 exact-schema = { path = "../../kernel/schema" }
 exact-list-index = { path = "../list-index" }
 exact-scroll-placement = { path = "../scroll-placement" }
@@ -55,3 +56,4 @@ exact-kernel-style = { path = "../../kernel/style" }
 exact-motion = { path = "../../motion" } # used via include!("../../core-link/src/style.rs") in src/tests.rs
 contract = { path = "../../contract/cli" }
 serde_json = "1"
+tempfile = "3"

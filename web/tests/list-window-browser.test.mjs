@@ -20,6 +20,7 @@ import { registerRoots, rootSelections, rootSource } from './support/list-window
 import { registerListImages } from './support/list-window-images.mjs';
 import { registerGlides } from './support/list-window-glides.mjs';
 import { registerSplitLists } from './support/list-window-split.mjs';
+import { registerVisibleKeys } from './support/list-window-visible-keys.mjs';
 import { registerVisibleReports } from './support/list-window-reports.mjs';
 import { registerChangingHeights } from './support/list-window-changing-heights.mjs';
 import { brotliCompressSync, constants } from 'node:zlib';
@@ -369,6 +370,7 @@ registerMeasuredCases({ withPage, seed, frames, changeDocument, engine, replyUrl
 registerMountedControls({ cli, engine });
 registerListImages({ cli, engine });
 registerGlides({ cli, engine });
+registerVisibleKeys({ cli, engine });
 registerSplitLists({ cli, root, frames, browser: () => browser });
 async function layoutsDuringCrossing(page, port) {
   const cdp = await page.context().newCDPSession(page);

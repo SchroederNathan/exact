@@ -791,7 +791,9 @@ impl Renderer {
                     &mut w,
                     begin,
                     n as u32,
-                    !pass_msaa && pass.tile.is_none() && integer_grid.is_none(),
+                    samples,
+                    pass.tile.is_some(),
+                    integer_grid.is_some(),
                 );
             }
             w.push(Command::EndRenderPass);

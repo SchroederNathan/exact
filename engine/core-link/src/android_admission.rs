@@ -247,16 +247,28 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
             }
         }
     }
-    // A gesture's spring owns the translation, scale and opacity of its box, or of the photo it drags.
+    // A gesture's engine times the translation, scale and rotation of its box, and only the
+    // first two of a photo that a handle drags.
     let gestured: BTreeSet<_> = p
         .nodes
         .iter()
         .filter(|node| may_have_gesture(p, node))
-        .chain(
-            (0..p.nodes.len() as u32)
-                .filter_map(|id| drag(p, NodesId(id), true))
-                .map(|(target, _)| p.node(target)),
-        )
+        .flat_map(|node| node.bindings.iter())
+        .collect();
+    let photos: BTreeSet<_> = (0..p.nodes.len() as u32)
+        .filter_map(|id| drag(p, NodesId(id), true))
+        .flat_map(|(target, _)| p.node(target).bindings.iter())
+        .collect();
+    // That engine does not know the percentages of a translation.
+    let percents: BTreeSet<_> = p
+        .nodes
+        .iter()
+        .filter(|node| {
+            node.bindings.iter().any(|id| {
+                (gestured.contains(&id) || photos.contains(&id))
+                    && crate::style::moves_by_percent(p, id.0 as usize, &p.binding(id))
+            })
+        })
         .flat_map(|node| node.bindings.iter())
         .collect();
     // The engine reserves translation for the offset from the centre to the scale pivot.
@@ -281,13 +293,18 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
             }
         } else if b.id == StyleId::Transition as u16 {
             // One entry the row cannot carry drops the whole list.
-            let plays = carries(p, &b) && !gestured.contains(&id);
+            let plays = |property| {
+                carries(p, &b)
+                    && match property {
+                        Property::Translate => !pivots.contains(&id) && !percents.contains(&id),
+                        Property::Rotate => !photos.contains(&id),
+                        _ => !gestured.contains(&id) && !photos.contains(&id),
+                    }
+            };
             let known = binding_closed_values(p, &b, |value| {
                 let rows = Transitions::parse(transition_text(&value)?).ok()?;
                 for property in [Property::Translate, Property::Opacity, Property::Rotate] {
-                    if (!plays || (property == Property::Translate && pivots.contains(&id)))
-                        && rows.matching(property).is_some_and(|row| row.starts())
-                    {
+                    if !plays(property) && rows.matching(property).is_some_and(|row| row.starts()) {
                         record(Gap::Transition(property), site);
                     }
                 }
@@ -309,7 +326,7 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
                 (
                     format!("host.android.transition.{name}"),
                     format!("Android cannot animate `{name}` with this `transition`."),
-                    format!("Omit `transition` for an immediate `{name}` change. On a box without a `gesture` or `transform-origin`, Android animates `opacity`, `rotate`, `scale` and `translate` with a keyword, `cubic-bezier()` or `-exact-spring()` easing."),
+                    format!("Remove `{name}` from the `transition`. Android animates `opacity`, `rotate`, `scale` and `translate` with a keyword, `cubic-bezier()` or `-exact-spring()` easing, except `opacity` on a box with a `gesture`, `opacity` and `rotate` on a photo that `transformDragFor` moves, and `translate` beside `transform-origin`. On such a box or photo, write the lengths of `translate` in px, not as a percentage."),
                 )
             }
             Gap::OpenAnimation => (

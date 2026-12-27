@@ -183,6 +183,25 @@ fn an_icon_in_a_skipped_folder_is_an_input() {
 }
 
 #[test]
+fn a_widget_bundles_sources_and_assets_are_link_inputs() {
+    let app = tempfile::tempdir().unwrap();
+    let mut manifest = contract::Manifest::default();
+    manifest.json = serde_json::json!({"host": {"ios": {"widgetBundle": "ios/Widgets"}}});
+    let files = [
+        ("ios/Widgets/Widget.swift", "first"),
+        ("ios/Widgets/Art.xcassets/Contents.json", "{}"),
+    ];
+    for (name, contents) in files {
+        let path = app.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    }
+    let mut inputs = Digests::new();
+    widget_inputs(app.path(), &manifest, &mut inputs).unwrap();
+    assert_eq!(inputs, digests(&files));
+}
+
+#[test]
 fn an_edited_widget_is_an_input_and_the_app_beside_it_is_not() {
     let app = tempfile::tempdir().unwrap();
     let manifest = serde_json::json!({
@@ -198,7 +217,7 @@ fn an_edited_widget_is_an_input_and_the_app_beside_it_is_not() {
         fs::write(app.path().join("app.contract"), source).unwrap();
         let manifest = contract::Manifest::read(app.path()).unwrap();
         let mut inputs = Digests::new();
-        widget_plans(app.path(), &manifest, &mut inputs).unwrap();
+        widget_inputs(app.path(), &manifest, &mut inputs).unwrap();
         inputs
     };
     let first = plans("", "One");

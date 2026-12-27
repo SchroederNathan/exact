@@ -72,7 +72,7 @@
     field.isEnabled = enabled
     if !enabled { field.retireFocus() }
   }
-  if field.isEditable != editable { field.isEditable = editable }
+  field.changeEditable(editable)
   field.changeOnly = policy && flags & SceneFlag.fieldInput == 0
   if macFieldHasValue(flags), macFieldSettled(host, node) {
     field.applyControlledValue(scene.text(spec.nodeId))

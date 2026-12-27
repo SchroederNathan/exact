@@ -86,6 +86,7 @@ pub(crate) mod mode;
 pub(crate) mod modules;
 pub(crate) mod motion;
 pub(crate) mod mutation;
+mod native_caption;
 pub(crate) mod native_route;
 pub(crate) mod number_rows;
 mod option_color;

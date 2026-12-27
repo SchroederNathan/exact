@@ -32,7 +32,9 @@ has_pictures=$has_images
 if [ "$has_background_playback$has_media_artwork" = "11" ]; then
     has_pictures=1
 fi
-if [ "$has_images$has_video$has_audio$has_fonts$has_sounds" != "00000" ] && [ -d "$app_dir/assets" ] && [ ! -L "$app_dir/assets" ]; then
+# The markers of a map can show pictures.
+if [ -f "$nv_stage/src/MapLayers.kt" ]; then has_pictures=1; fi
+if [ "$has_pictures$has_video$has_audio$has_fonts$has_sounds" != "00000" ] && [ -d "$app_dir/assets" ] && [ ! -L "$app_dir/assets" ]; then
     python3 - "$app_dir/assets" "$stage/assets/app_assets" "$has_pictures" "$has_video" "$has_fonts" "$has_audio" "$has_sounds" <<'PYEOF'
 import os, shutil, sys
 src_root, dst_root, has_images, has_video, has_fonts, has_audio, has_sounds = sys.argv[1], sys.argv[2], *(arg == "1" for arg in sys.argv[3:8])

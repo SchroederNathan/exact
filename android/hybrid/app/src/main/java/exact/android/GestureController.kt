@@ -112,7 +112,7 @@ class GestureController(
     private var lastFrameS = 0.0
 
     // Reorder host state (LLP 1215.004): private overlay RenderNode, additive sibling offsets, auto-scroll.
-    private val reorderSiblingOffsets = HashMap<Int, Float>(16)
+    private val reorderSiblingOffsets = ReorderOffsets(16)
     private val composedTransforms = HashMap<Int, TransformState>(16)
     private val initialScrollReported = HashSet<Int>(4)
     private var reorderArmed = false
@@ -247,10 +247,11 @@ class GestureController(
         }
         val height = if (!direct && sheet != null) transforms[sheet]?.heightOverride else null
         val rdy = reorderSiblingOffsets[nodeId]
-        if (height == null && (rdy == null || abs(rdy) <= 0.01f)) return base
+        if (height == null && rdy == null) return base
+        val rdx = if (TILE_REORDER) reorderSiblingOffsets.x(nodeId) else 0f
         val out = composedTransforms.getOrPut(nodeId) { TransformState() }
         if (base != null) {
-            out.tx = base.tx
+            out.tx = if (TILE_REORDER) base.tx + rdx else base.tx
             out.ty = base.ty + (rdy ?: 0f)
             out.scale = base.scale
             out.scaleY = base.scaleY
@@ -259,7 +260,7 @@ class GestureController(
             out.heightOverride = base.heightOverride
             out.opacityOverride = base.opacityOverride
         } else {
-            out.tx = 0f
+            out.tx = rdx
             out.ty = rdy ?: 0f
             out.scale = 1f
             out.scaleY = 1f
@@ -292,6 +293,7 @@ class GestureController(
         if (h == 0L) return
 
         val now = nowSeconds()
+        Native.gestureSetStill(h, reducedMotion())
         val still = MOTION_TRANSACTION && scene.still
         val next = HashMap<Int, MotionBinding>()
         for (id in ids) {
@@ -356,7 +358,8 @@ class GestureController(
         sheets.clear()
         for ((id, binding) in next) {
             val node = scene.nodes[id] ?: continue
-            if (id !in registrations) {
+            val fresh = id !in registrations
+            if (fresh) {
                 val gid = Native.gestureRegisterDsl(h, id.toLong(), binding.spec, binding.kind == HEIGHT_HANDLE)
                 if (gid <= 0) continue
                 registrations[id] = binding
@@ -374,26 +377,24 @@ class GestureController(
                 if (other != null || next[binding.target]?.kind == 0) {
                     android.util.Log.w("Exact", "Competing gesture handles for node ${binding.target}")
                 }
-                val live = registrations.getValue(id)
+            }
+            val live = registrations.getValue(id)
+            if (binding.kind == PHOTO_HANDLE) queueGeometry(id, live)
+            val motion = if (binding.kind == PHOTO_HANDLE) scene.nodes[binding.target]?.motion else node.motion
+            if (fresh) {
+                // The first pose takes no time. A photo goes on from the scale that its own style showed.
+                check(Native.gestureSetClocks(h, id.toLong(), null, now))
+                syncAuthored(node, live, now)
                 if (binding.kind == PHOTO_HANDLE) {
-                    queueGeometry(id, live)
                     priorScales[binding.target]?.let { setStyle(id.toLong(), 1, null, now, it.first) }
                 }
-                syncTarget(id, live, now, still)
-                continue
             }
-            val smask = node.gestureStyleMask
-            if (smask != 0 && registrations.containsKey(id)) {
-                val nowS = nowSeconds()
-                var wake = syncTransform(node, nowS, still)
-                if ((smask and (1 shl 3)) != 0) {
-                    if (observe(id, 3, node.gestureAuthoredOpacity, 0f, nowS, still)) wake = true
-                }
-                if ((smask and (1 shl 4)) != 0) {
-                    if (observe(id, 4, node.gestureAuthoredHeight, 0f, nowS, still)) wake = true
-                }
-                if (wake) ensureAnimating()
+            val clocks = motion.clocks()
+            if (!clocks.contentEquals(live.clocks)) {
+                check(Native.gestureSetClocks(h, id.toLong(), clocks, now))
+                live.clocks = clocks
             }
+            if (syncAuthored(node, live, now, still)) ensureAnimating()
         }
 
         for (id in styleIds) {
@@ -451,6 +452,17 @@ class GestureController(
     private fun syncTransform(node: SceneNode, now: Double, still: Boolean = false) =
         node.observeTransform { property, x, y -> observe(node.id, property, x, y, now, still) }
 
+    private fun syncAuthored(node: SceneNode, binding: MotionBinding, now: Double, still: Boolean = false): Boolean {
+        if (binding.kind != 0) {
+            syncTarget(node.id, binding, now, still)
+            return false
+        }
+        var wake = syncTransform(node, now, still)
+        if (node.gestureStyleMask and 8 != 0 && observe(node.id, 3, node.gestureAuthoredOpacity, 0f, now, still)) wake = true
+        if (node.gestureStyleMask and 16 != 0 && observe(node.id, 4, node.gestureAuthoredHeight, 0f, now, still)) wake = true
+        return wake
+    }
+
     private fun syncTarget(id: Int, binding: MotionBinding, now: Double, still: Boolean = false) {
         val node = scene.nodes[binding.target] ?: return
         if (binding.kind == HEIGHT_HANDLE) {
@@ -482,6 +494,12 @@ class GestureController(
         for ((id, sample) in transforms) {
             if (Native.gestureSampleTransform(handle, id.toLong(), now, sampled)) active = true
             sample.readSample(sampled)
+            val photo = registrations[id]?.takeIf { it.kind == PHOTO_HANDLE }?.target ?: continue
+            // The scene applies the authored translation of a photo to the sample.
+            if (scene.transforms.hasTransform(photo)) scene.nodes[photo]?.motion?.let {
+                sample.tx -= it.tx
+                sample.ty -= it.ty
+            }
         }
         if (styles.isEmpty()) return active
         val animate = !reducedMotion()
@@ -557,16 +575,18 @@ class GestureController(
 
         writeU32(liveLists.size)
         for ((list, node) in liveLists) {
-            val origin = computeRootOrigin(node)
+            val tiles = TILE_REORDER && list.tiles
+            val port = if (tiles) tileScroller(node) else node
+            val origin = computeRootOrigin(port)
             writeU32(list.node)
             writeU32(list.totalCount)
             writeF32(origin[0])
             writeF32(origin[1])
-            writeF32(node.width)
-            writeF32(node.height)
-            writeF32(scene.shownScrollY(node))
-            writeF32(node.maxScrollY)
-            writeF32(maxOf(node.contentHeight, node.height))
+            writeF32(port.width)
+            writeF32(port.height)
+            writeF32(scene.shownScrollY(port))
+            writeF32(port.maxScrollY)
+            writeF32(maxOf(port.contentHeight, port.height))
             writeStr(list.listId)
             writeStr(list.group)
             val liveSlots = ArrayList<Pair<ReorderSlotMeta, SceneNode>>(list.slots.size)
@@ -574,12 +594,21 @@ class GestureController(
                 val rn = scene.nodes[slot.rowNode] ?: continue
                 if (rn.height > 0f) liveSlots.add(slot to rn)
             }
-            writeU32(liveSlots.size)
+            writeU32(if (tiles) liveSlots.size or Int.MIN_VALUE else liveSlots.size)
             for ((slot, rn) in liveSlots) {
                 writeU32(slot.rowNode)
                 writeU32(slot.logicalIndex)
-                writeF32(rn.y)
-                writeF32(rn.height)
+                if (tiles) {
+                    // The scroller moves its content by the amount that the root position leaves out.
+                    val at = computeRootOrigin(rn)
+                    writeF32(at[1] - origin[1] + scene.shownScrollY(port))
+                    writeF32(rn.height)
+                    writeF32(at[0] - origin[0])
+                    writeF32(rn.width)
+                } else {
+                    writeF32(rn.y)
+                    writeF32(rn.height)
+                }
                 writeStr(slot.key)
             }
         }
@@ -628,6 +657,9 @@ class GestureController(
         return floatArrayOf(x, y)
     }
 
+    private fun tileScroller(grid: SceneNode): SceneNode =
+        scene.tileScroller(grid, canvasRoot)
+
     fun rejectReorderHold() {
         val h = handle
         if (h == 0L) return
@@ -645,7 +677,8 @@ class GestureController(
         if (Native.gestureReorderAutoscroll(h, tmp3) && abs(tmp3[2]) > 0.5) {
             val listId = tmp3[0].toInt()
             val vel = tmp3[2]
-            val listNode = scene.nodes[listId]
+            val list = scene.nodes[listId]
+            val listNode = if (TILE_REORDER && list != null && scene.isTileGrid(listId)) tileScroller(list) else list
             if (listNode != null && listNode.isScrollable) {
                 val prev = listNode.scrollY
                 val next = (prev + (vel * dt).toFloat()).coerceIn(0f, listNode.maxScrollY)
@@ -654,7 +687,7 @@ class GestureController(
                     Native.gestureReorderStepScroll(h, listId.toLong(), next.toDouble(), nowS)
                     onAutoScroll(listNode, false)
                 }
-                autoScrollListId = listId
+                autoScrollListId = listNode.id
                 return true
             }
         }
@@ -695,15 +728,19 @@ class GestureController(
         var siblingActive = false
         val raw = Native.gestureReorderSiblingOffsets(h, nowS)
         if (raw != null && raw.isNotEmpty()) {
-            siblingActive = raw[raw.size - 1] > 0.5
+            val state = raw[raw.size - 1].toInt()
+            siblingActive = state and 1 != 0
+            val stride = if (TILE_REORDER && state and 2 != 0) 3 else 2
             var i = 0
-            while (i + 1 < raw.size - 1) {
+            while (i + stride <= raw.lastIndex) {
                 val rowId = raw[i].toInt()
-                val dy = raw[i + 1].toFloat()
-                if (abs(dy) > 0.01f) {
+                val dy = raw[i + stride - 1].toFloat()
+                val dx = if (TILE_REORDER && stride == 3) raw[i + 1].toFloat() else 0f
+                if (abs(dy) > 0.01f || abs(dx) > 0.01f) {
                     reorderSiblingOffsets[rowId] = dy
+                    if (TILE_REORDER && dx != 0f) reorderSiblingOffsets.putX(rowId, dx)
                 }
-                i += 2
+                i += stride
             }
         }
         reorderActive = lifted || siblingActive || autoScrollListId != 0
@@ -957,6 +994,8 @@ class GestureController(
                     }
                 }
                 if (!hasHandle) return null
+                // A page can have scrolled since the scene last changed, and a grid moves with it.
+                if (TILE_REORDER && scene.reorderLists.any { it.tiles }) syncReorderToNative(h)
                 val pid = event.getPointerId(0)
                 val chain = LongArray(hitGestureChain.size) { hitGestureChain[it].toLong() }
                 val bits = Native.gestureReorderStepPointer(

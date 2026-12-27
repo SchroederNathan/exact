@@ -458,9 +458,15 @@ export function clientShellTests(engines, work, publish) {
     });
 
     run('asks the guard of a tab before the view of any page', 'members', async ({page, asked, errors, at, origin}) => {
+      // The account tab is clean, so its guard leaves /find open (LLP 1212.001 D1).
       await page.goto(origin + 'find');
-      await at('verify', '/verify?next=%2Ffind');
+      await at('find');
+      assert.deepEqual(asked, ['runtime', 'find']);
+      asked.length = 0;
+      await page.goto(origin + 'account');
+      await at('verify', '/verify?next=%2Faccount');
       // The page that the guard names opens above the first page.
+      assert.equal(asked[0], 'runtime');
       assert.deepEqual(asked.sort(), ['home', 'runtime', 'verify']);
       asked.length = 0;
       await page.getByTestId('enter').click();

@@ -72,7 +72,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             return None;
         }
         // An action can ask for the position in the middle of a gesture.
-        if self.reads_scroll_metrics() {
+        if self.reads_scroll_metrics() || session.moves_visible_rows(id) {
             return None;
         }
         if const { SELECT & WINDOWS != 0 } && session.window_position(id).is_some() {
@@ -352,8 +352,15 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             }
             session.core().computed_style(id)
         };
+        // A list inside a shelf shows other rows as the shelf moves.
+        let moves = || {
+            let (session, id) = self.mounted_node(node)?;
+            (session.moves_visible_rows(id) && !self.holds_window(node))
+                .then(|| session.core().computed_style(id))?
+        };
         SELECT & exact_core_plan::SCROLL_ACTIONS != 0
             && listener().is_some_and(|s| s.horizontal_scroll())
+            || moves().is_some_and(|s| s.horizontal_scroll())
     }
 
     /// The action that hears a row's swipe actions open and close.
@@ -631,25 +638,30 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let left = horizontal && style.scrolls_left();
         drop(style);
         let flip = |at: f64| if left { maximum - at } else { at };
-        let previous = self.view.numbers.reported_scroll_offset(id);
-        let next = apply(flip(previous.max(0.)), maximum)?;
+        let (previous, last_reported) = self.view.numbers.scroll_offsets(id);
+        let next = apply(flip(previous), maximum)?;
         let ends = matches!(motion, ScrollMotion::Start | ScrollMotion::End);
         let next = if ends { flip(next) } else { next };
         let shown = next.clamp(0.0, maximum);
         let offset = flip(shown);
+        // A host can rest on the whole pixel after a fractional end.
+        let elastic = next < 0. || next >= maximum + 1.;
         let reported = if const { SELECT & exact_core_plan::SCROLL_ACTIONS != 0 }
             && native_maximum.is_some()
             && !horizontal
-            && next < 0.
+            && elastic
             && session.handler(id, Scroll).is_some()
         {
             next
         } else {
             offset
         };
-        self.view.numbers.remember_offset(id, reported);
-        if previous != reported {
+        self.view.numbers.remember_offsets(id, offset, reported);
+        if previous != offset {
             self.view.forget_frames();
+            if session.moves_visible_rows(id) {
+                self.view.status.scrolled(session.core());
+            }
         }
         let observed = ScrollPosition {
             offset: reported,
@@ -660,16 +672,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         } else {
             Along::Column
         };
-        let prior_action = self.scroll_action(id, previous, observed, 0., axis, writes)?;
+        let prior_action = self.scroll_action(id, last_reported, observed, 0., axis, writes)?;
         let position = ScrollPosition {
             offset: shown,
             maximum,
         };
-        Ok(Some(outcome(
-            position,
-            previous.max(0.) != offset,
-            prior_action,
-        )))
+        Ok(Some(outcome(position, previous != offset, prior_action)))
     }
 
     /// Where the children of a scroller end, from the start of its port.
@@ -797,6 +805,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             // A window can move within the mounted rows without a scene edit.
             self.view.forget_frames();
             let session = self.session.as_ref().unwrap();
+            session.forget_quiet_rows(id);
             self.view.status.scrolled(session.core());
             if let Some(kind) = frame.edge {
                 if matches!(target, WindowTarget::NativeClip) {

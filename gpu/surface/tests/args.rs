@@ -13,12 +13,17 @@ struct Terminal {
     argued: Vec<Args>,
     unsent: usize,
     draws: usize,
+    waker: Option<Waker>,
 }
 impl Surface for Terminal {
     const ARGS: &'static [Arg] = DECLARED;
     const PIPELINES: &'static [Pipeline] = &[];
-    fn new(_cx: &mut Cx) -> Result<Self, Refusal> {
-        Ok(Self::default())
+    fn new(cx: &mut Cx) -> Result<Self, Refusal> {
+        let waker = Some(cx.waker());
+        Ok(Self {
+            waker,
+            ..Self::default()
+        })
     }
     fn device(&mut self, _gpu: &mut Gpu<'_>) -> Result<(), Refusal> {
         Ok(())
@@ -105,6 +110,22 @@ fn a_message_without_room_is_full_and_the_ones_before_it_arrive() {
     assert_eq!(messages(&mut stage), [half.clone(), half]);
     stage.input(Input::Message("room"));
     assert_eq!(messages(&mut stage), ["room"]);
+}
+
+#[test]
+fn a_thread_sends_without_a_draw_also_while_the_surface_is_hidden() {
+    let mut stage = mounted();
+    let waker = stage.surface().waker.clone().unwrap();
+    for (hidden, text) in [(false, "title"), (true, "ended")] {
+        stage.hide(hidden);
+        stage.run(FRAME).unwrap();
+        let (draws, waker) = (stage.surface().draws, waker.clone());
+        let thread = std::thread::spawn(move || waker.send(text));
+        assert_eq!(thread.join().unwrap(), Ok(()));
+        stage.run(FRAME).unwrap();
+        assert_eq!(stage.surface().draws, draws);
+        assert_eq!(messages(&mut stage), [text]);
+    }
 }
 
 #[test]

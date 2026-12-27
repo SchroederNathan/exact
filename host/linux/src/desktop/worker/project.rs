@@ -163,6 +163,13 @@ pub(super) fn project<const MOTION: bool>(
             .map(|id| paint::label(scene, id));
         texts.collect::<Vec<_>>().join(" ")
     };
+    #[cfg(feature = "commands")]
+    let marks = |node: u32, state: &exact_core_engine::forms::FormState| {
+        let list = host.engine.suggestion_list(node)?;
+        let named = companion.nearest(scene, |id| id == list);
+        let options = exact_core_engine::forms::options(scene, named.find(scene, node, &list)?)?;
+        Some(state.marks(&options))
+    };
     let mut dialog = None;
     let mut in_dialog = false;
     let mut controls = Vec::new();
@@ -464,7 +471,9 @@ pub(super) fn project<const MOTION: bool>(
             }
             #[cfg(feature = "surfaces")]
             Kind::Canvas if photo.is_none() => {
-                drawn = surface::Packet::read(host.engine, item.node, !item.children.is_empty());
+                let holds = !item.children.is_empty();
+                let clips = scene.row::<exact_scene::ClipRect>(node).is_some();
+                drawn = surface::Packet::read(host.engine, item.node, [holds, clips]);
                 if drawn.is_none() {
                     unsupported = Some(kind);
                     return false;
@@ -654,7 +663,10 @@ pub(super) fn project<const MOTION: bool>(
             form: matches!(kind, Kind::Checkbox | Kind::Switch | Kind::Range)
                 .then(|| host.engine.form_state(node))
                 .flatten()
-                .map(Box::new),
+                .map(|state| {
+                    let marks = marks(node, &state).unwrap_or_default();
+                    Box::new(forms::Form { state, marks })
+                }),
             #[cfg(feature = "commands")]
             choices: exact_core_engine::forms::Choices::read(scene, node).map(std::sync::Arc::new),
             #[cfg(feature = "transfers")]

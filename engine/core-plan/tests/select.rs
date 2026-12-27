@@ -131,7 +131,7 @@ component Panel:
 }
 
 #[test]
-fn a_host_shows_headings_and_second_lines_or_refuses_them_by_name() {
+fn every_host_takes_headings_and_second_lines() {
     use exact_core_plan::AdmissionHost::Portable;
     let plan = compile(
         r#"component App:
@@ -154,12 +154,10 @@ fn a_host_shows_headings_and_second_lines_or_refuses_them_by_name() {
     if FIXED_ONLY {
         return;
     }
-    for host in [UIKit, AppKit] {
+    for host in [UIKit, AppKit, AndroidCanvas] {
         assert!(refused(host).is_empty(), "{:?}", refused(host));
     }
-    let names = ["select.optgroup", "select.option.subtitle"];
-    assert_eq!(refused(AndroidCanvas), names);
-    assert_eq!(refused(Gtk), [&names[..], &["select.options"]].concat());
+    assert_eq!(refused(Gtk), ["select.options"]);
     // The iOS and Android builds admit their plans here.
     let fixed = compile(
         r#"component App:
@@ -172,6 +170,7 @@ fn a_host_shows_headings_and_second_lines_or_refuses_them_by_name() {
 "#,
     );
     exact_core_link::admit_ios(&fixed, false).unwrap();
-    let error = exact_core_link::emit_android(&fixed).unwrap_err();
-    assert!(names.iter().all(|key| error.contains(key)), "{error}");
+    exact_core_link::emit_android(&fixed).unwrap();
+    let report = DYNAMIC.admit_on(Gtk, &fixed, |_, _| {}).unwrap();
+    assert!(report.missing.is_empty(), "{:?}", report.missing);
 }

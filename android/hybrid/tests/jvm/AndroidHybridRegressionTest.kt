@@ -96,6 +96,7 @@ object AndroidHybridRegressionTest {
         testOwnerSettleWaiters()
         testClosesWindow()
         testWindowScheme()
+        testPaletteHandover()
         testNativePress()
         testVectorIconReuse()
         testRoundedBoxClips()
@@ -368,6 +369,40 @@ object AndroidHybridRegressionTest {
         messages.removeFirst().run()
         requireHybridEquals(listOf(1, 2, 3, 4, 5), seen, "frame and handler complete once")
         requireHybridTrue(messages.isEmpty()) { "a quiet frame scheduled work" }
+        testUndrawnResults()
+    }
+
+    private fun testUndrawnResults() {
+        val messages = ArrayDeque<Runnable>()
+        val frames = ArrayDeque<Runnable>()
+        val seen = mutableListOf<Int>()
+        var undrawn = false
+        val results = OwnerResults({ undrawn }, { frames.addLast(it) }) { messages.addLast(it) }
+        fun turn(id: Int) {
+            results.post {
+                seen.add(id)
+                undrawn = true
+            }
+            messages.removeFirst().run()
+        }
+        turn(1)
+        requireHybridEquals(listOf(1), seen, "a drawn scene lets the next result through")
+        turn(2)
+        results.post { seen.add(3) }
+        requireHybridEquals(listOf(1), seen, "a result overwrote a scene before its frame")
+        undrawn = false
+        frames.removeFirst().run()
+        requireHybridEquals(listOf(1, 2, 3), seen, "deliver what waited after the frame, in order")
+        turn(4)
+        // The window stopped drawing.
+        frames.removeFirst().run()
+        requireHybridEquals(listOf(1, 2, 3, 4), seen, "a result waits for one frame at most")
+        turn(5)
+        results.beforeDraw()
+        requireHybridEquals(listOf(1, 2, 3, 4, 5), seen, "input takes a waiting result into its frame")
+        frames.removeFirst().run()
+        requireHybridEquals(listOf(1, 2, 3, 4, 5), seen, "a late frame repeated a result")
+        requireHybridTrue(messages.isEmpty() && frames.isEmpty()) { "a delivered result scheduled work" }
     }
 
     // Run with "owner-delivery" on Android. The host SDK supplies only a stub queue.

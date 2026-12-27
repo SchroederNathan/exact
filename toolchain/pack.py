@@ -359,6 +359,8 @@ def stage_module_guide(core, tracked):
         "modules/schema/src/local/install/audio/practice.contract",
         "modules/schema/src/local/install/documents/editor.contract",
         "modules/schema/src/local/install/maps/metro.contract",
+        "modules/schema/src/local/install/microphone/clap-along.contract",
+        "modules/schema/src/local/install/microphone/clap-along.ts",
         "modules/schema/src/local/install/midi/play-along.contract",
         "modules/schema/src/local/install/reading-text/sentence.contract",
         "toolchain/README.md", "toolchain/guides/store.md",
@@ -511,6 +513,7 @@ def stage_android(core, directory, commit):
                  "android/hybrid/play-input.sh", "android/hybrid/package-apk.sh",
                  "android/hybrid/consumer_rules.py",
                  "android/hybrid/rust-modules.sh", "android/hybrid/sounds.sh",
+                 "android/hybrid/compile/compile-only.txt",
                  "android/hybrid/compile/ExactProtocol.kt",
                  "android/hybrid/compile/ImageResultsStub.kt",
                  "modules/packages/clipboard/android/ClipboardText.kt"):

@@ -8,4 +8,5 @@ fn main() {
     println!("cargo:rerun-if-changed=../../plan/build/product.rs");
     println!("cargo:rerun-if-changed=../../plan/src/code_links.rs");
     product::marked("exact_theme_modes", product::code_links::THEME_MODES);
+    product::marked("exact_dials", product::code_links::DIALS);
 }

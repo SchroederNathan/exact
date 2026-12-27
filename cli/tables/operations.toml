@@ -2857,21 +2857,21 @@ output = '''
 
 [[operation]]
 verb = "module"
-summary = "Manage app-owned native modules."
+summary = "Manage app-owned modules."
 description = """
 `new NAME` creates modules/NAME and updates app.json.
 `install NAME` adds Apple camera, contacts, reminders, scanner or speech,
 Apple/Android storage, Android documents, web camera, maps or reading-text,
-Windows global-shortcuts or screen-capture, Mac window-capture, Mac/Windows
-desktop-window, audio or midi on standalone iOS, Android and web, or
-speech-synthesis on those and macOS.
+Windows global-shortcuts or screen-capture, Linux process, Mac/Windows
+desktop-window or window-capture, Android/web microphone, audio or midi
+there and on standalone iOS, or speech-synthesis also on macOS.
 `inspect ios` lists members and grants."""
 handler = "crate::ops::module::run"
 hosts = []
 target = { name = "action", required = true, help = "Use new, install or inspect." }
 args = [
   { name = "name", type = "string", required = true, help = "Module name, or ios, android, macos or web for inspect.", positional = true },
-  { name = "receipt", type = "string", required = false, help = "For inspect: save a push candidate in this new file." },
+  { name = "receipt", type = "string", required = false, help = "New file for inspect's push candidate." },
   { name = "app", type = "string", required = false, help = "The app directory." },
 ]
 side_effects = ["writes-files"]

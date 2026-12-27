@@ -1132,6 +1132,42 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
   checkInertTabs(host, &revNum)
 }
 
+/// A revision names only the boxes and records that changed. The lines of the card follow both.
+@MainActor
+private func checkGroupedLines() {
+  let win = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 240, height: 80),
+    styleMask: [.titled], backing: .buffered, defer: false)
+  let host = SessionView(frame: win.contentView!.bounds)
+  win.contentView = host
+  host.session = Unmanaged.passUnretained(host).toOpaque()
+  var revNum: UInt64 = 0
+  func start(_ artwork: Float?, _ edges: [ExactSceneSite], whole: Bool = false) -> CGFloat? {
+    try! host.apply(
+      makeRevision(&revNum, whole: whole, roots: [1]) { rev, add in
+        if whole {
+          add(1, .box, 0, 0, 0, 240, 80, [2, 3])
+          add(2, .box, 0, 0, 0, 240, 40, [4, 5])
+          add(3, .box, 0, 0, 40, 240, 40, [])
+          rev.paints[1] = uniformRounded
+        }
+        if let artwork {
+          add(4, .box, 0, 10, 8, artwork, 24, [])
+          add(5, .text, 0, 18 + artwork, 10, 212 - artwork, 20, [])
+        }
+        rev.sites = edges
+      })
+    return (host.views[1] as! SceneBoxView).groupedLines.shape?.path?.boundingBox.minX
+  }
+  func row(_ edges: UInt32) -> ExactSceneSite { .init(node: 2, grouped_edges: edges) }
+  let title = ExactSceneSite(node: 5, grouped_edges: 1 << 31)
+  let first = start(24, [row(1), .init(node: 3, grouped_edges: 1), title], whole: true)
+  precondition(first == 42, "the line starts at the title: \(String(describing: first))")
+  precondition(start(40, []) == 58, "the line follows the title past wider artwork")
+  precondition(start(nil, [row(5)]) == nil, "a zero border alone hides the line")
+  precondition(start(nil, [row(1)]) == 58, "the line comes back when the border goes")
+}
+
 MainActor.assumeIsolated {
   let app = NSApplication.shared
   app.setActivationPolicy(.prohibited)
@@ -1144,4 +1180,5 @@ MainActor.assumeIsolated {
   checkLiveRecycleAndRetiredSubtreeLeaves()
   checkIdleTrim()
   checkOuterShadows()
+  checkGroupedLines()
 }

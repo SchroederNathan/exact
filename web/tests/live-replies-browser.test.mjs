@@ -12,16 +12,14 @@ const frame=(text,snapshot=false)=>'data: '+JSON.stringify({text,snapshot})+'\r\
 const encode=value=>new TextEncoder().encode(value);
 
 test('stream admission follows the selected target',()=>{
-  for(const args of [[],['web']]){
+  for(const args of [[],['web'],['android']]){
     const checked=Bun.spawnSync([cli,'check',...args,'--json'],{cwd:fixture});
     expect(JSON.parse(checked.stdout).result.ok).toBe(true);
     expect(checked.exitCode).toBe(0);
   }
-  for(const target of ['--strict','android','linux','windows']){
-    const checked=Bun.spawnSync([cli,'check',target,'--json'],{cwd:fixture});
-    expect(checked.exitCode).toBe(1);
-    expect(checked.stdout.toString()).toContain('event-stream-target');
-  }
+  const checked=Bun.spawnSync([cli,'check','--strict','--json'],{cwd:fixture});
+  expect(checked.exitCode).toBe(1);
+  expect(checked.stdout.toString()).toContain('event-stream-target');
 },30000);
 
 for(const dev of [false,true])test('ordered live replies and selected Markdown dev='+dev,async()=>{

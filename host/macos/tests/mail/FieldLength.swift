@@ -24,7 +24,8 @@ final class SessionView {
   func mounts(_ field: any MacTextDraft) -> Bool { true }
   func flushPendingFocusOut() {}
   @MainActor func deliverComposition(
-    _ field: any MacTextDraft, _ generation: UInt32, _ text: String, _ data: String
+    _ field: any MacTextDraft, _ generation: UInt32, _ text: String, _ data: String,
+    heard: Bool
   ) { ends.append(data) }
   func deliverFieldText(nodeId: UInt32, value: String) -> Bool {
     changes.append(value)

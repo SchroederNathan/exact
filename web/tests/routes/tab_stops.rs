@@ -324,6 +324,9 @@ const KEYED_WIDGETS: &str = r#"component App:
       row role="toolbar" aria-label="Supplied":
         button "Three" testId="three"
         button "Four" testId="four"
+      column role="menu" aria-label="File":
+        button "Open" role="menuitem" testId="open"
+        button "Save" role="menuitem" testId="save"
       text heard testId="heard"
 "#;
 

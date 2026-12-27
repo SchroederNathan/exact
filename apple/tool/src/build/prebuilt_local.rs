@@ -306,6 +306,7 @@ pub(super) fn prepare_for(
             steps,
         });
     };
+    crate::first_build();
     let pending = &building.pending;
     let work = building.owner.work_path(&workspace_root, &key);
     workspace(&work)?;

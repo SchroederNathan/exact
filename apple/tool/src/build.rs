@@ -117,6 +117,29 @@ pub use http_links::{
     app_download, app_http, app_upload, APP_DOWNLOAD_HEADER, APP_DOWNLOAD_STUB, APP_HTTP_HEADER,
     APP_HTTP_STUB, APP_UPLOAD_HEADER, APP_UPLOAD_STUB,
 };
+
+/// Only an app whose bytecode keeps a secret links the Keychain store (LLP 1172.009.000 P9).
+pub fn app_secrets(ibc: Option<&[u8]>) -> bool {
+    ibc.is_some_and(|bytes| exact_js_ibex::secret_grants(bytes).is_ok_and(|l| !l.is_empty()))
+}
+
+/// Whether the app in `dir` keeps secrets, in `app.ts` or in the `app.ibc` that stands for it.
+pub fn keeps_secrets(dir: &Path) -> bool {
+    if dir.join("app.ts").is_file() {
+        return exact_js_ts_build::calls::imports_secrets(dir);
+    }
+    app_secrets(fs::read(dir.join("app.ibc")).ok().as_deref())
+}
+
+/// The Keychain keeps a secret under the app's identifier, and a build makes up the same one for
+/// every app that names none. Such an app would read the secrets of another.
+pub fn check_secret_owner(manifest: &contract::Manifest) -> std::result::Result<(), String> {
+    match exact_apple_stamp::plist::declared_bundle_id(manifest) {
+        Some(_) => Ok(()),
+        None => Err("exact:secrets needs an app identity, because iOS keeps each secret under it. Put `{ \"app\": { \"id\": \"com.example.app\", \"name\": \"Example\" } }` in app.json beside app.contract, with an id and a name of your own.".into()),
+    }
+}
+
 mod activities;
 pub mod measured;
 mod page;
@@ -265,6 +288,7 @@ fn build_at(
     own.config.app_http = app_http;
     own.config.app_upload = app_upload;
     own.config.app_download = app_download;
+    own.config.app_secrets = ibex_carrier && app_secrets(app_bytecode.as_deref());
     let (dedicated, mut session_archive) = own.select_session_archive(
         compiled.as_ref().map(|((plan, _), _, _)| plan),
         origin.is_some() || resident.is_some() || !standalone_drawers.is_empty(),
@@ -275,6 +299,7 @@ fn build_at(
         archive.app_http = app_http;
         archive.app_upload = app_upload;
         archive.app_download = app_download;
+        archive.app_secrets = own.config.app_secrets;
     }
     let archive_root = if unpublished || dedicated || session_archive.is_some() {
         root().join("target/skelios")
@@ -360,6 +385,7 @@ fn build_at(
                 app_http,
                 app_upload,
                 app_download,
+                app_secrets: own.config.app_secrets,
             },
             false,
             plan,
@@ -376,7 +402,8 @@ fn build_at(
         )
         .map_err(|error| error.to_string())?;
     }
-    let mut sources = vec![root().join("apple/swift/App.swift")];
+    let [app_host, appliers @ ..] = crate::ratchets::LINKED;
+    let mut sources = vec![root().join("apple").join(app_host)];
     let mut launch_marks = false;
     let mut multiple_scenes = false;
     let audit_launch = match action {
@@ -555,8 +582,10 @@ fn build_at(
         let separator_keys = shared_submit || selection::separator_keys(&plan);
         sources.swift(separator_keys, "accessibility/Separator");
         let disclosures = reloadable || selection::disclosures(&plan);
-        sources.swift(disclosures, "swift/Disclosure");
-        sources.swift(disclosures && hooks.field, "swift/HiddenEditor");
+        let key_canvas = canvas_config.is_some_and(|config| config.key_canvas);
+        // A development host for a canvas links the key route only for an app that hears keys.
+        let key_surface = hooks.field_keys && (key_canvas || enabled(selection::key_box));
+        sources.disclosure(disclosures, hooks.field || key_surface);
         let keys = hooks.field_keys || separator_keys;
         let media = hooks.video || own.config.playback.audio;
         let input_controls = hooks.slider
@@ -1095,9 +1124,6 @@ fn build_at(
             hooks.field_keys && hooks.key_releases,
             "keyboard/KeyRelease",
         );
-        let key_canvas = canvas_config.is_some_and(|config| config.key_canvas);
-        // A development host for a canvas links the key route only for an app that hears keys.
-        let key_surface = hooks.field_keys && (key_canvas || enabled(selection::key_box));
         sources.swift(key_surface, "keyboard/KeySurface");
         if separator_keys {
             registry += selection::separator_base(key_surface);
@@ -1109,7 +1135,7 @@ fn build_at(
         sources.swift(hooks.hover && hover_event, "hover/HoverBox");
         let character = reloadable || plan.names_character();
         swift_link::context_sources(&mut sources, &hooks, character, own.is_tier2());
-        sources.swift(hooks.fields_acceptance, "tool/tests/fields/Checks");
+        hooks.add_field_checks(&mut sources, commands.selection_results);
         sources.swift(hooks.scroll_touch, "swift/ScrollTouch");
         sources.swift(hooks.scroll_touch && hooks.button, "swift/ScrollButton");
         sources.swift(hooks.group_opacity, "shadow/GroupOpacity");
@@ -1167,6 +1193,7 @@ fn build_at(
             captured_clock: ordinary_resident
                 || canvas_config.is_some_and(|c| c.clock)
                 || captured_inputs.is_some_and(|s| s.clock),
+            frame_timers: enabled(selection::frame_timers),
             world_selector: world_surface_selector(&plan, default_world)
                 + &drawn_selector(&app_worlds),
             contact_surfaces: contact_surfaces.clone(),
@@ -1275,7 +1302,7 @@ fn build_at(
                 || media
                 || own.config.sounds
                 || !hooks.app_fonts.is_empty()
-                || manifest.json.get("assets").is_some()
+                || images::declared(&manifest)
                 || selection::drag_assets(&plan)
                 || exact_module_schema::local::maps::has_layers(&plan),
         )?;
@@ -1301,9 +1328,7 @@ fn build_at(
         );
         let wires = (own.is_tier2(), hooks.box_shadow, hooks.motion);
         scene_headers::write(&out, headers, wires, &mut sources)?;
-        let appliers = ["Applier", "ApplierTake", "ApplierApply", "Snapshot"];
-        sources.group("swift", &appliers);
-        sources.push(root().join("apple/scene/SceneReads.swift"));
+        sources.extend(appliers.map(|file| root().join("apple").join(file)));
         hooks.attach_window_sources(&mut sources);
         link_moments(&out, &mut sources).map_err(|e| e.to_string())?;
         if simulator_dev && own.packages.selected() && !own.packages.can_reuse_host() && !hooks.sdui

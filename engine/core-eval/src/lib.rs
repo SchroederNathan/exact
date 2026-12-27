@@ -13,10 +13,13 @@ pub use bounds::Size as ValueSize;
 mod callback;
 #[cfg(exact_send_keys)]
 mod keys;
+mod pixels;
 mod row_number;
+pub use pixels::{Pixels, MOST_BYTES as PIXELS_BYTES};
 pub use row_number::{row_number, RowNumber};
 pub mod calls;
 mod expressions;
+pub mod native;
 pub mod native_props;
 /// Write records positionally, integers below 10^15 in magnitude as integers
 /// and other finite numbers as their shortest decimal. Escape only quotes,

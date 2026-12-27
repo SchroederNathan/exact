@@ -8,7 +8,7 @@ use core::task::Poll as Ready;
 use exact_layout::no_std_collections::HashMap;
 use exact_text::{
     items::{ItemKind, Items},
-    lines::{BalancedLines, BreakFilter, LineJob, Preparation, Prepared, Settings},
+    lines::{BalancedLines, BreakFilter, LineJob, LineStart, Preparation, Prepared, Settings},
 };
 
 struct Span {
@@ -60,8 +60,8 @@ pub(crate) struct Paragraph {
     configured: usize,
     source: usize,
     committed: usize,
-    replay: usize,
-    /// The gaps kept from the boxes before the paragraph, which a replay starts from.
+    /// Where the line in hand begins, and the gaps kept from what stands before it.
+    line_start: LineStart,
     bands_before: Option<U>,
     start: LayoutPoint,
     initialized: bool,
@@ -231,7 +231,7 @@ impl Paragraph {
             configured: 0,
             source: 0,
             committed: 0,
-            replay: 0,
+            line_start: LineStart::default(),
             bands_before: None,
             start,
             initialized: false,
@@ -743,13 +743,10 @@ impl Paragraph {
             if matches!(f.phase, Phase::Children) {
                 f.phase = Phase::Inline;
                 if restart {
-                    // Break again from the paragraph start, replaying the
-                    // committed lines, with the float in the exclusions.
-                    if let Some(p) = &self.prepared {
-                        self.job = p.job();
-                    }
-                    self.balanced = None;
-                    self.replay = self.committed;
+                    // Break the line in hand again, with the float in the
+                    // exclusions. The lines before it stay: one without height
+                    // shares the float's top, but was there first.
+                    self.job = LineJob::from_line(self.line_start);
                     let ex = f.extras();
                     ex.dirty_exclusions |= ex.bands_from != self.bands_before;
                     ex.bands_from = self.bands_before;
@@ -1012,7 +1009,11 @@ impl Paragraph {
             .and_then(|held| held.downcast_ref::<Held>())
             .and_then(|held| held.balance)
             .filter(|_| {
+                // Balanced lines are chosen together, which a float after the first ones
+                // would undo.
                 !f.intrinsic()
+                    && self.deferred.is_empty()
+                    && (self.committed == 0 || self.balanced.is_some())
                     && self.styles_slice()[0].text_wrap == TextWrap::Balance
                     && rects.is_empty()
             });
@@ -1054,7 +1055,7 @@ impl Paragraph {
                 let bottom = top + line.height.max(U::from_raw(1));
                 // The gaps outlast a line only if it took the first of them. Each gap is wider
                 // than the one before, so the line's offer tells which it took.
-                let indent = if self.committed == self.replay {
+                let indent = if self.committed == 0 {
                     p.settings.indent
                 } else {
                     Z
@@ -1068,12 +1069,7 @@ impl Paragraph {
                                 (gap.1 - gap.0).max(Z) == offer && first(bottom) == Some(gap)
                             })
                     });
-                if self.replay > 0 {
-                    self.replay -= 1;
-                    if !kept {
-                        f.extras().bands_from = None;
-                    }
-                } else if let Some(&(_, node)) = self.deferred.front().filter(|&&(at, _)| {
+                if let Some(&(_, node)) = self.deferred.front().filter(|&&(at, _)| {
                     !f.intrinsic()
                         && at >= line.source.start
                         && (at < line.source.end || at == line.source.end && !line.forced)
@@ -1136,6 +1132,8 @@ impl Paragraph {
                             let ex = f.extras();
                             ex.dirty_exclusions |= ex.bands_from.take().is_some();
                         }
+                        self.line_start = self.job.line_start();
+                        self.bands_before = f.extras.as_deref().and_then(|ex| ex.bands_from);
                         self.emit = Some(crate::line_output::LineOutput::new(
                             f,
                             line,

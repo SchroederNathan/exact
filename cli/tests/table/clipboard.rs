@@ -124,7 +124,7 @@ component App:
     for (host, refused, instead) in [
         ("ios", 3, "`readText`"),
         ("macos", 3, "`readText`"),
-        ("android", 3, "`readText`"),
+        ("android", 2, "`readText`"),
         ("windows", 3, "`copyText`"),
         ("web", 1, "asking to read it"),
     ] {

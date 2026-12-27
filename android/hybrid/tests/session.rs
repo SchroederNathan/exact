@@ -1226,6 +1226,10 @@ mod scroll_drag;
 #[path = "session/snap_change.rs"]
 mod snap_change;
 
+#[cfg(all(exact_native, exact_android_placement, exact_geometry_observers))]
+#[path = "session/visible_keys.rs"]
+mod visible_keys;
+
 #[cfg(all(exact_native, exact_dynamic_colours))]
 #[path = "session/swipe_toggle.rs"]
 mod swipe_toggle;

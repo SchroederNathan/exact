@@ -15,6 +15,8 @@ final class SurfaceView: SessionView.SurfaceBase {
   /// The scrolls that stay with the page: 1 for left and right, plus 2 for up and down.
   private var pans: UInt32 = 0
   let input = SurfaceInput()
+  /// Each has a device and a thread of its own.
+  private static let most = 4
 
   func attach(to host: SessionView, _ node: UInt32) {
     (self.host, self.node) = (host, node)
@@ -29,7 +31,16 @@ final class SurfaceView: SessionView.SurfaceBase {
   override func mountIfNeeded() {
     guard handle == nil, failure == nil else { return }
     mounting = true
-    super.mountIfNeeded()
+    let running = host?.views.values.lazy.filter { ($0 as? SurfaceView)?.handle != nil }.count ?? 0
+    if running < Self.most {
+      super.mountIfNeeded()
+    } else {
+      fail(
+        """
+        At most \(Self.most) app surfaces can be mounted at a time. \
+        Remove one before showing "\(surfaceName)".
+        """)
+    }
     mounting = false
     waits = true
     turned()

@@ -102,6 +102,18 @@ impl HttpTransport for Unsent {
     }
 }
 
+struct Unkept;
+
+impl crate::capsec_secrets::SecretStore for Unkept {
+    fn read(&self, _: &str) -> Result<Option<String>, String> {
+        Err("a check reads no secret".into())
+    }
+
+    fn write(&self, _: &str, _: Option<Option<&str>>, _: Option<&str>) -> Result<bool, String> {
+        Err("a check keeps no secret".into())
+    }
+}
+
 // A durable replay can have the same mutation and source as a one-shot send.
 fn one_shot(target: Option<(&str, Kind)>) -> Option<&str> {
     match target {
@@ -208,6 +220,14 @@ impl IbexAppCarrier {
     pub fn verify_sending(plan: &Plan, ibc_bytes: &[u8], native: &[String]) -> Result<(), String> {
         let carrier = Self::from_plan(plan.clone(), ibc_bytes.to_vec(), EngineConfig::default())?;
         let carrier = carrier.with_http_transport(std::sync::Arc::new(Unsent))?;
+        carrier.verify_exports(native)
+    }
+
+    /// As [`Self::verify_partition`], for a host that gives `exact:secrets` a store and
+    /// `exact:http` no transport.
+    pub fn verify_keeping(plan: &Plan, ibc_bytes: &[u8], native: &[String]) -> Result<(), String> {
+        let carrier = Self::from_plan(plan.clone(), ibc_bytes.to_vec(), EngineConfig::default())?;
+        let carrier = carrier.with_secret_store(std::sync::Arc::new(Unkept))?;
         carrier.verify_exports(native)
     }
 

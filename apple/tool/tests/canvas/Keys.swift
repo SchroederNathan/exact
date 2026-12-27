@@ -129,6 +129,18 @@ final class Observe: XCTestCase {
     expect("Log a|b|b|")
   }
 
+  // A person would type into a picture that is out of sight.
+  @MainActor func testClosedSectionGivesUpKeyboard() {
+    point("inner").tap()
+    press("s")
+    let keyboard = app.keyboards.firstMatch
+    XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+    app.buttons["Section"].tap()
+    XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+    press("x")
+    expect("Log s|")
+  }
+
   // This app has no field, so only the canvas can make the page shorter.
   @MainActor func testPageEndsAboveKeyboard() {
     let canvas = app.descendants(matching: .any)["terminal"].firstMatch

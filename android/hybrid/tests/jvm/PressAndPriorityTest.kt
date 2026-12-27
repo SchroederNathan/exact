@@ -22,7 +22,7 @@ internal object PressAndPriorityTest {
             bottom = b
         }
 
-        override fun setTransform(pivotX: Float, pivotY: Float, rotation: Float, scale: Float, scaleY: Float) {}
+        override fun setTransform(pivotX: Float, pivotY: Float, rotation: Float, scale: Float, scaleY: Float, x: Float, y: Float) {}
 
         /** The frames on their way to the display, oldest first, while [queueIsFull]. */
         val waitingFrames: MutableList<Runnable> = mutableListOf()

@@ -56,7 +56,7 @@ impl SwiftHooks {
         self.selection_actions = self.field && enabled(selection::selection_actions);
         sources.swift(self.selection_actions, "scene/ActionButtons");
         sources.swift(self.selection_actions, "selection/SelectionActions");
-        self.smart_typing = self.field && enabled(selection::smart_typing);
+        config.writing_suggestions = self.select_typing(plan, reloadable);
         config.composition =
             self.field && captured_inputs::add_composition_sources(sources, plan, reloadable);
         let paste = reloadable && !canvas && !origin;

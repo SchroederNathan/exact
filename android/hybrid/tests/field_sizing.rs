@@ -175,7 +175,7 @@ fn only_content_sizing_selects_the_growing_editor_without_expanding_paged_code()
             "{line}"
         );
     }
-    let build_sh = ["build.sh", "plan-features.sh"]
+    let build_sh = ["build.sh", "plan-features.sh", "compile/compile-only.txt"]
         .map(|file| fs::read_to_string(root.join("android/hybrid").join(file)).unwrap())
         .concat();
     for needle in [
@@ -189,7 +189,7 @@ fn only_content_sizing_selects_the_growing_editor_without_expanding_paged_code()
         "fields/VerticalInput.kt",
         "VerticalInputStubKt.class",
     ] {
-        assert!(build_sh.contains(needle), "build.sh missing `{needle}`");
+        assert!(build_sh.contains(needle), "host recipe missing `{needle}`");
     }
 }
 

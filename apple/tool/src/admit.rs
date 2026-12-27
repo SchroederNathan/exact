@@ -3,7 +3,9 @@
 use crate::build::native_views::local;
 use crate::{build, selection};
 use contract::binding_declarations;
-use exact_apple_stamp::classify::{touch_action_refusal, TOUCH_ACTION_HINT};
+use exact_apple_stamp::classify::{
+    style_binding, touch_action_refusal, TOUCH_ACTION_HINT, WRAP_HINT,
+};
 pub use exact_apple_stamp::popovers::last_prop;
 use exact_apple_stamp::popovers::{self, all_closed_words, node_scope, single_constant_word};
 use exact_core_link::{self as link, PaintGap, COMPUTED, FILTER_VALUE};
@@ -12,7 +14,7 @@ use exact_diag::Range;
 use exact_module_schema::local as modules;
 use exact_plan::{NodesId, NodesRow, Plan};
 use exact_scene::{Host, Kind, Role};
-use exact_schema::{ControlKind, NodeType, PropId, StyleId};
+use exact_schema::{ControlKind, NodeType, PropId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use AdmissionSite::{Binding, NodeBinding};
@@ -46,8 +48,6 @@ impl IosAdmissionRefusal {
 
 pub(crate) const STANDALONE_BUILD: &str =
     "On a Mac with an Exact checkout, `exact dev ios` builds that app and opens it.";
-
-const WRAP_HINT: &str = "Write a literal `overflow-wrap=\"anywhere\"` or `\"break-word\"` on the outermost `text` of the paragraph.";
 
 const SCROLL_HINT: &str = "This host cannot drive keyframes from a scroll offset. Remove the scroll timeline to use timed keyframes, or target iOS.";
 const TIMELINE_HINT: &str = "This host cannot drive keyframes from a scroll offset or a drag. Remove the timeline declarations to use timed keyframes, or target iOS.";
@@ -551,6 +551,13 @@ pub fn check_ios_plan(
     if let Err(message) = build::widgets::check(&manifest, plan, standalone) {
         refusals.push(app_error(Some("controls".into()), message, None));
     }
+    if let Err(error) = build::widgets::own::check(app_dir, &manifest) {
+        refusals.push(app_error(
+            Some("widgetBundle".into()),
+            error.to_string(),
+            None,
+        ));
+    }
     if let Err(message) = build::share_target::check(&manifest.json, plan, standalone) {
         refusals.push(app_error(Some("share_target".into()), message, None));
     }
@@ -579,12 +586,12 @@ pub fn check_ios_plan(
     }
     if canvas || has_world {
         check(exact_apple_stamp::classify::unlinked_list_selection(plan));
+        check(exact_apple_stamp::classify::unlinked_geometry(plan));
     }
     if standalone && tier2 {
         check(exact_apple_stamp::classify::tier2_atom_faces(plan));
     }
     if !standalone {
-        check(exact_apple_stamp::classify::unlinked_geometry(plan));
         check(exact_apple_stamp::classify::unlinked_wakelock(plan));
         check(exact_apple_stamp::classify::unlinked_sounds(plan));
         check(exact_apple_stamp::classify::unlinked_field_decorations(
@@ -774,12 +781,6 @@ pub fn check_ios_plan(
     }
 
     refusals.is_empty().then_some(omitted).ok_or(refusals)
-}
-
-fn style_binding(plan: &Plan, site: u32, name: &str) -> Option<exact_plan::BindingsId> {
-    let style = StyleId::from_name(name)?;
-    let ids = plan.node(NodesId(site)).bindings;
-    ids.iter().find(|&id| plan.binding(id).is_style(style))
 }
 
 /// Styles the prebuilt development host refuses. `exact check ios` warns about each

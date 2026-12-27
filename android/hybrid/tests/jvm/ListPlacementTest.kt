@@ -533,6 +533,25 @@ object ListPlacementTest {
             check(reports.size == settled)
         }
 
+        // A turn without a new scene can move the interval between two reports.
+        with(Trace()) {
+            publish()
+            begin(Any())
+            node.quietLo = 0f
+            node.quietHi = 100f
+            node.scrollY = 120f
+            check(scene.placements.move(scene, node, false))
+            val first = reports.last()
+            scene.placements.delivered(scene, first, floatArrayOf(110f, 200f))
+            node.scrollY = 150f
+            scene.placements.move(scene, node, false)
+            check(reports.last() === first) { "a move inside the new interval reports" }
+            scene.placements.delivered(scene, first.copy(generation = generation - 1), floatArrayOf(0f, 900f))
+            node.scrollY = 210f
+            scene.placements.move(scene, node, false)
+            check(reports.last().offset == 210f) { "the interval of a former list holds" }
+        }
+
         for (delivered in listOf(false, true)) with(Trace()) {
             publish()
             node.scrollY = 100f

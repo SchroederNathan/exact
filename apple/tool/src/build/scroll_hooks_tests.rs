@@ -404,6 +404,7 @@ func suppressLayerActions(_ layer: CALayer) {}
         let out = swiftc
             .arg(root.join("apple/scene/SceneReads.swift"))
             .arg(root.join("apple/panes/SidebarList.swift"))
+            .arg(root.join("apple/list-placement/GroupedTitle.swift"))
             .args(["Snapshot", "GroupedLines"].map(|n| root.join(format!("apple/swift/{n}.swift"))))
             .args(["Scene.swift", "Links.swift"].map(|n| dir.path().join(n)))
             .output()
@@ -712,7 +713,7 @@ fn only_smooth_element_reveals_at_the_end_link_the_display_link() {
             links
                 .matches("extension SessionView: UIScrollViewDelegate")
                 .count(),
-            usize::from(enabled && container == "scroll"),
+            usize::from(container == "scroll"),
             "{container} {options}"
         );
     }

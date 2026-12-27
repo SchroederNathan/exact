@@ -103,6 +103,9 @@ pub(crate) const VIDEO_POLICY: bool = HOST_TOOL || cfg!(exact_video_policy);
 pub(crate) const POPOVER_SIDE: bool = HOST_TOOL || cfg!(exact_popover_side);
 pub(crate) const WAKE_ROWS: bool = HOST_TOOL || cfg!(exact_wakelock);
 pub(crate) const ORIENTATION_ROWS: bool = HOST_TOOL || cfg!(exact_orientationlock);
+/// Whether a field can turn off inline predictions and Writing Tools.
+pub(crate) const WRITING_SUGGESTIONS: bool =
+    cfg!(any(not(exact_core_product), exact_writing_suggestions));
 
 const SOUND_ROWS: bool = HOST_TOOL || cfg!(exact_sounds);
 
@@ -141,6 +144,7 @@ pub(crate) fn held_kind(prop: u16) -> Option<K> {
             || (ORIENTATION_ROWS && prop == crate::vocab::PropId::Orientationlock as u16)
             || (cfg!(any(not(exact_core_product), exact_mac_type_select))
                 && prop == crate::vocab::PropId::TypeSelect as u16)
+            || (WRITING_SUGGESTIONS && prop == crate::vocab::PropId::WritingSuggestions as u16)
             || (WHEEL_ROWS && prop == crate::vocab::PropId::NavigationHistory as u16))
             .then_some(K::Str)
     })
@@ -170,6 +174,10 @@ pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> 
         "prop.typeSelect" if appkit => {
             Some(Column(crate::vocab::PropId::TypeSelect as u16, K::Str))
         }
+        "prop.writingSuggestions" if WRITING_SUGGESTIONS && apple => Some(Column(
+            crate::vocab::PropId::WritingSuggestions as u16,
+            K::Str,
+        )),
         #[cfg(any(not(exact_core_product), exact_native))]
         "prop.audiovisualBackgroundPlaybackPolicy"
             if VIDEO_POLICY && (host == crate::AdmissionHost::UIKit || canvas) =>
@@ -291,6 +299,9 @@ pub(crate) fn style_name(id: u16) -> Option<&'static str> {
         .split_once('\0')
         .map(|(name, _)| name)
 }
+
+/// The rows that show in a list, which a host answers from its own scroll reports.
+pub(crate) const VISIBLE_KEYS: &str = "resource.exactGeometry.visibleKeys";
 
 pub(crate) fn node(id: u8) -> Option<Lower> {
     SUPPORT

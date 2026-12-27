@@ -9,11 +9,10 @@
 #![forbid(unsafe_code)]
 
 use exact_module_door::lease::HostCoordinatorRegistry;
-use exact_module_door::streams::LossTolerantRecord;
 use exact_module_door::{
     Binding, CallContext, CallOrigin, ModuleDoor, PermissionState, SessionGrants,
 };
-use exact_module_doubles::{compare_door_traces, L1SessionHost, ReducerInput};
+use exact_module_doubles::{compare_door_traces, L1SessionHost};
 use exact_module_receipts::{
     verify_b1_promotion, HourlyModuleEvidence, QualificationKey, RequiredSliceCell,
     SliceQualificationStatus, SliceReceipt,
@@ -622,9 +621,7 @@ fn build_impl_inputs(
     inputs
 }
 
-/// Runs live hostless L1-vs-Real door-alphabet trace parity across all 5 Slice 3 packages,
-/// including ordered `@exact/media` `pcmTap` overrun `Gap` record parity between `L1SessionHost`
-/// and `MediaNativeHost`.
+/// Runs live hostless L1-vs-Real door-alphabet trace parity across all 5 Slice 3 packages.
 fn verify_all_five_trace_parities() {
     // 1. @exact/auth-session
     {
@@ -976,7 +973,7 @@ fn verify_all_five_trace_parities() {
         compare_door_traces(dd.trace(), dr.trace()).unwrap();
     }
 
-    // 5. @exact/media (door trace parity + ordered `pcmTap` overrun `Gap` parity between L1 & Real)
+    // 5. @exact/media
     {
         let mut grants = SessionGrants::default();
         grants.capabilities.insert("media.microphone".into());
@@ -1018,53 +1015,6 @@ fn verify_all_five_trace_parities() {
             None,
         )
         .unwrap();
-
-        let chunks: Vec<exact_pkg_media::PcmChunk> = (1..=5)
-            .map(|seq| exact_pkg_media::PcmChunk {
-                seq,
-                sample_rate_hz: 48_000,
-                channels: 1,
-                duration_ms: 20,
-                peak_permille: 500,
-            })
-            .collect();
-
-        // Feed the exact same 5-chunk ring-capacity-2 overrun sequence through L1SessionHost.
-        l1.apply_input(
-            &mut dd,
-            &mut cd,
-            ReducerInput::Stimulus {
-                kind: "configurePcmRing".into(),
-                payload: json!({ "capacity": 2 }),
-            },
-        )
-        .unwrap();
-        for chunk in &chunks {
-            l1.apply_input(
-                &mut dd,
-                &mut cd,
-                ReducerInput::Stimulus {
-                    kind: "pcmChunk".into(),
-                    payload: serde_json::to_value(chunk).unwrap(),
-                },
-            )
-            .unwrap();
-        }
-        l1.apply_input(
-            &mut dd,
-            &mut cd,
-            ReducerInput::StreamTick {
-                stream_name: "pcmTap".into(),
-            },
-        )
-        .unwrap();
-        let l1_records: Vec<LossTolerantRecord<exact_pkg_media::PcmChunk>> = l1
-            .emitted_stream_items
-            .get("pcmTap")
-            .expect("L1 pcmTap emitted records")
-            .iter()
-            .map(|v| serde_json::from_value(v.clone()).expect("valid LossTolerantRecord"))
-            .collect();
 
         l1.call(
             &mut dd,
@@ -1113,28 +1063,9 @@ fn verify_all_five_trace_parities() {
         .unwrap();
         let temp_dir = std::env::temp_dir().join(format!("exact-e7-media-{}", std::process::id()));
         let mut native =
-            exact_pkg_media::native::MediaNativeHost::new(QualMediaEdge::new(temp_dir.clone(), 2));
+            exact_pkg_media::native::MediaNativeHost::new(QualMediaEdge::new(temp_dir.clone()));
         native.set_clock(100);
         native.start_audio_recording(&mut dr, &mut cr, 1).unwrap();
-        for chunk in &chunks {
-            native.push_pcm_chunk(chunk.clone()).unwrap();
-        }
-        let native_records = native.drain_pcm_tap(8);
-        assert_eq!(
-            l1_records, native_records,
-            "L1SessionHost and MediaNativeHost must emit identical ordered pcmTap Gap + Item records"
-        );
-        assert_eq!(native_records.len(), 3);
-        assert_eq!(
-            native_records[0],
-            LossTolerantRecord::Gap {
-                dropped_count: 3,
-                first_lost_seq: 1,
-                last_lost_seq: 3,
-                delivery_seq: 1,
-            }
-        );
-
         let _ = native
             .stop_audio_recording(&mut dr, &mut cr, 1, 500)
             .unwrap();

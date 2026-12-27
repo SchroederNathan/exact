@@ -7,8 +7,8 @@ pub(super) struct Dialogs {
     open: Vec<(String, Option<u32>)>,
     /// The dialog that the current press began outside.
     outside: Option<String>,
-    /// A dialog that an action closed, until its `close` handler runs.
-    closed: Vec<u32>,
+    /// The dialogs that actions closed since the last frame, by `id`.
+    pub(super) closed: Vec<String>,
     /// The box that holds the topmost alert's buttons.
     pub(super) actions: Option<u32>,
 }
@@ -83,38 +83,19 @@ impl<
 
     pub(super) fn note_closed(&mut self, id: &str) {
         if self.companion.open_modals.iter().any(|open| open == id) {
-            self.dialogs.closed.extend(self.find(id));
+            self.dialogs.closed.push(id.to_owned());
         }
     }
 
     /// A dialog that an action closed and opened again is a new opening: it takes the focus
-    /// anew. With `bind`, its item is the next one, so the last opening's `close` is void
-    /// (LLP 1259.003).
+    /// anew.
     pub(super) fn note_opened(&mut self, id: &str) {
-        if self.dialogs.closed.is_empty() {
+        if !self.dialogs.closed.iter().any(|closed| closed == id) {
             return;
         }
-        let Some(node) = self
-            .find(id)
-            .filter(|node| self.dialogs.closed.contains(node))
-        else {
-            return;
-        };
         if let Some((name, _)) = self.dialogs.open.iter_mut().find(|(open, _)| open == id) {
             name.clear();
         }
-        if self.engine.binds_dialog(node) {
-            self.dialogs.closed.retain(|&closed| closed != node);
-        }
-    }
-
-    /// Returns whether a `close` handler has something to run.
-    pub(super) fn report_closed(&mut self) -> Result<bool, String> {
-        let closed = std::mem::take(&mut self.dialogs.closed);
-        for &node in &closed {
-            self.engine.terminal_dialog_event(node, false)?;
-        }
-        Ok(!closed.is_empty())
     }
 
     /// The field marked `autofocus`, or the first control, in reading order.

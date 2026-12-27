@@ -9,25 +9,22 @@
 //! holds only while its locked directory is the one at that path, and it checks again after its
 //! permit and before it writes. No refusal names a value.
 
+use exact_apple_keychain::{
+    create_private, identity, keep_readable, open_lease_directory, open_lease_file, write_item,
+};
+pub use exact_apple_keychain::{
+    Item, SecOps, DUPLICATE_ITEM, INTERACTION_NOT_ALLOWED, ITEM_NOT_FOUND, MISSING_ENTITLEMENT,
+};
 use exact_secrets::{
     check_name, wait_for_lease, CredentialLease, Flight, LeasedBackend, SecretError, TypedBackend,
     LEASE_WAIT,
 };
 use std::fmt;
-use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
+use std::fs::{self, File, TryLockError};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
-
-/// `errSecItemNotFound`: the only status that means absent.
-pub const ITEM_NOT_FOUND: i32 = -25300;
-/// `errSecDuplicateItem`: another handle added the item first.
-pub const DUPLICATE_ITEM: i32 = -25299;
-/// `errSecInteractionNotAllowed`: the Keychain cannot be read before the device's first unlock.
-pub const INTERACTION_NOT_ALLOWED: i32 = -25308;
-/// `errSecMissingEntitlement`: the process may not use the Keychain it asked for.
-pub const MISSING_ENTITLEMENT: i32 = -34018;
 
 /// How many times a lease opens its directory again when it was replaced under the lock.
 const REOPENS: usize = 4;
@@ -55,112 +52,6 @@ pub fn lease_directory(app_id: &str, service: &str) -> String {
 pub fn flight_file(app_id: &str, service: &str, name: &str) -> String {
     let [prefix, suffix] = FLIGHT_FILE;
     format!(".{app_id}.{service}{prefix}{name}{suffix}")
-}
-
-/// A file's device and inode, or `None` when they cannot be read.
-fn identity(metadata: &io::Result<fs::Metadata>) -> Option<(u64, u64)> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        metadata.as_ref().ok().map(|m| (m.dev(), m.ino()))
-    }
-    #[cfg(not(unix))]
-    {
-        metadata.as_ref().ok().map(|_| (0, 0))
-    }
-}
-
-/// Asks `fcntl` to keep `file` readable before first unlock: data protection class D
-/// (`NSFileProtectionNone`). The lease's files hold no secret, so before first unlock the lease
-/// opens and the Keychain itself answers for the account's records. A volume without data
-/// protection classes refuses the request, which leaves nothing to keep readable.
-#[cfg(unix)]
-pub fn keep_readable_with(file: &File, fcntl: impl FnOnce(i32, i32, i32) -> i32) -> io::Result<()> {
-    use std::os::fd::AsRawFd;
-    /// `F_SETPROTECTIONCLASS` and `PROTECTION_CLASS_D` in Apple's `<sys/fcntl.h>`.
-    const SET_PROTECTION_CLASS: i32 = 64;
-    const CLASS_D: i32 = 4;
-    if fcntl(file.as_raw_fd(), SET_PROTECTION_CLASS, CLASS_D) == 0 {
-        return Ok(());
-    }
-    let error = io::Error::last_os_error();
-    match error.raw_os_error() {
-        Some(libc::ENOTSUP | libc::EINVAL | libc::ENOTTY) => Ok(()),
-        _ => Err(error),
-    }
-}
-
-fn keep_readable(file: &File) -> io::Result<()> {
-    #[cfg(target_vendor = "apple")]
-    // SAFETY: `fcntl` reads only its integer arguments for this command.
-    return keep_readable_with(file, |fd, command, class| unsafe {
-        libc::fcntl(fd, command, class)
-    });
-    #[cfg(not(target_vendor = "apple"))]
-    {
-        let _ = file;
-        Ok(())
-    }
-}
-
-/// Opens the directory at `path` itself, never a symbolic link standing there.
-fn open_directory(path: &Path) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(
-        &mut options,
-        libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-    );
-    options.open(path)
-}
-
-/// Opens the lease file at `path`, created owner-only, never a symbolic link.
-fn open_lease_file(path: &Path) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
-    }
-    options.open(path)
-}
-
-/// Creates `path` owner-only unless it is there.
-fn create_private(path: &Path, recursive: bool) -> io::Result<()> {
-    let mut builder = DirBuilder::new();
-    builder.recursive(recursive);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    match builder.create(path) {
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(()),
-        created => created,
-    }
-}
-
-/// One generic-password item.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Item<'a> {
-    /// `kSecAttrService`: the app and service, with `/credentials` for OAuth records.
-    pub service: &'a str,
-    /// `kSecAttrAccount`: the record's name.
-    pub account: &'a str,
-}
-
-/// The four Security calls the store makes, each failing with its raw `OSStatus`. The real one
-/// is `Security`; a test gives a double, so no test reaches a Keychain that could ask anyone.
-pub trait SecOps: Send + Sync {
-    /// `SecItemCopyMatching` for the item's data.
-    fn copy(&self, item: Item) -> Result<Vec<u8>, i32>;
-    /// `SecItemAdd`, readable after first unlock and kept on this device only.
-    fn add(&self, item: Item, data: &[u8]) -> Result<(), i32>;
-    /// `SecItemUpdate` of the item's data.
-    fn update(&self, item: Item, data: &[u8]) -> Result<(), i32>;
-    /// `SecItemDelete`.
-    fn delete(&self, item: Item) -> Result<(), i32>;
 }
 
 /// What a failed Security call means for record `name`. The message names the operation, the
@@ -198,32 +89,9 @@ fn write_checked(
     value: Option<&str>,
     check: impl Fn() -> Result<(), SecretError>,
 ) -> Result<(), SecretError> {
-    let name = item.account;
-    check()?;
-    let Some(value) = value else {
-        return match ops.delete(item) {
-            Ok(()) | Err(ITEM_NOT_FOUND) => Ok(()),
-            Err(status) => Err(refusal(status, "forget", name)),
-        };
-    };
-    let data = value.as_bytes();
-    let added = match ops.update(item, data) {
-        Err(ITEM_NOT_FOUND) => {
-            check()?;
-            ops.add(item, data)
-        }
-        updated => updated,
-    };
-    match added {
-        // Another handle added the item between the two calls: replace its value only while the
-        // lease still holds.
-        Err(DUPLICATE_ITEM) => {
-            check()?;
-            ops.update(item, data)
-        }
-        added => added,
-    }
-    .map_err(|status| refusal(status, "write", name))
+    write_item(ops, item, value, check, |status, op| {
+        refusal(status, op, item.account)
+    })
 }
 
 /// The Keychain store for one app and service.
@@ -333,12 +201,7 @@ impl<S: SecOps> KeychainBackend<S> {
 
     /// The lease directory, created owner-only and kept readable before first unlock.
     fn open_lease(&self) -> Result<File, SecretError> {
-        let parent = self.lease.parent().unwrap_or(Path::new("."));
-        create_private(parent, true)
-            .and_then(|()| create_private(&self.lease, false))
-            .and_then(|()| open_directory(&self.lease))
-            .and_then(|anchor| keep_readable(&anchor).map(|()| anchor))
-            .map_err(|e| self.refused(e, "open the credential lease"))
+        open_lease_directory(&self.lease).map_err(|e| self.refused(e, "open the credential lease"))
     }
 
     /// What a refusal to open the lease means: before first unlock when data protection refused

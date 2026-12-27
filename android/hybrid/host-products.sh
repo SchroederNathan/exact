@@ -22,8 +22,8 @@ if os.getenv("JAVA_HOME") and (Path(os.environ["JAVA_HOME"]) / "bin/java").resol
     sys.exit(1)
 
 recipe = root / "android/hybrid"
-inputs = [recipe / "build.sh", recipe / "host-products.sh", recipe / "plan-features.sh", recipe / "sounds.sh", java,
-          jdk / "lib/modules", Path(stdlib), Path(android)]
+inputs = [recipe / "build.sh", recipe / "host-products.sh", recipe / "plan-features.sh", recipe / "sounds.sh",
+          recipe / "compile/compile-only.txt", java, jdk / "lib/modules", Path(stdlib), Path(android)]
 inputs.extend(sorted((jdk / "lib/server").glob("libjvm.*")))
 if compiler_cp:
     inputs.extend(map(Path, compiler_cp.split(os.pathsep)))
@@ -138,3 +138,37 @@ app_java() {
     fi
     java "$@"
 }
+
+# Constants, inline functions and type aliases need no runtime class. Keep
+# feature-dependent omissions here beside the common recipe.
+omit_compile_only() (
+    cd "$stage/classes/exact/android" || exit 1
+    set --
+    cr=$(printf '\r')
+    while IFS= read -r file || [ -n "$file" ]; do
+        file=${file%"$cr"}
+        case "$file" in
+            /*|*..*|*[!a-zA-Z0-9_./]*) ;;
+            *.class) set -- "$@" "./$file"; continue ;;
+        esac
+        echo "Invalid compile-only class path: $file" >&2
+        exit 1
+    done < "$root/android/hybrid/compile/compile-only.txt" || exit 1
+    [ "$#" -gt 0 ] || exit 1
+    if [ "$has_image_sizes" = 0 ]; then
+        set -- "$@" images/ImageSizesStubKt.class images/ImageSizesStub.class
+    fi
+    if [ "$has_frames" = 0 ]; then
+        set -- "$@" ExactFrameHostStubKt.class ExactFrameHost.class
+    fi
+    if [ "$has_field_commands$has_list_reveals" = "00" ]; then
+        set -- "$@" SceneCommandsKt.class
+    fi
+    if [ "$has_placement" = 0 ]; then
+        set -- "$@" PlacementStubKt.class PlacementStub.class PlacementNative.class
+    fi
+    if [ "$has_native_views" = 0 ]; then
+        set -- "$@" ExactNativeViewHostStubKt.class
+    fi
+    rm -f "$@"
+)

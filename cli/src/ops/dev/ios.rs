@@ -2,7 +2,7 @@
 use super::{dev_cache, stamped_bundle_id};
 use crate::ops::release;
 use exact_apple_stamp::{
-    plist::bundle_id_override,
+    plist::declared_bundle_id,
     stamp::{assemble, StampRequest, StampedProduct, Tools},
     SdkTarget,
 };
@@ -18,8 +18,7 @@ pub(super) fn bundle_id(app: &Path, host: &InteractiveHost) -> Option<String> {
         return stamped_bundle_id(app);
     }
     let manifest = contract::Manifest::read(app).ok()?;
-    let own = bundle_id_override(&manifest).or(manifest.json["app"]["id"].as_str());
-    own.map(str::to_owned)
+    declared_bundle_id(&manifest).map(str::to_owned)
 }
 
 #[derive(Default)]

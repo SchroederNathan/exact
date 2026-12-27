@@ -162,6 +162,21 @@ export async function countLetters(text: string): Promise<number> {
             assert!(error.contains("TS2353"), "{error}");
         });
     }
+    let copy = r#"import { writeHtml } from "@exact/clipboard";
+export async function countLetters(text: string): Promise<number> {
+  await writeHtml({ html: text, text, OPTION });
+  return text.length;
+}
+"#;
+    for option in ["sensitive: true", "expiresIn: 60000"] {
+        with_source(dir.path(), &copy.replace("OPTION", option), |req| {
+            let error = build_with_hoisted_packages(&req).unwrap_err().to_string();
+            assert!(error.contains("TS2353"), "{error}");
+        });
+    }
+    with_source(dir.path(), &copy.replace(", OPTION", ""), |req| {
+        build_with_hoisted_packages(&req).unwrap();
+    });
     with_source(dir.path(), &tap.replace(", tapUrl: \"/\"", ""), |req| {
         let bundle = build_with_hoisted_packages(&req).unwrap();
         assert!(bundle.bundle_mjs.contains("tapUrl"));

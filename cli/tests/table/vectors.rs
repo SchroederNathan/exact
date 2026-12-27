@@ -156,20 +156,22 @@ fn android_draws_shapes_that_follow_data() {
         "line x1=0 y1=n x2=9 y2=9",
         "circle cx=n cy=15 r=n stroke-width=n fill=(n > 5 ? \"red\" : \"blue\")",
         "rect x=2 y=2 width=n height=9 stroke-opacity=(n * 0.1)",
+        "path d=\"M0 0L9 9\" stroke-dasharray=\"4 2\" stroke-dashoffset=n",
+        "circle r=n pathLength=100 stroke-dasharray=`${n} 100`",
     ] {
         android_vectors(&app(shape), true);
     }
     let key = "host.android.vector";
     for (shape, what, fix) in [
         (
-            "path d=\"M0 0L9 9\" stroke-dasharray=\"4 2\" stroke-dashoffset=n",
-            "stroke-dashoffset",
-            "literal",
+            "circle r=9 pathLength=n stroke-dasharray=\"4 2\"",
+            "a dynamic pathLength",
+            "literal number above 0",
         ),
         (
-            "circle r=n stroke-dasharray=\"4 2\"",
-            "dashes on a bound outline",
-            "solid stroke",
+            "circle r=9 stroke-dasharray=\"9\" stroke-dashoffset=n transition=\"stroke-dashoffset 1s\"",
+            "transition of stroke-dashoffset",
+            "target iOS",
         ),
         (
             "circle r=n transition=\"r 1s\"",
@@ -269,7 +271,7 @@ theme
 }
 
 #[test]
-fn a_ring_that_follows_state_passes_on_apple_and_the_desktops() {
+fn a_ring_that_follows_state_passes_on_every_native_host() {
     let source = r##"component App:
   state percent = 25
   view:
@@ -280,7 +282,7 @@ fn a_ring_that_follows_state_passes_on_apple_and_the_desktops() {
 "##;
     let app = br#"{"app":{"id":"org.example.ring","name":"Ring"}}"#;
     let files = &[("app.contract", source.as_bytes()), ("app.json", app)];
-    for host in ["ios", "macos", "linux", "windows"] {
+    for host in ["ios", "macos", "android", "linux", "windows"] {
         let (report, _) = run(&format!("exact check {host}"), files);
         assert_eq!(report.exit_code, 0, "{host}: {:?}", report.findings);
     }

@@ -374,6 +374,9 @@ fn a_bound_shape_draws_on_each_host() {
         ("rect width=value height=10 rx=3", "width"),
         ("circle r=2 stroke=\"red\" stroke-width=value", "stroke-width"),
         ("circle r=2 stroke=\"red\" stroke-opacity=value", "stroke-opacity"),
+        ("circle r=2 stroke=\"red\" stroke-dasharray=value", "stroke-dasharray"),
+        ("path d=\"M0 0H9\" stroke=\"red\" stroke-dasharray=4 stroke-dashoffset=value", "stroke-dashoffset"),
+        ("circle r=value stroke=\"red\" pathLength=1 stroke-dasharray=1", "r"),
     ] {
         let p = contract::compile(&format!(
             r#"component App:
@@ -390,7 +393,7 @@ fn a_bound_shape_draws_on_each_host() {
             assert_eq!(android, bake(&p).expect(shape), "{shape}");
         }
         assert!(exact_vector::lower::binds_shapes(&p), "{shape}");
-        let outline = !["r", "stroke-width", "stroke-opacity"].contains(&property);
+        let outline = property != "r" && !property.starts_with("stroke-");
         assert_eq!(exact_vector::lower::binds_outlines(&p), outline, "{shape}");
     }
 }

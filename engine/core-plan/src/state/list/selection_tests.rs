@@ -280,6 +280,52 @@ fn a_key_is_no_error_while_the_selection_is_none() {
     assert_eq!(offered(&s), Some(false));
 }
 
+/// The list tells its host whether `delete=` has a row, also when that row is not built.
+#[test]
+fn a_list_with_delete_says_whether_a_row_is_selected() {
+    for (kind, last, none) in [
+        ("string[] = []", r#"["deck-39"]"#, r#"["gone"]"#),
+        (
+            "string[]? = none",
+            r#"some(["deck-39"])"#,
+            r#"some(["gone"])"#,
+        ),
+        ("string? = none", r#"some("deck-39")"#, r#"some("gone")"#),
+    ] {
+        let source = format!(
+            r#"component App:
+  state selected: {kind}
+  state asked = 0
+  action choose:
+    selected = {last}
+  action lose:
+    selected = {none}
+  action ask:
+    asked = asked + 1
+  view:
+    list virtualized=true bind=selected delete=ask height=100 estimated-item-height=20 testId="rows":
+      for i in range(40) key=`deck-${{i}}`:
+        button `Deck ${{i}}` height=20
+"#
+        );
+        let mut links = crate::DYNAMIC;
+        links.native = Some(&crate::native_tables::NativeTables::UIKIT_TEST);
+        let space = Constraints::new(120 * 64, 160 * 64);
+        let mut s = boot_selected(&plan(&source), 1, space, "/", 0., links).unwrap();
+        let list = s.target("rows").unwrap();
+        for (action, deletes) in [(None, false), (Some(0), true), (Some(1), false)] {
+            if let Some(action) = action {
+                s.action(ActionsId(action), &[]).unwrap();
+            }
+            let selected = crate::vocab::PropId::AccessibilitySelected as u16;
+            let said = s.reader().get(list).unwrap().properties.flag(selected);
+            assert_eq!(said, Some(deletes), "{kind}");
+            assert_eq!(s.deletes_selection(list, keys::DELETE), Some(deletes));
+            assert_eq!(s.deletes_selection(list, keys::EXTEND), None);
+        }
+    }
+}
+
 /// The clicks do what AppKit's table with `allowsMultipleSelection = false` does.
 #[test]
 fn one_optional_key_selects_one_row() {

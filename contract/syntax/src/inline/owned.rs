@@ -714,7 +714,7 @@ pub(super) fn lift_tasks(
         ctx.refuse(
             "syntax-child-request-place",
             format!(
-                "`{name}` owns task `{task}`. A root timer cannot reach state in a `for` row, an optional `match` arm, a tab panel or a route screen. Move `{name}` outside these regions or declare the task in the root and pass state as props."
+                "`{name}` owns task `{task}`. A root timer cannot reach state in a `for` row, an optional `match` arm, a tab panel or a route screen. Declare the task and the state that it uses in the root, and pass them to `{name}` as props. A route screen takes them with `inject` (`contract vocab task`)."
             ),
             span,
         );

@@ -8,6 +8,8 @@ mod pickers;
 mod captions;
 #[path = "composition.rs"]
 mod composition;
+#[path = "dials.rs"]
+mod dials;
 #[path = "gestures.rs"]
 mod gestures;
 #[path = "ground_fills.rs"]

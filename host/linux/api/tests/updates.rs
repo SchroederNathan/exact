@@ -32,3 +32,18 @@ fn an_update_opens_only_with_what_the_window_shows() {
     let popover = open("div popover=\"auto\" id=\"p\":\n        text \"b\"").unwrap_err();
     assert!(popover.contains("menus"), "{popover}");
 }
+
+/// GTK marks the suggestions of a slider and has none for a text field.
+#[test]
+fn an_update_has_suggestions_for_a_slider_alone() {
+    let input = |kind: &str| {
+        open(&format!(
+            "input type=\"{kind}\" list=\"goals\" aria-label=\"Minutes\"
+      datalist id=\"goals\":
+        option value=\"5\""
+        ))
+    };
+    input("range").unwrap();
+    let refused = input("text").unwrap_err();
+    assert_eq!(refused, "unsupported Linux property List");
+}

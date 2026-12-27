@@ -218,6 +218,51 @@ fn history_draws_from_a_literal_and_a_bound_source() {
 }
 
 #[test]
+fn common_roles_draw_material_symbols_on_android_only() {
+    use exact_android::symbols::encode_symbol;
+    use exact_schema::{symbol, symbol_path, symbol_path_in, SymbolSet};
+
+    // The subpaths are a shape's separate parts and its holes.
+    for (role, alias, subpaths) in [
+        ("add", "plus", 1),
+        ("camera", "photo-camera", 4),
+        ("chooser", "unfold-more", 2),
+        ("close", "xmark", 1),
+        ("filter", "filter-list", 3),
+        ("forward-chevron", "chevron-right", 1),
+        ("info-fill", "info.circle.fill", 3),
+        ("minus", "remove", 1),
+        ("person-fill", "person.crop.circle.fill", 3),
+        ("play-fill", "play-arrow", 1),
+        ("search", "magnifyingglass", 2),
+        ("settings", "gear", 3),
+        ("share", "square.and.arrow.up", 4),
+    ] {
+        let vector = encode_symbol(role).unwrap();
+        let path = vector
+            .strip_prefix("exact-vec:0,0,24,24,3:")
+            .unwrap_or_else(|| panic!("{role} is not a filled 24-unit shape: {vector}"));
+        assert_eq!(path.matches("Z;").count(), subpaths, "{role}: {path}");
+        for number in path.split([';', ',', 'M', 'L', 'C', 'Z']) {
+            let inside = number.is_empty() || (0.0..=24.0).contains(&number.parse().unwrap());
+            assert!(inside, "{role} leaves its box at {number}");
+        }
+
+        let apple = format!("sf/{}", symbol(role).unwrap().0);
+        for name in [alias, &apple] {
+            assert_eq!(encode_symbol(name).as_ref(), Some(&vector), "{name}");
+        }
+        let neutral = symbol_path(role).unwrap();
+        assert_eq!(symbol_path_in(role, SymbolSet::Fluent), Some(neutral));
+        assert_ne!(symbol_path_in(role, SymbolSet::Material), Some(neutral));
+    }
+    assert_eq!(
+        encode_symbol("minus").as_deref(),
+        Some("exact-vec:0,0,24,24,3:M5,13;L5,11;L19,11;L19,13;L5,13;Z;")
+    );
+}
+
+#[test]
 fn a_small_view_box_still_draws_a_triangle() {
     let file =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fine-symbol/app.contract");

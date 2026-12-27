@@ -34,6 +34,9 @@ internal class OcclusionSyncCache {
     private val parents = HashMap<Long, ParentIndex>(8)
     private val backdropParents = HashMap<Long, BackdropParentIndex>(8)
     private var lastHiddenReorderRowId: Int = 0
+
+    /** Rounds scroll offsets as the canvas does. */
+    var density = 0f
     private var lastBackdropHiddenReorderRowId: Int = 0
     internal var lastBackdropCandidateVisits: Int = 0
     internal var lastBackdropCandidateAttempts: Int = 0
@@ -136,8 +139,8 @@ internal class OcclusionSyncCache {
             if (cy1 < nextClipB) nextClipB = cy1
         }
         if (nextClipR < nextClipL || nextClipB < nextClipT) return true
-        val childBaseX = if (n.isScrollable) x0 - n.scrollX else x0
-        val childBaseY = if (n.isScrollable) y0 - scene.shownScrollY(n) else y0
+        val childBaseX = if (n.isScrollable) x0 - wholePixels(n.scrollX, density) else x0
+        val childBaseY = if (n.isScrollable) y0 - wholePixels(scene.shownScrollY(n), density) else y0
         val nextNonInertDepth = if (skipInert) nonInertDepth else nonInertDepth + 1
         for (c in n.children) {
             if (!collectSubtreeSolidBounds(
@@ -397,8 +400,8 @@ internal class OcclusionSyncCache {
             if (cy1 < nextClipB) nextClipB = cy1
         }
         if (nextClipR <= nextClipL || nextClipB <= nextClipT) return true
-        val childBaseX = if (n.isScrollable) x0 - n.scrollX else x0
-        val childBaseY = if (n.isScrollable) y0 - scene.shownScrollY(n) else y0
+        val childBaseX = if (n.isScrollable) x0 - wholePixels(n.scrollX, density) else x0
+        val childBaseY = if (n.isScrollable) y0 - wholePixels(scene.shownScrollY(n), density) else y0
         val nextOpaque = parentOpaque && effAlpha >= 0.999f
         for (c in n.children) {
             if (!collectBackdropSubtreeBounds(
@@ -738,6 +741,7 @@ internal fun SceneState.coveredByLaterSibling(
     initialScratchInv = cache?.scratchInv,
     initialScratchPts = cache?.scratchPts,
     visitCounter = visitCounter,
+    density = cache?.density ?: 0f,
     scanLater = if (cache != null) {
         { parentKey, siblings, childId, parentMatrix, hasActiveModal, onCandidate ->
             cache.forEachLaterCandidate(

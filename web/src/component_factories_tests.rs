@@ -52,9 +52,7 @@ component Quote(points: number):
     let result = publish(source, &out);
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
     let html = std::fs::read_to_string(out.join("index.html")).unwrap();
-    assert!(
-        html.contains(".e1{display:flex;box-sizing:border-box;font-size:1.25rem;appearance:auto;}")
-    );
+    assert!(html.contains(r#"<button data-k="n1" type="button" style="font-size:1.25rem;">"#));
     let js = extract_scripts(&html);
     assert!(js.contains("function _c0("), "component factory");
     let style = |label: &str| {

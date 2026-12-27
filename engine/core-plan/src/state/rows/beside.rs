@@ -36,6 +36,7 @@ struct Change {
     live: Option<Instances<Value>>,
     bytes: usize,
     split: BTreeSet<u32>,
+    refreshed: Refreshes,
     #[cfg(test)]
     rendered: usize,
 }
@@ -105,6 +106,7 @@ pub(crate) const FNS: Fns = Fns {
         if let Some(now) = change.live {
             *live = now;
         }
+        live.install_refreshed(change.refreshed);
         root.bytes = change.bytes;
         root.split = change.split;
     },
@@ -221,6 +223,7 @@ impl Root {
             live: None,
             bytes: self.bytes,
             split: BTreeSet::new(),
+            refreshed: Default::default(),
             #[cfg(test)]
             rendered: 0,
         };
@@ -231,6 +234,7 @@ impl Root {
                 Ok(rendered) => content = Some((rendered, core::mem::take(sites(scope)?.1))),
                 // A list that stands before the refused site could be refused first.
                 Err(_) if apart => return Ok(None),
+                Err(_) if restarts(scope) => return Ok(None),
                 Err(trap) => return Err(trap.into()),
             }
         }
@@ -321,6 +325,7 @@ impl Root {
                 rows.before += parts.standing_before(&list.at.node, &rows.path) as u32;
                 list.at.place(turn, parent);
             }
+            change.refreshed = refreshes(turn, Some(parts));
             let parts = Box::new(core::mem::take(parts));
             change.around = Some((Subscriptions::new(reads, Some(parts)), lists));
             change.live = Some(live);

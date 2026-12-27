@@ -182,6 +182,7 @@ func macBitmapContext(_ width: Int, _ height: Int, _ scale: CGFloat, _ space: CG
 typealias AppMenuBar = NSMenu
 func macMenuTitle(_ name: String) -> String { name }
 func macAppMenuTitle(_ verb: String) -> String { verb }
+@MainActor func addMacListDelete(to menu: NSMenu) {}
 @MainActor func addMacPlainPaste(to menu: NSMenu) {
   let paste = menu.addItem(
     withTitle: "Paste and Match Style", action: #selector(NSTextView.pasteAsPlainText(_:)),

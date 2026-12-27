@@ -23,3 +23,6 @@ jni = ["dep:jni"]
 [dev-dependencies]
 contract-syntax = { path = "../../../contract/syntax" }
 contract-types = { path = "../../../contract/types" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_android_canvas)'] }

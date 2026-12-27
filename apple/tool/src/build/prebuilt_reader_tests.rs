@@ -226,6 +226,7 @@ fn the_device_template_links_the_readers_of_every_app_it_accepts() {
                 manifest: &host,
                 part_pin: None,
             }),
+            keeps_secrets: false,
         });
         if !stamp.is_ok_and(|plan| plan.stampable) {
             continue;
@@ -303,4 +304,22 @@ fn each_control_alone_links_the_input_that_it_sends() {
             "{control}"
         );
     }
+}
+
+/// A file that the build adds to every app belongs in the list whose lines are limited.
+#[test]
+fn unrelated_apps_share_only_the_files_that_every_app_links() {
+    let link = |app| {
+        let own = BuildAction::LinkOwn(Own::Core);
+        let options = Options::release(false);
+        let own = Linked::of(own, options, &root().join(app), &Included::new()).unwrap();
+        let files = own
+            .names
+            .into_iter()
+            .filter(|name| name.ends_with(".swift"));
+        files.collect::<BTreeSet<_>>()
+    };
+    let shared = &link("apps/hello/app.contract") & &link("apps/notes/app.contract");
+    let every = crate::ratchets::LINKED.map(|file| format!("apple/{file}"));
+    assert_eq!(shared, BTreeSet::from(every));
 }

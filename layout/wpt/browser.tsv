@@ -158,6 +158,7 @@ css/css-flexbox/align-items-baseline-vert-rl-column-horz-flexbox-item.html	pass	
 css/css-flexbox/align-items-baseline-vert-rl-column-horz-grid-item.html	pass	2	1
 css/css-flexbox/align-items-baseline-vert-rl-column-horz-items.html	pass	2	1
 css/css-flexbox/align-items-baseline-vert-rl-column-horz-table-item.html	pass	1	1
+css/css-flexbox/align-self-014.html	pass	1	1
 css/css-flexbox/alignment/flex-align-baseline-001.html	pass	6	1
 css/css-flexbox/alignment/flex-align-baseline-002.html	pass	6	1
 css/css-flexbox/alignment/flex-align-baseline-003.html	pass	6	1

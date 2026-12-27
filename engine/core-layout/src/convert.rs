@@ -88,7 +88,7 @@ impl CoreLayoutDriver {
         }
         let old = meta.style.insets;
         for (from, to) in old.into_iter().zip(style.insets) {
-            if from != to && !matches!((from, to), (StyleValue::Length(_), StyleValue::Length(_))) {
+            if from != to && !(from.is_pixels() && to.is_pixels()) {
                 return Ok(None);
             }
         }

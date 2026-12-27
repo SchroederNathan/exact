@@ -5,7 +5,7 @@ fn plan() -> Plan {
     Plan::decode(include_bytes!(concat!(env!("OUT_DIR"), "/modes.plan"))).unwrap()
 }
 
-fn press(engine: &mut impl Engine, scene: &mut Snapshot, id: &str) {
+pub(super) fn press(engine: &mut impl Engine, scene: &mut Snapshot, id: &str) {
     let node = find(engine, id);
     assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
     assert_eq!(engine.run(), Verdict::Accepted);

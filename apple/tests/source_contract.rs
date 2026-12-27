@@ -24,7 +24,7 @@ fn sources(directory: &Path, out: &mut Vec<std::path::PathBuf>) {
 
 /// Folders of the UIKit host whose files are compiled only when a feature of the app, or a host
 /// that can reload it, selects them. They keep the source rules of `swift` and share its limit on
-/// distinct flags; its limits on lines and `#if` directives count `swift` alone.
+/// distinct flags; its limit on `#if` directives counts `swift` alone.
 const OPTIONAL_HOSTS: &[&str] = &[
     "accessibility",
     "confirmation",
@@ -80,31 +80,35 @@ fn source_limits_and_session_ownership_hold() {
 #[test]
 fn applier_and_swift_stay_within_their_ceilings() {
     let limits: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
-    let applier = limits["applier_lines"].as_integer().unwrap() as usize;
-    let swift = limits["swift_lines"].as_integer().unwrap() as usize;
-    let host = Path::new(env!("CARGO_MANIFEST_DIR")).join("swift");
-    let mut swift_lines = 0;
-    let mut applier_lines = 0;
-    for file in fs::read_dir(host).unwrap() {
-        let path = file.unwrap().path();
-        if !path.extension().is_some_and(|ext| ext == "swift") {
-            continue;
-        }
-        let lines = fs::read_to_string(&path).unwrap().lines().count();
-        swift_lines += lines;
-        let name = path.file_name().and_then(|n| n.to_str());
-        if name.is_none_or(|n| !NON_APPLIER.contains(&n)) {
-            applier_lines += lines;
-        }
+    let limits =
+        ["applier_lines", "swift_lines"].map(|name| limits[name].as_integer().unwrap() as usize);
+    let files = swift_files_of_host(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+    assert_eq!(swift_lines_over(&files, limits), [] as [&str; 0]);
+
+    // With no room left, one more line in a file is over each limit that counts the file.
+    let now = swift_line_counts(&files);
+    let over = |file: &str| {
+        let mut grown = files.clone();
+        grown.entry(file.to_owned()).or_default().push_str("//\n");
+        let over = swift_lines_over(&grown, now);
+        over.iter()
+            .map(|one| one.split(':').next().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    for file in LINKED {
+        assert_eq!(over(file), ["applier_lines", "swift_lines"], "{file}");
     }
-    assert!(
-        applier_lines <= applier,
-        "applier has {applier_lines} lines, ceiling {applier}"
-    );
-    assert!(
-        swift_lines <= swift,
-        "Swift has {swift_lines} lines, ceiling {swift}"
-    );
+    let optional = [
+        "swift/Button.swift",
+        "tabs/TabBarHost.swift",
+        "canvas/swift/CanvasView.swift",
+    ];
+    for file in optional {
+        assert!(files.contains_key(file), "{file}");
+        assert_eq!(over(file), ["swift_lines"], "{file}");
+    }
+    let test = |file: &String| file.split('/').any(|folder| folder.ends_with("tests"));
+    assert!(!files.keys().any(test));
 }
 
 #[test]
@@ -472,59 +476,6 @@ fn retired_swift_seeds_have_full_out_of_band_parity() {
             .contains("expected 1 match, found 0"),
         "broken patch anchor must fail parity"
     );
-}
-
-#[test]
-fn swift_observers_count_toward_the_host_and_presenters_count_toward_both_limits() {
-    let host = Path::new(env!("CARGO_MANIFEST_DIR")).join("swift");
-    for reader in [
-        "OriginStartup.swift",
-        "LaunchMark.swift",
-        "WallClock.swift",
-        "AutomationScroll.swift",
-        "GestureScroll.swift",
-        "ScrollTouch.swift",
-        "ScrollButton.swift",
-        "DeleteDismissal.swift",
-        "LinkOffer.swift",
-        "TextMeasureTypography.swift",
-        "MarkdownMenu.swift",
-        "BlockMoves.swift",
-        "SessionChain.swift",
-        "NativeChain.swift",
-        "ViewGeometry.swift",
-        "ScrollGeometry.swift",
-    ] {
-        assert!(
-            host.join(reader).is_file(),
-            "{reader} belongs to the Swift host"
-        );
-        assert!(NON_APPLIER.contains(&reader), "{reader} observes the host");
-    }
-    for presenter in [
-        "Chrome.swift",
-        "Viewport.swift",
-        "Style.swift",
-        "Button.swift",
-        "Href.swift",
-        "DragLinks.swift",
-        "TextArea.swift",
-        "Typography.swift",
-        "InlineParagraph.swift",
-        "TextMeasurement.swift",
-        "Field.swift",
-        "SheetReturn.swift",
-    ] {
-        assert!(
-            host.join(presenter).is_file(),
-            "{presenter} belongs to the Swift host"
-        );
-        assert!(
-            !NON_APPLIER.contains(&presenter),
-            "{presenter} applies revisions"
-        );
-    }
-    assert!(NON_APPLIER.contains(&"TextAreaSelection.swift"));
 }
 
 #[test]

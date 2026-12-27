@@ -4,8 +4,11 @@ import android.graphics.Canvas
 
 // Rules of the canvas that hold no state of a view.
 
-internal fun ExactCanvasView.Companion.isRippleTargetLive(scene: SceneState, nodeId: Int, generation: Int, rootOverride: Int = 0): Boolean =
-    isCanvasTargetLive(scene, nodeId, generation, rootOverride) && scene.nodes[nodeId]?.isDisabled == false
+/** Whether a control can show its press. Once [released], it does so on a page that its action made inert too. */
+internal fun ExactCanvasView.Companion.isRippleTargetLive(
+    scene: SceneState, nodeId: Int, generation: Int, rootOverride: Int = 0, released: Boolean = false,
+): Boolean =
+    isCanvasTargetLive(scene, nodeId, generation, rootOverride, released = released) && scene.nodes[nodeId]?.isDisabled == false
 
 internal fun ExactCanvasView.Companion.accessibilityScrollAxis(node: SceneNode, forward: Boolean, axis: Int): Int =
     computeCanvasAccessibilityScrollAxis(node, forward, axis)

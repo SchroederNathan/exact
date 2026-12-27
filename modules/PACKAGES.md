@@ -25,9 +25,9 @@ Where this page excludes `worlds`, leave out
 - Standalone iOS, macOS and Android apps without collections, and Linux
   apps without collections or `app.ts`, can read the clipboard's text with
   [`readText`](#exactclipboard). On iOS, the app must also omit Canvas
-  drawers and `worlds`. Those Linux apps can also copy HTML and
-  addresses with `writeHtml` and `writeUrl`, and follow what the clipboard
-  holds with `clipboardKinds`.
+  drawers and `worlds`. The same Android and Linux apps can copy HTML
+  with `writeHtml`. Android can also mark a copy as sensitive. Linux can copy
+  addresses with `writeUrl` and report changes with `clipboardKinds`.
 - Standalone iOS and Android apps without collections can read the device's
   position with [`@exact/location`](#exactlocation). On iOS, the app must
   also omit Canvas drawers and `worlds`.
@@ -150,7 +150,7 @@ export async function whereAmI(): Promise<{ text: string }> {
 |---|---|
 | Web | Those in the table above, except the ones that need a press, plus `writePng` |
 | iOS | `canAuthenticate`, `getInfo`, `getNetwork`, `getCurrentPosition`, `geolocationPermission`, `isSupported`, `stopAudioRecording`, `stopVideoRecording`, `setVideoRecordingMuted`, `scheduleLocal`, `cancelLocal`, `setAppBadge`, `clearAppBadge`, `subscribePush`, `unsubscribePush`, `translate`, `translationStatus`, `hasDefinition` and `hasProbableWebURL` |
-| Android | `canAuthenticate`, `getInfo`, `getNetwork`, `getCurrentPosition`, `geolocationPermission`, `isSupported`, `startAudioRecording`, `stopAudioRecording`, `scheduleLocal`, `cancelLocal`, `subscribePush` and `unsubscribePush` |
+| Android | `canAuthenticate`, `getInfo`, `getNetwork`, `getCurrentPosition`, `geolocationPermission`, `isSupported`, `startAudioRecording`, `stopAudioRecording`, `scheduleLocal`, `cancelLocal`, `subscribePush`, `unsubscribePush` and `writeHtml` |
 | macOS | `canAuthenticate`, `getInfo`, `getNetwork`, `isSupported`, `stopAudioRecording`, `scheduleLocal`, `cancelLocal`, `setAppBadge`, `clearAppBadge`, `translate`, `translationStatus`, `hasDefinition` and `hasProbableWebURL` |
 
 An operation that needs a press runs only from a Contract action. Importing
@@ -160,8 +160,8 @@ Contract. On iOS,
 Android, macOS and Linux, call `writeText` in Contract. On Linux, send and
 dismiss reminders there too. On iOS and macOS, start an audio recording
 there. Ask for permission to notify in Contract too: `scheduleLocal` with
-`requestPermission: true` needs a press. `tapUrl`, `at` and `daily` are
-Contract options.
+`requestPermission: true` needs a press. `tapUrl`, `at`, `daily`,
+`sensitive` and `expiresIn` are Contract options.
 
 If a platform refuses one of a package's operations in `app.ts`, import the
 others by name. `exact check` refuses `const m = media` after
@@ -221,11 +221,8 @@ of `web`, `ios`, `macos`, `android`, `linux` and `windows` listed under
 `host`, even if the host's settings are empty. Run `exact check web`, for
 example, to check only the web.
 
-A package can be for some platforms only. Import it in a platform's own
-file, such as `links.ios.contract`, and choose the file with
-[`by platform`](../docs/site/pages/styles.md#give-a-platform-its-own-styles).
-List the package in `packages` once. Each target links it, and checks its
-requirements, only if the files of that target use it.
+A package can be for some platforms only. List it in `packages` once, and
+[call it on those platforms only](#call-a-package-on-some-platforms-only).
 
 If the entry file has another name or none of those hosts is configured,
 plain `exact check` can miss a required grant. Name the target you plan
@@ -241,6 +238,38 @@ used by `exact open` and `exact test`.
 | `manifest-usage-description-missing` | An Apple target needs a usage description under `apple.permissions`. |
 | `manifest-android-permission-missing` | Android needs a permission under `permissions`. |
 | `contract-module-target-unsupported` | The package does not run on the selected target. |
+
+## Call a package on some platforms only
+
+Not every package runs on every platform. Put the call under a condition on
+`page.platform`, in an action or in a view. `exact check` then judges it only
+for the platforms that run it, and a build for another platform has nothing of
+the package:
+
+```contract
+use setAppBadge from "@exact/notifications"
+type Page = { platform: string }
+
+component App:
+  resource page = exactPage() as shape Page
+  state due = 3
+  action review:
+    let left = due - 1
+    due = left
+    if page.platform == "ios" || page.platform == "macos":
+      setAppBadge(count=left)
+  view:
+    button "Review" press=review disabled=(due == 0)
+```
+
+- The comparison is `==` or `!=` with a platform's name. `&&`, `||` and `!`
+  can join it to other conditions.
+- An action that only such a condition starts is left out with it.
+- Call the package from Contract. A build includes each package that `app.ts`
+  imports, whatever condition a function there tests.
+- For more than a few lines, give the platform its own file, such as
+  `links.ios.contract`, chosen with
+  [`by platform`](../docs/site/pages/contract.md#use-another-file-on-one-platform).
 
 ## Call an operation
 
@@ -474,17 +503,17 @@ Every host except Windows supports `readText`. On Windows, let a person
 paste into a text field. To receive what a person pastes into a field, use its
 [`paste` event](BUILTINS.md#read-the-html-of-a-paste), which needs no grant.
 
-Linux and the web support `writeHtml` and `writeUrl`. Only Linux supports
-`clipboardKinds`. On the other hosts, `exact check` refuses each of these
-calls and says what to use instead. On Linux, an app with collections or
-`app.ts` can use only `writeText`.
+Android, Linux and the web support `writeHtml`. Linux and the web support
+`writeUrl`, and only Linux supports `clipboardKinds`. On the other hosts,
+`exact check` refuses each of these calls and says what to use instead. On
+Linux, an app with collections or `app.ts` can use only `writeText`.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
 | `readText` | none | `ClipboardText` | `clipboard.read` |
 | `hasProbableWebURL` | none | `bool` | `clipboard.read` |
-| `writeText` | `text: string` | none | `clipboard.write` |
-| `writeHtml` | `html: string`, `text: string?` | `string` | `clipboard.write` |
+| `writeText` | `text: string`, `sensitive: boolean?`, `expiresIn: number?` | none | `clipboard.write` |
+| `writeHtml` | `html: string`, `text: string?`, `sensitive: boolean?`, `expiresIn: number?` | `string` | `clipboard.write` |
 | `writeUrl` | `url: string`, `title: string?` | none | `clipboard.write` |
 | `writePng` | `png: bytes` | none | `clipboard.write` |
 
@@ -557,8 +586,8 @@ browsers, also get it as one. The call fails with `INVALID_URL` for an
 address without a scheme, or with a space in it.
 
 On Linux, the calls of a press run in their order, so its last write stays on
-the clipboard. On the web, write once in a press: after two writes, either can
-be the one that stays.
+the clipboard. On Android and the web, make one copy per press. If you
+make two, either can be the one that stays.
 
 ```contract
 use writeHtml, writeUrl from "@exact/clipboard"
@@ -574,6 +603,40 @@ component App:
       button "Copy the message" press=message
       button "Copy the link" press=address
 ```
+
+In a standalone Android app without collections, pass `sensitive=true` to
+either write when a person copies a password or code. Android 13 and later
+[hide the content in the copy preview](https://developer.android.com/develop/ui/views/touch-and-input/copy-paste#SensitiveContent).
+Other apps can still read it and a keyboard may keep it. Earlier versions
+have no system preview. The flag has no effect on Linux or the web. iOS
+and macOS refuse it. In an app for those hosts too, use
+[a platform condition](#call-a-package-on-some-platforms-only).
+
+```contract
+use writeText from "@exact/clipboard"
+type Page = { platform: string }
+
+component App:
+  resource page = exactPage() as shape Page
+  action copy:
+    if page.platform == "android":
+      writeText(text="314159", sensitive=true)
+    else:
+      writeText(text="314159")
+  view:
+    button "Copy the code" press=copy
+```
+
+The `expiresIn` option specifies a lifetime in milliseconds. No host supports
+it yet. Android offers no way to set it. Starting with Android 13 the system
+clears the clipboard automatically after about an hour.
+
+Android limits the text and HTML together to 1,000,000 bytes per copy. On
+Android 10 each UTF-16 unit costs two bytes. Later versions can fit more
+ASCII text. If the copy is too large, the previous clip stays in place.
+A failed `writeHtml` reports `TooLarge` through `failure(copied)?.code`.
+In `app.ts`, read the `code` of the error that it throws.
+The `writeText` statement has no reply.
 
 #### Show Paste only when it can paste
 
@@ -1077,6 +1140,10 @@ All six targets refuse the listener operations.
 
 ### `@exact/location`
 
+Works on iOS, Android and the web. `exact check` refuses the package for
+macOS, Linux and Windows with `contract-module-target-unsupported`. For the position
+on a Mac, write [a module of your own](AUTHORING.md).
+
 Add `"@exact/location"` to `packages` and `"geolocation"` to `grants`
 in `app.json`. Explain the request for each platform you ship.
 
@@ -1158,10 +1225,23 @@ from a clone of Exact. The
 [simulator build plan](AUTHORING.md#build-for-a-phone) lists other features
 that prevent linking.
 
-On the web, run `npm install maplibre-gl@5.24.2` in the app and set
-`"config": { "@exact/maps": { "styleUrl": "/style.json" } }` in `app.json`.
-Serve your [style](https://maplibre.org/maplibre-style-spec/) and its tile sources.
-The browser needs WebGL 2 and permission to run blob workers.
+On Android and the web, [MapLibre](https://maplibre.org) draws the map from a
+[style](https://maplibre.org/maplibre-style-spec/) and tile sources that you
+serve. Name the style in `app.json`:
+
+```json
+{ "config": { "@exact/maps": { "styleUrl": "https://example.com/style.json" } } }
+```
+
+On the web, run `npm install maplibre-gl@5.24.2` in the app. The address can
+also start at your site, as `/style.json` does. The browser needs WebGL 2 and
+permission to run blob workers.
+
+On Android, build a standalone app. The build links MapLibre Native with
+Gradle. It adds about 11 MB to the app and asks for no device permission.
+Start the address with `https://`, or write the path of a file such as
+`assets/style.json` and list that file under `assets` in `app.json`.
+
 Other targets refuse the package by name.
 
 ```contract
@@ -1197,7 +1277,8 @@ logo, legal link and bottom controls and centers the camera in the
 remaining area. Use a nonnegative height in CSS pixels. If the bottom
 34 px of the screen are unsafe, a map that reaches the screen edge
 reserves 122 px. A map ending at the safe edge reserves 88 px. Omit the
-prop or set it to zero to keep only MapKit’s safe insets. See the
+prop or set it to zero to keep only the safe insets, which the web map
+does not have. See the
 [places example](packages/maps/tests/places/app.contract).
 
 After a pan, pinch or camera update settles, `onregionchange` receives
@@ -1244,7 +1325,7 @@ map-marker id="flat" coordinate=flat label="$249"
 
 On iOS and macOS, `mapType` sets the look of the map: `"standard"`,
 `"muted"` for a quiet map behind your own markers, `"satellite"` or
-`"hybrid"`. On the web the style file does this.
+`"hybrid"`. On Android and the web the style file does this.
 
 Use two distinct points for a line and three for a polygon. The map closes
 the polygon. Use positive widths in logical pixels and `#rrggbb` or
@@ -1252,7 +1333,9 @@ the polygon. Use positive widths in logical pixels and `#rrggbb` or
 polygons first. Markers sit above both and send their ID to `markerpress`.
 Invalid data on first use prevents the map from opening. Once the map is
 open, an invalid center or child sends a message to `unavailable` and
-leaves the last valid map in place.
+leaves the last valid map in place. On Android, `unavailable` also says once
+that the style did not load, and the map appears by itself when the network
+returns. On a device without OpenGL ES 3 it says so, and no map appears.
 
 ### `@exact/media`
 
@@ -1513,9 +1596,10 @@ also shows while the app is in front.
 
 `exact check` refuses `at` and `daily` for Android, Linux and the web, where a
 reminder shows when the call runs. Windows has no `scheduleLocal`. An app that
-also ships for one of them makes the call in a component's own file for iOS or
-macOS, such as `fast.ios.contract`, and chooses the file with
-[`by platform`](../docs/site/pages/contract.md#use-another-file-on-one-platform).
+also ships for one of them makes the call under
+`if page.platform == "ios" || page.platform == "macos":`, as
+[Call a package on some platforms only](#call-a-package-on-some-platforms-only)
+shows.
 
 For `scheduleLocal` on Android, explain `android.permission.POST_NOTIFICATIONS`
 under `permissions` in `app.json`. Android 13 and later show the
@@ -1671,9 +1755,7 @@ component App:
 
 `exact check` refuses both calls on Android, where a launcher counts the app's
 notifications itself, and on Linux and Windows. An app that also ships there
-puts the calls in a component and gives such a platform a file without them,
-such as `review.android.contract` beside `review.contract`, chosen with
-[`by platform`](../docs/site/pages/contract.md#use-another-file-on-one-platform).
+makes them [on the other platforms only](#call-a-package-on-some-platforms-only).
 
 A refused permission fails the call with `PermissionDenied`. `app.ts` can catch
 it and tell the page:

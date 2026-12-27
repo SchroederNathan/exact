@@ -11,7 +11,9 @@ final class Observe: XCTestCase {
         arabic ? ["-AppleTextDirection", "YES", "-NSForceRightToLeftWritingDirection", "YES"] : []
       app.launch()
       XCTAssertTrue(control(app, "ltr-slider").waitForExistence(timeout: 10), app.debugDescription)
-      let names = ["slider", "progress", "switch", "select", "chevron", "button-chevron"]
+      let names = [
+        "slider", "progress", "switch", "select", "chevron", "button-chevron", "pill-chevron",
+      ]
       for name in names {
         XCTAssertFalse(beginsAtRight(control(app, "ltr-\(name)")), "\(name) \(arabic)")
         XCTAssertTrue(beginsAtRight(control(app, "rtl-\(name)")), "right to left \(name) \(arabic)")
@@ -62,18 +64,25 @@ final class Observe: XCTestCase {
       space: CGColorSpace(name: CGColorSpace.sRGB)!,
       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
     context.draw(image, in: CGRect(x: 0, y: 0, width: wide, height: high))
-    var (ink, moment) = (0.0, 0.0)
-    for y in high * 2 / 5..<max(high * 3 / 5, high * 2 / 5 + 1) {
+    var rows = [(ink: Double, moment: Double)](repeating: (0, 0), count: high)
+    for y in 0..<high {
       for x in 0..<wide {
         // The fills are blue and green, and the empty track and the thumb are grey and white.
         let red = bytes[(y * wide + x) * 4]
         guard red < 128 else { continue }
-        ink += 1
-        moment += Double(x)
+        rows[y].ink += 1
+        rows[y].moment += Double(x)
       }
     }
+    // The tip of a chevron: its arms reach to the other side.
+    let chevron = element.identifier.hasSuffix("chevron")
+    let inked = rows.indices.filter { rows[$0].ink > 0 }
+    let middle = chevron && !inked.isEmpty ? (inked.first! + inked.last!) / 2 : high / 2
+    let reach = chevron ? 4 : max(high / 10, 1)
+    let band = rows[max(0, middle - reach)..<min(high, middle + reach)]
+    let (ink, moment) = band.reduce((0.0, 0.0)) { ($0.0 + $1.ink, $0.1 + $1.moment) }
     let lean = moment / ink / Double(wide) - 0.5
     XCTAssertGreaterThan(abs(lean), 0.01, "\(element.identifier) has no side: \(ink) \(lean)")
-    return (lean > 0) != element.identifier.hasSuffix("chevron")
+    return (lean > 0) != chevron
   }
 }

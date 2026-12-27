@@ -16,6 +16,7 @@ exact-core = { path = "../core" }
 exact-kernel-style = { path = "../../kernel/style", features = ["decoration-styles"] }
 exact-motion = { path = "../../motion" }
 exact-num = { path = "../../num" }
+exact-color = { path = "../../color" }
 exact-core-plan = { path = "../core-plan" }
 exact-core-eval = { path = "../core-eval" }
 exact-origin-state = { path = "../origin-state" }

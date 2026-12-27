@@ -5,6 +5,6 @@ readings_ms = [792, 779, 773, 762, 791]
 
 gate = true
 
-paths = ["apple/swift", "apple/scene", "apple/tool/src/build.rs", "apple/tool/src/build", "apple/applier_scope.rs", "apple/ratchets.toml", "apple/tests/source_contract.rs", "apple/tests/source_contract/linked.rs", "apple/Cargo.toml"]
+paths = ["apple"]
 
-reason = "Check both Swift line limits when the host, the applier file list or a ceiling changes, and that every UIKit app links what the applier calls."
+reason = "Check both Swift line limits, which count files in every folder of the host, and that every UIKit app links what the applier calls."

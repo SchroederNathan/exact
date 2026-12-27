@@ -352,6 +352,24 @@ fn grouped_reorder_admission_requires_section_measurement() {
             !supported,
         );
     }
+    let grid = contract::compile(
+        "component App:\n  state last = \"\"\n  action move(item: string, before: string?):\n    last = item\n  view:\n    list id=\"grid\" display=\"flex\" flex-wrap=\"wrap\" reorderdrop=move:\n      for tile in [\"a\"] key=tile:\n        column width=9 height=9 reorderFor=\"grid\"\n",
+    )
+    .unwrap();
+    for (host, supported) in [
+        (Host::Portable, true),
+        (Host::AndroidCanvas, true),
+        (Host::AndroidHybrid, true),
+        (Host::UIKit, false),
+        (Host::AppKit, false),
+        (Host::Gtk, false),
+    ] {
+        let admission = exact_core_link::dynamic(StyleColumn::Web)
+            .admit_on(host, &grid, |_, _| {})
+            .unwrap();
+        let missing = admission.missing.contains_key("list.section-reorder");
+        assert_eq!(missing, !supported);
+    }
 }
 
 #[cfg(exact_list_selection)]
@@ -382,4 +400,134 @@ fn a_list_without_a_selection_takes_the_rows_that_another_list_lifts() {
     };
     assert_eq!(several(0), [true, true]);
     assert_eq!(several(1), [true, false, true, false]);
+}
+
+#[test]
+fn a_grid_publishes_its_tiles_and_checks_the_drop_against_them() {
+    let source = r#"component App:
+  state tiles = ["a", "b", "c", "d", "e"]
+  state locked = false
+  state moves = 0
+  action move(item: string, before: string?):
+    let rest = tiles.filter(k => k != item)
+    let at = match before { case some(k) => rest.indexOf(k), case none => rest.length }
+    tiles = rest.slice(0, at).concat([item]).concat(rest.slice(at, rest.length))
+    moves = moves + 1
+  action delete:
+    tiles = tiles.filter(k => k != "b")
+  action add:
+    tiles = tiles.concat(["f"])
+  action lock:
+    locked = true
+  action clear:
+    tiles = []
+  action twin:
+    tiles = tiles.concat(["a", "f"])
+  action single:
+    tiles = tiles.slice(0, 2)
+  view:
+    column:
+      list id="grid" testId="grid" width=316 display="flex" flex-wrap="wrap" gap=8 reorderdrop=move:
+        for tile in tiles key=tile:
+          column width=100 height=100 testId=tile:
+            row:
+              button "Move" reorderFor="grid" aria-disabled=(locked && tile == "a")
+      button "Delete" testId="delete" press=delete
+      button "Add" testId="add" press=add
+      button "Lock" testId="lock" press=lock
+      button "Clear" testId="clear" press=clear
+      button "Twin" testId="twin" press=twin
+      button "Single" testId="single" press=single
+      text `${tiles.join("")} ${moves}` testId="log"
+"#;
+    let mut inputs = host();
+    inputs.column = exact_core_plan::StyleColumn::Web;
+    let plan = alloc::rc::Rc::new(contract::compile(source).expect("compile"));
+    let mut host = crate::failure_tests::Host {
+        engine: CoreEngine::new(&plan, 1, inputs).unwrap(),
+        scene: Default::default(),
+        last: None,
+    };
+    use crate::failure_tests::Op;
+    host.engine.open("/").unwrap();
+    host.apply(&Op::Present);
+    // The keys in order, and a `!` after each tile whose handle is disabled. Every record names
+    // the grid and the mounted tile that it belongs to.
+    let published = |host: &mut crate::failure_tests::Host| {
+        let grid = host.node("grid");
+        let reorders = host.scene.tables().sides.reorders.clone();
+        let role = |role| {
+            let rows = reorders.values().filter(move |(r, _)| r.role == role);
+            rows.cloned().collect::<Vec<_>>()
+        };
+        let (mut tiles, handles) = (role(1), role(2));
+        tiles.sort_by_key(|(r, _)| r.index);
+        for (list, name) in role(0) {
+            assert_eq!((list.node, list.flags, name.as_str()), (grid, 4, "grid"));
+            assert_eq!(list.index as usize, tiles.len());
+        }
+        assert_eq!(handles.len(), tiles.len());
+        let mut out = String::new();
+        for (at, (tile, key)) in tiles.iter().enumerate() {
+            assert_eq!((tile.node, tile.parent_list), (host.node(key), grid));
+            assert_eq!(tile.index as usize, at);
+            let own = handles.iter().find(|(h, _)| h.row_node == tile.node);
+            let (own, _) = own.expect("one handle names each tile");
+            assert_eq!(own.parent_list, grid);
+            out.push_str(key);
+            out.push_str(if own.flags == 0 { "" } else { "!" });
+        }
+        out
+    };
+    let drop = |host: &mut crate::failure_tests::Host, item: &str, before: Option<&str>| {
+        let grid = host.node("grid");
+        let generation = host.scene.item(grid).unwrap().node.generation;
+        let before = before.map_or("null".into(), |k| format!("{k:?}"));
+        host.engine.post(Event::Native {
+            target: Target::new(host.scene.header.revision, grid, generation),
+            kind: NativeEvent::ReorderDrop,
+            request: 0,
+            value: format!(r#"["{item}",{before},"grid","grid"]"#).into(),
+        });
+        let verdict = host.engine.run();
+        host.apply(&Op::Present);
+        verdict
+    };
+    let log = |host: &mut crate::failure_tests::Host| {
+        let node = u64::from(host.node("log"));
+        host.scene.tables().sides.texts[&node].1.to_string()
+    };
+    assert_eq!(published(&mut host), "abcde");
+    assert_eq!(drop(&mut host, "b", Some("e")), Verdict::Accepted);
+    assert_eq!(published(&mut host), "acdbe");
+    // The same place, a neighbour that is not a tile, and an item that is none.
+    for (item, before) in [("b", Some("e")), ("e", None), ("b", Some("x")), ("x", None)] {
+        assert_eq!(drop(&mut host, item, before), Verdict::Dropped, "{item}");
+    }
+    assert_eq!(drop(&mut host, "c", None), Verdict::Accepted);
+    assert_eq!(log(&mut host), "adbec 2");
+    let mut press = |name| {
+        host.apply(&Op::Press(name));
+        host.apply(&Op::Present);
+        published(&mut host)
+    };
+    assert_eq!(press("add"), "adbecf");
+    assert_eq!(press("delete"), "adecf");
+    assert_eq!(press("lock"), "a!decf");
+    assert_eq!(press("clear"), "");
+    assert_eq!(press("add"), "f");
+    // A tile that is gone is neither moved nor a neighbour.
+    assert_eq!(drop(&mut host, "b", None), Verdict::Dropped);
+    assert_eq!(drop(&mut host, "f", Some("b")), Verdict::Dropped);
+    // A repeated key names no tile, so the grid publishes nothing until each key is its own.
+    let mut press = |name| {
+        host.apply(&Op::Press(name));
+        host.apply(&Op::Present);
+        published(&mut host)
+    };
+    assert_eq!(press("twin"), "");
+    assert_eq!(press("single"), "fa!");
+    // The handle of `a` was disabled after its drag began.
+    assert_eq!(drop(&mut host, "a", Some("f")), Verdict::Dropped);
+    assert_eq!(drop(&mut host, "f", None), Verdict::Accepted);
 }

@@ -363,6 +363,10 @@ fn written_wraps_use_the_same_native_wrap_as_a_standard_row() {
             "text overflow-wrap=\"anywhere\":\n      text \"Long \"\n      text \"word\" font-weight=700",
             true,
         ),
+        (
+            "button:\n      text \"Long word\" overflow-wrap=\"anywhere\"",
+            true,
+        ),
         // The label measures and wraps the whole paragraph by its owner's value.
         (
             "text:\n      text \"word\" overflow-wrap=\"anywhere\"",

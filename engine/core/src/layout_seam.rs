@@ -1,5 +1,9 @@
 //! Style cascade, DOM links and delegated layout seam in slot pages.
 //! `exact-core` owns no layout solver: geometry is delegated through [`LayoutDriver`].
+#[cfg(exact_dials)]
+mod dials;
+#[cfg(exact_dials)]
+pub use dials::{dial_set, DialPaint, DialSet};
 pub mod driver;
 pub mod env;
 pub use env::{LayoutEnv, LayoutRegions, SegmentRect, ViewportFold};
@@ -18,7 +22,7 @@ pub use crate::style_ir::modes::Modes;
 pub use kind::{form_control_size, measured_button_ordinal, native_button_size, LayoutKind};
 mod output;
 pub use output::{Extended, LayoutOutput, ScrollPort};
-use output::{HORIZONTAL_SCROLL, IGNORES_BOTTOM, OVERSCROLL_Y};
+use output::{HORIZONTAL_SCROLL, OVERSCROLL_Y};
 mod points;
 use points::{points, GridLines};
 pub use points::{Collapsed, MeasurePoints, OwnedTextRun, PointFrame, TextRequest, TextRunSpan};
@@ -383,6 +387,9 @@ pub(crate) struct LayoutRow {
     atoms: Option<alloc::rc::Rc<AtomSource>>,
     formatted_time: bool,
     reads_body: bool,
+    /// Zero until a step changes the box's paint, then 1 and 2 by turns.
+    #[cfg(exact_dials)]
+    dial: u8,
     kind: LayoutKind,
     pub(crate) text: Text,
     site: StyleSite,
@@ -419,7 +426,8 @@ const _: () = {
     } else {
         208
     } + if cfg!(exact_inline_atoms) { 8 } else { 0 }
-        + if cfg!(exact_run_room) { 8 } else { 0 };
+        + if cfg!(exact_run_room) { 8 } else { 0 }
+        + if cfg!(exact_dials) { 8 } else { 0 };
     assert!(core::mem::size_of::<LayoutRow>() <= layout);
     let extended = if crate::style_ir::TEXT_LANGUAGE {
         132
@@ -439,6 +447,21 @@ pub(crate) struct Unstyled {
 }
 /// The styles the seam keeps for the next box styled alike.
 const KEPT: usize = 32;
+/// The modes in force and the boxes that a step of a dial visits, behind one pointer.
+#[cfg(exact_theme_modes)]
+#[derive(Default)]
+pub(crate) struct ShownModes {
+    pub(crate) modes: Modes,
+    #[cfg(exact_dials)]
+    readers: dials::Readers,
+}
+#[cfg(exact_theme_modes)]
+impl core::ops::Deref for ShownModes {
+    type Target = Modes;
+    fn deref(&self) -> &Modes {
+        &self.modes
+    }
+}
 #[derive(Default)]
 pub struct LayoutSeam {
     #[cfg(exact_markdown_runs)]
@@ -463,7 +486,7 @@ pub struct LayoutSeam {
     pub(crate) named: Option<Box<named::Held>>,
     insets: Option<Box<insets::Insets>>,
     #[cfg(exact_theme_modes)]
-    pub(crate) modes: Box<Modes>,
+    pub(crate) modes: Box<ShownModes>,
     needs_flush: bool,
     has_mount_memo: bool,
     /// `CoreSession::set_native_button_sizing`, for a layout driver that is installed later.
@@ -825,6 +848,8 @@ impl LayoutSeam {
             atoms: None,
             formatted_time: false,
             reads_body: false,
+            #[cfg(exact_dials)]
+            dial: 0,
             kind,
             text,
             site,
@@ -853,6 +878,8 @@ impl LayoutSeam {
         };
         self.rows.insert(id, row)?;
         self.subscribe(id, 0, inherits, j)?;
+        #[cfg(exact_dials)]
+        self.sync_dial(id, j)?;
         self.sync_paragraph_runs(id, parent, j, driver)?;
         self.needs_flush = true;
         Ok(())
@@ -943,11 +970,11 @@ impl LayoutSeam {
         j: &mut TxnJournal,
         driver: &mut Option<Box<dyn LayoutDriver>>,
     ) -> Result<(), CoreFault> {
-        if modes == *self.modes {
+        if modes == self.modes.modes {
             return Ok(());
         }
         let roots_only = modes.inks == self.modes.inks && modes.bits == self.modes.bits;
-        j.before_modes(core::mem::replace(&mut self.modes, Box::new(modes)))?;
+        j.before_modes(core::mem::replace(&mut self.modes.modes, modes))?;
         self.clear_mount_memo();
         let boxes: Vec<_> = (self.rows.iter())
             .filter(|(_, row)| !roots_only || row.parent.is_none())
@@ -955,6 +982,8 @@ impl LayoutSeam {
             .collect();
         for id in boxes {
             self.restyle(id, j, driver)?;
+            #[cfg(exact_dials)]
+            self.sync_dial(id, j)?;
         }
         Ok(())
     }
@@ -1095,6 +1124,8 @@ impl LayoutSeam {
             drop(borrowed);
             let new = shared.map_or_else(|| self.shared(fresh.unwrap(), None, retained, j), Ok)?;
             self.edit(id, j)?.style = new;
+            #[cfg(exact_dials)]
+            self.sync_dial(id, j)?;
             #[cfg(exact_text_fit)]
             if relayout && self.row(id)?.shrunk != 0 {
                 // The share by which its runs shrink depends on the paragraph's own size too.

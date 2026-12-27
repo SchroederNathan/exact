@@ -93,6 +93,10 @@ pub struct ScheduledDeadline {
     pub delay_ms: f64,
     /// Monotonic token identity (`ArmedDeadline.owner`) for deduplicating host callbacks.
     pub token: u64,
+    /// The display's frame for a frame timer, which wakes on the first one from `at_ms` on.
+    /// Zero for any other deadline, and for a frame timer whose beat has passed: waiting for a
+    /// frame would turn a turn that ran slightly long into a whole frame lost.
+    pub frame_ms: f64,
 }
 
 /// Outcome of [`Session::wake_deadline`].
@@ -120,6 +124,11 @@ impl Session {
         if self.engine.live_clock(Box::new(move || clock.now_ms())) == Verdict::Accepted {
             self.deadline.live_installed = true;
         }
+    }
+
+    /// Pace `every(frame)` by the display, whose frames are `interval_ms` apart.
+    pub fn present_frames(&mut self, interval_ms: f64) -> bool {
+        self.engine.present_frames(interval_ms) == Verdict::Accepted
     }
 
     /// Freeze or resume the session's monotonic live clock across Activity `onPause`/`onResume`.
@@ -150,11 +159,15 @@ impl Session {
         let at_ms = arm.time.at_ms;
         let delay_ms = (at_ms - now_ms).max(0.0);
         let token = arm.owner;
+        let frame_ms = Some(arm.time.tolerance_ms)
+            .filter(|frame| now_ms < at_ms + frame / 2.0)
+            .unwrap_or(0.0);
         self.deadline.arm = Some(arm);
         Some(ScheduledDeadline {
             at_ms,
             delay_ms,
             token,
+            frame_ms,
         })
     }
 

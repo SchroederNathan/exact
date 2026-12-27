@@ -109,6 +109,7 @@ impl CoreLeaf {
     pub(super) fn add_subtitle(
         &self,
         measurer: &TextSource,
+        room: Option<i32>,
         [width, height]: [&mut i32; 2],
         chrome: &mut [i32; 3],
     ) {
@@ -120,7 +121,7 @@ impl CoreLeaf {
             typography: None,
             runs: None,
         };
-        let Ok((measured, exact)) = measurer.unwrapped(&line.text, font, i32::MAX) else {
+        let Ok((measured, exact)) = Self::title_text(measurer, &line.text, font, room) else {
             return;
         };
         let points =

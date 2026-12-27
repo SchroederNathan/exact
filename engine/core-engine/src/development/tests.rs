@@ -777,6 +777,11 @@ component Boats(catches: Catch[]):
         );
         let refusal = engine.detail(turn).unwrap().refusal.clone().unwrap();
         assert!(refusal.ends_with("app.contract:8:3)"), "{refusal}");
+        let shown = engine.turn_error(Verdict::CommitRefused);
+        assert!(
+            shown.starts_with("turn CommitRefused. derive `twins` refused because "),
+            "{shown}"
+        );
         logged.extend(std::iter::from_fn(|| engine.next_limit()).take(2));
         let node = find(&mut engine, "again");
         engine.post(Event::Press { node });

@@ -270,6 +270,10 @@ const MAPPING: &[(&str, Coverage)] = &[
     ("ShownInputs::shown_identity", Step(CaptureShown)),
     ("ShownInputs::post_shown", Step(ShownAdmission)),
     ("Deadlines::live_clock", Step(InstallLiveClock)),
+    (
+        "Deadlines::present_frames",
+        Awaited("display pacing is exercised by the completion tests"),
+    ),
     ("Deadlines::deadline", Step(ReadDeadline)),
     ("Deadlines::armed_deadline", Step(CaptureArm)),
     ("Deadlines::post_deadline", Step(PostWake)),

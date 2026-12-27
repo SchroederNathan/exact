@@ -125,6 +125,9 @@ fn main() {
         fs::write(output.join(format!("{name}.android.rs")), android).unwrap();
         write(name, "links", plan, true);
     }
+    println!("cargo:rerun-if-changed=fixtures/dials");
+    let dials = contract::compile_path("fixtures/dials/app.contract".as_ref()).unwrap();
+    write("dials", "links", dials, false);
     for (name, plan) in android_cases::products() {
         let links = exact_core_link::emit_android(&plan).unwrap_or_else(|e| panic!("{name}: {e}"));
         fs::write(output.join(format!("{name}.links.rs")), links).unwrap();

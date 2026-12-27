@@ -3,7 +3,7 @@ use super::{find, host, present, receipt, VIEWPORT};
 use exact_core_engine::CoreEngine;
 use exact_engine_api::{Engine, Event, Verdict};
 use exact_plan::Plan;
-use exact_scene::Snapshot;
+use exact_scene::{Revision, Snapshot};
 
 const DESIGN: &str = "forma modes
 
@@ -20,7 +20,7 @@ theme
 
 const LITERAL: &str = "light-dark(#ffffff, #000000)";
 
-fn compile(design: &str, source: &str) -> Plan {
+pub(super) fn compile(design: &str, source: &str) -> Plan {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("app.forma"), design).unwrap();
     let app = dir.path().join("app.contract");
@@ -29,52 +29,62 @@ fn compile(design: &str, source: &str) -> Plan {
 }
 
 #[cfg(not(exact_native))]
-fn engine(plan: &Plan) -> CoreEngine {
-    CoreEngine::new(plan, 1, host(VIEWPORT)).unwrap()
+pub(super) fn engine(plan: &Plan, session: u64) -> CoreEngine {
+    CoreEngine::new(plan, session, host(VIEWPORT)).unwrap()
 }
 
 #[cfg(exact_native)]
-fn engine(plan: &Plan) -> CoreEngine {
+pub(super) fn engine(plan: &Plan, session: u64) -> CoreEngine {
     let mut inputs = host(VIEWPORT);
     inputs.column = exact_core_plan::StyleColumn::Ios;
     let mut links = exact_core_link::dynamic(inputs.column);
     links.native = Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST);
-    CoreEngine::selected(plan, 1, inputs, links).unwrap()
+    CoreEngine::selected(plan, session, inputs, links).unwrap()
 }
 
-struct Shown {
-    engine: CoreEngine,
-    scene: Snapshot,
+pub(super) struct Shown {
+    pub(super) engine: CoreEngine,
+    pub(super) scene: Snapshot,
 }
 
 impl Shown {
-    fn open(plan: &Plan) -> Self {
-        let mut engine = engine(plan);
+    pub(super) fn open(plan: &Plan) -> Self {
+        Self::with(engine(plan, 1))
+    }
+
+    pub(super) fn with(mut engine: CoreEngine) -> Self {
         engine.open("/").unwrap();
         let mut scene = Snapshot::default();
         present(&mut engine, &mut scene);
         Self { engine, scene }
     }
 
-    fn node(&mut self, test_id: &str) -> u32 {
+    pub(super) fn node(&mut self, test_id: &str) -> u32 {
         find(&mut self.engine, test_id).unwrap()
     }
 
     /// Press a button, and say whether that changed the scene.
-    fn press(&mut self, test_id: &str) -> bool {
+    pub(super) fn press(&mut self, test_id: &str) -> bool {
         let node = self.node(test_id);
-        assert_eq!(self.engine.post(Event::Press { node }), Verdict::Queued);
+        self.post(Event::Press { node }).is_some()
+    }
+
+    /// The accepted revision that an event leads to.
+    pub(super) fn post(&mut self, event: Event) -> Option<Revision> {
+        assert_eq!(self.engine.post(event), Verdict::Queued);
         assert_eq!(self.engine.run(), Verdict::Accepted);
-        let Some(revision) = self.engine.take_revision().unwrap() else {
-            return false;
-        };
+        self.take()
+    }
+
+    pub(super) fn take(&mut self) -> Option<Revision> {
+        let revision = self.engine.take_revision().unwrap()?;
         self.scene.apply(&revision).unwrap();
         let ack = receipt(revision.header);
         assert_eq!(self.engine.acknowledge(ack), Verdict::Accepted);
-        true
+        Some(revision)
     }
 
-    fn background(&mut self, test_id: &str) -> [u32; 2] {
+    pub(super) fn background(&mut self, test_id: &str) -> [u32; 2] {
         let node = self.node(test_id);
         let (paint, _) = self.scene.row::<exact_scene::Paint>(node).unwrap();
         [paint.background_light, paint.background_dark]
@@ -113,7 +123,7 @@ fn a_mode_moves_each_token_to_its_own_colour_and_leaves_a_literal() {
 }
 
 /// The same design with the values of one mode in the place of the default ones, and no axis.
-fn fixed(page: &str, bar: &str) -> String {
+pub(super) fn fixed(page: &str, bar: &str) -> String {
     format!("forma modes\n\ntheme\n  surface.page = {page}\n  surface.bar = {bar}\n")
 }
 
@@ -127,7 +137,7 @@ const NATIVE: &str = if cfg!(exact_native) {
 
 /// Every kind of paint, with tokens that share a default beside a literal of the same value.
 /// `press` is the body of the action that sets the mode, which the design without one replaces.
-fn painted(press: &str) -> String {
+pub(super) fn painted(press: &str, literal: &str) -> String {
     format!(
         r#"component App:
   state chosen = false
@@ -142,11 +152,14 @@ fn painted(press: &str) -> String {
     column testId="root" color="surface.bar" background-color="surface.page":
       text "Inherited"
       text "Own" color="surface.page"
-      text "Literal" color="{LITERAL}"
+      text "Literal" color="{literal}"
       column height=10 border="1px solid surface.bar"
       column height=10 border-top="2px solid surface.page" border-radius=4
       column height=10 box-shadow="0 1px 2px surface.bar, 0 4px 8px surface.page"
       column height=10 background-color=(chosen ? "surface.bar" : "surface.page")
+      column accent-color="surface.bar":
+        column height=10 background-color="AccentColor"
+        text "Accent" color="AccentColor"
       column border="1px solid surface.bar" background-color="surface.page":
         :hover:
           background-color="surface.bar"
@@ -168,7 +181,7 @@ fn painted(press: &str) -> String {
 }
 
 /// The two scenes hold the same rows. A failure prints only the lines that differ.
-fn same(app: &Shown, twin: &Shown, when: &str) {
+pub(super) fn same(app: &Shown, twin: &Shown, when: &str) {
     if app.scene.tables() == twin.scene.tables() {
         return;
     }
@@ -186,10 +199,10 @@ fn a_mode_publishes_the_scene_of_a_design_written_with_its_values() {
     let app = |mode: &str| {
         compile(
             DESIGN,
-            &painted(&format!("setMode(\"dark-style\", \"{mode}\")")),
+            &painted(&format!("setMode(\"dark-style\", \"{mode}\")"), LITERAL),
         )
     };
-    let twin = |page: &str, bar: &str| compile(&fixed(page, bar), &painted(still));
+    let twin = |page: &str, bar: &str| compile(&fixed(page, bar), &painted(still, LITERAL));
     let white = |dark: &str| format!("light-dark(#ffffff, {dark})");
     for (mode, page, bar) in [
         ("dim", "#15202b", "#1e2732"),

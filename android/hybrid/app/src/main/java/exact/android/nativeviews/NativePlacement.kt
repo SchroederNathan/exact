@@ -16,6 +16,9 @@ import android.widget.FrameLayout
 import java.util.IdentityHashMap
 import kotlin.math.roundToInt
 
+/** How far rounding can put an edge from the side of a box that it lies on, in dp. */
+private const val EDGE_DP = 1e-3f
+
 private val OUTSIDE = object : ViewOutlineProvider() {
     override fun getOutline(view: View, outline: Outline) = outline.setRect(-2, -2, -1, -1)
 }
@@ -193,6 +196,78 @@ internal class NativeBinding(
         }
     }
 
+    val isOverlay get() = instance is ExactNativeInstance.WindowOverlay
+
+    /** Whether the view lies behind the canvas, which leaves a hole for it. */
+    val showsThroughCanvas get() = !isHidden && instance != null && !isOverlay
+
+    /**
+     * Move [canvas] from the fractional box of the node to the whole pixels of this view, so that its
+     * hole shows neither the window beside the view nor the canvas over it, and cut out the boxes in
+     * front. Returns a count to restore, or a negative number without one.
+     */
+    fun fitHole(canvas: Canvas, density: Float, scratch: BackdropClipOutScratch): Int {
+        val box = shown ?: return -1
+        val dx = leftPx - box.leftDp * density
+        val dy = topPx - box.topDp * density
+        val sx = widthPx / (box.widthDp * density)
+        val sy = heightPx / (box.heightDp * density)
+        val fits = !box.isUpright() || dx == 0f && dy == 0f && sx == 1f && sy == 1f
+        val save = if (fits) -1 else canvas.save()
+        if (!fits) canvas.translate(dx, dy)
+        val clipped = scratch.clipOutAll(canvas, canvasPunchExclusions, density, widthPx.toFloat(), heightPx.toFloat())
+        if (fits) return clipped
+        canvas.scale(sx, sy)
+        return save
+    }
+
+    /**
+     * Where an edge [at] dp into the layout box falls in the placed view, in pixels. The canvas rounds
+     * it in the window. An edge that reaches a side of the box reaches that side of the view.
+     */
+    private fun edge(at: Float, size: Float, sizePx: Int, origin: Float, originPx: Int, density: Float, upright: Boolean): Int {
+        val px = if (upright) ((origin + at) * density).roundToInt() - originPx else (at * density).roundToInt()
+        return if (at >= size - EDGE_DP) maxOf(px, sizePx) else if (at <= EDGE_DP) minOf(px, 0) else px
+    }
+
+    private fun NativeViewProjection.edgeX(at: Float, density: Float) = edge(at, widthDp, widthPx, leftDp, leftPx, density, isUpright())
+
+    private fun NativeViewProjection.edgeY(at: Float, density: Float) = edge(at, heightDp, heightPx, topDp, topPx, density, isUpright())
+
+    /** The part of the placed view that the clips of [box] leave, or null for all of it. */
+    fun clipOf(box: NativeViewProjection, density: Float): Rect? {
+        val l = box.edgeX(box.localClipLeftDp, density).coerceIn(0, widthPx)
+        val t = box.edgeY(box.localClipTopDp, density).coerceIn(0, heightPx)
+        val r = box.edgeX(box.localClipRightDp, density).coerceIn(l, widthPx)
+        val b = box.edgeY(box.localClipBottomDp, density).coerceIn(t, heightPx)
+        return if (l > 0 || t > 0 || r < widthPx || b < heightPx) Rect(l, t, r, b) else null
+    }
+
+    /** [covers], the boxes in front of the layout box [box], as they lie over the placed view. */
+    fun fitCovers(
+        box: NativeViewProjection, covers: List<NativeViewProjection.BackdropLayer>, density: Float,
+    ): List<NativeViewProjection.BackdropLayer> {
+        if (covers.isEmpty() || !box.isUpright()) return covers
+        fun x(at: Float) = box.edgeX(at, density) / density
+        fun y(at: Float) = box.edgeY(at, density) / density
+        return covers.map { cover ->
+            val turned = cover.relMatrix?.copyOf()?.also {
+                it[2] += box.leftDp - leftPx / density
+                it[5] += box.topDp - topPx / density
+            }
+            NativeViewProjection.BackdropLayer(
+                fullCoverage = false,
+                leftDp = if (turned == null) x(cover.leftDp) else cover.leftDp,
+                topDp = if (turned == null) y(cover.topDp) else cover.topDp,
+                rightDp = if (turned == null) x(cover.rightDp) else cover.rightDp,
+                bottomDp = if (turned == null) y(cover.bottomDp) else cover.bottomDp,
+                radiiDp = cover.radiiDp,
+                relMatrix = turned,
+                clipRectDp = cover.clipRectDp?.let { floatArrayOf(x(it[0]), y(it[1]), x(it[2]), y(it[3])) },
+            )
+        }
+    }
+
     /** Whether [over] shows through the canvas above a visible part of this view. */
     fun liesUnder(over: NativeBinding): Boolean {
         val own = shown ?: return false
@@ -240,9 +315,13 @@ internal class NativeBinding(
     }
 }
 
+/** Whether the view is only moved and cut to a rectangle. */
+internal fun NativeViewProjection.isUpright() =
+    scale == 1f && scaleY == 1f && rotationDeg == 0f && localClipQuadDp == null
+
 /** A separate opaque Android surface can translate and receive rectangular clipping. */
 internal fun NativeViewProjection.supportsSeparateSurface() =
-    alpha == 1f && scale == 1f && scaleY == 1f && rotationDeg == 0f && localClipQuadDp == null
+    alpha == 1f && isUpright()
 
 internal class FailedPresentation(
     context: Context,

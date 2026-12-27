@@ -73,6 +73,16 @@ fn ios_warns_about_the_styles_its_development_app_refuses() {
             ("check.warning", 5, b"text-wrap-style".as_slice()),
         ]
     );
+    // A build with a host pack refuses them by the same lines.
+    let plan = run("exact build ios --plan", &[("app.contract", app)]).0;
+    let refused = plan.result["native_reasons"].to_string();
+    for part in [
+        "app.contract:3:12: The prebuilt iOS host cannot present `overflow-wrap` here.",
+        "on the outermost `text` of the paragraph",
+        "app.contract:5:29: The prebuilt iOS host cannot present `text-wrap-style` here.",
+    ] {
+        assert!(refused.contains(part), "{refused}");
+    }
     let out = run("exact check ios --strict", &[("app.contract", app)]).0;
     assert_eq!(
         (out.exit_code, out.findings.len()),

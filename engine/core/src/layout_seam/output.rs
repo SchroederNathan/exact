@@ -25,6 +25,10 @@ pub struct LayoutOutput {
     /// The box's mode, outside the layout wire format: its paint can read it.
     #[cfg(exact_theme_modes)]
     pub mode: u8,
+    /// Zero until a dial of the design changes the box's paint, and another value after each
+    /// change, outside the layout wire format.
+    #[cfg(exact_dials)]
+    pub(super) dial: u8,
     pub text: crate::style_ir::TextPresentation,
     pub appearance: u8,
     pub relative: bool,
@@ -112,6 +116,13 @@ const _: () =
     assert!(core::mem::size_of::<LayoutOutput>() <= if cfg!(exact_item_order) { 96 } else { 88 });
 
 impl LayoutOutput {
+    /// Whether a dial has changed the box's paint, which no other field shows.
+    pub(crate) fn dialled(&self) -> bool {
+        #[cfg(exact_dials)]
+        return self.dial != 0;
+        #[cfg(not(exact_dials))]
+        false
+    }
     // Bits 4 and 5 distinguish ordinary sticky boxes, a field at zero top,
     // and a box that also meets the drawn header constraints (LLP 1263.004).
     pub(super) const STICKY: u8 = 1 << 4;
@@ -183,5 +194,137 @@ impl LayoutOutput {
     #[inline]
     pub fn sticky(self) -> bool {
         self.appearance & Self::STICKY_BOX_TOP != 0
+    }
+}
+
+impl LayoutRow {
+    #[cfg(test)]
+    pub(super) fn output(&self) -> LayoutOutput {
+        self.output_with_style(&self.style.get())
+    }
+    fn sticky_flags(&self, style: &ComputedStyle) -> u8 {
+        use StyleValue::{Auto, Calc, Length, Percent, Points};
+        if style.position != 3 {
+            0
+        } else if matches!(style.insets, [Length(0), Auto, Auto, Auto])
+            && matches!(style.margin, [Length(0), _, Length(0), _])
+        {
+            LayoutOutput::STICKY_BOX_TOP
+        } else if cfg!(exact_native)
+            && self.kind == LayoutKind::Field
+            && match style.insets[0] {
+                Length(0) | Percent(0) => true,
+                Points(bits) => f32::from_bits(bits) == 0.,
+                Calc(c) => c.length == 0 && c.basis_points == 0,
+                _ => false,
+            }
+        {
+            LayoutOutput::STICKY_FIELD_TOP
+        } else {
+            LayoutOutput::STICKY
+        }
+    }
+    pub(super) fn output_with_style(&self, style: &ComputedStyle) -> LayoutOutput {
+        use StyleValue::Auto;
+        let pinned_bottom = cfg!(exact_native)
+            && style.position == 2
+            && style.insets[0] == Auto
+            && style.insets[2] != Auto;
+        let measure = ANDROID_IMAGE_SIZES && self.kind == LayoutKind::Image;
+        let (text, font_size) = (style.text, style.font_size);
+        #[cfg(exact_text_fit)]
+        let (text, font_size) = match self.shrunk {
+            0 => (text, font_size),
+            shrunk => (text.resized(), shrunk),
+        };
+        LayoutOutput {
+            precise: None,
+            #[cfg(exact_typography)]
+            content_baseline: self.content_baseline,
+            #[cfg(exact_item_order)]
+            order: match style.position {
+                2 | 4 => 0,
+                _ => style.order(),
+            },
+            #[cfg(exact_theme_modes)]
+            mode: style.mode,
+            #[cfg(exact_dials)]
+            dial: self.dial,
+            text,
+            appearance: style.appearance
+                | (u8::from(style.appearance != 0 && style.written(StylePropId::APPEARANCE)) << 3)
+                | self.sticky_flags(style)
+                | (u8::from(pinned_bottom) * LayoutOutput::PINNED_BOTTOM)
+                | (u8::from(measure && style.needs_image_size()) * LayoutOutput::IMAGE_SIZE),
+            relative: style.relative,
+            parent: self.parent,
+            rect: self.rect,
+            baseline: self.baseline,
+            color: style.color,
+            dark: style.dark,
+            font_size,
+            direction: style.direction,
+            display: style.display,
+        }
+    }
+    pub(super) fn extended(
+        &self,
+        borders: Option<BorderReader>,
+        body: BodyFont,
+    ) -> Option<Extended> {
+        self.extended_with_style(&self.style.get(), borders, body)
+    }
+    pub(super) fn extended_with_style(
+        &self,
+        style: &ComputedStyle,
+        borders: Option<BorderReader>,
+        body: BodyFont,
+    ) -> Option<Extended> {
+        let (waivers, _, route) = if cfg!(exact_native) {
+            style.safe_area_policy()
+        } else {
+            Default::default()
+        };
+        let e = Extended {
+            paint_body: if self.reads_body {
+                body.points().to_bits()
+            } else {
+                0
+            },
+            border: borders.map_or_else(Default::default, |read| read(style)),
+            bounds: match self.interior.as_deref() {
+                Some([LayoutInterior::Scroll(bounds)]) => *bounds,
+                interior => {
+                    let mut bounds = ScrollBounds::default();
+                    if let Some([LayoutInterior::FieldInsets(edges)]) = interior {
+                        bounds.padding = *edges;
+                    } else {
+                        bounds.padding = route.map(i32::from);
+                    }
+                    #[cfg(exact_run_room)]
+                    if self.room != [0; 2] {
+                        // An image in a paragraph has no box, so its size goes with the room.
+                        let size = |side| match (self.kind, side) {
+                            (LayoutKind::Image, StyleValue::Length(units)) => units,
+                            _ => 0,
+                        };
+                        let (height, width) = (size(style.height), size(style.width));
+                        bounds.padding = [height, self.room[1], width, self.room[0]];
+                    }
+                    #[cfg(all(exact_native, exact_android_canvas))]
+                    if matches!(self.kind, LayoutKind::Field | LayoutKind::TextArea) {
+                        [bounds.top, _, bounds.overflow_bottom, _] = style.scroll_margins();
+                    }
+                    bounds
+                }
+            },
+            typography: style.typography(),
+            interactive: style.interactive(),
+            #[cfg(exact_typography)]
+            decoration: style.effective_decoration(),
+            snap: style.snap(),
+            edge_flags: self.edge_flags(style) | u8::from(waivers & 4 != 0) * IGNORES_BOTTOM,
+        };
+        (e.bits() != 0 || e.has_extra()).then_some(e)
     }
 }

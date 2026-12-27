@@ -22,6 +22,8 @@ const KEYBOARD_LINKS_SWIFT: &str = include_str!("navigation/KeyboardLinks.swift"
 mod harness;
 #[path = "keyboard/repeat.rs"]
 mod repeat;
+#[path = "keyboard/reveal.rs"]
+mod reveal;
 use harness::KEYBOARD_RESIZE_HARNESS_SWIFT;
 
 #[test]

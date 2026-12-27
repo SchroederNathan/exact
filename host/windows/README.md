@@ -1765,8 +1765,10 @@ to bind the same action on buttons inside the root.
 In [Files](../../apps/files/app.contract) the root binds `keydown=navigate(-1)` and each row button binds
 `keydown=navigate(i)`. In `navigate(rowIndex: number, key: string,
 event: KeyboardEvent)`, a negative index means the key reached
-the root. Tab moves focus without requiring a second cursor in
-application state. A button listener gets one key at a time.
+the root. A row calls `stopPropagation()`, because the key would
+go on to the root and act twice. Tab moves focus without
+requiring a second cursor in application state. A button listener
+gets one key at a time.
 Leave this option off for grids.
 
 For a grid, enable `paired-arrows` and set `Sources::ROOT_GRID` to

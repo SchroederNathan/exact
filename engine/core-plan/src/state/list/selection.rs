@@ -171,6 +171,8 @@ pub(super) mod keys {
     pub const TO_END: u8 = 4;
     /// Select All.
     pub const ALL: u8 = 8;
+    /// Delete, which the list's `delete` answers.
+    pub const DELETE: u8 = 16;
 }
 
 /// What a click or a key does to the selected rows.
@@ -230,6 +232,13 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         Some(self.sampled(now, missing, |s| {
             s.invoke(action, &args, context, |_, _| Ok(()))
         }))
+    }
+
+    /// `None` if `key` is not Delete, and otherwise whether the list has a row to delete.
+    pub fn deletes_selection(&self, list: SlotId, key: u8) -> Option<bool> {
+        let selection = self.list_selection(self.list(list)?)?;
+        let held = selection.binding.held(&selection.value);
+        (key == keys::DELETE).then(|| held.is_some_and(|keys| !keys.is_empty()))
     }
 
     /// Answer a key of a focused list as AppKit's table does. The second result is the row that

@@ -40,8 +40,10 @@ after building with `exact build ios --sdk simulator`.
 the web, macOS, and standalone iOS and Android. Replace `sequence` and
 `exactTransport()` with [scheduled sounds](sequencer.md). For MIDI input,
 install the [MIDI module](../../../../modules/AUTHORING.md#read-notes-from-a-midi-keyboard)
-in place of `exactMIDI()` and `requestMIDIAccess()`. Contract cannot import
-`@exact/media-capture` or the live `pcmTap` stream from `@exact/media`.
+in place of `exactMIDI()` and `requestMIDIAccess()`. For live samples from
+`@exact/media-capture`, install the
+[microphone module](../../../../modules/AUTHORING.md#hear-the-microphone)
+on Android and the web.
 
 **Splitting a port among helpers:** commit the seam between the halves first (the shared types,
 the package or source interface), then run helpers in parallel from that commit,

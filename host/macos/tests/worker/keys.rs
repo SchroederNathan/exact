@@ -87,6 +87,11 @@ fn key_releases_link_only_for_a_keyup_action() {
         assert!(selected.field_keys && selected.captured.is_some_and(|c| c.shown));
         let (_, swift) = emit_links(&selected);
         assert_eq!(swift.contains("final class MacHeldKeys"), expected);
+        assert_eq!(swift.contains(".rightMouseDown, .keyUp"), expected);
+        assert!(
+            swift.contains(", .flagsChanged]"),
+            "{listener} hears a modifier key"
+        );
         exact_core_link::emit_appkit(&plan, false, false, true, selected.scene_admission).unwrap();
     }
 }
@@ -109,6 +114,8 @@ fn focus_observers_receive_captured_input_without_keyboard_handlers() {
         let selected = select_for_plan(&plan, &config, true);
         assert!(selected.field_keys && selected.captured.is_some_and(|c| c.shown));
         assert!(!selected.editor_keys && !selected.key_capture);
+        let (_, swift) = emit_links(&selected);
+        assert!(!swift.contains(".flagsChanged"), "{listener} hears no key");
         exact_core_link::emit_appkit(&plan, false, false, true, selected.scene_admission).unwrap();
     }
 }

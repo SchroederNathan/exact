@@ -113,6 +113,49 @@ fn ibc_end(view: &ibex_bc::ModuleView<'_>) -> Option<usize> {
     Some(end)
 }
 
+/// Check the IBC header and every section's bounds before creating a VM.
+/// Only the optional Exact grant section may follow the Ibex sections.
+pub fn verify_ibc_bytes(bytes: &[u8]) -> Result<(), RuntimeFault> {
+    verified_module(bytes).map(drop)
+}
+
+/// The `net.fetch` grant lines a verified module carries for its HTTP capability.
+pub fn fetch_grants(bytes: &[u8]) -> Result<Vec<String>, RuntimeFault> {
+    verified_module(bytes).map(|module| module.fetch)
+}
+
+/// The `secret.keep` grant lines a verified module carries for `exact:secrets`.
+pub fn secret_grants(bytes: &[u8]) -> Result<Vec<String>, RuntimeFault> {
+    verified_module(bytes).map(|module| module.secrets)
+}
+
+/// Whether the grants of a module let it send plain HTTP, to this device or to one on the local
+/// network (LLP 1133.036 D5). An address there needs a grant of its own, so one that gives only
+/// names or a scheme reaches neither.
+pub fn grants_plain_http(bytes: &[u8]) -> Result<bool, RuntimeFault> {
+    use exact_grants::{is_local_network, FetchTarget, Grant, GrantSet, Origin};
+    let grants = GrantSet::parse(&fetch_grants(bytes)?.join("\n"))
+        .map_err(|detail| RuntimeFault::InvalidBytecode { detail })?;
+    let plain = |origin: &Origin| {
+        let address = origin
+            .host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>();
+        origin.scheme == "http" && address.is_ok() && is_local_network(&origin.host, true)
+    };
+    let sends = grants.iter().any(|grant| match grant {
+        Grant::Fetch(origin) => plain(origin),
+        Grant::FetchLocalNetwork { .. } => true,
+        Grant::FetchMethods { target, .. } => match target {
+            FetchTarget::Origin(origin) => plain(origin),
+            FetchTarget::LocalNetwork { .. } => true,
+            _ => false,
+        },
+        _ => false,
+    });
+    Ok(sends)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

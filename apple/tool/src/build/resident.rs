@@ -69,7 +69,11 @@ impl Resident {
     }
     pub fn preflight_interactive(session: &str, app: &Path) -> Result<InteractivePreview> {
         Self::validate(session, app)?;
-        let (manifest, plan, map) = Self::source_plan(app, read_manifest(app)?)?;
+        let manifest = read_manifest(app)?;
+        if super::keeps_secrets(app) {
+            super::check_secret_owner(&manifest).map_err(Failure::check)?;
+        }
+        let (manifest, plan, map) = Self::source_plan(app, manifest)?;
         let host = match Self::prebuilt_host(app, &manifest, &plan, &map) {
             Err(error) if links_whole_apps() && runs_standalone(&plan, &map, app) => {
                 InteractiveHost::Standalone(error.to_string())
@@ -327,6 +331,8 @@ fn read_manifest(app: &Path) -> Result<contract::Manifest> {
 
 /// What a host that is linked before it has seen the app cannot take from its manifest.
 fn check_manifest(manifest: &contract::Manifest) -> Result<()> {
+    reject_if!(manifest.json.pointer("/host/ios/widgetBundle").is_some() =>
+        Failure::check("The resident host cannot embed host.ios.widgetBundle. Run `exact build ios --sdk simulator` for a standalone app."));
     reject_if!(manifest.json.get("controls").is_some() =>
         Failure::check("The resident host cannot embed controls. Run `exact build ios --sdk simulator` for a standalone app."));
     reject_if!(exact_module_schema::local::requests_background_audio(&manifest.json) =>
@@ -358,6 +364,7 @@ fn simulator_plan(app: &Path) -> Result<classify::PlanClassification> {
             manifest: &HostPackManifest::default_for(sdk),
             part_pin: None,
         }),
+        keeps_secrets: false,
     })
     .map_err(|e| Failure::finding(e.message, &["exact", "check", "ios"]))
 }
@@ -369,6 +376,7 @@ pub(super) fn check_swift(
     map: &contract::SourceMap,
 ) -> Result<()> {
     use exact_apple_stamp::plist::{bundle_id_override, sanitize_bundle_stem};
+    check_kept_secrets(app)?;
     exact_apple_stamp::clipboard_writer(plan, &manifest.json).map_err(Failure::check)?;
     let packages = plan.package_extensions();
     if manifest.json.get("protocol_handlers").is_some()
@@ -388,6 +396,15 @@ pub(super) fn check_swift(
     let unused = classify::unused_local_packages(app, manifest, &packages, map.used_elsewhere());
     reject_loose_swift(app, app, unused)?;
     check_link_fields(app, manifest)
+}
+
+/// Neither prebuilt host, with or without the app's Swift, links a secret store.
+fn check_kept_secrets(app: &Path) -> Result<()> {
+    return_if!(!super::keeps_secrets(app) => Ok(()));
+    Err(Failure::environment(format!(
+        "The prebuilt host of `exact dev ios` cannot keep secrets for `exact:secrets`. {}",
+        crate::admit::STANDALONE_BUILD
+    )))
 }
 
 /// An app without its own Swift opens in a template, which cannot gain entitlement sections.

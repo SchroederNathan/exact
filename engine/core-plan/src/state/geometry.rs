@@ -6,7 +6,10 @@ use exact_core_data::viewport::project_record;
 use exact_plan::{ResourcesRow, TypeKind, TypesId};
 
 mod chain;
+mod visible;
 pub use chain::{NativeBand, NativeReport, NativeSnapshot, ReservedRegion};
+pub(crate) use visible::reads as reads_visible_keys;
+pub use visible::visible_rows;
 
 pub(super) type PendingViews = BTreeMap<SlotId, ViewReport>;
 
@@ -25,6 +28,7 @@ pub(crate) struct Reading {
     minimum: Option<[i32; 4]>,
     keyboard: Option<Keyboard>,
     scroll: Option<ScrollValues>,
+    visible: Option<alloc::rc::Rc<[Value]>>,
     guide: Option<[i32; 4]>,
     vertical_bar_edge: u8,
     sidebar_available: u8,
@@ -369,18 +373,25 @@ pub(crate) fn project(plan: &Plan, row: &ResourcesRow, reading: Option<&Reading>
             })
         }),
         "keyboard" => keyboard(fields, ty, reading.keyboard),
-        "scroll" => fields.optional(ty, reading.scroll.is_some(), |ty| {
-            let [insets, frame, content] = reading.scroll.unwrap_or_default();
-            project_record::<4>(plan, ty, |field, ty| {
-                let (keys, values) = match field {
-                    "adjustedContentInset" => (EDGES, insets),
-                    "frameLayoutGuide" => (AXES, frame),
-                    "contentLayoutGuide" => (AXES, content),
-                    _ => return None,
-                };
-                numbers(plan, ty, keys, values.map(f64::from))
-            })
-        }),
+        "scroll" => fields.optional(
+            ty,
+            reading.scroll.is_some() || reading.visible.is_some(),
+            |ty| {
+                let [insets, frame, content] = reading.scroll.unwrap_or_default();
+                project_record::<4>(plan, ty, |field, ty| {
+                    if field == visible::FIELD {
+                        return visible::keys(plan, ty, reading.visible.as_deref());
+                    }
+                    let (keys, values) = match field {
+                        "adjustedContentInset" => (EDGES, insets),
+                        "frameLayoutGuide" => (AXES, frame),
+                        "contentLayoutGuide" => (AXES, content),
+                        _ => return None,
+                    };
+                    numbers(plan, ty, keys, values.map(f64::from))
+                })
+            },
+        ),
         "chrome" => fields.optional(
             ty,
             reading.vertical_bar_edge != 0
@@ -415,12 +426,19 @@ pub(crate) fn project(plan: &Plan, row: &ResourcesRow, reading: Option<&Reading>
     })
 }
 
+/// The literal element id a reader names, if the rest of its arguments are ones it takes.
+fn target<'a>(plan: &'a Plan, row: &ResourcesRow) -> Option<&'a str> {
+    (row.args.len == 1 || visible::threshold(plan, row).is_some())
+        .then(|| exact_core_data::host_facts::first_string(plan, row))
+        .flatten()
+}
+
 pub(crate) fn checked(plan: &Plan, row: &ResourcesRow, project: Option<Project>) -> Option<Value> {
     if !row.each.is_empty()
         || row.keep
         || row.initial.len != 0
         || row.placeholder_value.len != 0
-        || exact_core_data::host_facts::literal_target(plan, row)?.is_empty()
+        || target(plan, row)?.is_empty()
     {
         return None;
     }
@@ -443,7 +461,7 @@ struct Request<T> {
 }
 
 fn target_name(plan: &Plan, index: usize) -> &str {
-    exact_core_data::host_facts::literal_target(plan, &plan.resources[index]).unwrap()
+    target(plan, &plan.resources[index]).unwrap()
 }
 
 fn request<'a, T>(
@@ -458,8 +476,7 @@ fn request<'a, T>(
     if fields == 0 {
         return Ok(None);
     }
-    let name =
-        exact_core_data::host_facts::literal_target(plan, row).ok_or("missing geometry target")?;
+    let name = target(plan, row).ok_or("missing geometry target")?;
     let id = *targets.entry(name).or_insert_with(|| {
         requests.push(Request {
             first: index,
@@ -489,6 +506,7 @@ struct Entry {
     view: Option<usize>,
     target: Option<SlotId>,
     scroll: Option<usize>,
+    rows: Option<visible::Watch>,
     flags: u8,
     reading: Reading,
     answer: Value,
@@ -539,6 +557,7 @@ impl Samples {
                     target: None,
                     view: request(plan, row, index, "observations", &mut requests, &mut views)?,
                     scroll: request(plan, row, index, "scroll", &mut ports, &mut scrolls)?,
+                    rows: visible::Watch::new(plan, row),
                     flags,
                     reading: Reading::default(),
                     answer,
@@ -900,7 +919,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     }
 
     /// Settle geometry after the producing commit, before freezing the next scene.
-    /// Changes to the generation alone never demand a new answer.
+    /// Changes to the generation alone never demand a new answer. `travel` says how far a
+    /// scroller's content has moved across and down.
     pub fn prepare_geometry(
         &mut self,
         host: &mut exact_core::HostPublication,
@@ -909,6 +929,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             Option<NativeSnapshot>,
             bool,
         ),
+        travel: impl Fn(&Self, SlotId) -> [f64; 2],
     ) -> Result<(), String> {
         if !host.dirty() || host.in_flight() {
             return Ok(());
@@ -1001,6 +1022,23 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     .and_then(|i| samples.scrolls[i].measured)
                     .filter(|(slot, generation, _)| Some(*slot) == target && current(*generation))
                     .map(|(_, _, values)| values);
+                if let Some(watch) = &entry.rows {
+                    reading.visible = match target {
+                        // Hold the last answer until the rows are measured.
+                        Some(id) if entry.target == target && self.rows_unsettled(id) => {
+                            watch.quiet.set(None);
+                            entry.reading.visible.clone()
+                        }
+                        Some(id) => {
+                            self.shown_rows(id, watch.threshold, document, &travel)
+                                .map(|rows| {
+                                    watch.quiet.set(rows.quiet);
+                                    rows.keys
+                                })
+                        }
+                        None => None,
+                    };
+                }
                 reading.generation = entry.reading.generation;
                 let project = |r: &Reading| {
                     (samples.project)(&self.plan, row, Some(r)).expect("admitted geometry")

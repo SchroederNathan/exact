@@ -76,7 +76,8 @@ const SUBHEADLINE: &str = "-exact-subheadline";
 use crate::metrics::grouped as metric;
 use actions::{action_cell, disclosure};
 use lines::{stack_lines, stack_of_lines};
-use title::{title_button, title_face};
+pub(crate) use title::Follow;
+use title::{line_start, starts_line, title_button, title_face};
 
 /// The style a grouped list's attributes ask for: `None` for any other
 /// element, and for a `list` of its author's own rows (`listStyle="none"`).
@@ -143,10 +144,14 @@ const BUTTON_CONTEXT: &str = "ua:button-context";
 pub(crate) const ROW: &str = "ua:grouped-row";
 const SEPARATED: &str = "ua:grouped-row-separator";
 
-/// Whether the sheet asks for the platform's separator under this row: the
-/// lowering sets `groupedRowSeparator`, which no author can write.
-pub(crate) fn row_separator(attrs: &[Attr]) -> bool {
-    attrs.iter().any(|a| a.name == SEPARATED)
+/// What the sheet says of the platform's separator: `true` on the row it is under, `false` on the
+/// title it starts at (`title::line_start`). The lowering sets `groupedRowSeparator`, which no
+/// author can write.
+pub(crate) fn row_separator(attrs: &[Attr]) -> Option<bool> {
+    attrs
+        .iter()
+        .find(|a| a.name == SEPARATED)
+        .map(|a| matches!(a.value, Expr::Bool(true, _)))
 }
 
 /// Rows and their detail accessories belong to the grouped list's press
@@ -380,6 +385,8 @@ pub(crate) struct ClassRows<'a> {
     pub(crate) inspect: bool,
     pub(crate) without_inherited: &'a dyn Fn(&[Attr]) -> Option<Vec<Attr>>,
     pub(crate) cx: Option<&'a crate::cx::LowerCx>,
+    /// Which titles the separators of these rows start at.
+    pub(crate) follow: Follow,
 }
 
 impl ClassRows<'_> {
@@ -822,6 +829,14 @@ fn section(
         group.extend(shadow::card(attrs, &authored));
         group.push(shadow::mark(true, span));
     }
+    let class = ClassRows {
+        follow: if cardless {
+            Follow::Never
+        } else {
+            Follow::on(class.cx.and_then(|cx| cx.shortcut_platform), style)
+        },
+        ..class
+    };
     let mut styled = |n: &Node| Ok(swipe_rows::grouped(n, &|n| row(n, !cardless, class)));
     let body = rows
         .iter()
@@ -988,12 +1003,7 @@ fn flagged(attrs: &[Attr], name: &str, yes: Expr, otherwise: Expr, span: Span) -
 
 /// The sheet's request for the platform's separator under a row.
 fn separator(separated: bool, span: Span) -> Option<Attr> {
-    separated.then(|| Attr {
-        name: SEPARATED.into(),
-        value: Expr::Bool(true, span),
-        span,
-        written: crate::IMPLIED,
-    })
+    separated.then(|| attr("grouped-row-separator", Expr::Bool(true, span), span))
 }
 
 /// A row and its direct parts: a cell's metrics (on iOS 52 high, 16 in, the
@@ -1350,6 +1360,9 @@ fn styled(node: &Node, separated: bool, class: ClassRows<'_>) -> Node {
         let before = texts.clone();
         parts.push(part(child, at, &mut texts));
         counts.push((before, texts.clone()));
+    }
+    if let Some(k) = line_start(children, class) {
+        parts[k] = starts_line(&parts[k]);
     }
     let written = class.written(attrs);
     let parts = if cell::own_layout(&written).is_some() {

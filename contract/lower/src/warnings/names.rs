@@ -313,6 +313,10 @@ impl<'a> Names<'a> {
                 if place.1.is_none() {
                     inside.0 = *instance;
                 }
+                // Nothing in a `datalist` shows by itself, and an `option` there can be only a value.
+                if tag == "datalist" {
+                    continue;
+                }
                 self.described.element((tag, attrs, *span), at, &inside);
                 let refused = match classify(tag, attrs) {
                     Ok(_) if at.labelled && crate::controls::labelable(tag) => None,

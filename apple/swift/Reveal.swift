@@ -44,12 +44,54 @@ extension SessionView {
       return next
     }
     guard next != current else { return current }
+    if kind >= 32 { endRevealTravel(scroll) }
+    let place = scroll.contentOffset
     let animated = kind >= 32 && !UIAccessibility.isReduceMotionEnabled
     if animated && kind & 3 == 2 && retargetEnd(scroll, next) { return next }
     if kind >= 32 && followTarget(scroll, aim) { return next }
     scroll.setContentOffset(next, animated: animated)
-    if !animated { acceptScrollMovement(scroll, id: id, from: current, clamp: clamp) }
+    if !animated {
+      joinResize(scroll, from: place)
+      acceptScrollMovement(scroll, id: id, from: current, clamp: clamp)
+    }
     return next
+  }
+
+  // A reveal that answers a resize lands a turn after it. While that resize still animates the
+  // port, the content travels with the edge instead of arriving first. What the reveal moves
+  // beyond the edge lands at once.
+  private func joinResize(_ scroll: UIScrollView, from: CGPoint) {
+    let layer = scroll.layer
+    let resize = layer.animationKeys()?.lazy
+      .compactMap { layer.animation(forKey: $0) as? CABasicAnimation }
+      .last { $0.keyPath == "bounds.size" && $0.isAdditive && $0.fromValue as? CGSize != .zero }
+    guard let edge = resize?.fromValue as? CGSize, let shown = layer.presentation()?.bounds.size,
+      let travel = resize?.copy() as? CABasicAnimation
+    else { return }
+    let key = revealTravel
+    let earlier = (layer.animation(forKey: key) as? CABasicAnimation)?.fromValue as? CGPoint
+    // The copy is as far along as the resize, so its start is the distance over the part of the
+    // resize still to come.
+    func begin(_ earlier: CGFloat?, _ distance: CGFloat, _ edge: CGFloat, _ left: CGFloat)
+      -> CGFloat
+    {
+      guard left * edge > 0 else { return 0 }
+      return max(min(0, -edge), min((earlier ?? 0) + distance * edge / left, max(0, -edge)))
+    }
+    let to = scroll.contentOffset
+    let port = scroll.bounds.size
+    let start = CGPoint(
+      x: begin(earlier?.x, from.x - to.x, edge.width, shown.width - port.width),
+      y: begin(earlier?.y, from.y - to.y, edge.height, shown.height - port.height))
+    guard start != .zero else { return layer.removeAnimation(forKey: key) }
+    travel.keyPath = "bounds.origin"
+    travel.fromValue = start
+    travel.toValue = CGPoint.zero
+    travel.delegate = nil
+    travel.isRemovedOnCompletion = true
+    layer.add(travel, forKey: key)
+    // A drag and a scroll to the top end the travel.
+    if scroll.delegate == nil { scroll.delegate = self as UIView as? any UIScrollViewDelegate }
   }
 
   // Hosts link only the viewport, list and animation hooks their commands use.
@@ -134,6 +176,26 @@ extension SessionView {
       rect = rect.offsetBy(dx: CGFloat(ancestor.x), dy: CGFloat(ancestor.y))
       parent = snapshot.parent(key)
     }
+  }
+}
+
+private let revealTravel = "exact-reveal"
+
+/// Ends the travel of a reveal with the content where the screen shows it.
+@MainActor func endRevealTravel(_ scroll: UIScrollView) {
+  let layer = scroll.layer
+  guard layer.animation(forKey: revealTravel) != nil else { return }
+  let shown = layer.presentation()?.bounds.origin
+  layer.removeAnimation(forKey: revealTravel)
+  guard let shown else { return }
+  let inset = scroll.adjustedContentInset
+  let size = scroll.contentSize
+  let port = scroll.bounds.size
+  // The caller can run inside an animation of UIKit's.
+  UIView.performWithoutAnimation {
+    scroll.contentOffset = CGPoint(
+      x: max(-inset.left, min(shown.x, size.width + inset.right - port.width)),
+      y: max(-inset.top, min(shown.y, size.height + inset.bottom - port.height)))
   }
 }
 

@@ -263,13 +263,6 @@ pub(super) fn check_options(
         site(crate::AdmissionSite::Node(id), key);
         admission.count_str(key, 1, false);
     };
-    if !matches!(
-        host.presenter(),
-        AdmissionHost::Portable | AdmissionHost::UIKit | AdmissionHost::AppKit
-    ) {
-        option_groups(p).for_each(|id| refuse(id, "select.optgroup"));
-        option_lines(p).for_each(|id| refuse(id, "select.option.subtitle"));
-    }
     let selects: alloc::collections::BTreeSet<_> = select_mounts(p).collect();
     if selects.is_empty() {
         return;

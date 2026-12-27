@@ -13,14 +13,20 @@ impl crate::Tables {
         let mut placements = BTreeMap::new();
         let mut layout = Frames::new();
         let mut transformed = Frames::new();
-        for node in self.items.iter().map(|item| &item.node) {
+        for item in &self.items {
+            let node = &item.node;
             let Some((key, parent, name, [across, down])) = read(node) else { continue };
+            let name = name.filter(|id| !id.is_empty());
+            // Only a named node has a frame, and only a parent places others.
+            if name.is_none() && item.children.is_empty() {
+                continue;
+            }
             let [px, py] = parent.and_then(|p| origins.get(&p).copied()).unwrap_or_default();
             let [dx, dy, width, height] = [node.x, node.y, node.width, node.height].map(f64::from);
             let (x, y) = (px + dx, py + dy);
             let ancestor = parent.and_then(|p| placements.get(&p).copied());
             let placement = self.sides.placement(ancestor, node, [x, y]);
-            if let Some(id) = name.filter(|id| !id.is_empty()) {
+            if let Some(id) = name {
                 let rect = [x, y, width, height];
                 match placement.map(|map| map.frame(width, height)) {
                     Some(bounds) if bounds != rect => {

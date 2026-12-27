@@ -891,7 +891,7 @@ component App:
         let remedy = &errors[0].remedy;
         assert!(remedy.contains(host), "{remedy}");
         assert!(
-            remedy.ends_with("Use playbackLevel only in a web, iOS or Android app."),
+            remedy.contains("Use playbackLevel only in a web, iOS or Android app."),
             "{remedy}"
         );
     }

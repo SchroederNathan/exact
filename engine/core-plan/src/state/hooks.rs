@@ -85,8 +85,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     /// Open a modal dialog by `id` (for declarative `command="show-modal"` invoker buttons).
     pub fn open_modal(&mut self, id: &str) {
         if let Some(state) = self.state.as_mut() {
-            state.open_modals.retain(|m| m != id);
-            state.open_modals.push(id.to_owned());
+            state.modals.show(id);
         }
     }
 
@@ -609,11 +608,13 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         // Stateless boots do not keep a Sites table. Their static slot numbers
         // follow the same order as the declaration lookup used by paint.
         let paint_link = next_paint.and_then(|p| p.link_body.map(|link| (p, link)));
-        let order = if !stateful || paint_link.is_some() {
+        let order = if !stateful || paint_link.is_some() || plan.has_dials() {
             translate::mount_order(&plan, links.regions)
         } else {
             Vec::new()
         };
+        #[cfg(exact_dials)]
+        let dial_paint = crate::dials::readers(&plan, &links, next_paint, &order);
         let mut mounted_slots = Vec::new();
         let p = &*plan;
         let lower = links.body.lower;
@@ -774,6 +775,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             let parse = links.styles.map(|unit| unit.parse);
             crate::theme::in_batch(&links, p, || crate::modes::open(p, parse, window))
         };
+        #[cfg(exact_dials)]
+        let (modes, inks) = crate::dials::carried(p, &links, modes, self.core.modes());
         let mounted = &mut self.mounted;
         let mut journal = Vec::new();
         #[cfg(exact_positions)]
@@ -784,6 +787,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     #[cfg(exact_theme_modes)]
                     turn.set_modes(modes)?;
                     for (slot, id) in mounted_slots {
+                        #[cfg(exact_dials)]
+                        turn.set_dial_paint(
+                            slot,
+                            dial_paint
+                                .as_ref()
+                                .and_then(|reads| reads(slot.slot, Some(id.0)))
+                                .map_or(0, |(_, dials)| dials),
+                        )?;
                         turn.set_body_paint(
                             slot,
                             next_paint.is_some_and(|paint| paint.reads_body(p, id.0)),
@@ -866,10 +877,16 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         } else if next_styles.is_some() {
             self.core.clear_body_paint();
         }
+        #[cfg(exact_dials)]
+        if next_styles.is_some() {
+            self.core.link_dial_paint(dial_paint);
+        }
         self.plan = plan;
         if let Some(styles) = next_styles {
             self.styles = styles;
         }
+        #[cfg(exact_dials)]
+        crate::dials::refill(&mut self.styles, &self.core);
         if let Some(state) = self.state.as_mut() {
             // Install inactive alternatives too, but only after every write has committed.
             if !prepared.is_empty() {
@@ -882,6 +899,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 }
             }
             state.theme = theme;
+            #[cfg(exact_dials)]
+            {
+                state.dials = inks;
+            }
             if let Some(region) = &mut state.region {
                 #[cfg(exact_positions)]
                 if let Some(change) = replacement {
@@ -1116,8 +1137,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 } else {
                     out.push(0);
                 }
-                out.extend_from_slice(&(state.open_modals.len() as u64).to_le_bytes());
-                for id in &state.open_modals {
+                out.extend_from_slice(&(state.modals.open().len() as u64).to_le_bytes());
+                for id in state.modals.open() {
                     blob(out, id.as_bytes());
                 }
                 out.extend_from_slice(&(state.timers.len() as u64).to_le_bytes());

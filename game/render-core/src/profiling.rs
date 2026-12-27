@@ -1,7 +1,7 @@
 //! Held diagnostics use the executor's ordinary pass timestamps. A split
 //! preserves draw order and loads the attachments stored by the previous run.
 use crate::{frame::Writer, Renderer};
-use exact_gpu_device::{ColorLoad, Command, DepthLoad, Store};
+use exact_gpu_device::{ColorLoad, Command, DepthLoad, SampleCount, Store};
 
 /// One contiguous run of a selected producer in the original schedule.
 pub struct ProducerRange {
@@ -13,11 +13,15 @@ pub struct ProducerRange {
     /// Device pass id. Equal to the schedule id for a sole producer, absent
     /// when the device or attachment cannot be timed separately.
     pub sample: Option<u32>,
+    /// Actual attachment samples after schedule and depth selection.
+    pub samples: SampleCount,
+    pub unsupported: Option<&'static str>,
 }
 
 pub(crate) struct Profile {
     selected: Vec<Option<&'static str>>,
     supported: bool,
+    transient: bool,
     next: u32,
     ranges: Vec<ProducerRange>,
 }
@@ -47,6 +51,7 @@ impl Renderer {
         self.profile = Some(Box::new(Profile {
             selected,
             supported,
+            transient: self.gpu.transient,
             next: 0,
             ranges: vec![],
         }));
@@ -67,7 +72,15 @@ impl Profile {
         self.next = passes as u32;
     }
 
-    pub(crate) fn finish_pass(&mut self, w: &mut Writer, begin: usize, pass: u32, simple: bool) {
+    pub(crate) fn finish_pass(
+        &mut self,
+        w: &mut Writer,
+        begin: usize,
+        pass: u32,
+        samples: SampleCount,
+        tiled: bool,
+        integer_grid: bool,
+    ) {
         let starts = w.starts.as_mut().unwrap();
         // A clipped batch may have bound state without drawing. Coalesce
         // adjacent unselected producers and adjacent runs of the same producer.
@@ -98,8 +111,18 @@ impl Profile {
             return;
         }
         runs.reverse();
-        let supported = self.supported && simple;
-        let split = supported && runs.len() > 1;
+        let unsupported = if !self.supported {
+            Some("timestamp_queries")
+        } else if tiled {
+            Some("tiled_pass")
+        } else if integer_grid {
+            Some("integer_grid")
+        } else if runs.len() > 1 && samples != SampleCount::One && self.transient {
+            Some("transient_msaa")
+        } else {
+            None
+        };
+        let split = unsupported.is_none() && runs.len() > 1;
         for (i, &(_, range, producer)) in runs.iter().enumerate() {
             if let Some((producer_id, name)) = producer {
                 let sample = if split { self.next + i as u32 } else { pass };
@@ -108,7 +131,9 @@ impl Profile {
                     range,
                     producer_id,
                     name,
-                    sample: supported.then_some(sample),
+                    sample: unsupported.is_none().then_some(sample),
+                    samples,
+                    unsupported,
                 });
             }
         }
@@ -137,9 +162,13 @@ impl Profile {
                     depth.load = DepthLoad::Load;
                 }
             }
-            // Only the final segment may discard depth. Single-sampled
-            // colour is already stored by the renderer.
+            // Keep every sample across cuts. Only the last run resolves
+            // colour and applies the original discard operations.
             if to != end {
+                for color in &mut desc.colors {
+                    color.resolve = None;
+                    color.store = Store::Store;
+                }
                 if let Some(depth) = &mut desc.depth {
                     depth.store = Store::Store;
                 }

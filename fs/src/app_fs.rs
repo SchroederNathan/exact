@@ -38,8 +38,18 @@ fn data_folder(folder: &std::path::Path, name: &str) -> Result<AppDirectories, F
 /// Open the regular file that `app:/data/<path>` names below `folder`.
 #[cfg(any(unix, windows))]
 pub fn open_data_file(folder: &std::path::Path, name: &str) -> Result<std::fs::File, FsError> {
-    let grant = exact_grants::GrantSet::parse("fs.read app:/data").map_err(FsError::failed)?;
-    data_folder(folder, name)?.open_file(&grant, name)
+    open_granted_file(folder, "fs.read app:/data", name)
+}
+
+/// As [`open_data_file`], for a file that the `fs.read` lines of `grants` cover.
+#[cfg(any(unix, windows))]
+pub fn open_granted_file(
+    folder: &std::path::Path,
+    grants: &str,
+    name: &str,
+) -> Result<std::fs::File, FsError> {
+    let grants = exact_grants::GrantSet::parse(grants).map_err(FsError::failed)?;
+    data_folder(folder, name)?.open_file(&grants, name)
 }
 
 /// Start the file that will replace the one `app:/data/<path>` names below `folder`. This makes

@@ -118,6 +118,8 @@ fn each_suggested_attribute_checks_on_a_host() {
         let extra = match (tag, name) {
             ("input" | "textarea" | "select" | "dialog", "aria-label") => "",
             ("input" | "textarea" | "select" | "dialog", _) => " aria-label=\"Field\"",
+            ("datalist", "id") => "",
+            ("datalist", _) => " id=\"goals\"",
             ("image", "alt") => " \"symbol:add\"",
             ("image", _) => " \"symbol:add\" alt=\"Add\"",
             ("link", "rel" | "target") => " \"Link\" href=\"https://example.org\"",
@@ -220,6 +222,10 @@ fn each_suggested_attribute_checks_on_a_host() {
             .collect::<BTreeSet<_>>()
     };
     assert!(!check("button", vec!["onPress"]).is_empty());
+    assert_eq!(
+        vocab::attributes("datalist", &[]).collect::<Vec<_>>(),
+        ["id", "testId"]
+    );
     let mut failures = Vec::new();
     let mut count = 0;
     for (tag, _) in vocab::tags() {

@@ -344,7 +344,7 @@ pub(crate) fn uikit_native_hints(plan: &Plan, list_placement: bool) -> bool {
         || list_placement && icon_rows(plan)
         || selection_actions(plan)
         || marked_input(plan)
-        || composition_end(plan)
+        || composition(plan)
         || paste(plan)
         || exact_core_link::plan_paints_accent(plan)
         || selects_style(plan, |id| {
@@ -608,8 +608,13 @@ pub(crate) fn textarea_dismissal(plan: &Plan) -> bool {
     fields::textareas(plan).any(|node| has_prop(plan, &node, PropId::KeyboardDismissMode))
 }
 
-pub(crate) fn composition_end(plan: &Plan) -> bool {
-    field_handles(plan, EventKind::Compositionend)
+/// Whether a text field hears either end of a composition. One observer serves both.
+pub(crate) fn composition(plan: &Plan) -> bool {
+    composition_start(plan) || field_handles(plan, EventKind::Compositionend)
+}
+
+pub(crate) fn composition_start(plan: &Plan) -> bool {
+    field_handles(plan, EventKind::Compositionstart)
 }
 
 /// Whether a text field hands pasted text and files to the app.
@@ -633,6 +638,10 @@ pub(crate) fn field_selection(plan: &Plan) -> bool {
 
 pub(crate) fn smart_typing(plan: &Plan) -> bool {
     native_property(plan, &[PropId::SmartQuotes, PropId::SmartDashes])
+}
+
+pub fn writing_suggestions(plan: &Plan) -> bool {
+    native_property(plan, &[PropId::WritingSuggestions])
 }
 
 pub(crate) fn next_on_pad(plan: &Plan) -> bool {
@@ -936,6 +945,11 @@ pub(crate) fn moving_mounts(plan: &Plan) -> bool {
 /// voices start and end on the engine's clock.
 pub fn clock(plan: &Plan) -> bool {
     !exact_core_plan::never_wakes(plan) || exact_core_plan::sounds_required(plan)
+}
+
+/// Wake with the display's frames for `every(frame)`.
+pub fn frame_timers(plan: &Plan) -> bool {
+    plan.timers.iter().any(|t| t.frame)
 }
 
 /// An image below a pressable control must pass the hit to that control.

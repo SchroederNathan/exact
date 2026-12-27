@@ -112,7 +112,7 @@ component App
         circle cx=5 cy=5 r=(n + 0.5) stroke-width=(n * 2) stroke-opacity=(1 - n * 0.25)
         line x1=0 y1=n x2=9 y2=9
         g fill="#0000ff" stroke-dasharray="4 2":
-          rect x=2 y=3 width=(n + 4) height=5 stroke="none"
+          rect x=2 y=3 width=(n + 4) height=5 stroke="none" stroke-dasharray=(n + 1)
           path d="M0 0L9 9" stroke-width=(n * 2)
         path d="M0 0L9 9"
       button "Step" press=step
@@ -127,6 +127,20 @@ component App
             .err()
             .unwrap();
         assert!(err.contains("exact_bound_shapes"), "{err}");
+    }
+
+    #[cfg(not(exact_bound_dashes))]
+    #[test]
+    fn a_bound_dash_needs_the_library_that_sends_it() {
+        let plan = contract::compile(
+            "component App:\n  state n = 1\n  view:\n    svg width=9 height=9 stroke=\"red\":\n      circle r=4 stroke-dasharray=n\n",
+        )
+        .unwrap();
+        let safe = SafeAreaInsets::default();
+        let err = Session::boot(&plan.encode(), 1, viewport(), safe, FixedMeasure)
+            .err()
+            .unwrap();
+        assert!(err.contains("exact_bound_dashes"), "{err}");
     }
 
     #[cfg(exact_bound_shapes)]
@@ -161,12 +175,61 @@ component App
             assert_eq!(outlines, if n % 4 == 0 { 3 } else { 2 }, "{n}");
             let circle = shapes.iter().find(|s| s.radius != 0.).unwrap();
             let scalars = [circle.radius, circle.stroke_width, circle.stroke_opacity];
+            // The rectangle binds dashes that no stroke draws.
+            assert!(shapes.iter().all(|s| !s.outline.contains(';')));
+            #[cfg(exact_bound_dashes)]
+            assert_eq!(parts.iter().filter(|p| p.dashes.is_some()).count(), 1);
             let n = n as f32;
             assert_eq!(scalars, [n + 0.5, n * 2., 1. - n * 0.25]);
             assert!(circle.outline.is_empty());
 
             let (button, generation) = find_button(&session, "Step");
             let time = 16 * (n as u64 + 1);
+            assert!(session.press(scene.revision, button, generation, time));
+        }
+    }
+
+    #[cfg(exact_bound_dashes)]
+    #[test]
+    fn a_press_sends_the_dashes_of_a_ring() {
+        let source = r##"component App:
+  state percent = 25
+  action step:
+    percent = percent + 25
+  view:
+    column:
+      svg width=120 height=120 viewBox="0 0 120 120" fill="none" stroke="#1f6feb":
+        circle cx=60 cy=60 r=54 pathLength=100 stroke-dasharray=(percent == 50 ? "none" : `${percent} 7 9`)
+        circle cx=60 cy=60 r=20 stroke-dasharray="4 2" stroke-dashoffset=(50 - percent)
+        path d=`M0 ${percent}H9` pathLength=1 stroke-dasharray="1"
+      button "Step" press=step
+"##;
+        let plan = contract::compile(source).unwrap().encode();
+        let safe = SafeAreaInsets::default();
+        let mut session = Session::boot(&plan, 1, viewport(), safe, FixedMeasure).unwrap();
+        let mut scene = super::wire::Mirror::default();
+        // The list repeats to an even count. The path sends an outline, and its literal dash stays in
+        // the catalogue.
+        type Dashes<'a> = &'a [(f32, &'a [f32])];
+        let steps: [(u64, Dashes); 3] = [
+            (16, &[(0., &[25., 7., 9., 25., 7., 9.]), (25., &[])]),
+            (32, &[]),
+            (48, &[(0., &[75., 7., 9., 75., 7., 9.]), (-25., &[])]),
+        ];
+        for (time, expected) in steps {
+            let delta = session.take_and_acknowledge_delta().unwrap();
+            scene.apply(&delta);
+            let parts = &extract_exvc(&delta).unwrap().upserts[0].overrides;
+            let dashes = parts.iter().filter_map(|p| p.dashes.as_ref());
+            let sent: Vec<_> = dashes.map(|d| (d.offset, d.lengths.as_slice())).collect();
+            assert_eq!(sent, expected);
+            let shapes = parts.iter().filter_map(|p| p.shape.as_ref());
+            let outlines: Vec<_> = shapes
+                .map(|shape| &shape.outline)
+                .filter(|o| !o.is_empty())
+                .collect();
+            assert!(outlines.len() == 1 && !outlines[0].contains(';'));
+            let (button, generation) = find_button(&session, "Step");
             assert!(session.press(scene.revision, button, generation, time));
         }
     }

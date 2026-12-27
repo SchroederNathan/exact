@@ -19,8 +19,9 @@ internal class CanvasHitResult(
     var pressableTouchY = 0f
     var pressableW = 0f
     var pressableH = 0f
-    /** The boxes around the pressable that cut their content. */
-    val pressableClips = ArrayList<PressClip>(2)
+    /** The corner of the pressed box in its node. A link or a pill is a part of its text. */
+    var pressableBoxX = 0f
+    var pressableBoxY = 0f
     var scrollId = 0
     val scrollables = ArrayList<Int>(4)
     val gestures = ArrayList<Int>(4)
@@ -134,9 +135,6 @@ internal class CanvasHitResult(
     fun scrollChain(): IntArray =
         if (scrollables.isEmpty()) SceneNode.EMPTY_INTS else IntArray(scrollables.size) { scrollables[it] }
 }
-
-/** A box that cuts its content, at ([x], [y]) on the canvas. */
-internal class PressClip(val id: Int, val x: Float, val y: Float, val height: Float)
 
 internal fun hitTestScene(
     scene: SceneState,
@@ -312,9 +310,6 @@ private fun hitTestNode(
         ) {
             if (!node.inert) {
                 out.include(node)
-                if (out.pressableId != 0 && (node.isScrollable || node.clipEnabled)) {
-                    out.pressableClips.add(PressClip(node.id, sx, sy, effH))
-                }
                 if (inside && out.fieldId == 0 && out.pressableId == 0 &&
                     node.isPressable && !node.isDisabled && !node.isPointerNone
                 ) {

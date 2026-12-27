@@ -1390,3 +1390,46 @@ fn pull_to_zoom_observes_native_overscroll_and_release_without_moving_the_docume
         "{writes:?}"
     );
 }
+
+#[test]
+fn trailing_overscroll_reaches_the_listener_without_moving_the_document() {
+    let source = VERTICAL_SCROLL
+        .replace("y: number)", "y: number, e: ScrollEvent)")
+        .replace("${x}:${y}", "${x}:${y}:${e.scrollTop}:${e.scrollHeight}");
+    let (mut engine, list) = boot_report(&source);
+    for (offset, expected) in [
+        ("300/300", Some("0:300:300:400")),
+        ("351/300", Some("0:351:351:400")),
+        ("351/300", None),
+        ("322/300", Some("0:322:322:400")),
+        ("300/300", Some("0:300:300:400")),
+        // UIKit can rest on the pixel after a fractional end.
+        ("300.25/300", None),
+        // A report without a range uses the travel of the layout.
+        ("351", None),
+        // Content that fits can still bounce.
+        ("50/0", Some("0:50:50:100")),
+        ("0/0", Some("0:0:0:100")),
+        ("351/300", Some("0:351:351:400")),
+    ] {
+        assert_eq!(
+            report(&mut engine, list, offset, exact_scene::Phase::Changed),
+            Verdict::Accepted
+        );
+        let writes = engine.turns(0).pop().unwrap().writes;
+        match expected {
+            Some(value) => assert!(
+                writes.iter().any(|w| w.value.contains(value)),
+                "{offset} {writes:?}"
+            ),
+            None => assert!(writes.is_empty(), "{offset} {writes:?}"),
+        }
+    }
+    // A relative command starts from the end of the document.
+    scroll_and_take(&mut engine, list.node, ScrollMotion::By(-12.));
+    let writes = engine.turns(0).pop().unwrap().writes;
+    assert!(
+        writes.iter().any(|w| w.value.contains("0:288:288:400")),
+        "{writes:?}"
+    );
+}

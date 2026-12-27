@@ -295,6 +295,21 @@ pub(crate) fn enter_row(
         return Ok((None, Some(inner)));
     }
     let rp = crate::bindings::row_plan(plan, id, scope, development)?;
+    // A button with no changing inputs already keeps its literal caption.
+    // Keep the child's DOM key without a second cache entry.
+    if !development && rp.key.is_none() && rp.fast.is_empty() && rp.deps.is_empty() {
+        let site = exact_plan::NodesId(id as u32);
+        let node = plan.node(site);
+        if node.node_type == exact_kernel_style::NodeType::Control as u8
+            && crate::resource::range_rows::sole_text(plan, site, &node)
+                .and_then(|text| crate::plan::literal_string(plan, plan.binding(text).expr))
+                .is_some()
+        {
+            let mut inner = scope.clone();
+            inner.direct_rows = true;
+            return Ok((Some(rp), Some(inner)));
+        }
+    }
     let node_scope = rp.key.as_ref().map(|key| {
         let mut s = scope.clone();
         s.enclosing_kept = Some(key.clone());

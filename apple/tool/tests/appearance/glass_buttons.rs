@@ -104,6 +104,27 @@ const SEEDS: &[Seed] = &[
         expected: "the button says -",
     },
     Seed {
+        name: "hyphenated_title",
+        file: BUTTON,
+        find: "if size == 0 { applyMeasuredTitleFont(&config, traits) }",
+        replace: "",
+        expected: "a title kept the font that UIKit hyphenates",
+    },
+    Seed {
+        name: "faceless_title",
+        file: CONFIGURATION,
+        find: "old.addingAttributes([.textStyle: plain])",
+        replace: "system.fontDescriptor",
+        expected: "a title lost its face or its figures",
+    },
+    Seed {
+        name: "regular_title",
+        file: CONFIGURATION,
+        find: "(traits.legibilityWeight == .bold) == UIAccessibility.isBoldTextEnabled",
+        replace: "true",
+        expected: "a bold title became regular",
+    },
+    Seed {
         name: "no_handler_refresh",
         file: CONFIGURATION,
         find: "if configurationUpdateHandler != nil { setNeedsUpdateConfiguration() }",

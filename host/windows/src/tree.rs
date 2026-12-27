@@ -289,7 +289,7 @@ impl Viewport {
             #[cfg(feature = "toggles")]
             Action::Write(title) if host.choices(node).is_some() => {
                 let all = host.choices(node).unwrap().options;
-                if let Some(choice) = all.iter().find(|c| c.title == title) {
+                if let Some(choice) = all.iter().find(|c| c.lines().0 == title) {
                     host.choose(node, choice)?;
                 }
             }
@@ -374,7 +374,7 @@ fn build<C: Sources>(
                 #[cfg(feature = "toggles")]
                 Kind::Choice => host
                     .choices(node)
-                    .and_then(|c| Some(c.options.get(c.selected?)?.title.clone())),
+                    .and_then(|c| Some(c.options.get(c.selected?)?.lines().0.to_owned())),
                 _ => None,
             };
             let range = match (kind, authored) {

@@ -290,6 +290,7 @@ mod trial {
             world: None,
             surfaces: None,
             streams: String::new(),
+            drag_reads: String::new(),
             regions: None,
             name: if name == "studio" {
                 "Studio trial"

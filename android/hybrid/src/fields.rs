@@ -145,7 +145,15 @@ pub(crate) fn changed_select(scene: &Snapshot, id: u32, bit: u8) -> Option<u32> 
     match select(id) {
         Some(_) if bit & (MASK_CHILDREN | MASK_META_STR | MASK_TEXT_STR) == 0 => None,
         Some(id) => Some(id),
-        None => scene.parent(id).and_then(select),
+        None => {
+            let holder = scene.parent(id)?;
+            // An option can stand in a group of the select.
+            #[cfg(any(not(exact_core_product), exact_option_groups))]
+            if let Some(id) = scene.parent(holder).and_then(select) {
+                return Some(id);
+            }
+            select(holder)
+        }
     }
 }
 
@@ -165,7 +173,14 @@ pub(crate) fn choices(scene: &Snapshot, id: u32) -> Option<Choices> {
 #[cfg(exact_select_control)]
 pub(crate) fn chosen_title(scene: &Snapshot, id: u32) -> Option<String> {
     let mut choices = choices(scene, id)?;
-    let title = |i| choices.options.swap_remove(i).title;
+    let title = |i| {
+        let option = choices.options.swap_remove(i);
+        #[cfg(any(not(exact_core_product), exact_option_lines))]
+        if let (title, Some(_)) = option.lines() {
+            return title.to_owned();
+        }
+        option.title
+    };
     Some(choices.selected.map(title).unwrap_or_default())
 }
 
@@ -173,6 +188,44 @@ pub(crate) fn chosen_title(scene: &Snapshot, id: u32) -> Option<String> {
 #[cfg(exact_select_control)]
 fn option_row(option: &Choice) -> i64 {
     (u64::from(option.generation) << 32 | u64::from(option.node)) as i64
+}
+
+#[cfg(exact_select_control)]
+fn encode_option(buf: &mut Vec<u8>, option: &Choice) {
+    buf.extend_from_slice(&option_row(option).to_le_bytes());
+    crate::delta::push_str(buf, &option.title);
+    crate::delta::push_str(buf, &option.value);
+    buf.push(u8::from(option.enabled));
+}
+
+/// A heading travels as a disabled option in row -1, and the end of a group as one in row -2.
+/// The chosen index counts them, because it names a row of the menu.
+#[cfg(all(
+    exact_native,
+    exact_select_control,
+    any(not(exact_core_product), exact_option_groups)
+))]
+fn encode_groups(buf: &mut Vec<u8>, choices: &Choices) {
+    use exact_core_engine::forms::MenuRow;
+    let chosen = choices
+        .rows()
+        .position(|row| matches!(row, MenuRow::Option(i, _) if Some(i) == choices.selected));
+    buf.extend_from_slice(&chosen.map_or(-1, |i| i as i32).to_le_bytes());
+    buf.extend_from_slice(&(choices.rows().count() as u32).to_le_bytes());
+    for row in choices.rows() {
+        let (row, label) = match row {
+            MenuRow::Option(_, option) => {
+                encode_option(buf, option);
+                continue;
+            }
+            MenuRow::Heading(label) => (-1i64, label),
+            MenuRow::GroupEnd => (-2, ""),
+        };
+        buf.extend_from_slice(&row.to_le_bytes());
+        crate::delta::push_str(buf, label);
+        crate::delta::push_str(buf, "");
+        buf.push(0);
+    }
 }
 
 /// The option that a menu showed as `row NUL title NUL value`, if it is still offered. The options
@@ -288,14 +341,16 @@ pub fn encode_field_hints(
         #[cfg(exact_select_control)]
         if let Some(choices) = choices(snapshot, node) {
             buf.push(8);
+            #[cfg(any(not(exact_core_product), exact_option_groups))]
+            if !choices.groups.is_empty() {
+                encode_groups(buf, &choices);
+                return;
+            }
             let chosen = choices.selected.map_or(-1, |i| i as i32);
             buf.extend_from_slice(&chosen.to_le_bytes());
             buf.extend_from_slice(&(choices.options.len() as u32).to_le_bytes());
             for option in &choices.options {
-                buf.extend_from_slice(&option_row(option).to_le_bytes());
-                crate::delta::push_str(buf, &option.title);
-                crate::delta::push_str(buf, &option.value);
-                buf.push(u8::from(option.enabled));
+                encode_option(buf, option);
             }
             return;
         }

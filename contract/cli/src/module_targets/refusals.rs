@@ -17,7 +17,7 @@ pub(crate) struct AppleOnly {
     message: &'static str,
 }
 
-pub(crate) const APPLE_ONLY: [AppleOnly; 11] = [
+pub(crate) const APPLE_ONLY: [AppleOnly; 12] = [
     AppleOnly {
         hosts: APPLE,
         used: exact_core_plan::button_role,
@@ -65,6 +65,12 @@ pub(crate) const APPLE_ONLY: [AppleOnly; 11] = [
         used: exact_core_plan::critical_alert,
         site: |sites| sites.severity,
         message: "has no caution symbol for an alert. Remove `-exact-severity`",
+    },
+    AppleOnly {
+        hosts: APPLE_AND_WEB,
+        used: exact_core_plan::alert_icon,
+        site: |sites| sites.alert_icon,
+        message: "has no place for a picture in an alert. Remove the `image`",
     },
     AppleOnly {
         hosts: APPLE_AND_WEB,
@@ -118,6 +124,35 @@ pub(crate) fn text_language_refusal(target: &str, span: Span) -> Option<CompileE
     }.into())
 }
 
+/// What a target does with the `list` of a range, or of a text field.
+pub(crate) fn suggestions_refusal(target: &str, range: bool, span: Span) -> Option<CompileError> {
+    let (hosts, remedy) = if range {
+        ("The web and Linux mark", "`{target}` draws a slider without marks. Remove `list`: the slider moves by `step` without it")
+    } else {
+        ("The web offers", "`{target}` offers no suggestions for a text field. Remove `list` and show a `button` for each suggestion below the field")
+    };
+    let shown = target == "web" || range && target == "linux";
+    (!shown).then(|| {
+        contract_lower::LowerError {
+            id: "lower-attr-tag",
+            span,
+            message: format!(
+                "{}. {hosts} the `option`s of the `datalist`.",
+                remedy.replace("{target}", target)
+            ),
+        }
+        .into()
+    })
+}
+
+/// The first refused `list` of a saved plan, which has no source.
+pub(crate) fn saved_suggestions_refusal(plan: &Plan, target: &str) -> Option<CompileError> {
+    [true, false]
+        .into_iter()
+        .filter(|&range| exact_core_plan::suggests(plan, range))
+        .find_map(|range| suggestions_refusal(target, range, Span::default()))
+}
+
 pub(crate) fn reminder_refusal(plan: &Plan, target: &str) -> Option<CompileError> {
     let message = if !matches!(target, "android" | "linux") && local::routed_reminders(plan) {
         format!("Remove tapUrl from scheduleLocal on {target}. Only Android and Linux open reminder paths.")
@@ -126,7 +161,7 @@ pub(crate) fn reminder_refusal(plan: &Plan, target: &str) -> Option<CompileError
         let shows_at_once = matches!(target, "android" | "linux" | "web");
         let mut times = local::REMINDER_TIMES.iter();
         let time = times.find(|option| shows_at_once && local::reminds_with(plan, option))?;
-        format!("Remove `{time}` from scheduleLocal on {target}, or make the call in a component file for iOS or macOS chosen with `by platform`. On {target} a reminder shows when the call runs.")
+        format!("Remove `{time}` from scheduleLocal on {target}, or make the call under `if page.platform == \"ios\":`, where `page` is the resource `exactPage()`. On {target} a reminder shows when the call runs.")
     };
     Some(name_error(
         "contract-module-target-unsupported",
@@ -155,10 +190,11 @@ pub(crate) fn clipboard_refusal(package: &str, operation: &str, target: &str) ->
     };
     let (hosts, instead) = match (operation, target) {
         (WRITE_HTML | WRITE_URL, "web" | "linux") | (CHANGES, "linux") => return None,
-        (HAS_WEB_URL, "ios" | "macos") => return None,
+        (WRITE_HTML, "android") | (HAS_WEB_URL, "ios" | "macos") => return None,
         (HAS_WEB_URL, _) => ("iOS and macOS", paste),
         (READ_TEXT, "windows") => ("iOS, macOS, Android, Linux and the web", paste),
-        (WRITE_HTML | WRITE_URL, _) => ("Linux and the web", copy),
+        (WRITE_HTML, _) => ("Android, Linux and the web", copy),
+        (WRITE_URL, _) => ("Linux and the web", copy),
         (CHANGES, _) => ("Linux", paste),
         _ => return None,
     };
@@ -172,12 +208,102 @@ pub(crate) fn clipboard_refusal(package: &str, operation: &str, target: &str) ->
     ))
 }
 
+/// The options of the clipboard's writes that `target` cannot honor, with the name of the source
+/// whose call passes each.
+pub(crate) fn clipboard_option_refusals<'a>(
+    plan: &'a Plan,
+    target: &'a str,
+) -> impl Iterator<Item = (&'a str, String)> {
+    use local::clipboard::{EXPIRES_IN, PACKAGE_ID, SENSITIVE};
+    let writes = plan
+        .modules
+        .iter()
+        .filter(|row| local::provider_interface(plan.str(row.package)) == PACKAGE_ID);
+    writes.flat_map(move |row| {
+        let call = plan.str(row.declared);
+        let options = local::CLIPBOARD_OPTIONS.into_iter();
+        let passed = options.filter(|option| local::passes(plan.str(row.substitute), option));
+        passed.filter_map(move |option| {
+            let why = match (option, target) {
+                (EXPIRES_IN, "android") => "Android has no expiry to set. From Android 13 the system clears the clipboard by itself after about an hour".into(),
+                (EXPIRES_IN, "ios") => "Exact cannot set an expiry on iOS yet".into(),
+                (EXPIRES_IN, _) => format!("the clipboard of `{target}` has no expiry"),
+                (SENSITIVE, "ios" | "macos") => format!("Exact cannot mark a copy as sensitive on `{target}` yet. It works on Android. It has no effect on Linux, Windows and the web"),
+                _ => return None,
+            };
+            let name = plan.str(plan.source(row.source).name);
+            Some((name, format!("Remove `{option}` from `{call}` on `{target}`: {why}.")))
+        })
+    })
+}
+
 pub(crate) fn scroll_clip_margin_refusal(target: &str, span: Span) -> Option<CompileError> {
     (!matches!(target, "web" | "android")).then(|| contract_lower::LowerError {
         id: "lower-attr-tag",
         span,
         message: format!("`{target}` cuts the content of a `scroll` at its edges. Remove `-exact-scroll-clip-margin` and leave room for a shadow inside the `scroll`, such as `padding-top=8 padding-bottom=8`, which makes it 16 taller. The web and Android draw past the edges."),
     }.into())
+}
+
+/// The `files=` that `target` cannot drag. The web and Windows refuse the link itself.
+pub(crate) fn drag_file_refusals(target: &str, sites: &contract_lower::Sites) -> Vec<CompileError> {
+    let refusal = |span, message| {
+        contract_lower::LowerError {
+            id: "lower-attr-value",
+            span,
+            message,
+        }
+        .into()
+    };
+    if target == "android" {
+        let message = "`android` does not start drags yet, so `files` in a `DataTransfer` has no effect there. Remove the drag, or use it in an iOS, macOS or Linux entry.";
+        // A component that the app uses twice has two lists in one place.
+        let lists = BTreeSet::from_iter(&sites.drag_files);
+        let lists = lists.into_iter();
+        return lists.map(|&span| refusal(span, message.into())).collect();
+    }
+    if !matches!(target, "ios" | "macos" | "linux") {
+        return Vec::new();
+    }
+    let dragged = |path: &contract_lower::DragPath| {
+        let text = path.text.as_str();
+        let below = text.strip_prefix("app:/data/");
+        if let Some(below) = below.filter(|_| target == "linux") {
+            // What `exact_fs::open_granted_file` opens. The last part of a computed path is open.
+            let mut parts = below.split('/');
+            if !path.whole {
+                parts.next_back();
+            }
+            return !below.contains(['\\', '%'])
+                && parts.all(|part| !matches!(part, "" | "." | ".."));
+        }
+        if !path.whole {
+            return text.starts_with("assets/")
+                || "assets/".starts_with(text)
+                || target == "linux" && "app:/data/".starts_with(text);
+        }
+        let ext = text.rsplit_once('.').map_or("", |(_, ext)| ext);
+        text.starts_with("assets/")
+            && ["jpg", "jpeg", "png"]
+                .iter()
+                .any(|e| ext.eq_ignore_ascii_case(e))
+    };
+    let works = match target {
+        "linux" => "`files` takes JPEG and PNG pictures below `assets/`, and files below `app:/data/` by their exact path, without `..`, `%` or `\\`.",
+        _ => "`files` takes JPEG and PNG pictures below `assets/`. Only Linux drags the files that an app keeps in `app:/data/`.",
+    };
+    let refused = sites.drag_paths.iter().filter(|path| !dragged(path));
+    let refused: BTreeMap<_, _> = refused.map(|path| (path.span, path)).collect();
+    refused
+        .into_values()
+        .map(|path| {
+            let rest = if path.whole { "" } else { "…" };
+            refusal(
+                path.span,
+                format!("`{target}` cannot drag `{}{rest}`. {works}", path.text),
+            )
+        })
+        .collect()
 }
 
 pub(crate) fn form_width_refusal(target: &str, span: Span) -> Option<CompileError> {

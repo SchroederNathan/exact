@@ -20,7 +20,13 @@ impl<
 {
     /// Focus events share the input queue with text changes. A blur
     /// belongs to the edit that started it, even if the field survives.
-    pub fn editor_focus(&mut self, field: Editor, entered: bool) -> Result<(), String> {
+    /// `other` is the node and generation of the other element of the move.
+    pub fn editor_focus(
+        &mut self,
+        field: Editor,
+        entered: bool,
+        other: Option<(u32, u32)>,
+    ) -> Result<(), String> {
         let node = field.node;
         if self.inert(node)
             || !self.snapshot.item(node).is_some_and(|i| {
@@ -64,7 +70,7 @@ impl<
             }
             self.editor = None;
         }
-        self.engine.terminal_focus(node, entered)?;
+        self.engine.terminal_focus(node, entered, other)?;
         self.settle()
     }
 

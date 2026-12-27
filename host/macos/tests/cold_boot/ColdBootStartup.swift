@@ -98,6 +98,7 @@ final class ExactWindow: NSWindow {
 typealias AppMenuBar = NSMenu
 func macMenuTitle(_ name: String) -> String { name }
 func macAppMenuTitle(_ verb: String) -> String { verb }
+@MainActor func addMacListDelete(to menu: NSMenu) {}
 @MainActor func addMacPlainPaste(to menu: NSMenu) {}
 @MainActor func closeMacUpdates(_ app: ExactMacAppDelegate) {}
 @MainActor func reviewMacQuit(_ completion: @escaping @MainActor (Bool) -> Void)

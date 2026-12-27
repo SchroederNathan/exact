@@ -32,13 +32,13 @@ fn a_focused_canvas_or_box_hears_each_key() -> Result<()> {
         "testFieldBesideCanvas",
         "testFocusCommands",
     ][..];
+    let fieldless = &[
+        "testPageEndsAboveKeyboard",
+        "testClosedSectionGivesUpKeyboard",
+    ][..];
     let runs = [
         (&release.identifier, &release.bundle, all),
-        (
-            &page.identifier,
-            &page.bundle,
-            &["testPageEndsAboveKeyboard"],
-        ),
+        (&page.identifier, &page.bundle, fieldless),
         (
             &resident.identifier,
             &resident.bundle,
@@ -49,7 +49,7 @@ fn a_focused_canvas_or_box_hears_each_key() -> Result<()> {
     let mut failures = Vec::new();
     for (index, (identifier, bundle, tests)) in runs.into_iter().enumerate() {
         let mut swift = include_str!("Keys.swift").replace("org.exact.canvas-keys", identifier);
-        for name in [all, &["testPageEndsAboveKeyboard"]].concat() {
+        for name in [all, fieldless].concat() {
             if !tests.contains(&name) {
                 swift = swift.replace(&format!("func {name}()"), &format!("func skip{name}()"));
             }

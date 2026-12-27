@@ -138,6 +138,8 @@ impl LayoutSeam {
         self.clear_mount_memo();
         self.subscribe(id, inherits, 0, j)?;
         self.depends(id, named, false, j)?;
+        #[cfg(exact_dials)]
+        self.forget_dial(id, j)?;
         self.detach_from_parent(parent, prev, next, j, driver)?;
         Ok(Some((parent, child)))
     }

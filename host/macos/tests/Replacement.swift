@@ -8,7 +8,8 @@ final class SessionView {
   func compositionGeneration(_ field: any MacTextDraft) -> UInt32? { generation }
   func mounts(_ field: any MacTextDraft) -> Bool { true }
   func deliverComposition(
-    _ field: any MacTextDraft, _ generation: UInt32, _ text: String, _ data: String
+    _ field: any MacTextDraft, _ generation: UInt32, _ text: String, _ data: String,
+    heard: Bool
   ) {
     ends.append(text + "|" + data)
   }

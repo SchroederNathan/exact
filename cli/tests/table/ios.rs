@@ -450,7 +450,7 @@ fn percentage_choices_name_only_inexact_literals_and_offer_admitted_values() {
     assert_eq!(overflow.range.as_ref().unwrap().line, 6);
     assert_eq!(overflow.actual.as_deref(), Some(key));
     assert!(!overflow.message.contains("percent"));
-    assert!(overflow.expected.is_none());
+    assert!(overflow.message.contains("a computed `overflow-x`"));
 }
 
 #[test]
@@ -682,6 +682,40 @@ component App:
     let location = "apple.permissions.NSLocationWhenInUseUsageDescription";
     assert!(finding(&out, location).is_some());
     assert!(finding(&out, microphone).is_some());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_app_that_no_prebuilt_host_runs_is_told_the_command_that_does() {
+    let source = br#"use allowed from "local/where"
+component App:
+  mutation answer as shape bool
+  action locate:
+    send answer = allowed()
+  view:
+    column wakelock="screen":
+      button "Locate" press=locate
+"#;
+    let files: super::Files = &[
+        ("app.contract", source),
+        (
+            "app.json",
+            br#"{"app": {"id": "com.example.map", "name": "Map"}, "packages": ["local/where"]}"#,
+        ),
+        (
+            "modules/where/module.contract",
+            b"module:\n  async allowed() -> bool\n",
+        ),
+        ("modules/where/ios/Where.swift", b""),
+    ];
+    let (out, _) = run("exact check ios", files);
+    let warning = finding(&out, "modules").unwrap();
+    assert!(warning.message.contains("Omit `wakelock`"), "{warning:?}");
+    let commands: Vec<_> = warning.fixes.iter().map(|fix| format!("{fix:?}")).collect();
+    let [fix] = &commands[..] else {
+        panic!("{commands:?}");
+    };
+    assert!(fix.contains(r#"["exact", "dev", "ios"]"#), "{fix}");
 }
 
 #[test]

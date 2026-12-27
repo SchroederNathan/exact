@@ -12,11 +12,6 @@ pub enum Catalogue {
 }
 
 impl Catalogue {
-    /// Whether the host also measures an outline, so that dashes can follow state.
-    fn measures_outlines(self) -> bool {
-        self != Self::Android
-    }
-
     /// Whether the host copies a shape for each item of a loop.
     fn draws_loops(self) -> bool {
         matches!(self, Self::Appkit | Self::Uikit)
@@ -63,7 +58,7 @@ pub fn uikit_moves(plan: &exact_plan::Plan) -> bool {
         || lower::keeps_flat_outlines(plan)
 }
 
-/// Whether a drawing on an Apple host has dashes that follow a bound outline or offset.
+/// Whether a drawing has bound dashes, or dashes that follow a bound outline or offset.
 pub fn has_live_dashes(plan: &exact_plan::Plan) -> bool {
     let (records, _) = lower::lower_catalogue_inner::<false>(plan, None, Catalogue::Uikit);
     records.iter().any(|r| !r.record.live_dashes().is_empty())

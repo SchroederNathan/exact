@@ -22,7 +22,8 @@ mod windows_fs;
 mod windows_path;
 
 pub use app_fs::{
-    open_data_file, resolve_sqlite, stage_data_file, AppDirectories, AtomicTarget, Staged,
+    open_data_file, open_granted_file, resolve_sqlite, stage_data_file, AppDirectories,
+    AtomicTarget, Staged,
 };
 pub use documents::{
     copy_document, run_document, DocumentAccess, DocumentError, DocumentErrorKind, DocumentLease,

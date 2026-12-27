@@ -14,6 +14,9 @@ pub const VECTOR_TAIL_MAGIC: u32 = 0x4558_5643;
 #[cfg(all(target_os = "android", exact_bound_shapes))]
 #[no_mangle]
 pub static EXACT_BOUND_SHAPES: u8 = 1;
+#[cfg(all(target_os = "android", exact_bound_dashes))]
+#[no_mangle]
+pub static EXACT_BOUND_DASHES: u8 = 1;
 
 /// What a part binds of its shape. A part without these values draws no bound outline or stroke.
 #[cfg(exact_bound_shapes)]
@@ -50,17 +53,49 @@ impl ShapeValues {
     }
 }
 
+/// What a part binds of its dashes. No lengths are a solid stroke.
+#[cfg(exact_bound_dashes)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct DashValues {
+    pub offset: f32,
+    pub lengths: Vec<f32>,
+}
+
+#[cfg(exact_bound_dashes)]
+const DASH_VALUES: u8 = 16;
+
+#[cfg(exact_bound_dashes)]
+impl DashValues {
+    fn of(row: &VectorPaint, list: &str) -> Option<Self> {
+        (!list.is_empty() || row.dash_offset != 0.).then(|| Self {
+            offset: row.dash_offset,
+            lengths: list.split(' ').filter_map(|n| n.parse().ok()).collect(),
+        })
+    }
+
+    fn write(&self, buf: &mut Vec<u8>) {
+        buf.extend_from_slice(&self.offset.to_le_bytes());
+        buf.extend_from_slice(&(self.lengths.len() as u32).to_le_bytes());
+        for length in &self.lengths {
+            buf.extend_from_slice(&length.to_le_bytes());
+        }
+    }
+}
+
 /// Per-part dynamic paint override relative to an `<svg>` root's plan site.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VectorPartOverride {
     pub rel_site: u32,
-    /// Bit 0 = fill set, bit 1 = stroke set, bit 2 = currentColor set, bit 3 = shape values follow.
+    /// Bit 0 = fill set, bit 1 = stroke set, bit 2 = currentColor set, bit 3 = shape values follow,
+    /// bit 4 = dash values follow.
     pub flags: u8,
     pub fill_argb: u32,
     pub stroke_argb: u32,
     pub current_argb: u32,
     #[cfg(exact_bound_shapes)]
     pub shape: Option<ShapeValues>,
+    #[cfg(exact_bound_dashes)]
+    pub dashes: Option<DashValues>,
 }
 
 /// Decoded vector root row emitted over the `EXVC` delta tail.
@@ -108,6 +143,8 @@ fn build_svg_row(snapshot: &Snapshot, svg_id: u32, dark: bool) -> Option<VectorT
             continue;
         }
         if let Some((vp, _outline)) = snapshot.row::<VectorPaint>(nid) {
+            #[cfg(exact_bound_shapes)]
+            let (_outline, _list) = _outline.split_once(';').unwrap_or((_outline, ""));
             if let Some(rel_site) = vp.site.checked_sub(site) {
                 let mut pflags = 0u8;
                 let fill_argb = if vp.fill != 0 {
@@ -138,6 +175,12 @@ fn build_svg_row(snapshot: &Snapshot, svg_id: u32, dark: bool) -> Option<VectorT
                 if shape.is_some() {
                     pflags |= SHAPE_VALUES;
                 }
+                #[cfg(exact_bound_dashes)]
+                let dashes = DashValues::of(vp, _list);
+                #[cfg(exact_bound_dashes)]
+                if dashes.is_some() {
+                    pflags |= DASH_VALUES;
+                }
                 overrides_by_site.insert(
                     rel_site,
                     VectorPartOverride {
@@ -148,6 +191,8 @@ fn build_svg_row(snapshot: &Snapshot, svg_id: u32, dark: bool) -> Option<VectorT
                         current_argb: cur_argb,
                         #[cfg(exact_bound_shapes)]
                         shape,
+                        #[cfg(exact_bound_dashes)]
+                        dashes,
                     },
                 );
             }
@@ -269,6 +314,10 @@ pub(crate) fn encode_vector_tail(
             if let Some(shape) = &ov.shape {
                 shape.write(buf);
             }
+            #[cfg(exact_bound_dashes)]
+            if let Some(dashes) = &ov.dashes {
+                dashes.write(buf);
+            }
         }
     }
 }
@@ -309,6 +358,16 @@ pub fn decode_vector_tail(bytes: &[u8]) -> Option<VectorTail> {
                             stroke_width: f32::from_bits(part.u32().ok()?),
                             stroke_opacity: f32::from_bits(part.u32().ok()?),
                             outline: crate::wire::string(part)?,
+                        }),
+                    },
+                    #[cfg(exact_bound_dashes)]
+                    dashes: match flags & DASH_VALUES {
+                        0 => None,
+                        _ => Some(DashValues {
+                            offset: f32::from_bits(part.u32().ok()?),
+                            lengths: crate::wire::rows(part, 4, usize::MAX, |n| {
+                                n.u32().ok().map(f32::from_bits)
+                            })?,
                         }),
                     },
                 })

@@ -354,6 +354,7 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
         ("Paste", #selector(NSText.paste(_:)), "v"),
       ])
     addMacPlainPaste(to: editMenu)
+    addMacListDelete(to: editMenu)
     add(editMenu, [("Select All", #selector(NSText.selectAll(_:)), "a")])
     let windowMenu = section("Window")
     add(

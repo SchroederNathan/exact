@@ -281,6 +281,33 @@ fn a_handler_that_stops_focusout_keeps_it_from_the_elements_around_it() {
     passes(source, tests);
 }
 
+#[test]
+fn a_focus_event_names_the_other_element_and_whether_it_is_inside() {
+    let source = r#"component App:
+  state log = ""
+  action left(e: FocusEvent):
+    log = `${log}-${e.target}>${e.relatedTarget ?? "none"}${e.within ? "+" : ""};`
+  action entered(e: FocusEvent):
+    log = `${log}+${e.target}<${e.relatedTarget ?? "none"}${e.within ? "+" : ""};`
+  view:
+    column:
+      column focusin=entered focusout=left:
+        input id="a" value="" aria-label="A" testId="a"
+        input id="b" value="" aria-label="B" testId="b"
+      input id="c" value="" aria-label="C" testId="c"
+      text log testId="log"
+"#;
+    let tests = r#"test "moves inside the group and out of it":
+  tap "a"
+  expect text "log" == "+a<none;"
+  tap "b"
+  expect text "log" == "+a<none;-a>b+;+b<a+;"
+  tap "c"
+  expect text "log" == "+a<none;-a>b+;+b<a+;-b>c;"
+"#;
+    passes(source, tests);
+}
+
 /// A handler that takes only the key's name ends the route, as on iOS and macOS.
 #[test]
 fn a_key_goes_in_through_keycapture_and_out_through_keydown() {
@@ -555,4 +582,153 @@ fn a_refusal_gives_both_models_reasons_and_every_line() {
     let named =
         "A test cannot run `list` (app.contract:7). Use an eager list inside a windowed row.";
     assert_eq!(rows.matches(named).count(), 2, "{rows}");
+}
+
+#[test]
+fn plain_drags_scroll_the_named_port_and_deliver_its_actions() {
+    let source = r#"component App:
+  state top = 0
+  state stops = 0
+  derive ns = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"]
+  action moved(x: number, y: number):
+    top = y
+  action stop:
+    stops = stops + 1
+  view:
+    column:
+      scroll width=200 height=80 scroll=moved scrollend=stop testId="port":
+        column width=200 height=300 flex-shrink=0
+      list width=200 height=80 virtualized=true estimated-item-height=40 scrollend=stop testId="rows":
+        for n in ns key=n:
+          text n height=40 testId=`row-${n}`
+      scroll width=100 height=60 overflow-x="auto" overflow-y="hidden" testId="strip":
+        row:
+          column width=200 height=50 flex-shrink=0 testId="tile"
+      scroll width=100 height=60 overflow-x="auto" overflow-y="hidden" direction="rtl" testId="left":
+        row:
+          column width=200 height=50 flex-shrink=0 testId="end"
+"#;
+    passes(
+        source,
+        r#"test "move, clamp and return":
+  clock settle
+  tap "port" drag 0 -120
+  expect state top == 120
+  expect state stops == 1
+  tap "port" drag 0 300
+  expect state top == 0
+  expect state stops == 2
+  tap "rows" drag 0 -60
+  expect state stops == 3
+  expect layout "row-2" top == layout "rows" top + 20
+  tap "strip" drag -40 0
+  expect layout "tile" left == layout "strip" left - 40
+  expect layout "end" left == layout "left" left - 100
+  tap "left" drag 40 0
+  expect layout "end" left == layout "left" left - 60
+"#,
+    );
+    assert!(
+        unknown(source, "test \"across\":\n  tap \"port\" drag 30 0\n").contains("needs a host")
+    );
+}
+
+const TILE: &str = "  column width=200 height=300 flex-shrink=0";
+
+fn dragged(view: &str, by: &str) -> serde_json::Value {
+    let actions = "  state top = 0\n  action moved(x: number, y: number):\n    top = y\n  action panned(x: number, y: number):\n    hot = true\n";
+    let test = format!("test \"drag\":\n  tap \"port\" drag {by}\n  expect state top == 60\n");
+    let outcome = run_fixture(&app(["", actions, view]), &test);
+    outcome.result["tests"][0].clone()
+}
+
+fn port(attributes: &str) -> String {
+    format!("scroll width=200 height=80 scroll=moved {attributes} testId=\"port\":")
+}
+
+fn inside(parent: &str, view: &str) -> String {
+    format!("{parent}:\n  {}", view.replace('\n', "\n  "))
+}
+
+fn needs_host(view: &str, by: &str) {
+    let test = dragged(view, by);
+    let said = test["unknown"].as_str().unwrap_or_default();
+    assert!(said.contains("needs a host"), "{by}\n{view}\n{test:#}");
+}
+
+#[test]
+fn a_drag_that_does_more_or_less_than_scroll_needs_a_host() {
+    for attributes in [
+        "refresh=flip",
+        "scrolldragstart=flip",
+        "scrolldragend=flip",
+        "scrollsnapchange=flip",
+        "scroll-snap-type=\"y mandatory\"",
+        "overflow=\"hidden\"",
+        "overflow=\"clip\"",
+        "overflow=\"visible\"",
+        "overflow-y=\"visible\"",
+        "pointer-events=\"none\"",
+        "touch-action=\"none\"",
+        "pan=panned",
+        "keyboardDismissMode=\"on-drag\"",
+    ] {
+        needs_host(&format!("{}\n{TILE}", port(attributes)), "0 -60");
+    }
+    let across = port("overflow-x=\"auto\" gesture=\"swipe(left)\" swipeleft=flip");
+    needs_host(
+        &format!("{across}\n  column width=400 height=50 flex-shrink=0"),
+        "-60 0",
+    );
+    let plain = format!("{}\n{TILE}", port(""));
+    for by in [
+        "0 0",
+        "0 -60 from 10 10",
+        "0 -60 press 10",
+        "0 -60 over 10",
+        "0 -60 hold 10",
+    ] {
+        needs_host(&plain, by);
+    }
+}
+
+#[test]
+fn a_drag_that_something_else_under_the_finger_takes_needs_a_host() {
+    let plain = format!("{}\n{TILE}", port(""));
+    for child in ["touch-action=\"none\"", "pan=panned", "pointermove=flip"] {
+        needs_host(&format!("{plain} {child}"), "0 -60");
+    }
+    let nested = "  scroll width=200 height=80:\n    column width=200 height=300 flex-shrink=0";
+    needs_host(&format!("{}\n{nested}\n{TILE}", port("")), "0 -60");
+    for parent in ["column pan=panned", "column pointerdown=flip"] {
+        needs_host(&inside(parent, &plain), "0 -60");
+    }
+    let cover = |style: &str| {
+        let boxes =
+            format!("{plain}\nbox position=\"absolute\" top=0 left=0 width=200 height=80{style}");
+        inside("box width=200 height=80 position=\"relative\"", &boxes)
+    };
+    needs_host(&cover(""), "0 -60");
+
+    // These do not hold the finger, as in a browser.
+    let strip = "  scroll width=200 height=80 overflow-x=\"auto\" overflow-y=\"hidden\":\n    row:\n      column width=400 height=50 flex-shrink=0";
+    for view in [
+        cover(" pointer-events=\"none\""),
+        inside("column touch-action=\"none\"", &plain),
+        format!("{}\n{strip}\n{TILE}", port("")),
+        format!("{plain} gesture=\"swipe(left)\" swipeleft=flip"),
+        format!(
+            "{}\n  button \"Act\" press=flip width=200 height=80\n{TILE}",
+            port("")
+        ),
+        format!(
+            "{}\n{TILE}",
+            port("overflow-x=\"hidden\" overflow-y=\"visible\"")
+        ),
+    ] {
+        let test = dragged(&view, "0 -60");
+        let ran =
+            test.get("unknown").is_none() && test["failures"].as_array().is_some_and(Vec::is_empty);
+        assert!(ran, "{view}\n{test:#}");
+    }
 }

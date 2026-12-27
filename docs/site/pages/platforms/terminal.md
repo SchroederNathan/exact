@@ -107,6 +107,14 @@ component App:
 
 While a text field has the focus, only Escape and shortcuts with Control or Meta press a button.
 
+An element can also hear keys itself, with [`keydown`](../interactions.md#keyboard). A key goes from the focused element out to the page, or to the page when nothing has the focus:
+
+- An action that takes only the key's name keeps the key from the elements around it.
+- An action that takes the `KeyboardEvent` or calls `preventDefault()` lets it go on.
+- `stopPropagation()` ends the key's way there. Call it when a row and the page around it run the same action.
+
+An open dialog keeps keys from the page behind it.
+
 Which keys reach the app depends on the terminal. Exact asks for the [kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/), which reports each modifier. A terminal without it has these limits:
 
 - Control+Shift+S arrives as Control+S, and presses the button for `Control+S`.

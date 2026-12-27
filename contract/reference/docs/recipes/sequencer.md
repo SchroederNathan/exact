@@ -16,7 +16,8 @@ when the app cannot run. Check a copy with `exact check web`, `exact check ios`
 or `exact check android` for each platform you ship.
 
 To score notes against the take, [read a MIDI keyboard](../../../../modules/AUTHORING.md#read-notes-from-a-midi-keyboard)
-on the same clock. For voice notes,
+on the same clock. To score a voice or an acoustic instrument on Android
+and the web, [hear the microphone](../../../../modules/AUTHORING.md#hear-the-microphone).
+For voice notes,
 [`@exact/media`](../../../../modules/PACKAGES.md#exactmedia) can return a
-finished recording on the web and standalone iOS, Android and macOS. Contract cannot import
-its live `pcmTap` stream. There is no `@exact/media-capture` package.
+finished recording on the web and standalone iOS, Android and macOS.

@@ -213,6 +213,9 @@ pub fn approves(manifest: &Value, name: &str) -> bool {
     if name == local_network::GRANT {
         return service_types(manifest).next().is_some();
     }
+    if name == PROCESS_RUN {
+        return programs(manifest).next().is_some();
+    }
     grant_lines(manifest).any(|line| {
         line == name
             || (ICLOUD_GRANTS.contains(&name) && line.split_whitespace().next() == Some(name))
@@ -224,6 +227,20 @@ pub fn service_types(manifest: &Value) -> impl Iterator<Item = &str> {
     grant_lines(manifest)
         .filter_map(|line| line.strip_prefix(local_network::GRANT)?.strip_prefix(' '))
         .filter(|ty| exact_grants::is_service_type(ty))
+}
+
+/// Lets a module start the programs that the app's grant names, as in `process.run git node`.
+pub const PROCESS_RUN: &str = "process.run";
+/// The module of `exact module install process`.
+pub const PROCESS: &str = "local/process";
+/// The argument that says which program a call starts.
+pub const PROGRAM: &str = "command";
+
+/// The names and absolute paths of the programs that the app may start.
+pub fn programs(manifest: &Value) -> impl Iterator<Item = &str> {
+    grant_lines(manifest)
+        .filter_map(|line| line.strip_prefix(PROCESS_RUN)?.strip_prefix(' '))
+        .flat_map(str::split_whitespace)
 }
 
 fn grant_lines(manifest: &Value) -> impl Iterator<Item = &str> {
@@ -478,6 +495,29 @@ fn provider_files(
     Ok(paths)
 }
 
+/// Why a module that requires `process.run` has no provider for `target`. Only the Linux host
+/// compares a call with the programs that the app grants.
+fn starts_no_program(id: &str, grants: &[GrantSpec], target: Target) -> Option<String> {
+    let requires =
+        |grant: &GrantSpec| matches!(grant, GrantSpec::Capability { name } if name == PROCESS_RUN);
+    if target == Target::Linux || !grants.iter().any(requires) {
+        return None;
+    }
+    let instead = match target {
+        Target::Macos => {
+            "On macOS, start the program from Swift in a module of your own, with `Process`."
+        }
+        Target::Windows => {
+            "On Windows, start the program from Rust in a module of your own, with `std::process::Command`."
+        }
+        _ => "This host cannot start a command-line tool. Run the tool on a server and request its output.",
+    };
+    Some(format!(
+        "`{id}` runs programs on Linux and not on {}. {instead}",
+        target.as_str()
+    ))
+}
+
 fn add_sources(
     root: &Path,
     targets: &[Target],
@@ -493,21 +533,19 @@ fn add_sources(
         let mut refusal = None;
         // A declaration lists every host. Preserve a broken adapter's
         // diagnostic there until the corresponding target is selected.
-        // The adapters of Linux and tvOS do not read them.
-        let mut keyed = schema.streams.iter().filter(|st| !st.args.is_empty());
-        let keyed = keyed.find(|_| matches!(target, Target::Linux | Target::Tvos));
+        // The adapter of tvOS does not read them.
+        let mut keyed = schema.streams.iter().filter(|_| target == Target::Tvos);
+        let keyed = keyed.find(|st| !st.args.is_empty());
         let files = if let Some(st) = keyed {
-            let remedy = match target {
-                Target::Linux => {
-                    "Linux has no streams, so declare a keyed `read` and refresh its resource"
-                }
-                _ => "Replace it with a parameterless revision stream and a keyed `read`",
-            };
             refusal = Some(format!(
-                "`{}` cannot take stream arguments on {}. {remedy}.",
-                st.name,
-                target.as_str()
+                "`{}` cannot take stream arguments on tvos. Replace it with a parameterless revision stream and a keyed `read`.",
+                st.name
             ));
+            vec![]
+        } else if let Some(reason) =
+            starts_no_program(&schema.package_id, &schema.slices[0].grants, target)
+        {
+            refusal = Some(reason);
             vec![]
         } else if let Some((view, command)) = answering.filter(|_| target.is_apple()) {
             refusal = Some(format!(
@@ -519,6 +557,18 @@ fn add_sources(
             match apple::check_background_requirements(&schema.slices[0].grants, target)
                 .and_then(|_| source_files(root, target, consulted))
             {
+                Ok(files)
+                    if target != Target::Windows
+                        && files == [rust::ENTRY]
+                        && schema.package_id == "local/window-capture"
+                        && schema.streams.iter().any(|s| s.name == "windowCapture") =>
+                {
+                    refusal = Some(format!(
+                        "The installed windowCapture stream needs macOS or Windows. Add a provider in modules/window-capture/{}/ or remove the stream on this host.",
+                        target.as_str()
+                    ));
+                    vec![]
+                }
                 Ok(files) => files,
                 Err(reason) if targets.len() > 1 => {
                     refusal = Some(reason);
@@ -559,6 +609,15 @@ fn add_sources(
                     let reads = schema.views.iter().any(|view| view.name == "reading-text");
                     if slug == "reading-text" && reads && target != Target::Web {
                         reason += ". `exact module install` has one for the web. On this host, show the sentence in a `text` without its readings.";
+                    }
+                    let taps = schema.operations.iter().any(|op| op.name == "readMicrophone");
+                    if slug == "microphone" && taps && !matches!(target, Target::Web | Target::Android) {
+                        reason += ". `exact module install` has one for Android and the web. ";
+                        reason += match target {
+                            Target::Ios => "On iOS, `local/midi` hears a keyboard on the clock of the sounds, and `@exact/media` records a finished clip.",
+                            Target::Macos => "On macOS, `@exact/media` records a finished clip.",
+                            _ => "This host has no microphone input.",
+                        };
                     }
                     reason
                 })
@@ -934,12 +993,34 @@ pub const NOTIFICATIONS: &str = "@exact/notifications";
 pub const REMINDER_PATH: &str = "tapUrl";
 pub const REMINDER_TIMES: [&str; 2] = ["at", "daily"];
 
+/// The clipboard writes' options that only some hosts take. The compiler records their presence.
+pub const CLIPBOARD_OPTIONS: [&str; 2] = [clipboard::SENSITIVE, clipboard::EXPIRES_IN];
+
+/// Whether a call that built this substitute passes an option whose presence the compiler records.
+pub fn passes(substitute: &str, option: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(substitute)
+        .is_ok_and(|v| v["declared"][option][0] == true)
+}
+
+/// The substitute of a clipboard write whose record is the text alone. It keeps which options the
+/// calls pass, for target admission.
+pub fn without_clipboard_options(substitute: &str) -> String {
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(substitute) else {
+        return substitute.into();
+    };
+    for part in ["bounds", "schemaWire"] {
+        if let Some(fields) = value.get_mut(part).and_then(|v| v.as_object_mut()) {
+            fields.retain(|name, _| !CLIPBOARD_OPTIONS.contains(&name.as_str()));
+        }
+    }
+    value.to_string()
+}
+
 /// Whether a call of the plan passes this option of `scheduleLocal`.
 pub fn reminds_with(plan: &exact_plan::Plan, option: &str) -> bool {
     plan.modules.iter().any(|m| {
         provider_interface(plan.str(m.package)) == NOTIFICATIONS
-            && serde_json::from_str::<serde_json::Value>(plan.str(m.substitute))
-                .is_ok_and(|v| v["declared"][option][0] == true)
+            && passes(plan.str(m.substitute), option)
     })
 }
 
@@ -1032,10 +1113,10 @@ pub fn standalone_ios_refusals(
 
 /// Send a standard package's call to its linked provider.
 pub fn bind_provider(m: &mut contract_syntax::ModuleDecl) {
-    // The host writes the clipboard itself. A plan keeps one package for each extension, so the
-    // reader needs its own.
+    // The host writes plain text itself. A plan keeps one package for each extension, so the
+    // provider needs its own.
     if m.package == clipboard::PACKAGE_ID {
-        m.extension = "clipboard-read".into();
+        m.extension = "clipboard-calls".into();
     }
     m.package.insert_str(0, "local/");
 }
@@ -1043,7 +1124,12 @@ pub fn bind_provider(m: &mut contract_syntax::ModuleDecl) {
 pub fn bind_native_calls(file: &mut contract_syntax::File, target: &str) {
     for m in &mut file.modules {
         let slice = request_slice(&m.request);
-        if slice.is_some_and(|slice| links_call(&m.package, slice, &m.declared, target)) {
+        // The compiler leaves a write of the text alone to the host.
+        let host_write = (m.package.as_str(), m.declared.as_str(), m.options.len())
+            == (clipboard::PACKAGE_ID, clipboard::WRITE_TEXT, 1);
+        if !host_write
+            && slice.is_some_and(|slice| links_call(&m.package, slice, &m.declared, target))
+        {
             bind_provider(m);
         }
     }
@@ -1084,8 +1170,11 @@ pub fn links_call(package: &str, slice: &str, declared: &str, target: &str) -> b
         (clipboard::PACKAGE_ID, clipboard::CORE, clipboard::READ_TEXT) => {
             matches!(target, "ios" | "macos" | "android" | "linux")
         }
-        (clipboard::PACKAGE_ID, clipboard::CORE, clipboard::WRITE_HTML)
-        | (clipboard::PACKAGE_ID, clipboard::LINK, clipboard::WRITE_URL)
+        (clipboard::PACKAGE_ID, clipboard::CORE, clipboard::WRITE_TEXT) => target == "android",
+        (clipboard::PACKAGE_ID, clipboard::CORE, clipboard::WRITE_HTML) => {
+            matches!(target, "android" | "linux")
+        }
+        (clipboard::PACKAGE_ID, clipboard::LINK, clipboard::WRITE_URL)
         | (clipboard::PACKAGE_ID, clipboard::KINDS, clipboard::CHANGES) => target == "linux",
         (clipboard::PACKAGE_ID, clipboard::DETECT, _) => matches!(target, "ios" | "macos"),
         (webview::PACKAGE_ID, webview::BROWSER, _) => target == "macos",
@@ -1144,6 +1233,16 @@ pub fn browser_provider(
     )
 }
 
+/// Whether the plan's `writeHtml` runs in a linked provider, which calls the native sanitizer.
+pub fn writes_clipboard_html(plan: &exact_plan::Plan) -> bool {
+    plan.modules.iter().any(|m| {
+        let id = plan.str(m.package);
+        id.starts_with("local/")
+            && provider_interface(id) == clipboard::PACKAGE_ID
+            && plan.str(m.declared) == clipboard::WRITE_HTML
+    })
+}
+
 /// Keeps only the calls of the plan. Each carries its own grant, because the calls of one slice
 /// need different ones.
 pub fn clipboard_provider(
@@ -1155,6 +1254,7 @@ pub fn clipboard_provider(
     use clipboard::*;
     let calls = [
         (CORE, READ_TEXT),
+        (CORE, WRITE_TEXT),
         (CORE, WRITE_HTML),
         (LINK, WRITE_URL),
         (KINDS, CHANGES),
@@ -1188,9 +1288,12 @@ pub fn clipboard_provider(
         let grants: BTreeSet<_> = calls.flat_map(|op| op.grants.iter().cloned()).collect();
         slice.grants = grants.into_iter().collect();
     }
-    // Each call reads or replaces the whole clipboard at once, so none waits for another.
+    // Each call reads or replaces the whole clipboard at once, so none waits for another. Android's
+    // calls run on a pool, so its writes do.
     for op in &mut schema.operations {
-        op.resources.clear();
+        if target != Target::Android || op.name == READ_TEXT {
+            op.resources.clear();
+        }
     }
     Ok(schema)
 }

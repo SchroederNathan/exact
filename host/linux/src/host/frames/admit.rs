@@ -134,7 +134,11 @@ pub(super) fn admit(plan: &Plan) -> Result<(), String> {
     let refused = admit::instruction(plan, |ins| match ins.op {
         Opcode::Command => {
             let name = plan.str(StrId(ins.args[0] as u32));
-            (!matches!(name, "focus" | "blur" | "preventDefault")).then_some(name)
+            (!matches!(
+                name,
+                "focus" | "blur" | "preventDefault" | "stopPropagation"
+            ))
+            .then_some(name)
         }
         Opcode::Call => match Stdlib::from_wire(ins.args[0] as u8)? {
             Stdlib::Frame => Some("frame"),

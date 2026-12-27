@@ -1196,7 +1196,8 @@ pub(crate) fn wire(
         script.push_if(selection.range, include_str!("range-frame.js"));
         if selection.metrics {
             let metrics = include_str!("scroll-metrics.js");
-            script.push_str(&crate::page_scroll::select(plan, "page", metrics));
+            let metrics = crate::page_scroll::select(plan, "page", metrics);
+            script.push_str(&crate::events::compact_script(&metrics));
         }
         if selection.lang {
             script.push_str(&crate::focus::language(covers));

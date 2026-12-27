@@ -434,6 +434,7 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
             include_str!("../swift/DeferredDisplays.swift"),
             include_str!("../swift/NoInspectorReader.swift"),
             headers,
+            include_str!("../../../apple/list-placement/GroupedTitle.swift"),
             include_str!("../swift/GroupedLines.swift"),
             include_str!("../swift/DocumentMotion.swift"),
             include_str!("../swift/Applier.swift"),

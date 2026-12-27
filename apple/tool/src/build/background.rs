@@ -76,7 +76,11 @@ pub(in crate::build) fn prepare(
         .filter(|name| !handler_names.contains(*name))
         .map(|name| (*name).to_owned())
         .collect();
-    exact_js_ibex::IbexAppCarrier::verify_partition(plan, bytes, &other_sources).map_err(|e| {
+    // A wake runs the handler in a carrier of its own, which has the app's secret store and no
+    // HTTP transport.
+    reject_if!(exact_js_ibex::fetch_grants(bytes).is_ok_and(|grants| !grants.is_empty()) =>
+        "background_tasks cannot run an app.ts that imports `exact:http`, because a background wake sends no requests from app.ts. Remove the import, or remove background_tasks from app.json");
+    exact_js_ibex::IbexAppCarrier::verify_keeping(plan, bytes, &other_sources).map_err(|e| {
         format!("background_tasks bundled `app.ibc` failed export verification: {e}")
     })?;
     Ok(tasks)

@@ -9,6 +9,8 @@ const BROWSER: &[&str] = &[
     "disablepictureinpicture=off",
     "preservesPitch=false",
     "playbackVisibilityThreshold=0.5",
+    "startTime=1",
+    "endTime=2",
 ];
 
 const PLAYER: &[&str] = &[
@@ -26,8 +28,10 @@ const PLAYER: &[&str] = &[
 fn check(host: &str, options: &[&str]) -> Envelope {
     let mut source = String::from("component App:\n  state off = false\n  view:\n    column:\n");
     for option in options {
+        // A part of the file has no controls.
+        let controls = !option.contains("Time=") || option.contains("currentTime");
         source.push_str(&format!(
-            "      video src=\"https://example.com/movie.mp4\" controls=true width=320 height=180 {option}\n"
+            "      video src=\"https://example.com/movie.mp4\" controls={controls} width=320 height=180 {option}\n"
         ));
     }
     run(

@@ -222,6 +222,10 @@ internal class NativeAffine2D {
         ty += b * dx + d * dy
     }
 
+    /** Move by the offset of [scroller]. The canvas scrolls by whole pixels, so a [density] rounds the offset to them. */
+    fun preScroll(scene: SceneState, scroller: SceneNode, density: Float) =
+        preTranslate(-wholePixels(scroller.scrollX, density), -wholePixels(scene.shownScrollY(scroller), density))
+
     fun preScale(sx: Float, sy: Float, px: Float, py: Float) {
         preTranslate(px, py)
         a *= sx
@@ -600,6 +604,7 @@ internal fun collectNativeViewPaintOrderGeometry(
  * Project a `KIND_NATIVE_VIEW` node through ancestor transforms, center pivots, scroll offsets,
  * and clips matching `ExactCanvasView`. Uses `node.inert` directly from `Snapshot::authored_inert(id)`
  * so active modal sheets escape authored inert ancestors; cover-root `isCovered` returns `null`.
+ * A [density] rounds scroll offsets as the canvas does.
  */
 internal fun projectNativeViewGeometryCore(
     scene: SceneState,
@@ -608,6 +613,7 @@ internal fun projectNativeViewGeometryCore(
     hiddenReorderRowId: Int = 0,
     viewHeightDp: Float = 0f,
     viewWidthDp: Float = 0f,
+    density: Float = 0f,
     transformFor: (Int) -> GestureController.TransformState? = { null },
 ): NativeViewProjection? {
     val unprojectable = node.kind != KIND_NATIVE_VIEW ||
@@ -714,7 +720,7 @@ internal fun projectNativeViewGeometryCore(
         }
         if (p.isScrollable) {
             addClipRect(0f, 0f, p.shownWidth, pH)
-            m.preTranslate(-p.scrollX, -scene.shownScrollY(p))
+            m.preScroll(scene, p, density)
         } else if (p.clipEnabled) {
             addClipRect(p.clipX, p.clipY, p.clipX + p.shownClipW, p.clipY + p.shownClipH)
         }

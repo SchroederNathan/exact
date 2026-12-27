@@ -195,7 +195,7 @@ pub fn select_simulator(
             .collect();
         if sub.is_empty() {
             return Selection::NotFound(format!(
-                "no available iOS 16+ simulator matches `{raw}`; run `xcrun simctl list devices available`"
+                "no available iOS 16+ simulator matches `{raw}`. These are available:"
             ));
         }
         sub.sort_by(|a, b| cmp_human(a, b, remembered));
@@ -332,7 +332,8 @@ pub fn boot_and_raise(sim: &HumanSimulator) -> Result<()> {
         if let Err(err) = simulator::simctl(&["boot", &sim.udid]) {
             reject_if!(!err.to_string().contains("current state: Booted") => err);
         }
-        simulator::simctl(&["bootstatus", &sim.udid, "-b"])?;
+        let boot = || simulator::simctl(&["bootstatus", &sim.udid, "-b"]);
+        crate::stage("starting the Simulator", boot)?;
     }
     if std::env::var_os("EXACT_SHOW_SIMULATOR").as_deref() != Some(std::ffi::OsStr::new("0")) {
         let opened = Command::new("open")
@@ -368,16 +369,18 @@ pub fn launch_bundle(
     url: &str,
 ) -> Result<Option<u32>> {
     let bundle = bundle.to_str().ok_or("stamped bundle path is not UTF-8")?;
-    simulator::simctl(&["install", &sim.udid, bundle])?;
-    let stdout = simulator::simctl(&[
-        "launch",
-        "--terminate-running-process",
-        &sim.udid,
-        identifier,
-        "--interactive",
-        "--url",
-        url,
-    ])?;
+    let stdout = crate::stage("installing and opening the app", || {
+        simulator::simctl(&["install", &sim.udid, bundle])?;
+        simulator::simctl(&[
+            "launch",
+            "--terminate-running-process",
+            &sim.udid,
+            identifier,
+            "--interactive",
+            "--url",
+            url,
+        ])
+    })?;
     Ok(parse_launch_pid(&stdout))
 }
 

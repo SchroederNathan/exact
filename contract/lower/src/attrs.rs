@@ -1,10 +1,10 @@
 //! Attribute-to-binding/handler lowering for [`Lowerer`].
 
 use crate::{
-    err, expr, fields, lint, native, prop_row, shorthands, style_row, svg, symbols, tags, values,
-    FontUse, LowerError, Lowerer,
+    err, expr, fields, lint, native, prop_row, shorthands, sites::DragPath, style_row, svg,
+    symbols, tags, values, FontUse, LowerError, Lowerer,
 };
-use contract_syntax::{Attr, Expr};
+use contract_syntax::{Attr, BinOp, Expr, TemplatePart};
 use contract_types::{Scope, Ty};
 use exact_kernel_style::StyleId;
 use exact_plan::{asm::Asm, BindingsRow, Code, EventKind};
@@ -127,6 +127,49 @@ fn is_string_list(ty: &Ty) -> bool {
     matches!(ty, Ty::List(t) | Ty::BoundedList(t, _) if matches!(**t, Ty::String | Ty::Unknown))
 }
 
+/// The paths that `files` can hold, as far as the source says them.
+fn drag_paths(files: &Expr, found: &mut Vec<DragPath>) {
+    let (text, whole) = match files {
+        Expr::Str(s, _) => (s, true),
+        Expr::Template(parts, _) => match &parts[..] {
+            [TemplatePart::Text(s), rest @ ..] => (s, rest.is_empty()),
+            _ => return,
+        },
+        Expr::List(items, _) => return items.iter().for_each(|item| drag_paths(item, found)),
+        Expr::Ternary(_, a, b, _) => {
+            drag_paths(a, found);
+            return drag_paths(b, found);
+        }
+        Expr::Match { some, none, .. } => {
+            drag_paths(some, found);
+            return drag_paths(none, found);
+        }
+        Expr::EnumMatch { arms, .. } => {
+            return arms.iter().for_each(|arm| drag_paths(&arm.body, found));
+        }
+        // `"app:/data/" + name`
+        Expr::Binary(BinOp::Add, start, ..) => {
+            let first = found.len();
+            drag_paths(start, found);
+            return found[first..]
+                .iter_mut()
+                .for_each(|path| path.whole = false);
+        }
+        Expr::Call(name, args, _) => match (name.as_str(), &args[..]) {
+            ("map", [_, Expr::Arrow { body, .. }]) => return drag_paths(body, found),
+            ("filter" | "sortBy", [list, ..]) => return drag_paths(list, found),
+            _ => return,
+        },
+        Expr::Let { body, .. } | Expr::Typed(body, ..) => return drag_paths(body, found),
+        _ => return,
+    };
+    found.push(DragPath {
+        text: text.clone(),
+        whole,
+        span: files.span(),
+    });
+}
+
 impl Lowerer<'_> {
     fn encode_drag_list(
         &mut self,
@@ -238,6 +281,10 @@ impl Lowerer<'_> {
                 );
             }
             seen.push(prop);
+            if let (TransferFiles, Some(sites)) = (prop, &mut self.sites) {
+                sites.drag_files.push(value.span());
+                drag_paths(value, &mut sites.drag_paths);
+            }
             let code = if matches!(prop, TransferPictures | TransferFiles | TransferNames) {
                 let (mut asm, mut depth) = (Asm::new(), locals);
                 let ty = expr::compile(self, &mut asm, value, scope, &mut depth)?;
@@ -290,6 +337,23 @@ impl Lowerer<'_> {
             "bind" if tag == "list" => {
                 handlers.push((EventKind::Change, self.bind_selection(a)?, vec![]));
                 return Ok(());
+            }
+            "delete" if tag == "list" => {
+                if let Some(own) = siblings.iter().find(|a| a.name == "aria-selected") {
+                    return err(
+                        "lower-attr-tag",
+                        "The `bind` of this list says which rows are selected. Remove `aria-selected`.",
+                        own.span,
+                    );
+                }
+                let held = self.holds_selection(a, siblings, scope)?;
+                let (held, _) = self.typed_code(&held, scope, locals)?;
+                bindings.push(prop_row(
+                    exact_kernel_style::PropId::AccessibilitySelected,
+                    held,
+                    crate::IMPLIED,
+                ));
+                return self.handler(tag, "delete", None, a, scope, locals, handlers);
             }
             "keep-mounted" => return self.bind_keep_mounted(a, scope, locals, bindings),
             "-exact-sizing-titles" => {

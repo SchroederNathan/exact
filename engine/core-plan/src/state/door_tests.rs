@@ -791,7 +791,11 @@ component App
     let mut prepare = || {
         host.changed(false);
         session
-            .prepare_geometry(&mut host, || (Default::default(), None, false))
+            .prepare_geometry(
+                &mut host,
+                || (Default::default(), None, false),
+                |_, _| [0.; 2],
+            )
             .unwrap();
     };
     prepare();

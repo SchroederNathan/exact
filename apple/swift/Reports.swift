@@ -112,7 +112,10 @@ extension SessionView: UIScrollViewDelegate {
     let origin = CGFloat(max(0, min(axis.maximum, start + offset)) - axis.inset)
     var next = scroll.contentOffset
     if axis.across { next.x = origin } else { next.y = origin }
-    if next != scroll.contentOffset { scroll.setContentOffset(next, animated: false) }
+    if next != scroll.contentOffset {
+      endRevealTravel(scroll)
+      scroll.setContentOffset(next, animated: false)
+    }
   }
 
   // Sample once after layout because the first delegate call can already be a jump.
@@ -150,6 +153,7 @@ extension SessionView: UIScrollViewDelegate {
     let id = UInt32(clamping: scroll.tag)
     guard views[id] === scroll else { return }
     interruptEndReveal(scroll)
+    endRevealTravel(scroll)
     beginSnapDrag(self, scroll)
     (scroll as? CompletionScroll)?.requestedAnimation = false
     reports.scrollingToTop.remove(id)
@@ -186,6 +190,7 @@ extension SessionView: UIScrollViewDelegate {
     let id = UInt32(clamping: scroll.tag)
     guard views[id] === scroll else { return false }
     interruptEndReveal(scroll)
+    endRevealTravel(scroll)
     guard revealListStartHook(self, scroll) else { return false }
     if scroll.contentOffset.y + scroll.adjustedContentInset.top > 0 {
       reports.scrollingToTop.insert(id)
@@ -460,4 +465,5 @@ private func beginSnapDrag(_: some UIView, _: UIScrollView) {}
 private func moveIntersections(_: some UIView, _: UInt32?) {}
 private func endRevealActive(_: some UIScrollView) -> Bool { false }
 private func interruptEndReveal(_: some UIScrollView) {}
+private func endRevealTravel(_: some UIScrollView) {}
 private func resetListSelection(_: some UIView) {}

@@ -1342,3 +1342,24 @@ fn a_multiple_select_takes_its_choices_from_its_options() {
         .replace("ids.includes(f.id)", "id == f.id");
     assert!(!publish("one-of-several", &one, false).contains("attachChoices"));
 }
+
+#[test]
+fn an_input_publishes_its_suggestions_as_a_datalist() {
+    let source = include_str!("fixtures/suggestions.contract");
+    let html = publish("suggestions", source, true);
+    for list in ["goals", "fruits"] {
+        assert!(html.contains(&format!(" list=\"{list}\"")), "{html}");
+        let mut tags = (html.split("<datalist").skip(1)).map(|n| n.split_once('>').unwrap().0);
+        let tag = tags.find(|tag| tag.contains(&format!(" id=\"{list}\"")));
+        let tag = tag.expect(list);
+        assert!(!tag.contains("style") && !tag.contains("class"), "{tag}");
+    }
+    let (_, goals) = html.split_once(" id=\"goals\"").unwrap();
+    let (goals, _) = goals.split_once("</datalist>").unwrap();
+    assert_eq!(goals.matches("<option").count(), 5, "{goals}");
+    // Suggestions that nothing changes need no script.
+    let fixed = source.split("      input list=").next().unwrap();
+    let fixed = fixed.replace("bind=goal", "value=15");
+    let html = publish("suggestions-static", &fixed, false);
+    assert!(!html.contains("<script") && html.contains("<datalist"));
+}

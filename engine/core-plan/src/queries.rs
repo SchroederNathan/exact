@@ -314,6 +314,22 @@ pub fn app_sources(plan: &Plan) -> Vec<String> {
     app_source_names(plan).map(String::from).collect()
 }
 
+/// Every name a `{secret:name}` header of the plan's requests uses. The account door keeps
+/// these, so `exact:secrets` cannot take them.
+pub fn secret_header_names(plan: &Plan) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for row in &plan.fetches {
+        for (_, value) in plan.fetch_parts(row.headers) {
+            for rest in value.split("{secret:").skip(1) {
+                if let Some((name, _)) = rest.split_once('}') {
+                    names.insert(name.into());
+                }
+            }
+        }
+    }
+    names
+}
+
 /// Whether `plan` declares any app source rows needing a call carrier.
 pub fn has_app_sources(plan: &Plan) -> bool {
     app_source_names(plan).next().is_some()

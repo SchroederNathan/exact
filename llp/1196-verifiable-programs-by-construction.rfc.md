@@ -186,6 +186,7 @@ Larger post-M2 tracks requiring trials or corpus-wide migrations—a persistent-
 3. **Honest conditional receipts (`V13`, `LLP 1194` D2):**
    - Every receipt lists each assumed protocol (`verified assuming protocol <pkg>@<ver> (<binding>)`) in its trust base.
    - Reaching a module/actor without a qualified E12 L0/L1 double records a `not-proven` `protocol-coverage` claim that names the missing package (LLP 1194 D2.1)—never claiming unconditional verification of Swift, Kotlin, or JS bodies.
+   - A package is in scope when the compiled app calls it from Contract or `app.ts`, shows its view, draws its surface or hears its event, even if the walk stops before that use. A package imported for its types alone needs no double. If its interface declares operations or a surface, the receipt names it on a line of its own.
    - (`store/collection-slice/` is retired per `LLP 1207` D4, with the outbox and effective-row overlay moved into `sync/` by `LLP 1203` D1; `store/faults/` remains outside `LLP 1196`'s scope and `Governs`, and crash-recovery qualification stays outside `LLP 1196`.)
 
 **Seeded-fault checks (W1).**

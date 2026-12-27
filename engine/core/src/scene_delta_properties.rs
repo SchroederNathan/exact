@@ -222,6 +222,11 @@ impl Properties {
     pub fn style_choice_pair(&self, field: u16) -> Option<[u32; 2]> {
         self.0.as_ref()?.read(|f| f.entry::<[u32; 2], 3>(field))
     }
+    #[cfg(exact_moved_rows)]
+    pub(super) fn moved(&self, was: &Self, field: u16) -> Option<[[u32; 2]; 2]> {
+        let (now, was) = (self.0.as_ref()?, was.0.as_ref()?);
+        now.read(|now| was.read(|was| now.moved(was, field)))
+    }
     pub fn carried(&self) -> Option<Rc<dyn columns::Set>> {
         self.0.as_ref()?.read(columns::held)
     }
@@ -519,6 +524,11 @@ impl Field {
             ordinal,
             property: u8::try_from(p.0).ok()? | u8::from(written) << 7,
         })
+    }
+
+    /// Adjacent style bindings of a row settle its cascade once.
+    pub fn styles(self) -> bool {
+        matches!(self, Self::Style(..) | Self::Border { .. })
     }
 
     /// A refused text or lookup-name binding clears the value. Any other

@@ -604,20 +604,19 @@ fn windows_prepares_dex_from_host_jars_in_private_storage() {
 
 #[test]
 fn seeded_kotlin_omissions_match_the_plain_hybrid_builder() {
-    let build = include_str!("../../../../hybrid/build.sh")
-        .replace('\r', "")
-        .replace("\\\n", " ");
-    let expected: HashSet<_> = build
-        .lines()
-        .filter_map(|line| line.trim_start().strip_prefix("rm -f "))
-        .flat_map(str::split_whitespace)
-        .filter_map(|arg| {
-            let path = arg.trim_matches('"');
-            path.strip_prefix("$stage/classes/exact/android/")
-                .unwrap_or(path)
-                .strip_suffix(".class")
-        })
-        .collect();
+    let common = include_str!("../../../../hybrid/compile/compile-only.txt");
+    let mut previous = "";
+    for path in common.lines() {
+        assert!(path > previous, "duplicate or out of order: {path}");
+        previous = path;
+        let stem = path.strip_suffix(".class").unwrap();
+        for part in stem.split('/') {
+            assert!(
+                !part.is_empty() && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'),
+                "{path}"
+            );
+        }
+    }
     let tmp = tempfile::tempdir().unwrap();
     let src = tmp.path();
     let field = src.join("FieldCommandsStub.kt");
@@ -630,7 +629,78 @@ fn seeded_kotlin_omissions_match_the_plain_hybrid_builder() {
     let staged = Features::default().kotlin_sources(src, src).unwrap();
     assert!(staged.iter().all(|path| path.is_file()));
     let omitted = || compile_only_classes(src).collect::<HashSet<_>>();
+    // Read the shell's literal paths even on hosts without a shell. An
+    // additional removal must be noticed even if no fixture emits that class.
+    let build = include_str!("../../../../hybrid/build.sh");
+    let products = include_str!("../../../../hybrid/host-products.sh");
+    let commands = [build, products]
+        .join("\n")
+        .replace('\r', "")
+        .replace("\\\n", " ");
+    let conditional: HashSet<_> = commands
+        .lines()
+        .map(str::trim_start)
+        .filter(|line| line.starts_with("rm -f ") || line.starts_with("set -- "))
+        .flat_map(str::split_whitespace)
+        .filter_map(|arg| {
+            let path = arg.trim_matches('"');
+            path.strip_prefix("$stage/classes/exact/android/")
+                .unwrap_or(path)
+                .strip_suffix(".class")
+        })
+        .collect();
+    let expected: HashSet<_> = common
+        .lines()
+        .map(|path| path.strip_suffix(".class").unwrap())
+        .chain(conditional.iter().copied())
+        .collect();
     assert_eq!(omitted(), expected);
+    #[cfg(unix)]
+    for enabled in [false, true] {
+        let stage = tempfile::tempdir().unwrap();
+        let classes = stage.path().join("classes/exact/android");
+        let keep = ["ExactActivity", "TextLanguageKt", "images/ImageSizes"];
+        for name in expected.iter().copied().chain(keep) {
+            let path = classes.join(format!("{name}.class"));
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, []).unwrap();
+        }
+        let start = build
+            .find(r#". "$root/android/hybrid/host-products.sh""#)
+            .unwrap();
+        let (host, _) = build[start..].split_once("\nif host_dex load;").unwrap();
+        let bit = u8::from(enabled);
+        let probe = format!(
+            r#"root=$1 stage=$2 nv_stage=$2/modules
+world_game="" android_jar="" kotlin_stdlib=""
+has_frame_tabs=0 has_local_calls=0
+has_image_sizes={bit} has_frames={bit} has_placement={bit}
+has_field_commands={bit} has_list_reveals={bit} has_native_views={bit}
+{host}
+compile_kotlin() {{ :; }}
+compile_host
+unzip -q "$stage/app-classes.jar" -d "$stage/archive"
+"#
+        );
+        let result = Command::new("/bin/sh")
+            .args(["-eu", "-c", &probe, "sh"])
+            .arg(crate::workspace().unwrap())
+            .arg(stage.path())
+            .status()
+            .unwrap();
+        assert!(result.success());
+        let classes = stage.path().join("archive/exact/android");
+        for name in &expected {
+            assert_eq!(
+                classes.join(format!("{name}.class")).try_exists().unwrap(),
+                enabled && conditional.contains(name),
+                "{name}, features enabled = {enabled}"
+            );
+        }
+        for name in keep {
+            assert!(classes.join(format!("{name}.class")).is_file(), "{name}");
+        }
+    }
 
     fs::remove_file(frame).unwrap();
     assert!(!omitted().contains("ExactFrameHost"));

@@ -918,6 +918,23 @@ fn account_product_accepts_bundled_typescript_and_images_together() {
     assert!(super::selected(app.path()).unwrap_err().contains("welcome"));
 }
 
+#[test]
+fn an_account_collection_cannot_keep_secrets_from_app_ts() {
+    let app = account_app_with(&[
+        ("  resource account =", "  resource greeting = welcome() as shape Profile else empty(subject=\"\")\n  resource account ="),
+        ("      button \"Sign in\"", "      text greeting.subject\n      button \"Sign in\""),
+    ]);
+    let source = r#"import {read} from "exact:secrets";
+export const grants = "secret.keep totp.entries";
+export async function welcome() { return {subject: await read("totp.entries") === null ? "" : "kept"} }"#;
+    fs::write(app.path().join("app.ts"), source).unwrap();
+    let refused = super::selected(app.path()).unwrap_err();
+    assert!(
+        refused.contains("account collection cannot load `exact:secrets`"),
+        "{refused}"
+    );
+}
+
 /// A sign-in app that keeps files of the account from `app.ts`.
 fn files_app(edits: &[(&str, &str)]) -> tempfile::TempDir {
     let mut all = vec![
@@ -1136,6 +1153,11 @@ fn account_composition_selects_only_available_entries() {
             "input=typeTitle",
             "compositionend=typeTitle",
             "compositionend",
+        ),
+        (
+            "input=typeTitle",
+            "input=typeTitle compositionstart=typeTitle",
+            "compositionstart",
         ),
     ] {
         let app = account_app_with(&[(from, to)]);

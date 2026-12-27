@@ -137,7 +137,7 @@ export async function countFiles(): Promise<number> {
 }
 
 #[test]
-fn seeded_window_capture_requires_its_own_grant_on_macos() {
+fn seeded_window_capture_requires_its_own_grant_on_macos_and_windows() {
     let tmp = tempfile::tempdir().unwrap();
     let app = tmp.path();
     let manifest = app.join("app.json");
@@ -154,14 +154,30 @@ fn seeded_window_capture_requires_its_own_grant_on_macos() {
     let check = |host: &str| exact_cli::run(&["check".into(), host.into()], app);
     doc["grants"] = serde_json::json!(["device.screen-capture"]);
     fs::write(&manifest, doc.to_string()).unwrap();
-    let out = check("macos");
-    assert_ne!(out.verdict, Verdict::Pass);
-    assert!(format!("{:?}", out.findings).contains("device.window-capture"));
+    for host in ["macos", "windows"] {
+        let out = check(host);
+        assert_ne!(out.verdict, Verdict::Pass, "{host}");
+        assert!(
+            format!("{:?}", out.findings).contains("device.window-capture"),
+            "{host}: {:?}",
+            out.findings
+        );
+    }
     doc["grants"] = serde_json::json!(["device.window-capture"]);
     fs::write(&manifest, doc.to_string()).unwrap();
-    let out = check("macos");
-    assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
-    assert_ne!(check("ios").verdict, Verdict::Pass);
+    for host in ["macos", "windows"] {
+        let out = check(host);
+        assert_eq!(out.verdict, Verdict::Pass, "{host}: {:?}", out.findings);
+    }
+    for host in ["linux", "ios", "web", "android"] {
+        let out = check(host);
+        let why = format!("{:?}", out.findings);
+        assert!(why.contains("window-capture"), "{host}: {why}");
+        if host != "web" {
+            assert!(why.contains("macOS or Windows"), "{host}: {why}");
+        }
+        assert_ne!(out.verdict, Verdict::Pass, "{host}");
+    }
 }
 
 #[test]
@@ -686,6 +702,90 @@ fn installed_audio_and_midi_check_on_each_playback_host() {
 }
 
 #[test]
+fn an_installed_microphone_checks_on_android_and_the_web() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path();
+    let write = |name: &str, text: &str| fs::write(app.join(name), text).unwrap();
+    let run = |arguments: &str| {
+        let arguments: Vec<_> = arguments.split(' ').map(String::from).collect();
+        let out = exact_cli::run(&arguments, app);
+        let said = format!("{:?} {}", out.findings, out.result);
+        (out.verdict == Verdict::Pass, said)
+    };
+    write(
+        "app.json",
+        r#"{"app":{"id":"example.clap","name":"Clap"},"android":{"permissions":["android.permission.RECORD_AUDIO"]}}"#,
+    );
+    write("samples.json", r#"["AAA="]"#);
+    for module in ["audio", "microphone"] {
+        let (passed, said) = run(&format!("module install {module}"));
+        assert!(passed, "{said}");
+    }
+    write(
+        "app.contract",
+        include_str!("../../../modules/schema/src/local/install/microphone/clap-along.contract"),
+    );
+    write(
+        "app.ts",
+        include_str!("../../../modules/schema/src/local/install/microphone/clap-along.ts"),
+    );
+    for host in ["android", "web"] {
+        let (passed, said) = run(&format!("check {host}"));
+        assert!(!passed && said.contains("media.microphone"), "{said}");
+    }
+    let manifest = fs::read_to_string(app.join("app.json")).unwrap();
+    let mut manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+    manifest["grants"] = serde_json::json!(["media.microphone"]);
+    write("app.json", &manifest.to_string());
+    for host in ["android", "web"] {
+        let (passed, said) = run(&format!("check {host}"));
+        assert!(passed, "{host}: {said}");
+    }
+    for (host, works) in [
+        ("ios", "On iOS, `local/midi` hears a keyboard"),
+        ("macos", "On macOS, `@exact/media` records a finished clip."),
+        ("windows", "This host has no microphone input."),
+        ("linux", "This host has no microphone input."),
+    ] {
+        let (passed, said) = run(&format!("check {host}"));
+        assert!(
+            !passed && said.contains("Remove `local/microphone`"),
+            "{host}: {said}"
+        );
+        assert!(
+            said.contains("has one for Android and the web"),
+            "{host}: {said}"
+        );
+        assert!(said.contains(works), "{host}: {said}");
+    }
+
+    // At 8000 samples in a second, the only loud one of these three comes 0.125 ms after the first.
+    write(
+        "app.test.contract",
+        r#"test "a clap gets its place in the take":
+  answer call "openMicrophone" with "granted"
+  answer call "scheduleSounds" with 1
+  answer call "transportTime" with {"take": 1, "timeMs": 0, "startClockMs": null}
+  answer call "readMicrophone" with {"samples": "AAAAAM3MTD8AAAAA", "sampleRate": 8000, "clockMs": 9812.25, "repeated": 0, "missed": 0, "state": "listening"}
+  tap "Play"
+  tap "Listen"
+  clock +50
+  expect text "status" == "listening"
+  expect tree missing "clap-0"
+  answer call "transportTime" with {"take": 1, "timeMs": 60, "startClockMs": 9300}
+  answer call "readMicrophone" with {"samples": "", "sampleRate": 8000, "clockMs": null, "repeated": 0, "missed": 5, "state": "paused"}
+  clock +50
+  expect text "clap-0" == "Clap at 512 ms"
+  expect tree missing "clap-1"
+  expect text "status" == "Samples missed: 5"
+  expect no failures
+"#,
+    );
+    let (passed, said) = run("test");
+    assert!(passed, "{said}");
+}
+
+#[test]
 fn installed_documents_edit_a_file_and_a_folder_on_android_alone() {
     let tmp = tempfile::tempdir().unwrap();
     let app = tmp.path();
@@ -761,4 +861,70 @@ test "a folder is listed and kept":
     );
     let (passed, said) = run(&["test"]);
     assert!(passed, "{said}");
+}
+
+/// The page of the guide. `exact-linux` runs it too.
+#[test]
+fn the_process_module_checks_for_linux_and_compares_each_program_with_the_grant() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path();
+    let write = |grants: &str| {
+        let manifest = format!(
+            r#"{{"app":{{"id":"example.site","name":"Site"}},"packages":["local/process"],"grants":[{grants}]}}"#
+        );
+        fs::write(app.join("app.json"), manifest).unwrap();
+    };
+    fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"example.site","name":"Site"}}"#,
+    )
+    .unwrap();
+    let install = ["module", "install", "process"].map(String::from);
+    let out = exact_cli::run(&install, app);
+    assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
+    let guide = include_str!("../../../modules/AUTHORING.md");
+    let (_, section) = guide.split_once("## Run a command-line tool\n").unwrap();
+    let (_, page) = section.split_once("```contract\n").unwrap();
+    let (page, _) = page.split_once("```").unwrap();
+    let ran = include_str!("../../../modules/schema/src/local/install/process/build.contract");
+    assert_eq!(page, ran);
+    let check = |page: &str, host: &str| {
+        fs::write(app.join("app.contract"), page).unwrap();
+        let out = exact_cli::run(&["check".into(), host.into()], app);
+        (out.verdict == Verdict::Pass, format!("{:?}", out.findings))
+    };
+    for (grants, remedy) in [
+        ("", "as in `process.run git node`"),
+        (r#""process.run""#, "as in `process.run git node`"),
+        (r#""process.run git""#, "Add `node` to `process.run git`"),
+        (r#""process.run node""#, "Add `git` to `process.run node`"),
+        (
+            r#""process.run node","process.run /usr/bin/git""#,
+            "Add `git` to",
+        ),
+    ] {
+        write(grants);
+        let (passed, said) = check(page, "linux");
+        assert!(!passed && said.contains(remedy), "{grants}: {said}");
+    }
+    write(r#""process.run git","process.run node""#);
+    let (passed, said) = check(page, "linux");
+    assert!(passed, "{said}");
+    let computed = page.replace(r#"command="git""#, r#"command=folder + "/git""#);
+    assert_ne!(computed, page);
+    let (passed, said) = check(&computed, "linux");
+    assert!(passed, "{said}");
+    for (host, instead) in [
+        ("macos", "with `Process`"),
+        ("windows", "with `std::process::Command`"),
+        ("ios", "on a server"),
+        ("android", "on a server"),
+        ("web", "on a server"),
+    ] {
+        let (passed, said) = check(page, host);
+        assert!(
+            !passed && said.contains("runs programs on Linux") && said.contains(instead),
+            "{host}: {said}"
+        );
+    }
 }

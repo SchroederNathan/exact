@@ -30,6 +30,8 @@ final class MacWakeHost {
   private var armedAt: Double?
   private var armedVisible = false
   private var armedToken: OpaquePointer?
+  /// The frame interval that the session's engine has. Zero while its window is hidden.
+  private var frameMs = 0.0
 
   init(framePaced: Bool = false) {
     self.framePaced =
@@ -118,6 +120,15 @@ final class MacWakeHost {
     .microseconds(Self.clampedMicros(armedVisible ? min(leeway, 500) : leeway, minimum: 100))
   }
 
+  /// Tell the engine how long a frame of `screen` is. Returns whether that changed.
+  private func presentFrames(_ session: UnsafeMutableRawPointer, _ screen: NSScreen?) -> Bool {
+    let rate = screen?.maximumFramesPerSecond ?? 0
+    let interval = rate > 0 ? 1000 / Double(rate) : 0
+    guard interval != frameMs, presentAppFrames(session, interval) else { return false }
+    frameMs = interval
+    return true
+  }
+
   func rearm(_ host: SessionView, queued: Bool = false) {
     guard let session = host.session else { return cancel() }
     var at = 0.0
@@ -131,6 +142,10 @@ final class MacWakeHost {
     }
     observeWindow(host)
     let visible = host.window.map { window in window.occlusionState.contains(.visible) } ?? false
+    if framePaced, presentFrames(session, visible ? host.window?.screen : nil) {
+      if let token { releaseAppDeadlineArm(token) }
+      return rearm(host, queued: queued)
+    }
     let delayMs = max(0, at - now)
     let wantLink = framePaced && visible && delayMs <= 25.0
     if let prevAt = armedAt, abs(prevAt - at) < 0.01,

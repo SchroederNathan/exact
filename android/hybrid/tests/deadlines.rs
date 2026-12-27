@@ -90,6 +90,58 @@ component App
 "##;
 
 #[test]
+fn a_frame_timer_wakes_on_each_frame_of_a_120_hz_display() {
+    let source = TIMER_APP.replace("every(250, tick)", "every(frame, tick)");
+    let mut session = Session::boot(
+        &compile_plan(&source),
+        1,
+        viewport(),
+        SafeAreaInsets::default(),
+        FixedMeasure,
+    )
+    .unwrap();
+    session.set_test_clock_ms(0.0);
+    let beat = session.next_deadline().expect("the 60 Hz beat");
+    assert_eq!((beat.at_ms, beat.frame_ms), (1000.0 / 60.0, 0.0));
+
+    let frame_ms = 1000.0 / 120.0;
+    assert!(!session.present_frames(-1.0));
+    assert!(session.present_frames(frame_ms));
+    let mut mirror = Mirror::default();
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    let count = mirror.by_test_id("count").unwrap();
+    // The first beat is two frames after the timer arms. Each later frame has one.
+    for frame in 1..=20 {
+        let now = f64::from(frame) * frame_ms;
+        let wake = session.next_deadline().expect("the next frame");
+        assert_eq!(wake.frame_ms, frame_ms);
+        session.set_test_clock_ms(now);
+        let outcome = session.wake_deadline(wake.token, now as u64);
+        if frame == 1 {
+            assert_eq!(outcome, WakeOutcome::Ignored);
+            continue;
+        }
+        assert_eq!(outcome, WakeOutcome::Ran, "frame {frame}");
+        mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+        assert_eq!(mirror.nodes[&count].text, format!("Count: {}", frame - 1));
+    }
+
+    // A turn that ends within its frame waits for the next one. A longer turn does not.
+    let ran = 20.0 * frame_ms;
+    for (turn, paced) in [(0.9, true), (1.1, false)] {
+        session.set_test_clock_ms(ran + turn * frame_ms);
+        let wake = session.next_deadline().unwrap();
+        assert_eq!((wake.delay_ms, wake.frame_ms > 0.0), (0.0, paced));
+    }
+    // The display paces it again once a turn fits.
+    let late = ran + 1.1 * frame_ms;
+    let wake = session.next_deadline().unwrap();
+    let outcome = session.wake_deadline(wake.token, late as u64);
+    assert_eq!(outcome, WakeOutcome::Ran);
+    assert_eq!(session.next_deadline().unwrap().frame_ms, frame_ms);
+}
+
+#[test]
 fn repeating_every_timer_ticks_skips_stalled_beats_cancels_and_resumes_cleanly() {
     let plan = compile_plan(TIMER_APP);
     let mut session = Session::boot(
@@ -383,6 +435,7 @@ fn android_deadline_wake_source_contracts_p9_selection_and_line_caps_hold() {
         "if (armedAtMs == atMs && pendingRunnable != null)",
         "computeFireAtUptimeMs",
         "HandlerThread(\"ExactClock\")",
+        "Choreographer.getInstance().postFrameCallback",
         "OUTCOME_REFUSED",
     ] {
         assert!(
@@ -397,7 +450,7 @@ fn android_deadline_wake_source_contracts_p9_selection_and_line_caps_hold() {
     assert!(build_sh.contains("--cfg exact_clock"));
     assert!(build_sh.contains("DeadlineWakeStub.kt"));
     assert!(build_sh.contains("clock/DeadlineWake.kt"));
-    assert!(native_kt.contains("fun nextDeadline(handle: Long, out2: DoubleArray): Long"));
+    assert!(native_kt.contains("fun nextDeadline(handle: Long, out3: DoubleArray): Long"));
     assert!(
         native_kt.contains("fun wakeDeadline(handle: Long, token: Long, loaderNowMs: Long): Int")
     );

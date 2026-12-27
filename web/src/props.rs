@@ -33,7 +33,7 @@ pub(crate) enum Printer {
 pub(crate) enum Disposition {
     Attribute(&'static str, Printer, Target),
     List(&'static str, Printer),
-    GroupedRow(&'static str),
+    GroupedRow,
     Text,
     Element,
     Route,
@@ -95,6 +95,7 @@ pub(crate) fn disposition(id: PropId) -> Disposition {
         P::Interestfor => Attribute("data-exact-interestfor", Printer::Reference, Target::Any),
         P::Popovertarget => Attribute("popovertarget", Printer::Reference, Target::Button),
         P::Commandfor => Attribute("commandfor", Printer::Reference, Target::Button),
+        P::List => Attribute("list", Printer::Reference, Target::Html(&["input"])),
         P::Popovertargetaction => Attribute("popovertargetaction", Printer::String, Target::Button),
         P::Command => Attribute("command", Printer::String, Target::Button),
         P::Closedby => Attribute("closedby", Printer::String, Target::Dialog),
@@ -245,7 +246,7 @@ pub(crate) fn disposition(id: PropId) -> Disposition {
         P::Preload => Attribute("preload", Printer::String, media),
         P::Crossorigin => Attribute("crossorigin", Printer::String, media),
         P::Controlslist => Attribute("controlslist", Printer::String, media),
-        P::Volume | P::PlaybackRate | P::CurrentTime | P::Paused | P::PreservesPitch
+        P::Volume | P::PlaybackRate | P::CurrentTime | P::StartTime | P::EndTime | P::Paused | P::PreservesPitch
         | P::PlaybackVisibilityThreshold | P::AudiovisualBackgroundPlaybackPolicy => {
             Elsewhere("the media controller synchronizes live playback properties")
         }
@@ -270,7 +271,7 @@ pub(crate) fn disposition(id: PropId) -> Disposition {
         }
         P::ButtonStyle => Inert("native button appearance is supplied by authored CSS on the web"),
         P::Destructive => Attribute("data-destructive", Printer::Boolean, Target::Html(&["button"])),
-        P::GroupedRowSeparator => GroupedRow(crate::grouped::ROW),
+        P::GroupedRowSeparator => GroupedRow,
         P::ListStyle => Attribute(crate::grouped::LIST, Printer::String, Target::Any),
         P::GroupedAction => Inert("the compiler's sheet places and colours the action as a button row"),
         P::ContextPopover => Attribute("data-exact-context", Printer::String, Target::Any),
@@ -382,7 +383,7 @@ pub(crate) fn omitted(plan: &Plan, site: usize, id: PropId, value: &str) -> bool
     match written(plan, site, id) {
         Some((_, Printer::Presence)) => value == "false",
         Some((_, Printer::InversePresence)) => value == "true",
-        _ => matches!(disposition(id), Disposition::GroupedRow(_)) && value == "false",
+        _ => false,
     }
 }
 /// Compare with the last request, since user scrolling changes the DOM value. The browser places
@@ -841,10 +842,9 @@ pub(crate) fn expression_scoped(
     if matches!(id, PropId::ScrollTop | PropId::ScrollLeft) {
         return Ok(format!("'{}':{}", id.name(), retained()?));
     }
-    if let Disposition::GroupedRow(name) = disposition(id) {
-        return crate::grouped::row(plan, site, value.parse().ok())?
-            .map(|text| Ok(format!("'{name}':{}", crate::resource::quote(&text))))
-            .unwrap_or_else(|| Err(format!("property {} has no site value", id.name())));
+    if matches!(disposition(id), Disposition::GroupedRow) {
+        let (name, text) = crate::grouped::row(plan, site, value.parse().ok())?;
+        return Ok(format!("'{name}':{}", crate::resource::quote(&text)));
     }
     if paint_parts::MATERIAL.contains(&id) {
         return paint_parts::live_material(plan, site, id, code, scope, tag);
@@ -1140,10 +1140,9 @@ pub(crate) fn attribute_at(
         .view_site_path(node.id)
         .ok_or("property has no plan site")?;
     let site = source.0 as usize;
-    if let Disposition::GroupedRow(name) = disposition(id) {
-        return Ok(crate::grouped::row(plan, site, value.as_bool())?
-            .map(|text| html_attribute(name, &text))
-            .unwrap_or_default());
+    if matches!(disposition(id), Disposition::GroupedRow) {
+        let (name, text) = crate::grouped::row(plan, site, value.as_bool())?;
+        return Ok(html_attribute(name, &text));
     }
     if id == PropId::ImageSource && node.style.mask.has(exact_kernel_style::StyleId::TintColor) {
         return Err(RASTER_TINT.into());

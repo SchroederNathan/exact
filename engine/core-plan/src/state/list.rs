@@ -33,6 +33,7 @@ mod section;
 #[cfg(exact_list_selection)]
 mod selection;
 mod tall;
+mod visible;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Child {

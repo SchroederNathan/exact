@@ -87,12 +87,12 @@ pub(super) fn probe_builtin(
         kind: QuestionKind::Layout(ConstraintSpace::default()),
     };
     let ok = match registry.frame_non_leaf(&q) {
-        Ok(mut f) => {
-            let allowed = f.allows_cold_inline_dispatch();
-            if f.prepare_for_pool() {
-                state.cold_dispatch[slot] = Some(Rc::from(f));
+        Ok(mut frame) => {
+            let allowed = frame.allows_cold_inline_dispatch();
+            if allowed || frame.prepare_for_pool() {
+                state.cold_dispatch[slot] = Some(Rc::new(frame));
             }
-            allowed && state.cold_dispatch[slot].is_some()
+            allowed
         }
         Err(_) => false,
     };

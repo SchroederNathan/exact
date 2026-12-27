@@ -25,6 +25,20 @@ fn accent_arm(p: &Plan, role: u8) -> Option<String> {
     ))
 }
 
+/// A declaration with a value for each mode, given the source of its values.
+#[cfg(exact_theme_modes)]
+fn moded(moded: &exact_core_plan::modes::Moded, values: &str) -> String {
+    let by = &moded.by;
+    #[cfg(exact_dials)]
+    if !moded.dials.is_empty() {
+        let dials: String = moded.dials.iter().map(style::dials::emit).collect();
+        return format!(
+            "{{ use exact_core_plan::dials::*; exact_core_plan::modes::Moded::dialed(&{by:?}, vec![{values}], vec![{dials}]) }}"
+        );
+    }
+    format!("exact_core_plan::modes::Moded::declare(&{by:?}, vec![{values}])")
+}
+
 pub(super) fn style_entries<const EMIT: bool>(
     p: &Plan,
     used_overflows: &[bool],
@@ -338,13 +352,11 @@ pub(super) fn style_entries<const EMIT: bool>(
         };
         let mut render_decl = |d: Declaration| {
             #[cfg(exact_theme_modes)]
-            if let Declaration::Moded(moded) = d {
-                let values = Vec::from(moded.values).into_iter().map(&mut render_one);
+            if let Declaration::Moded(mut moded) = d {
+                let values = Vec::from(std::mem::take(&mut moded.values));
+                let values = values.into_iter().map(&mut render_one);
                 let values = values.collect::<Option<Vec<_>>>()?.join(", ");
-                let by = moded.by;
-                return Some(format!(
-                    "exact_core_plan::modes::Moded::declare(&{by:?}, vec![{values}])"
-                ));
+                return Some(self::moded(&moded, &values));
             }
             render_one(d)
         };
@@ -655,19 +667,26 @@ pub(super) fn style_entries<const EMIT: bool>(
     }
     #[cfg(exact_theme_modes)]
     for ink in inks {
-        use exact_core_plan::modes::{slice, INK};
+        use exact_core_plan::modes::{slices, INK};
         let row = &p.theme[usize::from(ink) - 1];
-        for tuple in 0..row.slices.len as usize {
-            let text = slice(p, row, tuple);
+        for text in slices(p, row) {
             let declared = parse_fn(p, &INK, &Value::str(text))?;
             if let Some(role) = colour_role(&declared).filter(|_| follows) {
                 accents.insert(accent_arm(p, role)?);
             }
-            let Declaration::Set(value) = declared else {
-                return None;
+            let value = match declared {
+                Declaration::Set(value) => format!("Set({value:?})"),
+                #[cfg(exact_dials)]
+                Declaration::Moded(ink) => {
+                    let Declaration::Set(value) = ink.values[0] else {
+                        return None;
+                    };
+                    moded(&ink, &format!("Set({value:?})"))
+                }
+                _ => return None,
             };
             let entry = format!(
-                "{} if b.written == true && v.as_str() == Some({text:?}) => Some(Set({value:?})),",
+                "{} if b.written == true && v.as_str() == Some({text:?}) => Some({value}),",
                 INK.id
             );
             arms.insert((true, entry));

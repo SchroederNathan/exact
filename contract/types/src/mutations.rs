@@ -128,7 +128,7 @@ pub(super) fn bind_keys(
 ) {
     let failed = c.mutations.iter().enumerate().filter_map(|(i, m)| {
         let (name, _) = m.failed.as_ref()?;
-        Some((i, names.actions[name.as_str()]))
+        Some((i, *names.actions.get(name.as_str())?))
     });
     for (i, action) in failed.chain(receivers(c, names)) {
         let (Some(ty), Some(None)) = (
@@ -149,8 +149,11 @@ pub(super) fn check_handlers(
 ) {
     for (i, m) in c.mutations.iter().enumerate() {
         let Some((name, _)) = &m.failed else { continue };
+        let Some(&action) = names.actions.get(name.as_str()) else {
+            continue;
+        };
         if !ct.send_keys.contains_key(&i) {
-            if let Some(param) = c.actions[names.actions[name.as_str()]].params.get(1) {
+            if let Some(param) = c.actions[action].params.get(1) {
                 sink.push(TypeError::new(
                     "type-send-key",
                     format!(

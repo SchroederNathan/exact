@@ -1287,6 +1287,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 {
     forward_methods! { CoreDrawing;
         fn live_clock(&mut self, now_ms: Box<dyn FnMut() -> f64>) -> Verdict;
+        fn present_frames(&mut self, interval_ms: f64) -> Verdict;
         fn deadline(&self) -> Option<Deadline>;
         fn armed_deadline(&mut self) -> Option<ArmedDeadline>;
         fn post_deadline(&mut self, arm: ArmedDeadline, now_ms: f64) -> Verdict;

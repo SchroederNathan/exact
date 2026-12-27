@@ -146,7 +146,8 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
         }
     }
     let mut directories = std::collections::BTreeSet::new();
-    for mask in 1..524288 {
+    // The last bit joins only the first 12, so that it does not double the loop.
+    for mask in (1..524288).chain(524288..528384) {
         let selected = SessionArchive {
             functions: mask & 4096 != 0,
             scalars: mask & 65536 != 0,
@@ -162,6 +163,7 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
             app_http: mask & 1024 != 0,
             app_upload: mask & 32 != 0,
             app_download: mask & 64 != 0,
+            app_secrets: mask & 524288 != 0,
             bundle_version: mask & 128 != 0,
             development: mask & 256 != 0,
             markdown_runs: mask & 512 != 0,
@@ -212,6 +214,7 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
         assert_eq!(flags.contains("exact_app_http"), selected.app_http);
         assert_eq!(flags.contains("exact_app_upload"), selected.app_upload);
         assert_eq!(flags.contains("exact_app_download"), selected.app_download);
+        assert_eq!(flags.contains("exact_app_secrets"), selected.app_secrets);
         assert!(flags.contains("exact_literal_timers"), "{flags}");
         assert_eq!(flags.contains("exact_no_functions"), !selected.functions);
         assert_eq!(flags.contains("exact_no_count_scalars"), !selected.scalars);

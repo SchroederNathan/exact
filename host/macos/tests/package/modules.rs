@@ -410,6 +410,44 @@ fn readers_of_one_stream_share_an_observation() {
 }
 
 #[test]
+#[ignore = "lays out native views beside a text in an AppKit window"]
+fn a_native_view_reports_its_size_and_first_baseline() {
+    let ws = workspace_root();
+    let app = tempfile::tempdir().unwrap();
+    let modules = app.path().join("modules/apple");
+    fs::create_dir_all(&modules).unwrap();
+    fs::write(
+        app.path().join("app.json"),
+        r#"{"app":{"id":"dev.exact.size","name":"Size"},"modules":["measured-panel","split-word","busy-panel"]}"#,
+    )
+    .unwrap();
+    let fixture = ws.join("apple/tool/tests/appearance");
+    fs::copy(
+        fixture.join("NativeViewSize.swift"),
+        modules.join("Size.swift"),
+    )
+    .unwrap();
+    let source = fs::read_to_string(fixture.join("NativeViewSize.contract")).unwrap();
+    // A virtualized list moves the engine to its own thread.
+    let list = format!(
+        r#"{source}        list virtualized=true height=80 estimated-item-height=40:
+          for i in range(8) key=i:
+            text `row ${{i}}` height=40
+"#
+    );
+    for (source, out) in [(&source, "direct"), (&list, "worker")] {
+        fs::write(app.path().join("app.contract"), source).unwrap();
+        exercise_window(
+            app.path(),
+            &ws.join("target/macos-native-size").join(out),
+            "Size",
+            include_str!("SizeWindow.swift"),
+            false,
+        );
+    }
+}
+
+#[test]
 #[ignore = "shows system definitions over the words of an AppKit window"]
 fn a_definition_opens_at_the_baseline_of_its_word() {
     let ws = workspace_root();

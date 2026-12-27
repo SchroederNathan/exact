@@ -393,7 +393,7 @@
       "id": 8,
       "name": "groupedRowSeparator",
       "kind": "bool",
-      "_comment": "@ref LLP 1084 D7: set by Contract, never written by an author, on each row of a grouped list's card (`contract/lower/src/grouped.rs`). The platform's separator under the row is decoration, not a border: drawn in the platform's colour (`grouped-separator`) from the row's content edge to `grouped-separator-end` before its trailing edge, under its children, taking no layout. `Kernel::grouped_separator` says where, and whether: not under the last row, and not where its author wrote the edge (`Kernel::row_separator`'s rule)."
+      "_comment": "@ref LLP 1084 D7: set by Contract, never written by an author, on each row of a grouped list's card (`contract/lower/src/grouped.rs`). The platform's separator under the row is decoration, not a border: drawn in the platform's colour (`grouped-separator`) from the row's content edge to `grouped-separator-end` before its trailing edge, under its children, taking no layout. `Kernel::grouped_separator` says where, and whether: not under the last row, and not where its author wrote the edge (`Kernel::row_separator`'s rule). `false` is on a title after artwork, where the line under its row starts (`contract/lower/src/grouped/title.rs`)."
     },
     {
       "id": 9,
@@ -2098,7 +2098,10 @@
     {"id": 372, "name": "accessibilityInputLabels", "kind": "str"},
     {"id": 373, "name": "accessibilityActivationPoint", "kind": "str"},
     {"id": 374, "name": "appRegion", "kind": "str", "_comment": "CSS's `app-region` on a box: whether its empty space moves the window (LLP 1252)."},
-    {"id": 375, "name": "alpha", "kind": "str", "_comment": "LLP 1042. On a `video`: `stacked`, when the lower half of its file is the mask of the upper half."}
+    {"id": 375, "name": "alpha", "kind": "str", "_comment": "LLP 1042. On a `video`: `stacked`, when the lower half of its file is the mask of the upper half."},
+    {"id": 376, "name": "list", "kind": "str", "_comment": "LLP 1258.001 D1. HTML's `list` on an `input`: the id of the `datalist` that holds its suggestions."},
+    {"id": 377, "name": "startTime", "kind": "float", "_comment": "With `endTime`, the part of its file that a `video` plays, in seconds."},
+    {"id": 378, "name": "endTime", "kind": "float"}
   ],
   "_enums": "Wire discriminant is the 0-based index. An unknown discriminant is a typed decode rejection, never a fallback. refused: keywords the wire carries and the compiler refuses an author, because no presenter builds them (LLP 1043.000 §3 D1); `contract vocab` lists the others. No wire reads it, so it is outside the digest.",
   "enums": {
@@ -6160,13 +6163,85 @@
     [
       "share",
       "material",
-      "M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81 1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9c-1.66 0-3 1.34-3 3s1.34 3 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.16c-.05.21-.08.43-.08.65 0 1.61 1.31 2.92 2.92 2.92 1.61 0 2.92-1.31 2.92-2.92s-1.31-2.92-2.92-2.92z",
+      "M18 22q-1.25 0-2.125-.875t-.875-2.125q0-.175.025-.3625t.075-.3375L8.05 14.2q-.425.375-.95.5875t-1.1.2125q-1.25 0-2.125-.875t-.875-2.125q0-1.25.875-2.125t2.125-.875q.575 0 1.1.2125t.95.5875l7.05-4.1q-.05-.15-.075-.3375t-.025-.3625q0-1.25.875-2.125t2.125-.875q1.25 0 2.125.875t.875 2.125q0 1.25-.875 2.125t-2.125.875q-.575 0-1.1-.2125T15.95 7.2L8.9 11.3q.05.15.075.3375t.025.3625q0 .175-.025.3625t-.075.3375l7.05 4.1q.425-.375.95-.5875t1.1-.2125q1.25 0 2.125.875t.875 2.125q0 1.25-.875 2.125t-2.125.875Zm0-16q.425 0 .7125-.2875T19 5q0-.425-.2875-.7125T18 4q-.425 0-.7125.2875T17 5q0 .425.2875.7125T18 6ZM6 13q.425 0 .7125-.2875T7 12q0-.425-.2875-.7125T6 11q-.425 0-.7125.2875T5 12q0 .425.2875.7125T6 13Zm12 7q.425 0 .7125-.2875T19 19q0-.425-.2875-.7125T18 18q-.425 0-.7125.2875T17 19q0 .425.2875.7125T18 20Z",
+      true
+    ],
+    [
+      "forward-chevron",
+      "material",
+      "M12.6 12 8 7.4l1.4-1.4 6 6-6 6-1.4-1.4 4.6-4.6Z",
+      true
+    ],
+    [
+      "close",
+      "material",
+      "M6.4 19l-1.4-1.4 5.6-5.6-5.6-5.6 1.4-1.4 5.6 5.6 5.6-5.6 1.4 1.4-5.6 5.6 5.6 5.6-1.4 1.4-5.6-5.6-5.6 5.6Z",
+      true
+    ],
+    [
+      "add",
+      "material",
+      "M11 13H5v-2h6v-6h2v6h6v2H13v6h-2v-6Z",
+      true
+    ],
+    [
+      "search",
+      "material",
+      "M19.6 21 13.3 14.7q-.75.6-1.725.95t-2.075.35q-2.725 0-4.6125-1.8875T3 9.5q0-2.725 1.8875-4.6125T9.5 3q2.725 0 4.6125 1.8875T16 9.5q0 1.1-.35 2.075t-.95 1.725l6.3 6.3-1.4 1.4ZM9.5 14q1.875 0 3.1875-1.3125T14 9.5q0-1.875-1.3125-3.1875T9.5 5q-1.875 0-3.1875 1.3125T5 9.5q0 1.875 1.3125 3.1875T9.5 14Z",
+      true
+    ],
+    [
+      "minus",
+      "material",
+      "M5 13v-2h14v2H5Z",
+      true
+    ],
+    [
+      "play-fill",
+      "material",
+      "M8 19v-14l11 7-11 7Z",
+      true
+    ],
+    [
+      "filter",
+      "material",
+      "M10 18v-2h4v2H10ZM6 13v-2h12v2H6ZM3 8v-2h18v2H3Z",
+      true
+    ],
+    [
+      "settings",
+      "material",
+      "M9.25 22l-.4-3.2q-.325-.125-.6125-.3T7.675 18.125l-2.975 1.25L1.95 14.625l2.575-1.95q-.025-.175-.025-.3375v-.675q0-.1625.025-.3375L1.95 9.375l2.75-4.75 2.975 1.25q.275-.2.575-.375t.6-.3l.4-3.2h5.5l.4 3.2q.325.125.6125.3t.5625.375l2.975-1.25 2.75 4.75-2.575 1.95q.025.175.025.3375v.675q0 .1625-.05.3375l2.575 1.95-2.75 4.75-2.95-1.25q-.275.2-.575.375t-.6.3L14.75 22H9.25Zm1.75-2h1.975l.35-2.65q.775-.2 1.4375-.5875T15.975 15.825l2.475 1.025.975-1.7-2.15-1.625q.125-.35.175-.7375t.05-.7875q0-.4-.05-.7875t-.175-.7375l2.15-1.625-.975-1.7-2.475 1.05q-.55-.575-1.2125-.9625T13.325 6.65l-.325-2.65h-1.975l-.35 2.65q-.775.2-1.4375.5875T8.025 8.175l-2.475-1.025-.975 1.7 2.15 1.6q-.125.375-.175.75t-.05.8q0 .4.05.775t.175.75l-2.15 1.625.975 1.7 2.475-1.05q.55.575 1.2125.9625T10.675 17.35l.325 2.65Zm1.05-4.5q1.45 0 2.475-1.025t1.025-2.475q0-1.45-1.025-2.475t-2.475-1.025q-1.475 0-2.4875 1.025T8.55 12q0 1.45 1.0125 2.475t2.4875 1.025Z",
+      true
+    ],
+    [
+      "person-fill",
+      "material",
+      "M5.85 17.1q1.275-.975 2.85-1.5375T12 15q1.725 0 3.3.5625T18.15 17.1q.875-1.025 1.3625-2.325T20 12q0-3.325-2.3375-5.6625T12 4q-3.325 0-5.6625 2.3375T4 12q0 1.475.4875 2.775t1.3625 2.325Zm6.15-4.1q-1.475 0-2.4875-1.0125T8.5 9.5q0-1.475 1.0125-2.4875T12 6q1.475 0 2.4875 1.0125T15.5 9.5q0 1.475-1.0125 2.4875T12 13Zm0 9q-2.075 0-3.9-.7875T4.925 19.075q-1.35-1.35-2.1375-3.175T2 12q0-2.075.7875-3.9T4.925 4.925q1.35-1.35 3.175-2.1375T12 2q2.075 0 3.9.7875T19.075 4.925q1.35 1.35 2.1375 3.175T22 12q0 2.075-.7875 3.9T19.075 19.075q-1.35 1.35-3.175 2.1375T12 22Z",
+      true
+    ],
+    [
+      "camera",
+      "material",
+      "M12 17.5q1.875 0 3.1875-1.3125T16.5 13q0-1.875-1.3125-3.1875T12 8.5q-1.875 0-3.1875 1.3125T7.5 13q0 1.875 1.3125 3.1875T12 17.5Zm0-2q-1.05 0-1.775-.725t-.725-1.775q0-1.05.725-1.775t1.775-.725q1.05 0 1.775.725t.725 1.775q0 1.05-.725 1.775t-1.775.725ZM4 21q-.825 0-1.4125-.5875T2 19v-12q0-.825.5875-1.4125T4 5h3.15l1.85-2h6l1.85 2h3.15q.825 0 1.4125.5875T22 7v12q0 .825-.5875 1.4125T20 21H4Zm0-2h16v-12H15.95l-1.825-2H9.875l-1.825 2H4v12Z",
+      true
+    ],
+    [
+      "chooser",
+      "material",
+      "M12 21 7.5 16.5l1.45-1.45 3.05 3.05 3.05-3.05 1.45 1.45-4.5 4.5ZM8.95 9.05l-1.45-1.45 4.5-4.5 4.5 4.5-1.45 1.45-3.05-3.05-3.05 3.05Z",
+      true
+    ],
+    [
+      "info-fill",
+      "material",
+      "M11 17h2v-6h-2v6Zm1-8q.425 0 .7125-.2875T13 8q0-.425-.2875-.7125T12 7q-.425 0-.7125.2875T11 8q0 .425.2875.7125T12 9Zm0 13q-2.075 0-3.9-.7875T4.925 19.075q-1.35-1.35-2.1375-3.175T2 12q0-2.075.7875-3.9T4.925 4.925q1.35-1.35 3.175-2.1375T12 2q2.075 0 3.9.7875T19.075 4.925q1.35 1.35 2.1375 3.175T22 12q0 2.075-.7875 3.9T19.075 19.075q-1.35 1.35-3.175 2.1375T12 22Z",
       true
     ]
   ],
   "_symbols": "[role, Apple system symbol name, browser SVG path in a 24-unit box]. The path keeps to about the box's 20-unit live area, which the web draws an em across, as an SF Symbol's glyph is (the neutral look's `symbol-scale`). The path is stroked; a filled state is its own role, `<role>-fill` for Apple's `<name>.fill`, whose path is a filled silhouette (even-odd, so a cutout is a subpath). Two roles may share an Apple glyph when Material draws their meanings apart (`reorder`, `menu`); the Apple name then answers to the earlier row. Portable roles only; symbol:sf/<name> passes an opaque name directly to Apple (LLP 1035.004.000), without a table entry. The sf namespace is reserved.",
   "_symbolAliases": "[alias, role]. Other spellings a `symbol:` source answers to, beside the role itself and Apple's name for it (dots, dashes and underscores are one: `chevron.right`, `chevron-right`, `chevron_right`): Material's names and the common guesses that mean this role and no other. An alias keeps the distinctions the roles make (filled or outlined, enclosed or bare): a name for a symbol no role draws is no alias and is refused. Never a role, never another spelling's key; `sf/` stays reserved. The lowering rewrites a source to its role, so the plan and every host see the role, and warns (`lower-symbol-alias`) once per use (LLP 1116.007 D3.1).",
-  "_symbolGlyphs": "[role, platform, path, filled]. @ref LLP 1115.001 D14, LLP 1115.004: a role a platform's own symbols draw in another shape, in that shape: in the same 24-unit box, stroked as a role's path is, or filled (even-odd). `fluent` is Windows, whose Back (Segoe Fluent Icons U+E72B) is an arrow and More (U+E712) three bare dots in a row. `material` is Android: `back` and `share` are Material Icons' `arrow_back` (which the top app bar's Up arrow draws too) and `share` paths, and `more` is `more_vert`'s three discs. A role with no row for a platform draws its own path there. A role takes these by any of its spellings (`sf/chevron.backward` is `back`); an icon token is the author's own image and draws as written. The web and the Linux desktop (the neutral look, LLP 1115.000 D17) draw the role's own path.",
+  "_symbolGlyphs": "[role, platform, path, filled]. @ref LLP 1115.001 D14, LLP 1115.004: a role a platform's own symbols draw in another shape, in that shape: in the same 24-unit box, stroked as a role's path is, or filled (even-odd). `fluent` is Windows, whose Back (Segoe Fluent Icons U+E72B) is an arrow and More (U+E712) three bare dots in a row. `material` is Android: `back` is Material Icons' `arrow_back` (which the top app bar's Up arrow draws too), `more` is `more_vert`'s three discs, and the other roles are Material Symbols Outlined (NOTICE-material-symbols). A role with no row for a platform draws its own path there. A role takes these by any of its spellings (`sf/chevron.backward` is `back`); an icon token is the author's own image and draws as written. The web and the Linux desktop (the neutral look, LLP 1115.000 D17) draw the role's own path.",
   "_materials": "[name, iOS UIBlurEffect.Style (or glass / glassClear: UIGlassEffect), macOS NSVisualEffectView.Material (or glass / glassClear: NSGlassEffectView), web and Linux blur px, web saturate %, light tint, dark tint]. @ref LLP 1053.000 D4: `backgroundMaterial`'s whole vocabulary, one row per platform material, kebab-case one-to-one. A `~` marks a platform without that material: it draws the one named instead and logs so once. The web and Linux columns are stated approximations of Apple's look, not parity. Hosts never admit a platform name directly.",
   "_buttonStyles": "[name, iOS 26+ UIButton.Configuration factory, the factory before iOS 26, macOS NSButton look (borderless, push, push-accent: the accent as bezelColor, glass: NSBezelStyleGlass on macOS 26 else push, glass-accent), web and Linux look (ua: the browser's own button, text, soft, fill, glass, glass-fill)]. @ref LLP 1069.011 D2: `buttonStyle`'s whole vocabulary, kebab-case one-to-one with Apple's names. A `~` marks a platform drawing a stand-in, silently; the agent reports the requested and the drawn style. Hosts never admit a platform name directly.",
   "buttonStyles": [

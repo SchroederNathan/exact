@@ -34,7 +34,8 @@ fn a_plain_app_omits_the_gradient_table_and_shader() {
     let stub = include_str!("../app/src/main/java/exact/android/ExactGradientsStub.kt");
     let build_sh = concat!(
         include_str!("../build.sh"),
-        include_str!("../plan-features.sh")
+        include_str!("../plan-features.sh"),
+        include_str!("../compile/compile-only.txt")
     );
     assert!(
         !stub.contains("HashMap")

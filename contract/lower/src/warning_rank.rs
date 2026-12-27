@@ -39,6 +39,7 @@ pub fn rank(id: &str, message: &str) -> u8 {
         | "lower-row-delete-button"
         | "lower-delete-row"
         | "lower-byte-bound"
+        | "lower-saved-size"
         | "lower-shared-then"
         | "lower-signed-out-answer"
         | "lower-sound-undeclared"

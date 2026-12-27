@@ -337,6 +337,7 @@ final class Typist: ExactNativeInstance {
         ("wait-for:playtest:60001", "whole number from 1 to 60000"),
         ("bench-press:playtest:5001", "whole number from 1 to 5000"),
         ("shortcut:cmd+z", "aria-keyshortcuts"),
+        ("key:cmd+z", "Write shortcut:cmd+z."),
         ("tap:playtest", "No step has this name"),
         ("sleep:500", "No step has this name"),
         ("press:absent", "No element with this testId"),

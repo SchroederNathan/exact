@@ -232,6 +232,23 @@ fn a_watch_app_needs_a_source_build_and_a_profile_of_its_own() {
 }
 
 #[test]
+fn an_empty_widget_bundle_is_refused_by_the_check() {
+    let app = tempfile::TempDir::new().unwrap();
+    let write = |name: &str, text: &str| std::fs::write(app.path().join(name), text).unwrap();
+    write(
+        "app.json",
+        r#"{"app": {"id": "org.example.gym", "name": "Gym"}, "host": {"ios": {"widgetBundle": "ios"}}}"#,
+    );
+    write("app.contract", "component Gym\n  view\n    text \"Gym\"\n");
+    let args = ["check", "ios"].map(str::to_string);
+    let findings = crate::run(&args, app.path()).findings;
+    assert!(
+        matches!(&findings[..], [one] if one.message.contains("`ios`, which holds no Swift file")),
+        "{findings:?}"
+    );
+}
+
+#[test]
 fn a_widget_is_checked_for_the_iphone_and_other_hosts_name_the_build_that_has_it() {
     let app = tempfile::TempDir::new().unwrap();
     let write = |name: &str, text: &str| std::fs::write(app.path().join(name), text).unwrap();

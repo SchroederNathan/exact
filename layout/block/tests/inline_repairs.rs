@@ -579,3 +579,89 @@ fn a_span_keeps_its_style_as_the_paragraph_grows() {
         });
     }
 }
+
+#[test]
+fn a_float_leaves_the_lines_before_its_own_as_they_are() {
+    // The lines have no height, so the first one and the float have the same top.
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, block());
+    let style = TextStyle {
+        font: FontStyle {
+            size: 0.,
+            ..FontStyle::default()
+        },
+        line_height: Some(px(0)),
+        ..TextStyle::default()
+    };
+    let inline = || BoxStyle {
+        display: Display::Inline,
+        ..Default::default()
+    };
+    let word = |tree: &mut SimpleTree, words: &str| {
+        let span = tree.insert(Some(root), inline());
+        tree.set_text_style(span, style.clone());
+        tree.set_text(span, words.into());
+        span
+    };
+    tree.set_text_style(root, style.clone());
+    word(&mut tree, "aa");
+    let mut atomic = sized(10., 0.);
+    atomic.display = Display::InlineBlock;
+    let atomic = tree.insert(Some(root), atomic);
+    let last = word(&mut tree, " cc");
+    let mut float = sized(30., 20.);
+    float.float = FloatSide::Right;
+    let float = tree.insert(Some(last), float);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    job.start(root, space(64), Solver::Block).unwrap();
+    let root = bounded(&mut job, 1, 10_000).unwrap().root;
+    let root = job.arena().get(root);
+    let places = |node| {
+        let at = |c: &PlacedChild| job.arena().get(c.fragment).node == node;
+        let placed = root.children.iter().filter(|c| at(c));
+        placed.map(|c| (c.offset.x, c.offset.y)).collect::<Vec<_>>()
+    };
+    // Chromium and Firefox.
+    assert_eq!(places(atomic), [(px(32), px(0))]);
+    assert_eq!(places(float), [(px(34), px(0))]);
+}
+
+#[test]
+fn a_paragraph_that_holds_a_float_is_not_balanced() {
+    let ends = |wrap: TextWrap, float: Option<f32>| {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, block());
+        let style = TextStyle {
+            text_wrap: wrap,
+            ..TextStyle::default()
+        };
+        tree.set_text_style(root, style.clone());
+        let text = tree.insert(
+            Some(root),
+            BoxStyle {
+                display: Display::Inline,
+                ..Default::default()
+            },
+        );
+        tree.set_text_style(text, style);
+        tree.set_text(text, "aa aa aa aa aa aa aa aa aa".into());
+        if let Some(size) = float {
+            let mut float = sized(size, size);
+            float.float = FloatSide::Right;
+            tree.insert(Some(text), float);
+        }
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, all_solvers());
+        job.start(root, space(190), Solver::Block).unwrap();
+        let root = bounded(&mut job, 7, 10_000).unwrap().root;
+        line_summaries(job.arena(), &job.arena().get(root))
+            .iter()
+            .map(|l| l.0)
+            .collect::<Vec<_>>()
+    };
+    let plain = ends(TextWrap::Wrap, None);
+    assert_ne!(ends(TextWrap::Balance, None), plain);
+    // Chromium. Firefox balances it.
+    for size in [0., 10.] {
+        assert_eq!(ends(TextWrap::Balance, Some(size)), plain, "float {size}");
+    }
+}

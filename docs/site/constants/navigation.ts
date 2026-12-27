@@ -104,6 +104,7 @@ export const sections: NavSection[] = [
         sectionDescriptions: {
           'use-one-module-in-several-apps': 'Link one module folder from each app of an npm workspace, and reload every app that uses it after a change.',
           'install-a-device-module': 'Add the ready-made camera, contacts, reminders, scanner, speech or storage provider, with the grants and Apple purpose keys each one needs.',
+          'run-a-command-line-tool': 'Start git, a build or another program from a Linux app, show each line as it is written and stop the program with everything it started.',
           'highlight-the-spoken-text': 'Use the UTF-16 range reported by the voice to highlight the text being read aloud and clear the highlight when speech stops.',
           'put-readings-above-a-sentence': 'Show furigana or pinyin over a Japanese or Chinese sentence on the web, reveal the readings word by word and act on a press of one part.',
           'port-a-label-scanner': 'Read the text in a label photo on an iPhone, iPad or Mac with the scanner module, and tune recognition for serial numbers or prose.',
@@ -573,7 +574,7 @@ export const sections: NavSection[] = [
         split: true,
         sectionDescriptions: {
           'identity-and-install': "Set the app's identity, name, icons, launch colors, appearance and store categories in app.json.",
-          'system-integration': 'Declare shortcuts, URL schemes, file types, share targets, widgets, Live Activities and in-app purchases.',
+          'system-integration': 'Declare shortcuts, URL schemes, file types, share targets, widgets, Live Activities and in-app purchases. Embed a SwiftUI WidgetBundle on iOS.',
           'packages-and-modules': 'Name the packages and native modules an app links, their settings, hatch words and data attributes.',
           'module-capabilities': 'Grant a module capability such as the camera, the clipboard or push notifications in app.json.',
           'grant-lines': 'Check which grants work in named TypeScript sources and look up the syntax for data module grants.',

@@ -10,7 +10,7 @@ fn measured(port: u16) -> build::Product {
             )
         };
         let look = format!(
-            "  action look:\n    long = {}\n    short = {}\n",
+            "  action look:\n    long = {}\n    short = {}\n  action sized(width: number, height: number):\n    look()\n  action seen(e: IntersectionObserverEntry):\n    end = `${{e.isIntersecting}}`\n",
             below("feed"),
             below("one")
         );
@@ -19,7 +19,7 @@ fn measured(port: u16) -> build::Product {
             ("type Clock = {", "type Screen = { safeAreaTop: number }\n"),
             (
                 "  state draftText",
-                "  state long = \"unread\"\n  state short = \"unread\"\n",
+                "  state long = \"unread\"\n  state short = \"unread\"\n  state end = \"unread\"\n",
             ),
             (
                 "  resource wall",
@@ -30,12 +30,13 @@ fn measured(port: u16) -> build::Product {
                 "      if !signedIn && !pending(signInAttempt):\n",
                 r#"      text `Long ${long}`
       text `Short ${short}`
+      text `End ${end}`
       text `Top ${screen.safeAreaTop}`
-      button "Look" press=look
-      scroll id="feed" height=300:
+      scroll id="feed" height=300 resize=sized scrollend=look:
         for i in range(40) key=i:
           text `Row ${i}`
-      scroll id="one" height=60:
+        text "Last row" intersect=seen
+      scroll id="one" height=60 resize=sized:
         text "One row"
 "#,
             ),
@@ -61,15 +62,19 @@ fn a_scroller_answers_in_a_signed_in_app() {
             "launch",
             // The host lays the page out inside the safe area.
             "wait Top 0",
-            "tap Look",
             "wait Long true",
             "wait Short false",
+            "wait End false",
             "tap Sign in",
             "sheet required",
             "wait Signed in as acct-a",
-            // Signing in shows a new view, whose state starts over.
-            "tap Look",
+            // Signing in shows a new view, which measures its elements itself.
             "wait Long true",
+            "swipe One row",
+            "swipe One row",
+            "swipe One row",
+            "wait Long false",
+            "wait End true",
             "wait Short false",
         ],
     );

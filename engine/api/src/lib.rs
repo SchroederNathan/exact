@@ -283,9 +283,11 @@ pub enum TouchPhase {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FieldAction {
-    Focus,
+    /// The node and generation of the element that had the focus, if it is known.
+    Focus(Option<(Node, u32)>),
     Change(String),
-    Blur,
+    /// The node and generation of the element that takes the focus, if there is one.
+    Blur(Option<(Node, u32)>),
     Submit,
     Control(ControlEdit),
     /// The start or the end of a press on a shown range.
@@ -388,6 +390,16 @@ pub struct FieldChoice {
     pub title: String,
     pub value: String,
     pub enabled: bool,
+}
+
+impl FieldChoice {
+    /// The title and the line under it. The compiler joins the two with a tab and a line break.
+    pub fn lines(&self) -> (&str, Option<&str>) {
+        match self.title.split_once("\t\n") {
+            Some((title, line)) => (title, Some(line)),
+            None => (&self.title, None),
+        }
+    }
 }
 
 /// Milliseconds on the session clock at input admission.
@@ -911,7 +923,9 @@ pub struct Deadline {
     pub at_ms: f64,
     /// The session clock as the last turn left it.
     pub now_ms: f64,
-    /// How late a wake may come: the timers' declared tolerance.
+    /// How late a wake may come: the timers' declared tolerance. An armed frame timer's is
+    /// one frame, once [`Deadlines::present_frames`] has been told how long that is, and the
+    /// host wakes it at the display's first frame from `at_ms` on.
     pub tolerance_ms: f64,
 }
 
@@ -964,6 +978,13 @@ pub struct ClockFiring {
 pub struct LiveClockStep {
     pub cutoff_ms: f64,
     pub samples: Vec<f64>,
+    /// The display's frame that paced the frame timers, or zero for their 60 Hz beat.
+    #[serde(default, skip_serializing_if = "no_frame")]
+    pub frame_ms: f64,
+}
+
+fn no_frame(frame_ms: &f64) -> bool {
+    *frame_ms == 0.
 }
 
 /// The portion of a wake that ran as one turn.
@@ -1079,6 +1100,10 @@ pub trait Deadlines: Engine {
     /// clock receiver selected holds a clock lent before `open` and uses it from the first
     /// turn. Other sessions refuse a lend before `open`.
     fn live_clock(&mut self, now_ms: Box<dyn FnMut() -> f64>) -> Verdict;
+    /// Pace `every(frame)` by the host's display, whose frames are `interval_ms` apart. The host
+    /// calls it again when that changes. Zero means that no display presents the session: its
+    /// frame timers beat at 60 Hz, as they do before the first call.
+    fn present_frames(&mut self, interval_ms: f64) -> Verdict;
     /// Timing query for display and tooling. A callback carries [`ArmedDeadline`].
     fn deadline(&self) -> Option<Deadline>;
     /// Read the current arm, or `None` when no wake may be armed or the engine has no captured

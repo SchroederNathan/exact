@@ -6,8 +6,7 @@ compiles the shaders and links the type into the app.
 
 macOS, [Linux](#build-for-linux), [the web](#build-for-the-web) and
 [standalone iOS builds](../../../../docs/site/pages/platforms/ios.md#build-a-standalone-simulator-app)
-have this today. `exact check` refuses `surfaces` for Android and Windows. The trait may still change
-until an example terminal is built on it.
+have this today. `exact check` refuses `surfaces` for Android and Windows.
 
 For a game with a simulation, use `worlds` and the [game guide](../../../../game/GUIDE.md).
 
@@ -209,7 +208,18 @@ wakes it.
 Many wakes before a frame give one `draw`. A wake during a `draw` gives one more, and a wake
 after the canvas is gone does nothing.
 
+The same handle tells the app what the thread heard, such as a new title or the end of the
+connection: `waker.send(text)` runs the action that `message=` names, as `cx.send` does. It asks
+for no `draw`, and it also arrives while the canvas is hidden.
+
+End the thread when the surface goes. The surface is dropped with its canvas, so a channel that
+it holds the other end of is enough: `recv_timeout` gives the thread its pace and answers
+`Disconnected` then.
+
 ## Draw a grid of text
+
+[`apps/surface-terminal`](../../../../apps/surface-terminal) is a whole app with such a grid: a
+thread writes its lines and titles, and you scroll through the last 10,000 and pinch for the size.
 
 `exact-gpu-cells` draws a terminal's or an editor's cells, so that you write no shader for
 them. Add it beside `exact-gpu-surface`, from `gpu/cells` in your Exact checkout. The
@@ -309,7 +319,7 @@ in its colours.
 |---|---|---|
 | In | `surface=meter(level=level)` | A setting. `ARGS` declares each argument as `Arg::number` or `Arg::string`, and the `canvas` passes all of them by name. |
 | In | `postMessage(text, "meter")` | An event, which arrives as `Input::Message`. Send it once the canvas is on the screen; a message sent earlier is dropped. |
-| Out | `cx.send(text)` | An event. Each text runs the action that `message=` names, in the order sent. |
+| Out | `cx.send(text)`, or `waker.send(text)` from another thread | An event. Each text runs the action that `message=` names, in the order sent. |
 | Out | `cx.publish(json)` | The current state: one JSON object of up to 64 KiB, which `exactSurface("meter")` reads. The app sees the newest object. |
 
 `cx.send` never waits for the app. Up to 64 messages and 64 KiB can wait together; `send` answers
@@ -346,7 +356,48 @@ A screen reader reads the canvas's `aria-label`, then the text that you gave las
 
 On Linux, the screen reader reads both when the canvas has no elements inside it.
 
-Mount one of these canvases at a time. Two at once have not been measured.
+## Show several at once
+
+On iOS and macOS, up to four of these canvases can run at a time, as the panes of a terminal. Each
+has its own thread and GPU device, and removing one leaves the others as they are. One more shows
+nothing, and its `error=` hears why:
+
+```text
+At most 4 app surfaces can be mounted at a time. Remove one before showing "terminal".
+```
+
+A canvas on a page behind the one in front still counts. Linux runs one at a time. On the web each
+canvas has a worker of its own, and several at once have not been tried.
+
+Canvases can share a name. Some things then belong to each canvas, and some to the name:
+
+| | |
+|---|---|
+| `surface=terminal(name=…)`, `message=`, `error=`, input | Each canvas has its own. |
+| `postMessage(text, "terminal")` | Every canvas of the name hears it. |
+| `exactSurface("terminal")` | One object: the newest that any of them published. |
+
+To speak to one pane alone, change its arguments. To hear from one, put its canvas in a component
+with an action of its own, as `apps/surface-terminal` does. To read two records, give one Rust type
+two names in `app.json`.
+
+On a Mac, a canvas hears keys after a click on it. While nothing has the focus, the one that was
+added first hears them.
+
+`apps/surface-terminal` measures itself: press Measure, and for a minute each canvas changes every cell of
+200 by 60 in each frame. Then it rests. This is a release build in the simulator of iOS 27.3, on a Mac
+mini with an M6:
+
+| Canvases | Frames of each in the minute | CPU time of the app in the minute | Memory of the app | CPU time in a minute at rest |
+|---|---|---|---|---|
+| 1 | 2,709 | 3.1 s | 18 MB | 0.0 s |
+| 2 | 2,690 | 5.4 s | 22 MB | 0.0 s |
+| 4 | 2,626 | 9.4 s | 28 MB | 0.0 s |
+
+The simulator itself skips a quarter of a display's 3,600 updates: a canvas with one changing cell drew
+2,775 frames. Measured against that, one canvas misses 2 % of the updates and each of four 5 %. At rest the
+whole app wakes two to five times in a minute. A phone with a 120 Hz display and a window on a Mac are not
+measured.
 
 ## Build for the web
 
@@ -405,7 +456,8 @@ fn later(waker: Waker) {
 }
 ```
 
-A `WebSocket`'s `onmessage` and a future of `wasm-bindgen-futures` call `wake()` in the same way. A
+A `WebSocket`'s `onmessage` and a future of `wasm-bindgen-futures` call `wake()` or `send(…)` in the same
+way. A
 crate that uses wasm-bindgen needs its tool in the version of your `Cargo.lock`; the build prints the
 command that installs it.
 

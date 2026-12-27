@@ -67,7 +67,7 @@ fn a_held_key_repeats_until_it_ends_or_its_surface_goes() {
         (
             "session.heldKeys[key.keyCode]?.node == id",
             "true",
-            "an inactive scene kept its held key: [\"a KeyA false false\", \"a KeyA false false up\"",
+            "an inactive scene kept its held key: [\"Alt+a KeyA false false\", \"a KeyA false false up\"",
         ),
         (
             "    session.releaseKey(id, target.target.generation, record)\n",

@@ -245,6 +245,11 @@ pub(super) fn field(props: &Properties, ty: &str, row: &mut FieldHints) -> Resul
     row.substitutions_off = off(PropId::SmartQuotes, typed)
         | off(PropId::SmartDashes, typed) << 1
         | off(PropId::TextReplacement, true) << 2;
+    if crate::support::WRITING_SUGGESTIONS
+        && read(PropId::WritingSuggestions)?.as_deref() == Some("false")
+    {
+        row.substitutions_off |= 8;
+    }
     Ok(())
 }
 

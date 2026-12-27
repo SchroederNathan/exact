@@ -5163,3 +5163,63 @@ component App:
         saved = none
   view:
     button "Insert" press=insert
+---
+== type-geometry-argument
+type Port = { visibleKeys: string[] }
+type Seen = { scroll: Port? }
+component App:
+  resource seen = exactGeometry("words", 0.5) as shape Seen
+  view:
+    list id="words" virtualized=true height=120 estimated-item-height=40:
+      for word in ["A", "B"] key=word:
+        text word
+---
+== type-geometry-threshold
+type Port = { visibleKeys: string[] }
+type Seen = { scroll: Port? }
+component App:
+  resource seen = exactGeometry("words", threshold=50) as shape Seen
+  view:
+    list id="words" virtualized=true height=120 estimated-item-height=40:
+      for word in ["A", "B"] key=word:
+        text word
+---
+== lower-visible-keys
+type Port = { visibleKeys: number[] }
+type Seen = { scroll: Port? }
+component App:
+  resource seen = exactGeometry("words", threshold=0.5) as shape Seen
+  view:
+    list id="words" virtualized=true height=120 estimated-item-height=40:
+      for word in ["A", "B"] key=word:
+        text word
+---
+== lower-visible-keys
+type Port = { visibleKeys: string[] }
+type Seen = { scroll: Port? }
+component App:
+  resource seen = exactGeometry("words") as shape Seen
+  view:
+    column id="words":
+      for word in ["A", "B"] key=word:
+        text word
+---
+== lower-visible-keys
+type Box = { available: bool }
+component App:
+  resource box = exactGeometry("words", threshold=0.5) as shape Box
+  view:
+    list id="words" virtualized=true height=120 estimated-item-height=40:
+      for word in ["A", "B"] key=word:
+        text word
+---
+== lower-visible-keys
+type Edges = { top: number }
+type Port = { visibleKeys: string[], adjustedContentInset: Edges? }
+type Seen = { scroll: Port? }
+component App:
+  resource seen = exactGeometry("words") as shape Seen
+  view:
+    list id="words" virtualized=true height=120 estimated-item-height=40:
+      for word in ["A", "B"] key=word:
+        text word

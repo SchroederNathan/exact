@@ -30,12 +30,38 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 mod identity;
-use identity::{CHANGES, DETECT, HAS_WEB_URL, KINDS, LINK, READ_TEXT, WRITE_TEXT};
+use identity::{
+    CHANGES, DETECT, EXPIRES_IN, HAS_WEB_URL, KINDS, LINK, READ_TEXT, SENSITIVE, TOO_LARGE,
+    WRITE_TEXT,
+};
 pub use identity::{CORE, MAX_READ_BYTES, PACKAGE_ID, WRITE_HTML, WRITE_URL};
 
-/// The reader that the Android host calls. `ExactClipboard.kt` is the session adapter.
-pub const ANDROID_SOURCE: &str = include_str!("../android/ReadText.kt");
 pub const KOTLIN_PACKAGE: &str = "exact.modules.exact_clipboard";
+
+/// The Kotlin that the Android host links for the operations of `linked`, each file with its name.
+/// `ExactClipboard.kt` is the session adapter.
+pub fn android_sources(linked: &ModuleSchema) -> Vec<(&'static str, &'static str)> {
+    let calls = |name: &str| linked.operations.iter().any(|op| op.name == name);
+    let mut sources = Vec::new();
+    if calls(READ_TEXT) {
+        sources.push(("ReadText.kt", include_str!("../android/ReadText.kt")));
+    }
+    if calls(WRITE_TEXT) || calls(WRITE_HTML) {
+        sources.push(("Write.kt", include_str!("../android/Write.kt")));
+        sources.push((
+            "WriteOptions.kt",
+            include_str!("../android/WriteOptions.kt"),
+        ));
+        // The host compiles this file too, for `copyText`. Kotlin names the class after the file,
+        // so another name keeps the two apart in one app.
+        sources.push(("WriteClip.kt", include_str!("../android/ClipboardText.kt")));
+    }
+    if calls(WRITE_HTML) {
+        sources.push(("WriteHtml.kt", include_str!("../android/WriteHtml.kt")));
+        sources.push(("Sanitizer.kt", include_str!("../android/Sanitizer.kt")));
+    }
+    sources
+}
 
 /// Manages clipboard spill temp files cleaned on TTL expiry and `destroy()` (LLP 1172.008.000 §3.7).
 #[derive(Default)]
@@ -83,6 +109,27 @@ impl ClipboardTempTracker {
         }
         n
     }
+}
+
+/// The options that both writes take.
+fn write_options() -> [FieldDecl; 2] {
+    [
+        FieldDecl {
+            name: SENSITIVE.into(),
+            ty: TypeRef::Bool,
+            optional: true,
+            doc: "Keep the content out of the preview that Android shows after a copy.".into(),
+        },
+        FieldDecl {
+            name: EXPIRES_IN.into(),
+            ty: TypeRef::Float {
+                min: None,
+                max: None,
+            },
+            optional: true,
+            doc: "Milliseconds until the system removes the content.".into(),
+        },
+    ]
 }
 
 /// `Module.swift` holds the class that each call extends.
@@ -265,14 +312,17 @@ pub fn schema() -> ModuleSchema {
                 slice: "core".into(),
                 affinity: ExecutionAffinity::Pool,
                 sync_from_owner: false,
-                args: vec![FieldDecl {
+                args: [FieldDecl {
                     name: "text".into(),
                     ty: TypeRef::String { max_bytes: None },
                     optional: false,
                     doc: "UTF-8 text.".into(),
-                }],
+                }]
+                .into_iter()
+                .chain(write_options())
+                .collect(),
                 result: TypeRef::Unit,
-                errors: vec!["PAYLOAD_TOO_LARGE".into()],
+                errors: vec!["PAYLOAD_TOO_LARGE".into(), TOO_LARGE.into()],
                 resources: vec![ResourceKey::new(PACKAGE_ID, "pasteboard")],
                 coordinators: vec![],
                 contention: ContentionPolicy::Queue,
@@ -292,7 +342,7 @@ pub fn schema() -> ModuleSchema {
                 slice: "core".into(),
                 affinity: ExecutionAffinity::Pool,
                 sync_from_owner: false,
-                args: vec![
+                args: [
                     FieldDecl {
                         name: "html".into(),
                         ty: TypeRef::String { max_bytes: None },
@@ -303,11 +353,15 @@ pub fn schema() -> ModuleSchema {
                         name: "text".into(),
                         ty: TypeRef::String { max_bytes: None },
                         optional: true,
-                        doc: "What a plain-text field gets. Without it, the text of the HTML.".into(),
+                        doc: "What a plain-text field gets. Without it, the text of the HTML."
+                            .into(),
                     },
-                ],
+                ]
+                .into_iter()
+                .chain(write_options())
+                .collect(),
                 result: TypeRef::String { max_bytes: None },
-                errors: vec!["PAYLOAD_TOO_LARGE".into()],
+                errors: vec!["PAYLOAD_TOO_LARGE".into(), TOO_LARGE.into()],
                 resources: vec![ResourceKey::new(PACKAGE_ID, "pasteboard")],
                 coordinators: vec![],
                 contention: ContentionPolicy::Queue,

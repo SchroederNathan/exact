@@ -590,6 +590,8 @@ fn seeded_local_button_keys_leave_the_next_arrow_for_its_own_frame() {
     if key == "ArrowDown":
       count = count + step
       preventDefault()
+    if step == 10:
+      stopPropagation()
   action other(step: number, key: string):
     count = 0
   view:

@@ -80,6 +80,7 @@ component App:
 ```
 
 - The answer is `none` when nothing on the screen with that `id` scrolls.
+- At the end, `scrollTop + clientHeight` is exactly `scrollHeight`. In a `scroll` event the sum can differ from it by less than 1, because a browser or a device can stop a fraction of a pixel before or after the end. Allow for that when you compare them there.
 - A virtualized list answers with its whole height, the rows it has measured and its estimate for the rest.
 - On iOS and macOS, the part of a scroller behind a bar or the keyboard counts neither as content nor as `clientHeight`. The `scroll` event counts it in both, so do not compare a height from one with a height from the other.
 - On iOS and macOS, a scroller that moves both down and across always answers 0 for `scrollLeft`, as its `scroll` event does.

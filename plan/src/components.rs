@@ -259,6 +259,15 @@ impl Plan {
         self.takes_record(inputs, 1, |id| self.reads_field(id, |field| field == 8))
     }
 
+    /// Whether a focus handler uses `relatedTarget` or `within`, or forwards the whole record.
+    pub fn reads_focus_pairs(&self) -> bool {
+        use super::EventKind::{Blur, Focus, Focusin, Focusout};
+        let focus = |h: &&super::HandlersRow| matches!(h.event, Focus | Blur | Focusin | Focusout);
+        self.takes_record(self.handlers.iter().filter(focus), 0, |id| {
+            self.reads_field(id, |field| field >= 1)
+        })
+    }
+
     /// Whether the host needs to project recognized taps into local coordinates.
     pub fn uses_tap_positions(&self) -> bool {
         self.takes_event_record(super::EventKind::Dblclick, 0)

@@ -77,3 +77,10 @@ fn any_hit_slop_edge_selects_the_android_reader() {
     assert!(selects(r#"-exact-hit-slop="8px""#));
     assert!(selects(r#"-exact-hit-slop="0 0 0 4px""#));
 }
+
+#[test]
+fn each_plan_flag_has_one_searchable_name() {
+    for pair in super::FLAGS.windows(2) {
+        assert!(pair[0].0 < pair[1].0, "{} before {}", pair[0].0, pair[1].0);
+    }
+}

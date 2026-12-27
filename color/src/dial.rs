@@ -2,7 +2,8 @@
 //! numbers left when a design folds, the colour they give at a value of the
 //! dial, and their one CSS text.
 
-use crate::{Space, Wide};
+use crate::{wrap, Space, Wide};
+use alloc::{borrow::ToOwned, format, string::String};
 use exact_num::{css_f64, js, push_js};
 
 /// An `oklch()` colour whose hue, and perhaps chroma, follow a dial.
@@ -46,7 +47,7 @@ impl Formula {
             c += self.c1 * (0..self.n).fold(1.0, |p, _| p * lobe);
         }
         let Hue::Own(k) = self.hue;
-        Wide::new(Space::Oklch, [self.l, c, (v + k).rem_euclid(360.0)], self.a)
+        Wide::new(Space::Oklch, [self.l, c, wrap(v + k, 360.0)], self.a)
     }
 
     /// The canonical CSS text, which [`Formula::parse`] reads back to the
@@ -98,32 +99,46 @@ impl Formula {
     }
 }
 
+/// Whether a side of `text` follows a dial.
+pub fn follows(text: &str) -> bool {
+    text.contains(PROPERTY)
+}
+
 /// `text`, a colour or a `light-dark()` pair, with each side that is a
 /// formula replaced by its colour where the dial has the value `at` gives.
 /// None when no side follows a dial.
 pub fn resolved(text: &str, at: impl Fn(&str) -> Option<f64>) -> Option<String> {
-    if !text.contains(PROPERTY) {
+    replaced(text, |_, formula, dial| Some(formula.at(at(dial)?).css()))
+}
+
+/// [`resolved`] with what `side` gives for each formula, whose dial it is
+/// told. A colour that is no pair, and the light one of a pair, is side 0.
+pub fn replaced(
+    text: &str,
+    mut side: impl FnMut(usize, Formula, &str) -> Option<String>,
+) -> Option<String> {
+    if !follows(text) {
         return None;
     }
-    let side = |text: &str| {
-        let (formula, dial) = Formula::parse(text)?;
-        Some(formula.at(at(dial)?).css())
-    };
     let Some(pair) = text
         .strip_prefix("light-dark(")
         .and_then(|t| t.strip_suffix(')'))
     else {
-        return side(text);
+        let (formula, dial) = Formula::parse(text)?;
+        return side(0, formula, dial);
     };
     let mut depth = 0;
     let comma = pair.find(|c| {
         depth += i32::from(c == '(') - i32::from(c == ')');
         c == ',' && depth == 0
     })?;
-    let [light, dark] = [&pair[..comma], &pair[comma + 1..]].map(|t| {
-        let t = t.trim();
-        side(t).unwrap_or_else(|| t.to_owned())
-    });
+    let mut half = |index, text: &str| {
+        let text = text.trim();
+        Formula::parse(text)
+            .and_then(|(formula, dial)| side(index, formula, dial))
+            .unwrap_or_else(|| text.to_owned())
+    };
+    let (light, dark) = (half(0, &pair[..comma]), half(1, &pair[comma + 1..]));
     Some(format!("light-dark({light}, {dark})"))
 }
 

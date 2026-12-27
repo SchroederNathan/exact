@@ -1,11 +1,15 @@
 //! `use … by platform`: the target's own sibling of the named file is loaded in its
-//! place, and answers to the declarations of the named file (LLP 1091).
+//! place, and answers to the declarations of the named file (LLP 1091). Admission also
+//! leaves out what a condition on `page.platform` never runs (LLP 1258.003 D4).
 
 use super::helpers::declarations;
+use super::preflight::Calls;
 use super::{described, name_error, use_error, Loader};
+use crate::preflight::{selected_targets, PackageUse};
 use crate::resolve::{resolve_reading_in, Origin, Refusal, ResolveInputs, Resolved, Unreadable};
-use crate::{CompileError, Manifest, RelatedLocation, MODULE_TARGETS};
+use crate::{CompileError, Manifest, PreflightDiagnostic, RelatedLocation, MODULE_TARGETS};
 use contract_syntax::ast::vnext::{RefinementKind, RefinementTarget};
+use contract_syntax::members::{splice, Splice};
 use contract_syntax::scope::Kind;
 use contract_syntax::{Component, File, Node, Span, TypeExpr, UseDecl, UseName};
 use std::collections::BTreeSet;
@@ -28,6 +32,27 @@ pub(super) struct Entry<'e> {
     pub(super) src: &'e str,
     pub(super) roots: (bool, Vec<String>),
     pub(super) data_module: Option<&'e Path>,
+}
+
+/// The components of a file, and its members block.
+pub(super) type Declared = (Vec<Component>, Option<Component>);
+
+/// The package calls that the components of an entry reach.
+#[derive(Default)]
+pub(super) struct EntryCalls {
+    /// Every arm's.
+    pub(super) written: Calls,
+    /// Those that the target runs, if conditions on its platform leave out an arm (LLP 1258.003
+    /// D4).
+    pub(super) run: Option<Calls>,
+}
+
+impl EntryCalls {
+    /// Whether the target never runs a call that is written.
+    pub(super) fn leaves_out(&self) -> bool {
+        let left = |run: &Calls| self.written.keys().any(|call| !run.contains_key(call));
+        self.run.as_ref().is_some_and(left)
+    }
 }
 
 impl Loader<'_, '_> {
@@ -84,6 +109,146 @@ impl Loader<'_, '_> {
             self.declaration_files = files;
         }
         self.cx.page_target = target;
+    }
+
+    /// Without a target, the packages are judged for each host that app.json lists, with every arm
+    /// of a condition on the platform. If one of these hosts never runs a call, give the refusals as
+    /// the hosts have them (LLP 1258.003 D4). A host that refuses a call for another reason first
+    /// can be silent about what the call needs, so the others stay as they are.
+    pub(super) fn keep_refusals_of_hosts(
+        &mut self,
+        entry: &Entry<'_>,
+        app: &Path,
+        (manifest, path, bytes): (&Manifest, &Path, &[u8]),
+        check_watch: bool,
+        diagnostics: &mut Vec<PreflightDiagnostic>,
+    ) {
+        let of_manifest = |issue: &PreflightDiagnostic| !issue.pointer.is_empty();
+        let hosts = selected_targets(&manifest.json, None);
+        if hosts.is_empty() || !diagnostics.iter().any(of_manifest) {
+            return;
+        }
+        let (mut refused, mut leaves_out_calls) = (Vec::new(), false);
+        for host in hosts {
+            self.cx.page_target = Some(host.to_owned());
+            let file = entry.path.to_path_buf();
+            let mut loader =
+                Loader::new(self.cx, entry.root, entry.path, file, entry.src, entry.key);
+            loader.manifest_root = self.manifest_root;
+            let found = loader.admit_document(
+                app,
+                entry.key,
+                Some(entry.src),
+                entry.data_module,
+                Some(host),
+                (manifest.clone(), path.into(), Vec::new(), bytes.into()),
+                &[],
+                false,
+                check_watch,
+            );
+            leaves_out_calls |= loader.leaves_out_calls;
+            loader.observe_paths();
+            refused.extend(found);
+        }
+        self.cx.page_target = None;
+        if !leaves_out_calls {
+            return;
+        }
+        refused.retain(|issue| {
+            let same = |other: &PreflightDiagnostic| {
+                (&issue.code, &issue.pointer, &issue.name)
+                    == (&other.code, &other.pointer, &other.name)
+            };
+            of_manifest(issue) && diagnostics.iter().any(same)
+        });
+        diagnostics.retain(|issue| !of_manifest(issue));
+        diagnostics.append(&mut refused);
+    }
+
+    /// The components and the members blocks of each file with only what `target` shows and runs, if
+    /// a condition on its platform leaves out something (LLP 1258.003 D4). Those in `whole` stay as
+    /// they are, and app.json runs the `started` actions.
+    pub(super) fn selected_components(
+        &self,
+        target: &str,
+        whole: &BTreeSet<(usize, usize)>,
+        started: &[&str],
+    ) -> Option<Vec<Declared>> {
+        let known = &exact_plan::page::PLATFORMS;
+        let files: Vec<_> = self.units.iter().map(|unit| &unit.file).collect();
+        if !contract_syntax::compares_platform(&files, target, known) {
+            return None;
+        }
+        let mut files: Vec<_> = files.into_iter().cloned().collect();
+        let parts: Vec<_> = (self.units.iter().enumerate())
+            .flat_map(|(host, unit)| unit.parts.iter().map(move |part| (host, part)))
+            .collect();
+        for (host, part) in &parts {
+            if let Some(block) = files[part.unit].members.clone() {
+                let owner = &mut files[*host].components[part.component];
+                splice(owner, Splice::after(owner), block);
+            }
+        }
+        if !contract_syntax::select_platform_files(&mut files, target, known, started) {
+            return None;
+        }
+        // Each block calls by the names of its own file.
+        for (host, part) in parts {
+            let owner = &mut files[host].components[part.component];
+            let within = |span: Span| span.source_id as usize == part.unit;
+            owner.resources.retain(|resource| !within(resource.span));
+            let actions = std::mem::take(&mut owner.actions);
+            let (block, own) = actions.into_iter().partition(|a| within(a.span));
+            owner.actions = own;
+            if let Some(members) = &mut files[part.unit].members {
+                members.actions = block;
+            }
+        }
+        for &(unit, index) in whole {
+            let written = &self.units[unit];
+            files[unit].components[index] = written.file.components[index].clone();
+            for part in written.parts.iter().filter(|p| p.component == index) {
+                files[part.unit].members = self.units[part.unit].file.members.clone();
+            }
+        }
+        let declared = files
+            .into_iter()
+            .map(|file| (file.components, file.members));
+        Some(declared.collect())
+    }
+
+    pub(super) fn exchange(&mut self, declared: &mut [Declared]) {
+        for (unit, (components, members)) in self.units.iter_mut().zip(declared) {
+            std::mem::swap(&mut unit.file.components, components);
+            std::mem::swap(&mut unit.file.members, members);
+        }
+    }
+
+    /// The packages of the target's program, without those that only arms of other platforms call.
+    pub(super) fn packages<'a>(&'a self, calls: &EntryCalls) -> Vec<(usize, PackageUse<'a>)> {
+        let written = self.called_packages(&calls.written);
+        let Some(run) = &calls.run else {
+            return written;
+        };
+        let run = self.called_packages(run).into_iter().zip(written);
+        let run = run.filter(|((_, run), (_, written))| {
+            !run.operations.is_empty() || written.operations.is_empty()
+        });
+        run.map(|(run, _)| run).collect()
+    }
+
+    /// The packages that only arms of other platforms use.
+    pub(super) fn packages_elsewhere(&self, calls: &EntryCalls) -> BTreeSet<String> {
+        if calls.run.is_none() {
+            return BTreeSet::new();
+        }
+        let run = self.packages(calls);
+        let run: BTreeSet<_> = run.iter().map(|(index, _)| *index).collect();
+        let written = self.called_packages(&calls.written).into_iter();
+        let elsewhere = written.filter(|(index, _)| !run.contains(index));
+        elsewhere
+            .map(|(_, package)| package.name.to_owned())
+            .collect()
     }
 
     fn resolve_line(

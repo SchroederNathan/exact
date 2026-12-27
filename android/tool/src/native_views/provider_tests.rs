@@ -200,7 +200,7 @@ component App:
 }
 
 #[test]
-fn only_an_app_that_reads_the_clipboard_links_its_reader() {
+fn an_app_links_only_the_clipboard_calls_that_it_makes() {
     let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../modules/packages/clipboard/tests/paste");
     let dir = tempfile::tempdir().unwrap();
@@ -212,25 +212,46 @@ fn only_an_app_that_reads_the_clipboard_links_its_reader() {
     let press = r#""local/@exact/clipboard/readText" -> setOf<String>()"#;
     assert!(read("calls.kt").contains(press));
     assert!(!read("calls.kt").contains("writeText"));
+    for writes in [
+        "Write.kt",
+        "WriteOptions.kt",
+        "WriteClip.kt",
+        "WriteHtml.kt",
+        "Sanitizer.kt",
+    ] {
+        assert!(!out.join(writes).exists(), "{writes}");
+    }
 
     let writer = dir.path().join("writer");
     std::fs::create_dir(&writer).unwrap();
     std::fs::copy(app.join("app.json"), writer.join("app.json")).unwrap();
-    std::fs::write(
-        writer.join("app.contract"),
-        r#"use writeText from "@exact/clipboard"
+    let entry = |options: &str| {
+        let text = format!(
+            r#"use writeText from "@exact/clipboard"
 component App:
   action copy:
-    writeText(text="one")
+    writeText(text="one"{options})
   view:
     button "Copy" press=copy
-"#,
-    )
-    .unwrap();
-    let plan = android_plan(&writer);
+"#
+        );
+        std::fs::write(writer.join("app.contract"), text).unwrap();
+        android_plan(&writer)
+    };
+    let plan = entry("");
     assert!(exact_module_schema::local::provider_ids(&plan)
         .next()
         .is_none());
+
+    entry(", sensitive=true");
+    let out = dir.path().join("sensitive");
+    stage_package(&writer, &out);
+    assert!(out.join("Write.kt").exists() && out.join("WriteClip.kt").exists());
+    for unused in ["ReadText.kt", "WriteHtml.kt", "Sanitizer.kt"] {
+        assert!(!out.join(unused).exists(), "{unused}");
+    }
+    let calls = std::fs::read_to_string(out.join("bindings_0.kt")).unwrap();
+    assert!(calls.contains("`writeText`(") && !calls.contains("`writeHtml`("));
 }
 
 #[test]
@@ -324,4 +345,55 @@ component App:
     );
     assert!(calls.contains("else recorder.invokeExact("), "{calls}");
     assert!(!out.join("RecordingLevel.kt").exists());
+}
+
+#[test]
+fn only_an_app_that_hears_the_microphone_asks_to_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let stage = |name: &str, manifest: &str, body: &str| {
+        let app = dir.path().join(name);
+        let module = app.join("modules/microphone");
+        for (file, text) in exact_module_schema::local::install::files("microphone").unwrap() {
+            let file = module.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        let head = r#"{"app":{"id":"dev.exact.hear","name":"Hear"}"#;
+        std::fs::write(app.join("app.json"), format!("{head}{manifest}}}")).unwrap();
+        std::fs::write(app.join("app.contract"), body).unwrap();
+        let out = dir.path().join(format!("{name}-out"));
+        stage_package(&app, &out);
+        out
+    };
+    let hears = stage(
+        "hears",
+        r#","packages":["local/microphone"],"grants":["media.microphone"],"android":{"permissions":["android.permission.RECORD_AUDIO"]}"#,
+        r#"use openMicrophone from "local/microphone"
+component App:
+  mutation access as shape string
+  action listen:
+    send access = openMicrophone(echoCancellation=false)
+  view:
+    button "Listen" press=listen
+"#,
+    );
+    let read = |name: &str| std::fs::read_to_string(hears.join(name)).unwrap();
+    let manifest = read("AndroidManifest.xml");
+    assert!(
+        manifest.contains("android.permission.RECORD_AUDIO"),
+        "{manifest}"
+    );
+    let calls = read("calls.kt");
+    let prompt =
+        r#""local/microphone/openMicrophone" -> setOf<String>("android.permission.RECORD_AUDIO")"#;
+    assert!(calls.contains(prompt), "{calls}");
+
+    let silent = stage("silent", "", "component App:\n  view:\n    text \"Hi\"\n");
+    for entry in std::fs::read_dir(silent).into_iter().flatten() {
+        let text = std::fs::read_to_string(entry.unwrap().path()).unwrap_or_default();
+        assert!(
+            !text.contains("RECORD_AUDIO") && !text.contains("microphone"),
+            "{text}"
+        );
+    }
 }

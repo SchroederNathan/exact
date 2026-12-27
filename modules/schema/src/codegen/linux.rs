@@ -6,6 +6,12 @@ use crate::{ViewDecl, ViewReplayPolicy};
 pub(super) const HOST: service::Host = service::Host {
     name: "Linux",
     bytes: false,
+    nested: true,
+};
+/// A view's command takes scalars.
+const COMMAND: service::Host = service::Host {
+    nested: false,
+    ..HOST
 };
 
 #[derive(Default)]
@@ -66,13 +72,13 @@ fn commands(view: &ViewDecl) -> Result<Commands, String> {
                 "super::Json::from(Implementation::{method}(self, {args} {{"
             )
             .unwrap();
-            service::fields(HOST, &mut cases, name, &cmd.args)?;
+            service::fields(COMMAND, &mut cases, name, &cmd.args)?;
             cases.push_str("})?),\n");
         } else {
             let variant = rust_command(name);
             writeln!(variants, "{variant} {{ {fields} }},").unwrap();
             writeln!(cases, "{{ self.command(Command::{variant} {{").unwrap();
-            service::fields(HOST, &mut cases, name, &cmd.args)?;
+            service::fields(COMMAND, &mut cases, name, &cmd.args)?;
             cases.push_str("}); super::Json::Null },\n");
         }
     }
@@ -225,7 +231,11 @@ pub(super) fn emit(schema: &ModuleSchema, out: &mut String) -> Result<(), String
     Ok(())
 }
 
-pub(super) fn operations(schema: &ModuleSchema, out: &mut String) -> Result<(), String> {
+pub(super) fn operations(
+    schema: &ModuleSchema,
+    streams: &[StreamDecl],
+    out: &mut String,
+) -> Result<(), String> {
     let access = linux_access(schema)?;
     let effect = match access {
         LinuxAccess::Plain => "Editor",
@@ -236,7 +246,7 @@ pub(super) fn operations(schema: &ModuleSchema, out: &mut String) -> Result<(), 
         .operations
         .iter()
         .partition(|op| op.affinity == ExecutionAffinity::Pool);
-    service::operations(HOST, &pool, &[], out)?;
+    service::operations(HOST, &pool, streams, out)?;
     let presenter = if main.is_empty() {
         "None"
     } else {

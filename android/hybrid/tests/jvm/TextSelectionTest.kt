@@ -121,9 +121,13 @@ private class Reader(create: (SceneState) -> SelectionDesk) {
         up(x, y)
     }
 
+    /** The place that the menu keeps free, without the handles of 40 pixels below the text. */
     fun menuAt(): Rect {
         scene.drawHandles(canvas, Canvas())
-        return Rect().also { scene.selection!!.onGetContentRect(menu!!, canvas, it) }
+        return Rect().also {
+            scene.selection!!.onGetContentRect(menu!!, canvas, it)
+            if (it.bottom > 0) it.bottom -= 40
+        }
     }
 
     /** Whether the field takes a press at a place on the canvas. */

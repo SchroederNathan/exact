@@ -77,7 +77,7 @@ extension SessionView {
   func resnapDescendants(_ id: UInt32, in snapshot: Snapshot) {
     let ids = snapshot.subtree(snapshot.children(id))
     for child in ids { place(child, in: snapshot) }
-    applyMacGroupedLines(self, snapshot, ids)
+    applyMacGroupedLines(self, snapshot, ids, EmptyCollection())
     applyMacSectionHeaders(self, snapshot, ids, changed: nil)
   }
 

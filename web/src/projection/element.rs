@@ -633,6 +633,12 @@ pub(super) fn open(
                         attrs.push_str(&attribute()?);
                     }
                 }
+                // The page's script starts a video that plays one part of its file, since the
+                // browser would start it at the beginning of the file.
+                PropId::Autoplay
+                    if [PropId::StartTime, PropId::EndTime]
+                        .iter()
+                        .any(|id| node.props.contains(*id)) => {}
                 PropId::Type if pressable => {}
                 PropId::Type
                     if node.node_type == NodeType::Control

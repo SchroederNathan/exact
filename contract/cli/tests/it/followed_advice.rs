@@ -262,3 +262,15 @@ fn a_read_after_an_assignment_in_another_action_says_what_to_pass() {
         "",
     ));
 }
+
+#[test]
+fn a_style_with_parameters_in_class_is_sent_to_style() {
+    let app = |choice: &str| {
+        format!("style Chip(on: bool):\n  opacity=(on ? 1 : 0.5)\ncomponent App:\n  state active = true\n  view:\n    text \"All\" {choice}\n")
+    };
+    let error = contract::compile(&app("class=Chip(active)")).unwrap_err();
+    assert_eq!(error.id, "type-class-name");
+    let advice = "style=[Chip(active)]";
+    assert!(error.message.contains(advice), "{}", error.message);
+    contract::compile(&app(advice)).unwrap();
+}

@@ -348,6 +348,7 @@ component App:
             host_target: Target::MacArm64,
             host_env: Default::default(),
             development_host: None,
+            keeps_secrets: false,
         })
     };
     fs::write(&entry, contract).unwrap();

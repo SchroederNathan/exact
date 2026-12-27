@@ -36,6 +36,7 @@ final class Wake {
     var at = 0.0
     var leeway = 0.0
     #if CAPTURED_CLOCK
+      frames.present(host, session)
       var raw: OpaquePointer?
       guard exact_session_deadline(session, hostNow(), &at, &leeway, &raw), let raw else {
         return cancel()
@@ -43,6 +44,10 @@ final class Wake {
       let next = WakeArm(raw, at)
       if let arm, arm.due == at, exact_armed_deadline_same(arm.raw, next.raw) { return }
       cancel()
+      if frames.wakes(host, next, leeway: leeway) {
+        arm = next
+        return
+      }
       let source = DispatchSource.makeTimerSource(queue: .main)
       let handler = { [weak self, weak host] in
         guard let self, let host else { return }
@@ -78,6 +83,7 @@ final class Wake {
   }
   #if CAPTURED_CLOCK
     private(set) var arm: WakeArm?
+    private let frames = FrameWake()
     #if ACCEPTANCE
       var installedHandler: (() -> Void)?
     #endif

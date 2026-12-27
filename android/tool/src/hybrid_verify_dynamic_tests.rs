@@ -592,6 +592,26 @@ fn seeded_bound_shapes_require_matching_plan_library_and_reader() {
     }
 }
 
+#[test]
+fn seeded_bound_dashes_require_matching_plan_library_and_reader() {
+    let drawing = |circle: &str| {
+        contract::compile(&format!(
+            "component App:\n  state n = 1\n  view:\n    svg width=9 height=9 stroke=\"red\":\n      circle {circle}\n"
+        ))
+        .unwrap()
+        .encode()
+    };
+    for (circle, selected) in [("r=4 stroke-dasharray=n", true), ("r=n", false)] {
+        check_wire_pair(
+            "BoundDashes",
+            "EXACT_BOUND_DASHES",
+            "bound SVG dashes",
+            &drawing(circle),
+            Some(selected),
+        );
+    }
+}
+
 fn check_wire_pair(class: &str, marker: &str, label: &str, plan: &[u8], selected: Option<bool>) {
     let opts = HybridVerifyOptions::default();
     let expected = resolve_expectations(&opts).unwrap();
@@ -602,6 +622,9 @@ fn check_wire_pair(class: &str, marker: &str, label: &str, plan: &[u8], selected
     let decoded = exact_plan::Plan::decode(plan).unwrap();
     let drawings = exact_core_link::plan_uses_vectors(&decoded)
         .then(|| exact_vector::bake_android(&decoded).unwrap());
+    // Bound dashes also need the reader of bound shapes.
+    let shapes = class == "BoundDashes";
+    let shape = minimal_dex("Lexact/android/BoundShapes;");
     for reader in [false, true] {
         let mut entries = vec![
             ("AndroidManifest.xml", b"manifest".as_slice(), 0),
@@ -613,12 +636,24 @@ fn check_wire_pair(class: &str, marker: &str, label: &str, plan: &[u8], selected
         if let Some(drawings) = &drawings {
             entries.push(("assets/vectors.bin", drawings, 0));
         }
+        if shapes {
+            entries.push(("classes2.dex", &shape, 0));
+        }
         if reader {
-            entries.push(("classes2.dex", &order, 0));
+            let name = if shapes {
+                "classes3.dex"
+            } else {
+                "classes2.dex"
+            };
+            entries.push((name, &order, 0));
         }
         let apk = build_zip(&entries, true);
         for encoder in [false, true] {
             let mut tools = MockTools::plain(&expected.package, false);
+            if shapes {
+                let export = "EXACT_BOUND_SHAPES R 00003000 00000001\n";
+                tools.android_exports.push_str(export);
+            }
             if encoder {
                 tools
                     .android_exports

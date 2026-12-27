@@ -189,6 +189,8 @@ private class SelectionHandle {
     }
 
     fun draw(canvas: Canvas) = image?.draw(canvas)
+
+    val height get() = image?.intrinsicHeight ?: 0
 }
 
 /** A long press that waits for its time, and then the selection that it made. */
@@ -349,7 +351,11 @@ internal class TextSelection(
             }
         }
         // The platform hides the menu while its place is outside the view.
-        if (bounds.isEmpty) shownAt.set(0, -2, 1, -1) else bounds.roundOut(shownAt)
+        if (bounds.isEmpty) shownAt.set(0, -2, 1, -1) else {
+            bounds.roundOut(shownAt)
+            // Below the text, the menu leaves the handles free.
+            shownAt.bottom += last.height
+        }
         if (shownAt == menuAt) return
         menuAt.set(shownAt)
         menu?.invalidateContentRect()

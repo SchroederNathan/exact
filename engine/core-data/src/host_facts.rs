@@ -152,9 +152,13 @@ pub use literal_target as surface_name;
 
 /// The sole string-literal argument of a host reader.
 pub fn literal_target<'a>(plan: &'a Plan, row: &ResourcesRow) -> Option<&'a str> {
-    if row.args.len != 1 {
-        return None;
-    }
+    (row.args.len == 1)
+        .then(|| first_string(plan, row))
+        .flatten()
+}
+
+/// The first argument of a host reader, if it is a string literal.
+pub fn first_string<'a>(plan: &'a Plan, row: &ResourcesRow) -> Option<&'a str> {
     let code = plan.code_at(plan.arg(row.args.iter().next()?).expr);
     if code.len() != 6 || code[0] != Opcode::Str as u8 || code[5] != Opcode::Return as u8 {
         return None;

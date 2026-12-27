@@ -1410,7 +1410,7 @@ impl FieldEvents {
     ) -> Result<(), String> {
         let current = |t: Target| engine.node_generation(t.node) == Some(t.generation);
         match action {
-            Action::Editor(t, serial, entered) if current(t) => {
+            Action::Editor(t, serial, entered, other) if current(t) => {
                 if entered {
                     if self.active.is_some_and(|(_, n)| n >= serial) {
                         return Ok(());
@@ -1422,7 +1422,7 @@ impl FieldEvents {
                     }
                     self.active = None;
                 }
-                engine.terminal_focus(t.node, entered)?;
+                engine.terminal_focus(t.node, entered, other)?;
             }
             Action::FieldKey(t, key)
                 if current(t)

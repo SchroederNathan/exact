@@ -724,6 +724,29 @@ fn a_button_keeps_the_width_of_the_longest_title_it_names() {
 }
 
 #[test]
+#[ignore = "measures the titles of narrow buttons in an AppKit window"]
+fn a_narrow_button_keeps_one_line_unless_it_asks_for_more() {
+    let app = tempfile::tempdir().unwrap();
+    fs::write(
+        app.path().join("app.json"),
+        r#"{"app":{"name":"WrappedTitle","id":"org.example.wrapped-title"},"host":{"macos":{"workerEngine":false}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        app.path().join("app.contract"),
+        include_str!("../../../../apple/tool/tests/accessibility/wrapped-title.contract"),
+    )
+    .unwrap();
+    exercise_window(
+        app.path(),
+        &workspace_root().join("target/macos-wrapped-title"),
+        "WrappedTitle",
+        include_str!("WrappedTitle.swift"),
+        false,
+    );
+}
+
+#[test]
 #[ignore = "shows and removes spinners in an AppKit window"]
 fn a_native_button_shows_a_spinner_and_takes_clicks_in_its_slop() {
     let app = tempfile::tempdir().unwrap();

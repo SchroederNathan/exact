@@ -138,7 +138,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     }
     /// Dialog IDs currently opened via `showModal(...)` commands.
     pub fn open_modals(&self) -> Option<&[String]> {
-        Some(&self.state.as_ref()?.open_modals)
+        Some(self.state.as_ref()?.modals.open())
     }
     /// Belongs to the last committed action, never to the host command queue.
     #[cfg(any(not(exact_core_product), exact_host_appkit, exact_key_routes))]
@@ -283,11 +283,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     }
     /// Close an open modal dialog by `id` (for host-driven Escape / backdrop dismiss).
     pub fn close_modal(&mut self, id: &str) -> bool {
-        let Some(state) = self.state.as_mut() else {
-            return false;
-        };
-        let before = state.open_modals.len();
-        state.open_modals.retain(|m| m != id);
-        state.open_modals.len() != before
+        let state = self.state.as_mut();
+        state.is_some_and(|state| state.modals.close(id))
+    }
+    /// The open dialogs that actions closed since the last call, in order. None on a host that
+    /// takes dialog commands.
+    #[cfg(not(exact_core_product))]
+    pub fn take_closed_dialogs(&mut self) -> Vec<super::modals::ClosedDialog> {
+        let state = self.state.as_mut();
+        state.map_or_else(Vec::new, |state| state.modals.take_closed())
     }
 }

@@ -891,7 +891,9 @@ fn a_button_is_as_high_as_the_lines_of_its_title() {
     assert_eq!([width, height], [152, size(6400)[1]]);
     let [narrow, lines] = size(151);
     assert_eq!(narrow, 151);
-    assert!(lines > height, "{lines} for two lines, {height} for one");
+    // AppKit keeps the title on one line.
+    let grows = !cfg!(exact_host_appkit);
+    assert_eq!(lines > height, grows, "{lines} and {height}");
 }
 
 fn symbol_button(

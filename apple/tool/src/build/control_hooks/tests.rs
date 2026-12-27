@@ -283,6 +283,31 @@ fn a_selection_action_selects_no_other_menu() {
 }
 
 #[test]
+fn writing_suggestions_link_only_where_a_field_sets_them() {
+    for (attribute, linked) in [
+        ("spellcheck=false", false),
+        ("writingsuggestions=false", true),
+    ] {
+        let source =
+            format!("component App:\n  view:\n    textarea aria-label=\"Answer\" {attribute}\n");
+        let plan = contract::compile(&source).unwrap();
+        let writing_suggestions = crate::selection::writing_suggestions(&plan);
+        assert_eq!(writing_suggestions, linked, "{attribute}");
+        assert!(crate::selection::native_hints(&plan), "{attribute}");
+        let mut links = String::new();
+        let hooks = SwiftHooks {
+            field: true,
+            native_hints: true,
+            writing_suggestions,
+            ..Default::default()
+        };
+        hooks.emit(&mut links);
+        let call = "applyWritingSuggestions(";
+        assert_eq!(links.contains(call), linked, "{attribute}");
+    }
+}
+
+#[test]
 fn smart_typing_links_only_for_quotes_and_dashes() {
     for (attribute, linked) in [
         ("", false),

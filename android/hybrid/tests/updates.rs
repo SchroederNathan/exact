@@ -129,7 +129,7 @@ fn staged_for(bootstrap: &str, set: &str) -> (String, String) {
     let build = r#"set -eu
 app_dir=$1; stage=$1; nv_stage=$1; installed=0; use_core=1
 allow_cleartext=0; has_open_url=0; world_game=; back_to_first_tab=0; has_fonts=0; has_tier2=0
-printf 'keyboard=1\nmin_sdk=29\nstaged_native_views=2\ntext_root=0\nviewport_scheme=1\nshared_streams=1\nbound_shapes=1\nbound_outlines=1\n' > "$stage/providers.meta"
+printf 'keyboard=1\nmin_sdk=29\nstaged_native_views=2\ntext_root=0\nviewport_scheme=1\nshared_streams=1\nbound_shapes=1\nbound_dashes=1\nbound_outlines=1\n' > "$stage/providers.meta"
 host_tool() { if [ "$1" = exact-core-link ]; then echo "1 1 1 1 1 0 14,16 0"; else sort "$5"; fi; }
 "#;
     let asked = r#". "$2"
@@ -152,7 +152,7 @@ delivery_assets
 #[cfg(unix)]
 #[test]
 fn the_build_hands_over_every_host_feature_it_links() {
-    let plain = "back-to-first-tab=off\nbound_shapes=1\ncleartext=0\nclipboard-writer=1\nfonts=0\nfonts=0\nimages=1\n\
+    let plain = "back-to-first-tab=off\nbound_dashes=1\nbound_shapes=1\ncleartext=0\nclipboard-writer=1\nfonts=0\nfonts=0\nimages=1\n\
                  keyboard=1\nmaterial-sp=14,16\nnatural-orientation=off\nopen-url=0\ntier2-text=0\ntier2-text=0\nworld=\n";
     assert_eq!(staged(""), (plain.into(), String::new()));
     let (facts, _) = staged(
@@ -355,4 +355,40 @@ fn the_update_client_compiles_and_passes_on_the_jvm() {
         let (passed, stderr) = passes(&[&seeded, &host]);
         assert!(!passed && stderr.contains(reason), "{protection}: {stderr}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn plan_answers_must_fit_the_build_questions() {
+    let probe = r#"set -eu
+app_dir='a path: with spaces = [x]'
+stage=$1
+plan_answers() {
+    for question do
+        case "$question" in
+            --has-audio) printf '1 ' ;;
+            "--has-sounds=$app_dir/app.json") printf 'ambient ' ;;
+            --material-sp) printf '12,16 ' ;;
+            --tier2-text) printf '%s\n' "$last" ;;
+            --*) printf '0 ' ;;
+        esac
+    done
+}
+. "$2"
+test "$has_audio $sound_session $material_sp" = '1 ambient 12,16'
+"#;
+    let stage =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("answers-{}", std::process::id()));
+    std::fs::create_dir(&stage).unwrap();
+    for last in ["0", "", "0 1", "0\n1"] {
+        let out = Command::new("/bin/sh")
+            .args(["-c", probe, "sh"])
+            .arg(&stage)
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/plan-features.sh"))
+            .env("last", last)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.success(), last == "0", "{last:?}: {out:?}");
+    }
+    std::fs::remove_dir_all(stage).unwrap();
 }

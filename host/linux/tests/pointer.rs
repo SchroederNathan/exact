@@ -901,3 +901,28 @@ fn seeded_click_after_scrolling_sideways() {
     click(&mut host, (30., 20.));
     assert_eq!(text(&host, "log"), "30 75");
 }
+
+/// A slider that sets a dial of the design draws the page in the colour of its value.
+#[cfg(feature = "slider")]
+#[test]
+fn a_dragged_slider_moves_the_colours_that_follow_its_dial() {
+    let boot = |plan| {
+        let mut host: Host = Host::boot(plan, "/", (), (), (320, 100)).unwrap();
+        host.frame().unwrap();
+        host
+    };
+    let page = |host: &Host| host.presented().unwrap().frame.pixel(310, 90);
+    let mut host = boot(support::dial::app());
+    assert_eq!(page(&host), page(&boot(support::dial::fixed(295))));
+    for (part, hue) in [(0.5, 180), (1., 360), (0., 0)] {
+        let track = shown(&host, "hue");
+        let y = track.y as f32 + track.h as f32 / 2.;
+        // The press starts elsewhere on the track, and the release past its end counts as the end.
+        host.pointer_down(track.x as f32 + track.w as f32 * 0.25, y)
+            .unwrap();
+        let x = track.x as f32 + track.w as f32 * part;
+        host.pointer_up(x, y).unwrap();
+        host.frame().unwrap();
+        assert_eq!(page(&host), page(&boot(support::dial::fixed(hue))), "{hue}");
+    }
+}

@@ -7,9 +7,9 @@ Open a declared WebSocket on a web page, subscribe to a feed, and show the lates
 **Targets** Web
 
 Use a declared WebSocket when a feed waits for a subscription before it sends
-the first price. Only the web opens one. iOS, macOS, Linux and Windows read
-[server-sent events](../../../../web/DATA.md#follow-a-declared-stream) and
-refuse a `wss:` source. Android refuses `event_streams`.
+the first price. Only the web opens one. iOS, macOS, Android, Linux and Windows
+read [server-sent events](../../../../web/DATA.md#follow-a-declared-stream) and
+refuse a `wss:` source.
 
 In `app.contract`, point the subscription at the **source** `book`.
 The resource `last` starts empty. Each text message must contain one
@@ -103,7 +103,7 @@ still fails with `InvalidStateError`.
 
 To choose the delays yourself, leave `reconnect` out. Set a state in `closed`,
 and refresh the resource from a task that waits longer each time. This also
-works for server-sent events on iOS and macOS.
+works for server-sent events on iOS, macOS and Android.
 
 ```contract
 type Book = { price: number }

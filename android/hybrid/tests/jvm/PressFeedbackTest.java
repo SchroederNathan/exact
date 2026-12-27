@@ -166,6 +166,22 @@ final class PressFeedbackTest {
         t.expect(RESTING, t.after(120, 0), "and returns");
     }
 
+    /** An action can turn off the page of its own control. A held control turns back at once. */
+    private static void inertPage() {
+        for (boolean held : new boolean[]{false, true}) {
+            var t = all();
+            t.touch(ACTION_DOWN, 50);
+            t.after(60, 0);
+            if (!held) t.touch(ACTION_UP, 50);
+            t.port.setInert(true);
+            t.button.setInert(true);
+            t.canvas.onSceneUpdated();
+            t.expect(held ? RESTING : "0.900 153 ffffffff", t.after(60, 0), "an inert page, held " + held);
+            t.expect(held ? RESTING : "0.950 204 ffc0c0c0", t.after(60, 0), "an inert page later, held " + held);
+            t.expect(RESTING, t.after(60, 0), "an inert page at the end, held " + held);
+        }
+    }
+
     private static void withoutAnimations() {
         ValueAnimator.enabled = false;
         var t = all();
@@ -456,6 +472,7 @@ final class PressFeedbackTest {
         heldThenLifted();
         lateFrame();
         quickTap();
+        inertPage();
         withoutAnimations();
         coveredFill();
         slideOff();

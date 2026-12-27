@@ -313,3 +313,78 @@ component Home:
     assert!(session.text(scene.revision, go, generation, format!("{row}\0Next\0n"), 1));
     assert_eq!(session.take_window_intents().len(), 1);
 }
+
+#[cfg(all(exact_native, exact_select_control))]
+#[test]
+fn a_menu_lists_headings_that_nobody_can_choose() {
+    let source = r#"component App:
+  state kind = "basic"
+  state heading = "Suggested"
+  state offline = false
+  action leave:
+    heading = "Offline"
+    offline = true
+  view:
+    column:
+      select bind=kind aria-label="Type" testId="type":
+        optgroup label="Installed":
+          option "Basic" value="basic"
+        optgroup label=heading disabled=offline:
+          option value="listening":
+            text "Listening"
+            text "Audio on front"
+        option "None" value=""
+      button "Leave" press=leave testId="leave"
+      text kind testId="bound"
+"#;
+    let mut session = boot(source).unwrap();
+    let mut scene = wire::Mirror::default();
+    scene.apply(&session.take_and_acknowledge_delta().unwrap());
+    let id = scene.by_test_id("type").unwrap();
+    let rows = |scene: &wire::Mirror| {
+        let (chosen, rows) = scene.nodes[&id].choices.clone().unwrap();
+        let shown = rows.iter().map(|o| (o.0.min(0), o.1.clone(), o.3));
+        (chosen, shown.collect::<Vec<_>>(), rows)
+    };
+    let expected = |label: &str, on| {
+        [
+            (-1, "Installed", false),
+            (0, "Basic", true),
+            (-1, label, false),
+            (0, "Listening\t\nAudio on front", on),
+            (-2, "", false),
+            (0, "None", true),
+        ]
+        .map(|(row, title, on)| (row, title.to_owned(), on))
+    };
+    let (chosen, shown, menu) = rows(&scene);
+    assert_eq!((chosen, &shown[..]), (1, &expected("Suggested", true)[..]));
+
+    let mut pick = |scene: &mut wire::Mirror, at: usize| {
+        let (row, title, value, _) = &menu[at];
+        let text = format!("{row}\0{title}\0{value}");
+        let taken = session.text(scene.revision, id, scene.nodes[&id].generation, text, 1);
+        while let Some(delta) = session.take_and_acknowledge_delta() {
+            scene.apply(&delta);
+        }
+        let bound = scene.by_test_id("bound").unwrap();
+        (taken, scene.nodes[&bound].text.clone())
+    };
+    assert_eq!(pick(&mut scene, 2), (false, "basic".into()), "a heading");
+    assert_eq!(
+        pick(&mut scene, 4),
+        (false, "basic".into()),
+        "a group's end"
+    );
+    assert_eq!(pick(&mut scene, 3), (true, "listening".into()));
+    assert_eq!(scene.nodes[&id].text, "Listening", "the closed control");
+    assert_eq!(rows(&scene).0, 3);
+
+    // A change to a group renews the menu of its select.
+    let leave = scene.by_test_id("leave").unwrap();
+    assert!(session.press(scene.revision, leave, scene.nodes[&leave].generation, 2));
+    while let Some(delta) = session.take_and_acknowledge_delta() {
+        scene.apply(&delta);
+    }
+    assert_eq!(rows(&scene).1, expected("Offline", false));
+}

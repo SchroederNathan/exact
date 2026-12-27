@@ -101,43 +101,52 @@ fn recovery_is_selected_by_the_group_that_can_lose_its_stop() {
     }
 }
 
-#[test]
-fn only_a_group_that_takes_home_and_end_ships_them() {
-    for (list, keys, ends) in [
-        (r#"row role="menu""#, Keys::Roving, true),
-        (r#"row role="menu" popover="auto""#, Keys::Menus, true),
-        (r#"row role="menu" keydown=remember"#, Keys::Roving, false),
-        (
-            r#"row role="toolbar" keydown=remember"#,
-            Keys::Roving,
-            false,
-        ),
-        (r#"row role="toolbar""#, Keys::Roving, true),
-        (r#"row role="grid""#, Keys::Roving, true),
-    ] {
-        let compiled = contract::compile(&format!(
-            r#"component App:
+// The radio group keeps roving focus on the page even when the other group supplies its own keys.
+fn group_beside_a_radio(view: &str) -> exact_plan::Plan {
+    contract::compile(&format!(
+        r#"component App:
   state key = ""
-  action remember(value: string):
+  action hear(value: string):
     key = value
   view:
     column:
-      {list}:
-        button "Open" tabindex=0
-        button "Save" tabindex=0
+      {view}
       row role="radiogroup":
         button "One" role="radio"
       text key
 "#
-        ))
-        .unwrap();
+    ))
+    .unwrap()
+}
+
+#[test]
+fn a_group_ships_only_the_keys_it_takes() {
+    use Keys::{Menus, Roving};
+
+    for (role, attrs, keys, ends, pages) in [
+        ("menu", "", Roving, true, true),
+        ("menu", r#"popover="auto""#, Menus, true, true),
+        ("menu", "keydown=hear", Roving, false, false),
+        ("toolbar", "keydown=hear", Roving, false, false),
+        ("toolbar", "", Roving, true, false),
+        ("grid", "", Roving, true, false),
+    ] {
+        let list = format!(
+            r#"row role="{role}" {attrs}:
+        button "Open" tabindex=0
+        button "Save" tabindex=0"#
+        );
+        let compiled = group_beside_a_radio(&list);
         let script = select(&Plan::new(&compiled)).script.unwrap();
-        assert_eq!((script.keys, script.ends), (Some(keys), ends), "{list}");
+        assert_eq!(script.keys, Some(keys), "{list}");
         for fragment in [false, true] {
             let script = install(script, fragment);
-            assert_eq!(script.contains("Home"), ends, "{list}");
-            assert_eq!(script.contains("scrollIntoView"), ends, "{list}");
-            // Home and End open no menu.
+            for token in ["Home", "End", "scrollIntoView"] {
+                assert_eq!(script.contains(token), ends, "{list} {token}");
+            }
+            for key in ["PageUp", "PageDown"] {
+                assert_eq!(script.contains(key), pages, "{list} {key}");
+            }
             let opens = ends && keys == Keys::Menus;
             assert_eq!(script.contains("enters=i<4&&"), opens, "{list}");
             assert!(!script.contains("/*"), "{list}");
@@ -153,7 +162,7 @@ fn a_toolbar_or_a_grid_without_authored_keys_gets_its_keys() {
     let two = "button \"One\"\n        button \"Two\"";
     for (view, widgets, grids) in [
         (toolbar(two), true, false),
-        (toolbar("button \"One\"\n        text \"Two\" role=\"button\" press=pick"), true, false),
+        (toolbar("button \"One\"\n        text \"Two\" role=\"button\" press=hear(\"press\")"), true, false),
         (toolbar("for n in [1, 2] key=n:\n          button `${n}`"), true, false),
         (toolbar("button \"One\"\n        text \"Two\""), false, false),
         (toolbar("button \"One\"\n        input type=\"checkbox\" aria-label=\"Two\""), true, false),
@@ -169,22 +178,7 @@ fn a_toolbar_or_a_grid_without_authored_keys_gets_its_keys() {
         (grid("text \"One\" role=\"gridcell\"").replace("\"grid\"", "\"grid\" keydown=hear"), false, false),
         (grid("text \"One\" role=\"cell\"").replace("\"grid\"", "\"table\""), false, false),
     ] {
-        let compiled = contract::compile(&format!(
-            r#"component App:
-  state key = ""
-  action hear(value: string):
-    key = value
-  action pick:
-    key = "press"
-  view:
-    column:
-      {view}
-      row role="radiogroup":
-        button "One" role="radio"
-      text key
-"#
-        ))
-        .unwrap();
+        let compiled = group_beside_a_radio(&view);
         let plan = Plan::new(&compiled);
         let selection = select(&plan);
         let script = selection.script.unwrap();
@@ -456,7 +450,7 @@ component Item:
         fieldset: false,
         inert: Default::default(),
         replace: false,
-        ends: true,
+        menu_ends: true,
         widgets: false,
         grid: false,
         press: false,

@@ -9,13 +9,14 @@ import AppKit
 }
 
 // A refresh owns only the settings the app changed. A newly attached shared
-// editor takes all five from its field, independent of its previous owner.
+// editor takes all of them from its field, independent of its previous owner.
 struct MacWritingSettings: Equatable {
   let quotes: Bool
   let dashes: Bool
   let replacements: Bool
   let correction: Bool
   let spelling: Bool
+  let suggestions: MacWritingSuggestions
 
   init(_ hints: MacFieldHints?) {
     let enabled = (hints?.correctionOff ?? 0) == 0
@@ -25,6 +26,7 @@ struct MacWritingSettings: Equatable {
     replacements = enabled && disabled & 4 == 0
     spelling = (hints?.spellingOff ?? 0) == 0
     correction = enabled && spelling
+    suggestions = MacWritingSuggestions(disabled)
   }
 
   @MainActor func apply(to editor: @autoclosure () -> NSTextView?, replacing old: Self? = nil) {
@@ -37,6 +39,7 @@ struct MacWritingSettings: Equatable {
     set(\.isAutomaticTextReplacementEnabled, replacements, old?.replacements)
     set(\.isAutomaticSpellingCorrectionEnabled, correction, old?.correction)
     set(\.isContinuousSpellCheckingEnabled, spelling, old?.spelling)
+    if old?.suggestions != suggestions { suggestions.apply(to: view) }
   }
 }
 
@@ -422,6 +425,7 @@ extension MacSingleLine {
   func saveInterruptedEdit() {
     guard let editor = activeEditor else { return }
     confirmMarkedText(editor)
+    composition.interrupt()
     // Another field can use the editor next. This one follows it again from its next focus.
     composition.stop()
     let range = editor.selectedRange()
@@ -536,8 +540,7 @@ class SceneTextAreaView: NSTextView {
   override var isEditable: Bool {
     willSet {
       if !newValue, confirmMarkedText(self) {
-        // The page hears of no composition that a disabled field ends.
-        _ = composition.take()
+        composition.interrupt()
         restyle()
       }
     }
@@ -1095,7 +1098,7 @@ extension MacTextDraft {
   func finishDraft(_ text: @autoclosure () -> String?) {
     let complete = composition.take()
     composition.stop()
-    if pendingValue == nil, let text = text(), let host {
+    if pendingValue == nil, !writingValue, let text = text(), let host {
       _ = commitDraft(text, to: host, id: nodeId)
     }
     if let complete {

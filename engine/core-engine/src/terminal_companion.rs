@@ -387,6 +387,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 
     /// Desktop input has a key name, separate Shift, Control, Alt and Meta
     /// states, and a repeat flag. A terminal supplies one encoded chord.
+    ///
+    /// The key goes from the focused element out, as on macOS (`dispatch_routed_key`).
     pub fn dispatch_display_key(
         &mut self,
         node: Option<u32>,
@@ -394,35 +396,70 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         key: &str,
         stroke: Option<([bool; 4], bool)>,
     ) -> Result<bool, String> {
-        let Some(session) = self.session.as_mut() else {
+        let Some(session) = self.session.as_ref() else {
             return Ok(false);
         };
         let reader = session.reader();
         let resolve = |n| self.view.numbers.resolve(&reader, n);
         let modal = modal_node.and_then(resolve);
-        let handles = |slot| session.handler(slot, EventKind::Key).is_some();
+        let handler = |slot| Some((slot, session.handler(slot, EventKind::Key)?));
+        let target = node.and_then(resolve);
+        let mut route = Vec::new();
+        if let Some(id) = target {
+            let dialog = reader.ancestor(id, |slot| {
+                route.extend(handler(slot).filter(|_| !self.view.slot_disabled(&reader, slot)));
+                Some(slot) == modal
+            });
+            // The focus can still be in the page when a dialog opens over it.
+            if modal.is_some() && dialog.is_none() {
+                route.clear();
+            }
+        }
         // A modal bounds the search and takes keys when it has no focused child.
-        let target = node
-            .and_then(resolve)
-            .and_then(|id| reader.ancestor(id, |slot| Some(slot) == modal || handles(slot)));
-        let roots = &self.view.sites.roots;
-        let chosen = match target.or(modal) {
-            Some(id) => handles(id).then_some(id),
-            None => roots.iter().copied().find(|&id| handles(id)),
-        };
-        let Some(slot) = chosen else { return Ok(false) };
+        if route.is_empty() {
+            let mut roots = self.view.sites.roots.iter().copied();
+            let outermost = match modal {
+                Some(id) => handler(id),
+                None => roots.find_map(handler),
+            };
+            route.extend(outermost.filter(|&(slot, _)| self.takes_keys(&reader, slot)));
+        }
+        if route.is_empty() {
+            return Ok(false);
+        }
+        if route.len() > 1 {
+            #[cfg(any(not(exact_core_product), exact_host_appkit, exact_key_routes))]
+            let passes = exact_core_plan::bubbling_keys(&self.plan);
+            #[cfg(not(any(not(exact_core_product), exact_host_appkit, exact_key_routes)))]
+            let passes = alloc::collections::BTreeSet::<exact_plan::ActionsId>::new();
+            let last = route
+                .iter()
+                .position(|(_, action)| !passes.contains(action));
+            route.truncate(last.map_or(route.len(), |at| at + 1));
+        }
         let cmds_before = session.commands().len();
         let font_before = session.root_font_preference();
         let modals_before = session.open_modals().map(<[String]>::to_vec);
         let work_before = session.queued_terminal_work_count();
-        let changed = session
-            .dispatch_terminal_key(slot, key, || match stroke {
-                Some((held, repeat)) => {
-                    crate::carried::keyboard_record(key, held, ("", repeat, false))
-                }
-                None => crate::carried::keyboard_event(key, None).1,
-            })
-            .map_err(|e| format!("key dispatch failed: {e:?}"))?;
+        let mut changed = Vec::new();
+        for (at, (slot, _)) in route.into_iter().enumerate() {
+            if at > 0 && !self.key_goes_on(target, slot, modals_before.as_deref()) {
+                break;
+            }
+            let turn = self
+                .session
+                .as_mut()
+                .expect("a session delivers the key")
+                .dispatch_terminal_key(slot, key, || match stroke {
+                    Some((held, repeat)) => {
+                        crate::carried::keyboard_record(key, held, ("", repeat, false))
+                    }
+                    None => crate::carried::keyboard_event(key, None).1,
+                })
+                .map_err(|e| format!("key dispatch failed: {e:?}"))?;
+            changed.extend(turn);
+        }
+        let session = self.session.as_ref().expect("a session delivered the key");
         let acted = !changed.is_empty()
             || session.root_font_preference() != font_before
             || session.commands().len() > cmds_before
@@ -432,6 +469,25 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             self.after_companion_event(&changed);
         }
         Ok(acted)
+    }
+
+    /// Whether a key reaches `next` after an action heard it. An action that calls
+    /// `stopPropagation()`, opens or closes a dialog, or takes the focused element away ends it.
+    fn key_goes_on(&self, target: Option<SlotId>, next: SlotId, modals: Option<&[String]>) -> bool {
+        let Some(session) = self.session.as_ref() else {
+            return false;
+        };
+        #[cfg(any(not(exact_core_product), exact_host_appkit, exact_key_routes))]
+        if session.stopped_key() {
+            return false;
+        }
+        let reader = session.reader();
+        let takes = |id| reader.get(id).is_some() && self.takes_keys(&reader, id);
+        session.open_modals() == modals && takes(next) && target.is_none_or(takes)
+    }
+
+    fn takes_keys(&self, reader: &exact_core::scene_delta::ReaderProjection, id: SlotId) -> bool {
+        !self.view.slot_disabled(reader, id) && !self.slot_inert(reader, id)
     }
 
     /// Programmatically close an open modal `id` without firing `EventKind::Cancel`.
@@ -448,14 +504,6 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     pub fn terminal_dialog_event(&mut self, node: u32, cancel: bool) -> Result<(), String> {
         use EventKind::{Cancel, Close};
         self.companion_event(node, if cancel { Cancel } else { Close }, None)
-    }
-
-    /// Whether an item opens the dialog (LLP 1259.003).
-    pub fn binds_dialog(&self, node: u32) -> bool {
-        let close = self
-            .mounted_node(node)
-            .and_then(|(session, id)| session.handler_row(id, EventKind::Close));
-        close.is_some_and(|row| exact_core_plan::closes_bound_dialog(&self.plan, &row))
     }
 
     pub fn terminal_handles_field(&self, node: u32, action: &FieldAction) -> bool {
@@ -619,12 +667,18 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         self.companion_event(node, EventKind::Change, Some(Value::str(text)))
     }
 
-    pub fn terminal_focus(&mut self, node: u32, entered: bool) -> Result<(), String> {
+    /// `other` is the node and generation of the other element of the move.
+    pub fn terminal_focus(
+        &mut self,
+        node: u32,
+        entered: bool,
+        other: Option<(u32, u32)>,
+    ) -> Result<(), String> {
         let Some((_, id)) = self.mounted_node(node) else {
             return Ok(());
         };
         let route = self
-            .focus_route(id, entered, None)
+            .focus_route(id, entered, self.focus_other(other, entered))
             .map_err(|e| format!("invalid focus target: {e:?}"))?;
         for (slot, event, payload) in route {
             if self.focus_listener_live(slot) {
@@ -754,6 +808,69 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             return;
         }
         self.publish_turn(self.router_changed(changed));
+        #[cfg(exact_dynamic_host)]
+        self.settle_closed_dialogs(&mut Vec::new());
+    }
+
+    /// Run the `close` action of each dialog that an action closed with `close(id)`, on a
+    /// host that takes no dialog commands: no platform reports the close there.
+    #[cfg(exact_dynamic_host)]
+    pub(super) fn settle_closed_dialogs(&mut self, writes: &mut Vec<Write>) {
+        // A `close` action can open and close dialogs too. An endless chain goes on in the
+        // next turn, so that the host can still draw.
+        for _ in 0..64 {
+            if !self.run_close_actions(writes) {
+                break;
+            }
+        }
+    }
+
+    /// Returns whether an action had closed a dialog.
+    #[cfg(exact_dynamic_host)]
+    pub(super) fn run_close_actions(&mut self, writes: &mut Vec<Write>) -> bool {
+        let session = self.session.as_mut();
+        let closed = session.map_or_else(Vec::new, |s| s.take_closed_dialogs());
+        for dialog in &closed {
+            let Some(slot) = self.named_dialog(&dialog.id) else {
+                continue;
+            };
+            let session = self.session.as_ref().expect("committed session");
+            let Some(close) = session.handler_row(slot, EventKind::Close) else {
+                continue;
+            };
+            // With `bind`, the state already holds the item of the new opening (LLP 1259.003).
+            if dialog.reopened && exact_core_plan::closes_bound_dialog(&self.plan, &close) {
+                continue;
+            }
+            let refused = self.log.refused.len();
+            let verdict = self.deliver_action(slot, EventKind::Close, None, writes);
+            if verdict != Verdict::Accepted {
+                // As when a person closes it, the turn keeps what it wrote before.
+                self.log.refused.truncate(refused);
+            }
+        }
+        !closed.is_empty()
+    }
+
+    /// The dialog with this id, though another element can have the id too. Of several dialogs,
+    /// one that nothing covers comes first.
+    #[cfg(exact_dynamic_host)]
+    fn named_dialog(&self, id: &str) -> Option<exact_core::SlotId> {
+        let reader = self.session.as_ref()?.reader();
+        let named = |slot: &exact_core::SlotId| {
+            reader.get(*slot).is_some_and(|row| {
+                let name = row.properties.string(StringProperty::Id);
+                name.is_some_and(|name| name == id)
+                    && crate::input::controls::is_dialog(&row.properties)
+            })
+        };
+        let covered = |slot: &exact_core::SlotId| {
+            let held = self.view.numbers.held(*slot);
+            let node = held.or_else(|| reader.number(*slot));
+            node.is_some_and(|node| self.view.scene.snapshot().inert(node))
+        };
+        let dialogs = self.mounted_slots(&reader).filter(named);
+        dialogs.min_by_key(covered)
     }
 
     /// Drain only editor requests. Dialog effects still belong to the modal presenter.

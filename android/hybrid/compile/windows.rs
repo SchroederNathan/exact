@@ -25,6 +25,7 @@ pub(crate) struct Features {
     keyboard: bool,
     keyboard_dismissal: bool,
     scroll_drags: bool,
+    tile_reorder: bool,
     snap_changes: bool,
     key_routes: bool,
     key_shortcuts: bool,
@@ -50,6 +51,8 @@ pub(crate) struct Features {
     material_backdrop: bool,
     child_order: bool,
     select: bool,
+    option_groups: bool,
+    option_lines: bool,
     toggles: bool,
     slider: bool,
     own_spinbutton: bool,
@@ -144,6 +147,8 @@ impl Features {
         flags.extend(keyboard_dismissal.then_some("--cfg=exact_keyboard_dismissal"));
         let scroll_drags = exact_core_plan::scroll_drags(plan);
         flags.extend(scroll_drags.then_some("--cfg=exact_scroll_drags"));
+        let tile_reorder = exact_core_plan::lists::uses_tile_reorder(plan);
+        flags.extend(tile_reorder.then_some("--cfg=exact_tile_reorder"));
         let snap_changes = exact_core_plan::snap_changes(plan);
         flags.extend(snap_changes.then_some("--cfg=exact_snap_changes"));
         let key_routes = exact_core_plan::routes_keys(plan);
@@ -160,6 +165,7 @@ impl Features {
             keyboard,
             keyboard_dismissal,
             scroll_drags,
+            tile_reorder,
             snap_changes,
             key_routes,
             key_shortcuts: exact_core_plan::key_shortcuts(plan),
@@ -185,6 +191,8 @@ impl Features {
             rounded_clips: link::plan_uses_android_rounded_clips(plan),
             child_order: crate::needs_child_order(plan),
             select: link::plan_uses_select(plan),
+            option_groups: exact_core_plan::option_groups(plan).next().is_some(),
+            option_lines: exact_core_plan::option_lines(plan).next().is_some(),
             toggles: exact_core_plan::needs_toggle(plan),
             slider: exact_core_plan::needs_slider(plan),
             own_spinbutton: exact_core_plan::own_spinbutton(plan),
@@ -274,6 +282,7 @@ impl Features {
             (self.scroll_clip, "scroll", "ScrollClip"),
             (self.scroll_snap, "scroll", "ScrollSnap"),
             (self.scroll_drags, "scroll", "ScrollDrags"),
+            (self.tile_reorder, "gestures", "TileReorder"),
             (self.snap_changes, "scroll", "SnapChanges"),
             (self.pull_refresh, "scroll", "PullRefresh"),
             (self.rounded_clips, "scroll", "RoundedClips"),
@@ -340,6 +349,15 @@ impl Features {
                 let stub = format!("{name}Stub.kt");
                 sources.retain(|p| !p.ends_with(&stub));
                 sources.push(src.join(directory).join(format!("{name}.kt")));
+            }
+        }
+        if self.select {
+            for (selected, name) in [
+                (self.option_groups, "OptionGroups"),
+                (self.option_lines, "OptionLines"),
+            ] {
+                let suffix = if selected { "" } else { "Stub" };
+                sources.push(src.join("pickers").join(format!("{name}{suffix}.kt")));
             }
         }
         if let Some(samples) = &self.material {
@@ -550,6 +568,8 @@ pub(crate) fn compile_rust(
         (features.access_sets, "--cfg=exact_access_sets"),
         (features.key_shortcuts, "--cfg=exact_android_shortcuts"),
         (features.select, "--cfg=exact_select_control"),
+        (features.option_groups, "--cfg=exact_option_groups"),
+        (features.option_lines, "--cfg=exact_option_lines"),
         (features.toggles, "--cfg=exact_android_toggles"),
         (features.toggles, "--cfg=exact_control_label"),
         (features.pull_refresh, "--cfg=exact_pull_refresh"),

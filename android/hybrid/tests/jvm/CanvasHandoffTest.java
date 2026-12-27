@@ -858,7 +858,7 @@ final class CanvasHandoffTest {
                 "the hidden list must settle once before the next frame " + sent);
         var rest = sent.get(sent.size() - 1);
         expect(rest.getResting() && list.getScrollY() == 40, "correction before the owner reply");
-        scene.getPlacements$main().delivered(scene, rest);
+        scene.getPlacements$main().delivered(scene, rest, null);
         var answers = sent.stream().filter(r -> Integer.valueOf(7).equals(r.getSequence())).toList();
         expect(answers.size() == 1 && !answers.get(0).getCancelled() && answers.get(0).getRun() == 11
                 && answers.get(0).getApplied() == 12f && answers.get(0).getOffset() == 52f
@@ -872,6 +872,31 @@ final class CanvasHandoffTest {
         expect(sent.equals(settled) && reports.isEmpty() && list.getScrollY() == 52f
                 && moves.equals(List.of(40f)) && canvas.frameForTest == null, "late frame moved the list " + sent);
         freshTap();
+    }
+
+    /** A finger that turns back while a scene is on its way must not pass in silence. */
+    private void turnWhileSceneWaits() {
+        var sent = new ArrayList<ListReport>();
+        mountList(sent);
+        var placement = scene.getPlacements$main();
+        placement.begin(scene, 3, new Object());
+        list.setQuietLo(20);
+        list.setQuietHi(60);
+        list.setScrollY(61);
+        placement.move(scene, list, false);
+        var report = sent.get(sent.size() - 1);
+        expect(report.getLive() && report.getOffset() == 61, "the first move " + sent);
+        Native.quiet = null;
+        list.setScrollY(21);
+        placement.delivered(scene, report, report.quiet(1L, DrainOutcome.WITHHELD));
+        report = sent.get(sent.size() - 1);
+        expect(report.getLive() && report.getOffset() == 21, "the turn " + sent);
+
+        Native.quiet = new float[]{15, 55};
+        expect(report.quiet(1L, DrainOutcome.DELTA) == null, "a scene brings its own interval");
+        placement.delivered(scene, report, report.quiet(1L, DrainOutcome.IDLE));
+        expect(list.getQuietLo() == 15 && list.getQuietHi() == 55, "the interval without a scene");
+        Native.quiet = null;
     }
 
     private void flingAfterLift() {
@@ -1370,6 +1395,7 @@ final class CanvasHandoffTest {
         new CanvasHandoffTest().detachBreaksClickCount();
         MovingPanelTest.rippleHostReportsItsFrames();
         new MovingPanelTest(new CanvasHandoffTest(false)).rippleWhileItsPanelMoves();
+        for (var end : MovingPanelTest.End.values()) new MovingPanelTest(new CanvasHandoffTest(false)).releasedRipple(end);
         new MovingPanelTest(new CanvasHandoffTest(false)).boundsInsideAMovingPanel();
         ScaledField.run();
         new FadedHolesTest(new CanvasHandoffTest(false)).fadeOverlay(KIND_NATIVE_VIEW, true);
@@ -1438,6 +1464,7 @@ final class CanvasHandoffTest {
         new CanvasHandoffTest().flingAfterLift();
         new CanvasHandoffTest().hiddenPlacementFling(true);
         new CanvasHandoffTest().hiddenPlacementFling(false);
+        new CanvasHandoffTest().turnWhileSceneWaits();
         for (var wheel : List.of(false, true)) {
             new CanvasHandoffTest(false).fastScrollStopsAtFirstRow(80, wheel, false);
             new CanvasHandoffTest(false).fastScrollStopsAtFirstRow(-160, wheel, false);

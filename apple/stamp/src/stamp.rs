@@ -225,6 +225,7 @@ pub fn assemble(
             manifest: &verified.manifest,
             part_pin: req.part_pin,
         }),
+        keeps_secrets: false,
     })?;
     let signer = tools
         .prepare_signer

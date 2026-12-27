@@ -296,6 +296,18 @@ fn a_native_button_shows_a_spinner_and_takes_taps_in_its_slop() -> Result<()> {
 }
 
 #[test]
+#[ignore = "compares buttons too narrow for their title with UIKit's own at three text sizes"]
+fn a_button_too_narrow_for_its_title_grows_to_the_lines_it_needs() -> Result<()> {
+    observe_controls(
+        "wrapped-title",
+        "apple/tool/tests/accessibility/wrapped-title.contract",
+        false,
+        include_str!("accessibility/WrappedTitle.swift"),
+        "WrappedTitle",
+    )
+}
+
+#[test]
 #[ignore = "turns a UIKit page from left to right while a field has the focus"]
 fn a_changed_direction_keeps_the_focus_the_words_and_the_scroll_place() -> Result<()> {
     observe_controls(

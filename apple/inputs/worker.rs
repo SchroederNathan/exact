@@ -150,6 +150,7 @@ enum WorkerSignal {
     #[cfg(exact_delivery_check)]
     Delivery(u8, u64, bool),
     Deadline(ArmedDeadline, f64),
+    Frames(f64),
     #[cfg(exact_wall_clock)]
     WallClock,
     #[cfg(any(exact_page, test))]
@@ -370,6 +371,9 @@ impl WorkerCore {
                 }
                 Some(WorkerSignal::Deadline(arm, now_ms)) => {
                     self.loaded.engine.post_deadline(arm, now_ms)
+                }
+                Some(WorkerSignal::Frames(interval_ms)) => {
+                    self.loaded.engine.present_frames(interval_ms)
                 }
                 #[cfg(exact_canvas_images)]
                 Some(WorkerSignal::ImageSizes(sizes)) => self.loaded.engine.image_sizes(&sizes),
@@ -1239,14 +1243,17 @@ impl WorkerSession {
             },
             _ => false,
         };
-        #[cfg(all(exact_native, exact_geometry_observers))]
-        let geometry = matches!(
-            input,
-            Event::Native {
-                kind: exact_scene::NativeEvent::Resize | exact_scene::NativeEvent::Intersect,
-                ..
-            }
-        );
+        // The engine drops a measurement for an older revision, so main reads it again.
+        #[cfg(exact_native)]
+        let measured = match input {
+            Event::Native { kind, .. } => match kind {
+                exact_scene::NativeEvent::IntrinsicSize => true,
+                #[cfg(exact_geometry_observers)]
+                exact_scene::NativeEvent::Resize | exact_scene::NativeEvent::Intersect => true,
+                _ => false,
+            },
+            _ => false,
+        };
         #[cfg(exact_mac_reader)]
         let reader = mac::reader_target(&input);
         let event = Event::Shown {
@@ -1257,8 +1264,8 @@ impl WorkerSession {
         // Keep each shown identity and its edit sequence paired with the queued input.
         let mut meta = self.meta.0.lock().unwrap();
         let post = || {
-            #[cfg(all(exact_native, exact_geometry_observers))]
-            if geometry {
+            #[cfg(exact_native)]
+            if measured {
                 return worker.post_before_revision(event).map(|seq| (seq, false));
             }
             worker.post_pointer_coalesced(event)
@@ -1288,9 +1295,9 @@ impl WorkerSession {
                 }
                 true
             }
-            // The observer keeps the unposted reading and reports it on a later pass.
-            #[cfg(all(exact_native, exact_geometry_observers))]
-            Err(Verdict::QueueFull | Verdict::Dropped) if geometry => false,
+            // The host keeps the unposted reading and reports it on a later pass.
+            #[cfg(exact_native)]
+            Err(Verdict::QueueFull | Verdict::Dropped) if measured => false,
             // Only a live reader retains these events for retry.
             #[cfg(exact_mac_reader)]
             Err(Verdict::QueueFull) if reader.is_some_and(|t| meta.appkit.has_reader(t)) => false,

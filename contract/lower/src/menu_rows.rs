@@ -193,6 +193,7 @@ pub(crate) fn names_ids(attr: &str) -> bool {
             | "aria-activedescendant"
             | "popovertarget"
             | "commandfor"
+            | "list"
     )
 }
 

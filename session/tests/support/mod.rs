@@ -278,8 +278,9 @@ fn relay(
             carry(&first);
         }
         if seed == Seed::AnswersClose && op == json!("close") {
-            let closed =
-                json!({"seq": request["seq"], "checkpoint": "", "result": {"Ok": {"closed": []}}});
+            // The command names the engine as closed only when it held a checkpoint.
+            let result = json!({"Ok": {"closed": []}});
+            let closed = json!({"seq": request["seq"], "checkpoint": "1.0", "result": result});
             put(&mut out, &closed);
             continue;
         }

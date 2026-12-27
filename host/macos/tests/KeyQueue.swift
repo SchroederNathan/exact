@@ -36,11 +36,14 @@ func postAppNativeEventWithRequest(
   heard += "+\(value)\(target.node)"
   return true
 }
-func macKeyboardPayload(_ event: NSEvent, composing: Bool, up: Bool = false) -> String {
+func macKeyboardPayload(
+  _ event: NSEvent, composing: Bool, up: Bool = false, held: NSEvent.ModifierFlags? = nil
+) -> String {
   event.characters!
 }
 // Every press and release in the order the elements heard them.
 nonisolated(unsafe) var heard = ""
+func macModifier(_: UInt16) -> (flag: NSEvent.ModifierFlags, side: UInt)? { nil }
 func postAppNativeEvent(
   _: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _: UInt32, _ value: String, _: Snapshot
 ) -> Bool {
@@ -68,6 +71,9 @@ func postAppNativeEvent(
   var shortcutInput = AppShortcutInput()
   let heldKeys = MacHeldKeys()
   func take() {}
+  func hearModifier(_ event: NSEvent) {
+    if !shortcutInput.hold(event, self) { heard += "^" }
+  }
   func activeFocusedMacNodeId() -> UInt32? { 1 }
   func performAccessiblePress(_: UInt32, shortcut: Bool, queuedGeneration: UInt32) -> Bool { true }
 }
@@ -224,6 +230,25 @@ MainActor.assumeIsolated {
   type("m", up: true)
   hears("+m2-m2", "a release after the focus moved")
   answer()
+  // A modifier key waits for the keys before it, and only for those.
+  @MainActor func modifier() {
+    let event = NSEvent.keyEvent(
+      with: .flagsChanged, location: .zero, modifierFlags: .option, timestamp: 0,
+      windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
+      isARepeat: false, keyCode: 58)!
+    window.host.hearModifier(event)
+  }
+  type("p")
+  modifier()
+  hears("+p1^", "a modifier key behind a key that the worker has")
+  type("q")
+  modifier()
+  precondition(heard.isEmpty, "a modifier key overtook a key: \(heard)")
+  answer()
+  hears("+q1^", "a modifier key behind a queued key")
+  answer()
+  type("pq", up: true)
+  heard = ""
   // Another element hears the repeat, so the first one hears a release.
   type("n")
   window.focused = 2

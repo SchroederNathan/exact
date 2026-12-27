@@ -406,6 +406,10 @@ fn android_links_refuse_missing_canvas_effects() {
             r#"transform-origin="top left" scale=1.2 transition="translate 1s""#,
             "translate",
         ),
+        (
+            r#"gesture="pan" translate=(on ? "50% 0px" : "0px 0px") transition="translate 1s""#,
+            "`translate`",
+        ),
         (r#"transition="all 1s, translate 0s, rotate 0s""#, "opacity"),
         (r#"transition="all 1s, translate 0s, opacity 0s""#, "rotate"),
         (
@@ -436,9 +440,8 @@ fn android_links_refuse_missing_canvas_effects() {
 }
 
 #[test]
-fn android_links_refuse_a_transition_on_a_dragged_photo() {
-    let plan = contract::compile(
-        r#"component App:
+fn android_links_time_the_pan_and_zoom_of_a_dragged_photo() {
+    let source = r#"component App:
   state width = 0
   action measure(cw: number, ch: number, pw: number, ph: number):
     width = cw
@@ -448,12 +451,22 @@ fn android_links_refuse_a_transition_on_a_dragged_photo() {
     column overflow="hidden":
       column id="photo" transition="translate 1s":
         column transformDragFor="photo" transformgeometry=measure transformrelease=place
-"#,
-    )
-    .unwrap();
+"#;
+    let timed = contract::compile(source).unwrap();
+    let turned = contract::compile(&source.replace("translate 1s", "scale 1s, rotate 1s")).unwrap();
+    // The percentages of a translation do not reach the gesture's engine.
+    let moved = |unit: &str, timing: &str| {
+        let place = format!("transition=\"{timing}\" translate=`${{width}}{unit} 0px`");
+        contract::compile(&source.replace("transition=\"translate 1s\"", &place)).unwrap()
+    };
     for target in android_targets() {
-        let message = require_presenters(&plan, Some(target)).unwrap_err();
-        assert!(message.contains("translate"), "{message}");
+        require_presenters(&timed, Some(target)).unwrap();
+        require_presenters(&moved("px", "translate 1s"), Some(target)).unwrap();
+        require_presenters(&moved("%", "scale 1s"), Some(target)).unwrap();
+        let message = require_presenters(&moved("%", "translate 1s"), Some(target)).unwrap_err();
+        assert!(message.contains("percentage"), "{message}");
+        let message = require_presenters(&turned, Some(target)).unwrap_err();
+        assert!(message.contains("rotate"), "{message}");
     }
 }
 

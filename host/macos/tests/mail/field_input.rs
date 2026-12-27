@@ -62,6 +62,8 @@ fn run(contract: &str, script: &str) {
         text_comparison(),
         include_str!("../../swift/ActualSize.swift"),
         include_str!("../FieldSelectionStub.swift"),
+        include_str!("../../swift/WritingSuggestionsStub.swift"),
+        include_str!("../../swift/CompositionStartStub.swift"),
         include_str!("../../swift/Composition.swift")
             .split("extension SessionView")
             .next()

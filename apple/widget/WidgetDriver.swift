@@ -21,12 +21,25 @@ enum WidgetTime: Sendable {
   case countdown(Date)
 }
 
+/// A picture of the app's bundle, or a symbol of the system.
+struct WidgetPicture: Sendable {
+  let source: String
+  let symbol: Bool
+  let style: ExactSceneImageStyle?
+  let weight: UInt32
+}
+
 struct WidgetItem: Identifiable, Sendable {
   let id: UInt32
   let frame: CGRect
   let root: Bool
   let paint: ExactScenePaint?
   let paragraph: WidgetParagraph?
+  let picture: WidgetPicture?
+  /// How much of a `progress` is done, from 0 to 1.
+  let progress: Double?
+  /// The route that a tap opens.
+  let link: URL?
   let name: String
   let heading, hidden: Bool
 }
@@ -80,10 +93,12 @@ private func items(
 ) throws -> [WidgetItem] {
   var items: [WidgetItem] = []
   func visit(_ id: UInt32, _ origin: CGPoint, root: Bool, hidden: Bool) throws {
-    let state = (row(snapshot, id, .authored) as ExactSceneAuthored?)?.state ?? 0
+    let authored: ExactSceneAuthored? = row(snapshot, id, .authored)
+    let state = authored?.state ?? 0
     guard state & ExactSceneAuthored.displayNone == 0 else { return }
     let node = exact_snapshot_node(snapshot, id).pointee
-    guard let kind = SceneKind(rawValue: node.kind), kind == .box || kind == .text else {
+    let drawn: [SceneKind] = [.box, .text, .pressable, .image, .progress]
+    guard let kind = SceneKind(rawValue: node.kind), drawn.contains(kind) else {
       throw WidgetRefusal("The widget does not draw node \(id) of kind \(node.kind).")
     }
     let hidden = hidden || state & hiddenState != 0
@@ -92,16 +107,17 @@ private func items(
       WidgetItem(
         id: id, frame: frame, root: root, paint: row(snapshot, id, .paint),
         paragraph: kind == .text ? paragraph(session, snapshot, id, body) : nil,
+        picture: picture(snapshot, id),
+        progress: kind == .progress ? Double(authored?.value ?? 0) / 1_000_000 : nil,
+        link: link(snapshot, id),
         name: string { exact_snapshot_name(snapshot, id, $0) },
         heading: exact_snapshot_role(snapshot, id) == SceneRole.heading.rawValue, hidden: hidden))
     var count = 0
     let children = Array(
       UnsafeBufferPointer(start: exact_snapshot_children(snapshot, id, &count), count: count))
-    // A positioned box is above the boxes beside it.
-    let above = children.filter {
-      (row(snapshot, $0, .paintorder) as ExactScenePaintOrder?)?.rank ?? 0 > 0
-    }
-    for child in children.filter({ !above.contains($0) }) + above {
+    // A positioned box or a coloured symbol is above the boxes beside it.
+    let rank = { (row(snapshot, $0, .paintorder) as ExactScenePaintOrder?)?.rank ?? 0 }
+    for child in children.sorted(by: { rank($0) < rank($1) }) {
       try visit(child, frame.origin, root: false, hidden: hidden)
     }
   }
@@ -111,6 +127,24 @@ private func items(
     try visit(id, .zero, root: true, hidden: false)
   }
   return items
+}
+
+private func side(_ snapshot: UnsafeRawPointer, _ table: SceneTable, _ id: UInt32) -> String {
+  string { exact_snapshot_side_text(snapshot, table.rawValue, UInt64(id), $0) }
+}
+
+private func picture(_ snapshot: UnsafeRawPointer, _ id: UInt32) -> WidgetPicture? {
+  guard let image: ExactSceneImageSource = row(snapshot, id, .imagesource) else { return nil }
+  let text: ExactSceneTextStyle? = row(snapshot, id, .textstyle)
+  return WidgetPicture(
+    source: side(snapshot, .imagesource, id), symbol: image.kind == 2,
+    style: row(snapshot, id, .imagestyle), weight: text?.weight ?? 0)
+}
+
+/// iOS gives the link of a widget to the app that has the widget, whatever its scheme.
+private func link(_ snapshot: UnsafeRawPointer, _ id: UInt32) -> URL? {
+  guard let href: ExactSceneHref = row(snapshot, id, .href), href.external == 0 else { return nil }
+  return URL(string: "exact3://" + side(snapshot, .href, id))
 }
 
 private func paragraph(

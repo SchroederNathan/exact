@@ -4,17 +4,21 @@
 //! would open undrawn if the list named nothing new.
 use std::process::Command;
 
-/// The features that the build script asks about, without those that also read `app.json`.
+fn queries() -> impl Iterator<Item = &'static str> {
+    include_str!("../../../android/hybrid/plan-features.sh")
+        .split_whitespace()
+        .filter_map(|row| row.split_once(':').map(|(_, query)| query))
+        .filter(|query| query.starts_with("--"))
+}
+
 fn features(view: &str) -> Vec<String> {
     let source = format!("component App:\n  state n = 1\n  action go:\n    n = 2\n  view:\n    column:\n      text \"Home\"\n      button \"Go\" press=go\n      {view}\n");
     let plan = contract::compile(&source).unwrap_or_else(|e| panic!("{view}: {e}"));
     let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("android-update.plan");
     std::fs::write(&path, plan.encode()).unwrap();
-    let script = include_str!("../../../android/hybrid/plan-features.sh");
-    let queries: Vec<&str> = script
-        .lines()
-        .filter_map(|line| line.trim().strip_suffix(" \\"))
-        .filter(|word| word.starts_with("--has-"))
+    // Only plan predicates, without app metadata or text shaping diagnostics.
+    let queries: Vec<_> = queries()
+        .filter(|query| query.starts_with("--has-") && !query.ends_with('='))
         .collect();
     let run = Command::new(env!("CARGO_BIN_EXE_exact-core-link"))
         .args(&queries)
@@ -49,8 +53,31 @@ fn an_update_lists_each_feature_that_its_apk_would_leave_undrawn() {
         ("text \"b\" user-select=\"text\"", "--has-text-selection"),
         ("button \"b\" press=go contextmenu=go", "--has-context-menus"),
         ("text \"**b**\" markup=\"markdown\"", "--has-markdown"),
+        ("select aria-label=\"b\":\n        optgroup label=\"c\":\n          option \"d\" value=\"d\"", "--has-option-groups"),
+        ("select aria-label=\"b\":\n        option value=\"c\":\n          text \"c\"\n          text \"d\"", "--has-option-lines"),
     ] {
         assert!(!own.iter().any(|name| name == feature), "{feature}");
         assert!(features(view).iter().any(|name| name == feature), "{view}");
     }
+}
+
+#[test]
+fn the_linker_lists_the_queries_the_build_uses() {
+    let run = Command::new(env!("CARGO_BIN_EXE_exact-core-link"))
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(2));
+    let help = String::from_utf8(run.stderr).unwrap();
+    let names = help.split_once("queries: ").unwrap().1;
+    let names: Vec<_> = names.split_whitespace().collect();
+    assert!(names.windows(2).all(|pair| pair[0] < pair[1]));
+    for query in queries() {
+        let name = if query.ends_with('=') {
+            format!("{query}<app.json>")
+        } else {
+            query.to_owned()
+        };
+        assert!(names.contains(&name.as_str()), "missing {query}");
+    }
+    assert!(names.contains(&"--has-tier2"));
 }

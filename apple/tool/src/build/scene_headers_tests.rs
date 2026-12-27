@@ -371,6 +371,7 @@ fn requires_a_per_app_reader(source: &str, prop: &str, reason: &str) {
             manifest: &HostPackManifest::default_for(sdk),
             part_pin: None,
         }),
+        keeps_secrets: false,
     })
     .unwrap();
     let refused = |p, path: &std::path::Path, origin| {

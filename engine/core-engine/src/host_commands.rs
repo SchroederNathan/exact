@@ -696,6 +696,13 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         if kind != Kind::Scroll {
             return None;
         }
+        // The host can send Delete for a selection that an earlier turn has cleared.
+        if let Some(deletes) = session.deletes_selection(list, key) {
+            return Some(match deletes {
+                true => self.deliver_action(list, exact_plan::EventKind::Delete, None, writes),
+                false => Verdict::Accepted,
+            });
+        }
         let now = self.prepare_input();
         let session = self.session.as_mut().expect("mounted target");
         let (changed, reached) = session.move_selection(list, key, now)?;

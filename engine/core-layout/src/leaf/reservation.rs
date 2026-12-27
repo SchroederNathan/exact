@@ -89,17 +89,31 @@ impl CoreLeaf {
         titles(self.reservation().unwrap_or(""))
     }
 
+    /// A text of a native button on one line, or in lines that fit in `room`.
+    pub(super) fn title_text(
+        measurer: &TextSource,
+        text: &str,
+        font: MeasureFont<'_>,
+        room: Option<i32>,
+    ) -> Result<(Measurement, Option<[f32; 3]>), CoreFault> {
+        match room {
+            None => measurer.unwrapped(text, font, i32::MAX),
+            Some(room) => measurer.receipt(text, font, exact_scene::text::line_offer(room)),
+        }
+    }
+
     /// Grow a native button's title to the largest one it can show.
     pub(super) fn fit_sizing_titles(
         &self,
         measurer: &TextSource,
         font: MeasureFont<'_>,
+        room: Option<i32>,
         [width, height]: [&mut i32; 2],
     ) {
         let points =
             |p: f32| LayoutUnit::from_f64(f64::from(p), Rounding::Ceil).map_or(0, |u| u.raw());
         for title in self.sizing_titles() {
-            if let Ok((measured, exact)) = measurer.unwrapped(title, font, i32::MAX) {
+            if let Ok((measured, exact)) = Self::title_text(measurer, title, font, room) {
                 let [w, h] = exact.map_or([0; 2], |[w, h, _]| [w, h].map(points));
                 *width = measured.width.max(w).max(*width);
                 *height = measured.height.max(h).max(*height);

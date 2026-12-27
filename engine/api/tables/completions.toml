@@ -153,7 +153,7 @@ id = "c-clock"
 explorer = ["restored-timer-instance-alias", "refused-timer-reload"]
 family = "C"
 kind = "clock"
-protocol = ["exact_engine_api::Event::Clock", "exact_engine_api::Deadlines::post_deadline", "exact_engine_api::Deadlines::deadline", "exact_engine_api::Deadlines::armed_deadline", "exact_engine_api::Deadlines::live_clock"]
+protocol = ["exact_engine_api::Event::Clock", "exact_engine_api::Deadlines::post_deadline", "exact_engine_api::Deadlines::deadline", "exact_engine_api::Deadlines::armed_deadline", "exact_engine_api::Deadlines::live_clock", "exact_engine_api::Deadlines::present_frames"]
 compares = { session = true, generation = true, owner = true }
 in_turn = "queued"
 status = "carried"

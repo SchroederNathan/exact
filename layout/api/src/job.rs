@@ -562,7 +562,7 @@ pub(crate) struct JobState {
     pub(crate) last_root_run_serial: u64,
     pub(crate) current: Option<Box<Work>>,
     pub(crate) spare_work: Option<Box<Work>>,
-    pub(crate) cold_dispatch: [Option<Rc<dyn SolverFrame>>; 3],
+    pub(crate) cold_dispatch: [Option<Rc<Box<dyn SolverFrame>>>; 3],
     pub(crate) builtin_solvers: [u8; 3],
     pub(crate) retired: RetiredWork,
     pub(crate) reclaim_next: bool,

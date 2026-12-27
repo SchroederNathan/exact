@@ -149,31 +149,40 @@ impl Cx {
     pub fn glyphs(&self) -> Box<dyn Glyphs> {
         (self.glyphs)()
     }
-    /// A handle that any thread can keep to ask for a frame.
+    /// A handle that any thread can keep to ask for a frame and to send messages.
     pub fn waker(&self) -> Waker {
         self.waker.clone()
     }
 }
 
-/// Asks for one `draw`, from any thread. Store what the `draw` reads before the call.
+/// Reaches the surface and the app from any thread.
 #[derive(Clone)]
 pub struct Waker(Arc<Wake>);
 struct Wake {
     woken: AtomicBool,
     signal: Box<dyn Fn() + Send + Sync>,
+    link: Link,
 }
 impl Waker {
-    pub(crate) fn new(signal: impl Fn() + Send + Sync + 'static) -> Self {
+    pub(crate) fn new(signal: impl Fn() + Send + Sync + 'static, link: Link) -> Self {
         Self(Arc::new(Wake {
             woken: AtomicBool::new(false),
             signal: Box::new(signal),
+            link,
         }))
     }
+    /// Asks for one `draw`. Store what the `draw` reads before the call.
+    ///
     /// Calls before the `draw` begins ask for one `draw` together. A call during a `draw` asks
     /// for one more, and a call after the unmount does nothing.
     pub fn wake(&self) {
         self.0.woken.store(true, SeqCst);
         (self.0.signal)();
+    }
+    /// Sends what [`Cx::send`] does, and asks for no `draw`. A hidden surface sends too. After
+    /// the unmount nobody hears it.
+    pub fn send(&self, text: impl Into<String>) -> Result<(), Full> {
+        self.0.link.send(text.into())
     }
     pub(crate) fn take(&self) -> bool {
         self.0.woken.swap(false, SeqCst)

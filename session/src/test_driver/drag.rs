@@ -64,3 +64,37 @@ pub(super) fn run(
     }
     Ok(None)
 }
+
+/// A plain drag moves content with the finger. A timed gesture or a particular
+/// starting point needs the host's gesture recognizer and hit testing.
+pub(super) fn scroll(
+    client: &Client,
+    step: &Step,
+    node: u32,
+    horizontal: bool,
+) -> Result<Answer, String> {
+    let Step::Drag {
+        dx,
+        dy,
+        from: None,
+        press: None,
+        over: None,
+        hold: None,
+        ..
+    } = step
+    else {
+        return Ok(Answer::TestPointerMount(None));
+    };
+    let (along, across) = if horizontal { (*dx, *dy) } else { (*dy, *dx) };
+    if across != 0. || along == 0. || !along.is_finite() {
+        return Ok(Answer::TestPointerMount(None));
+    }
+    call(
+        client,
+        Op::Input(Event::Scroll {
+            node,
+            motion: exact_engine_api::ScrollMotion::By(-along),
+            position: None,
+        }),
+    )
+}

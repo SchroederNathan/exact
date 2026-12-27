@@ -298,6 +298,14 @@
    "reason": "the media controller synchronizes live playback properties"
   },
   {
+   "property": "startTime",
+   "reason": "the media controller synchronizes live playback properties"
+  },
+  {
+   "property": "endTime",
+   "reason": "the media controller synchronizes live playback properties"
+  },
+  {
    "property": "paused",
    "reason": "the media controller synchronizes live playback properties"
   },

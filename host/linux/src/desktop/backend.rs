@@ -429,13 +429,14 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
                 self.settle()
             }
             Action::Submit(t, _) => self.submit(t.node),
-            Action::Editor(t, serial, entered) => self.editor_focus(
+            Action::Editor(t, serial, entered, other) => self.editor_focus(
                 crate::host::Editor {
                     node: t.node,
                     generation: t.generation,
                     serial,
                 },
                 entered,
+                other,
             ),
             Action::Edit(t, _, text) => self.enter(t.node, text),
             _ => unreachable!(),
