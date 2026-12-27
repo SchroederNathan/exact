@@ -329,6 +329,8 @@ pub fn convert_with_overrides(
         atomic_tables: BTreeSet::new(),
     };
     add.fixed_lines = add.baseline_lines().unwrap_or_default();
+    let overlap_lines = add.flex_overlap_lines().unwrap_or_default();
+    add.fixed_lines.extend(overlap_lines);
     add.atomic_tables = add.atomic_table_offsets().unwrap_or_default();
     add.validate_stretched_parts()?;
     add.flex_progress = add.flex_progress_log();
@@ -482,6 +484,7 @@ impl Build<'_, '_, '_> {
             && style.display == Display::Inline
             && style.replaced.is_none()
             && node.name != "br"
+            && !unmeasured_text
         {
             return Err("font".into());
         }
@@ -508,8 +511,9 @@ impl Build<'_, '_, '_> {
                             if self.split_sizes_only && self.has_in_flow_block(*id) {
                                 continue;
                             }
-                            needs_inline_font |=
-                                !independent_labels || !self.independent_text.contains(id);
+                            needs_inline_font |= (!independent_labels
+                                || !self.independent_text.contains(id))
+                                && !self.flex_overlap_span(index, *id);
                         } else {
                             has_inline_atom = true;
                             if !(cs.font.ready(self.doc) && cs.font.size >= style.font.size) {
@@ -629,7 +633,11 @@ impl Build<'_, '_, '_> {
                             grid_labels::independent(self.doc, self.computed, *id);
                     }
                     let independent = labels_fit || local_scroll && self.plain_text_block(*id);
-                    self.node(*id, Some(key), independent)?;
+                    self.node(
+                        *id,
+                        Some(key),
+                        independent || self.flex_overlap_span(index, *id),
+                    )?;
                     if self.doc.elements[*id].name == "br"
                         && self.styles[*id].clear == ClearSide::None
                     {

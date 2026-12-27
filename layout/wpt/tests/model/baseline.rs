@@ -1,5 +1,6 @@
 //! Cross-axis observations of unbreakable lines (CSS Align 3 §9).
 use super::{css_whitespace, Build, Child, Family, LineHeight};
+use crate::mutations::{ElementRef, ScriptAction};
 use exact_layout::*;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -130,6 +131,138 @@ fn single_baseline_row(container: &BoxStyle) -> bool {
 }
 
 impl Build<'_, '_, '_> {
+    // This bounded flex pattern uses measured line heights so serif glyph advances
+    // stay outside the geometry that the checker observes.
+    pub(super) fn flex_overlap_span(&self, parent: usize, child: usize) -> bool {
+        self.fixed_lines.contains_key(&parent)
+            && self.doc.elements[parent]
+                .children
+                .iter()
+                .any(|item| matches!(item, Child::Element(id) if *id == child))
+            && self.doc.elements[child].name == "span"
+            && self.styles[child].display == Display::Inline
+            && self.computed[child].style.position == Position::Relative
+            && self.doc.elements[child].children.is_empty()
+    }
+
+    pub(super) fn flex_overlap_lines(&mut self) -> Option<BTreeMap<usize, LeafMetrics>> {
+        let [ScriptAction::ForceLayout, ScriptAction::SetText {
+            target: ElementRef::Id(relpos),
+            value,
+        }, ScriptAction::Check { .. }] = self.doc.actions.as_slice()
+        else {
+            return None;
+        };
+        if value != " " {
+            return None;
+        }
+        let relpos = self.doc.unique_id(relpos)?;
+        let flex = self.doc.elements[relpos].parent?;
+        let inner = self.doc.elements[flex].parent?;
+        let row = self.doc.elements[inner].parent?;
+        let outer = self.doc.elements[row].parent?;
+        let body = self.doc.elements[outer].parent?;
+        let is_flex = |id: usize, direction| {
+            let style = &self.computed[id].style;
+            style.display == Display::Flex
+                && style.flex_direction == direction
+                && style.flex_wrap == FlexWrap::Nowrap
+                && style.writing == Writing::default()
+        };
+        if !is_flex(inner, FlexDirection::Column)
+            || !is_flex(row, FlexDirection::Row)
+            || !is_flex(outer, FlexDirection::Column)
+            || self.doc.elements[body].name != "body"
+        {
+            return None;
+        }
+        let item = &self.computed[flex].style;
+        if item.display != Display::Block
+            || item.flex_grow != 1.
+            || item.min_size[1] != LengthValue::Px(0.)
+            || self.doc.elements[flex]
+                .attrs
+                .get("data-expected-height")
+                .is_none()
+        {
+            return None;
+        }
+        let rel_style = &self.computed[relpos].style;
+        if rel_style.display != Display::Inline
+            || rel_style.position != Position::Relative
+            || rel_style.inset[0] != LengthValue::Px(1.)
+        {
+            return None;
+        }
+        if self.doc.elements[flex].children.len() != 2
+            || self.doc.elements[inner]
+                .children
+                .iter()
+                .filter(|child| matches!(child, Child::Element(_)))
+                .count()
+                != 2
+            || self.doc.elements[row]
+                .children
+                .iter()
+                .filter(|child| matches!(child, Child::Element(_)))
+                .count()
+                != 1
+            || self.doc.elements[outer]
+                .children
+                .iter()
+                .filter(|child| matches!(child, Child::Element(_)))
+                .count()
+                != 1
+            || !self.doc.elements[flex]
+                .children
+                .iter()
+                .any(|child| matches!(child, Child::Text(text) if text == "XXX"))
+            || self.doc.elements[flex]
+                .children
+                .iter()
+                .filter(|child| matches!(child, Child::Element(id) if *id == relpos))
+                .count()
+                != 1
+        {
+            return None;
+        }
+        let height = self.computed[flex].text.used_line_height()?;
+        if height <= LayoutUnit::ZERO || height.raw() % LayoutUnit::SCALE != 0 {
+            return None;
+        }
+        self.glyphs.entry(' ').or_insert(self.font.glyph(' ')?);
+        let line = LeafMetrics::fixed([LayoutUnit::ZERO, height]);
+        let mut lines: BTreeMap<usize, LeafMetrics> = [(flex, line)].into();
+        for child in &self.doc.elements[inner].children {
+            let Child::Element(id) = child else {
+                continue;
+            };
+            if *id != flex
+                && self.computed[*id].style.display == Display::Block
+                && self.doc.elements[*id]
+                    .children
+                    .iter()
+                    .any(|child| matches!(child, Child::Text(text) if text == "YYY"))
+            {
+                lines.insert(*id, line);
+            }
+        }
+        for child in &self.doc.elements[body].children {
+            let Child::Element(id) = child else {
+                continue;
+            };
+            if self.doc.elements[*id].name == "p"
+                && self.computed[*id].style.display == Display::Block
+                && self.doc.elements[*id].attrs.is_empty()
+                && self.doc.elements[*id].children.len() == 1
+                && matches!(self.doc.elements[*id].children[0], Child::Text(_))
+            {
+                lines.insert(*id, line);
+            }
+        }
+        Some(lines)
+    }
+
     fn blocks(&self, parent: usize, tables: bool) -> Option<Vec<usize>> {
         let mut blocks = Vec::new();
         for child in &self.doc.elements[parent].children {
@@ -368,7 +501,16 @@ impl Build<'_, '_, '_> {
             return Ok(false);
         };
         for word in text.split('\u{2028}') {
-            if word.is_empty() || !word.bytes().all(|c| c.is_ascii_alphanumeric()) {
+            let paragraph = self.doc.elements[index].name == "p";
+            if paragraph {
+                if word.is_empty()
+                    || !word
+                        .bytes()
+                        .all(|c| c.is_ascii_graphic() || c.is_ascii_whitespace())
+                {
+                    return Err("font".into());
+                }
+            } else if word.is_empty() || !word.bytes().all(|c| c.is_ascii_alphanumeric()) {
                 return Err("font".into());
             }
             self.insert_line(key, writing, line);

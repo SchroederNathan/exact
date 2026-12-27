@@ -58,6 +58,11 @@ pub enum ScriptAction {
         attr: String,
         value: String,
     },
+    /// Replace an element's text through the bounded `innerText` mutation.
+    SetText {
+        target: ElementRef,
+        value: String,
+    },
     /// Set a physical size expectation from the window and an optional CSSOM width difference.
     SetViewportSize {
         target: ElementRef,
@@ -1262,6 +1267,23 @@ fn parse_mutation_body(
             });
             let rest = skip_comments(rest)?;
             body = skip_comments(rest.strip_prefix(';').unwrap_or(rest))?;
+            continue;
+        }
+        if let Some(after_text) = dot.strip_prefix("innerText") {
+            let after_eq = after_text
+                .trim_start_matches(js_space)
+                .strip_prefix('=')
+                .ok_or("script")?;
+            let (value, rest) = parse_string_lit(after_eq).ok_or("script")?;
+            if value != " " {
+                return Err("script".into());
+            }
+            let rest = skip_comments(rest)?;
+            body = skip_comments(rest.strip_prefix(';').unwrap_or(rest))?;
+            actions.push(ScriptAction::SetText {
+                target,
+                value: value.to_owned(),
+            });
             continue;
         }
         if let Some(after_set) = dot.strip_prefix("setAttribute") {

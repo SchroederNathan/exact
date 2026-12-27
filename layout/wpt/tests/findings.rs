@@ -39,6 +39,7 @@ pub(crate) mod containment_copies;
 pub(crate) mod first_line;
 pub(crate) mod flex_balance;
 pub(crate) mod flex_basis;
+mod flex_direction;
 pub(crate) mod flex_lines;
 pub(crate) mod flex_percentages;
 pub(crate) mod flex_relayout;
