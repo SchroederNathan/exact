@@ -79,7 +79,7 @@ pub enum ScriptAction {
         probe: usize,
         targets: Vec<select::Target>,
     },
-    /// Force a synchronous layout flush from an older specialized parser.
+    /// Force a synchronous layout flush before the checker reads geometry.
     ForceLayout,
     /// `checkLayout(selector, done)` call.
     Check {
