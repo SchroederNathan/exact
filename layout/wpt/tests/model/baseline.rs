@@ -132,7 +132,7 @@ fn single_baseline_row(container: &BoxStyle) -> bool {
 
 impl Build<'_, '_, '_> {
     pub(super) fn flex_overlap_lines(&mut self) -> Option<BTreeMap<usize, LeafMetrics>> {
-        let [force_action, ScriptAction::SetText {
+        let [ScriptAction::ForceLayout, ScriptAction::SetText {
             target: ElementRef::Id(relpos),
             value,
         }, ScriptAction::Check { selectors, .. }] = self.doc.actions.as_slice()
@@ -140,11 +140,9 @@ impl Build<'_, '_, '_> {
             return None;
         };
         let relpos = self.doc.unique_id(relpos)?;
-        let force_target = match force_action {
-            ScriptAction::ForceLayout => None,
-            ScriptAction::ForceLayoutTarget { target } => Some(target),
-            _ => return None,
-        };
+        if !self.doc.stable_when_logging() {
+            return None;
+        }
         let flex = self.doc.elements[relpos].parent?;
         let inner = self.doc.elements[flex].parent?;
         let row = self.doc.elements[inner].parent?;
@@ -159,6 +157,16 @@ impl Build<'_, '_, '_> {
                 && style.position == Position::Static
                 && style.float == FloatSide::None
                 && style.overflow == [Overflow::Visible; 2]
+                && style.aspect_ratio.is_none()
+                && style.size == [LengthValue::Auto; 2]
+                && style.min_size == [LengthValue::Auto; 2]
+                && style.max_size == [LengthValue::Auto; 2]
+                && style.margin.iter().all(|value| value.is_nonneg_finite_px())
+                && style
+                    .padding
+                    .iter()
+                    .all(|value| value.is_nonneg_finite_px())
+                && style.gap.iter().all(|value| value.is_nonneg_finite_px())
                 && self.computed[id].text.white_space == WhiteSpace::Normal
                 && self.computed[id].text.overflow_wrap == OverflowWrap::Normal
         };
@@ -169,8 +177,7 @@ impl Build<'_, '_, '_> {
         {
             return None;
         }
-        if force_target.is_some_and(|target| target.resolve(self.doc) != Some(body))
-            || value != " "
+        if value != " "
             || self.doc.select_indices(selectors) != vec![outer]
             || self.before_boxes.iter().any(Option::is_some)
         {
@@ -188,6 +195,9 @@ impl Build<'_, '_, '_> {
                 LengthValue::AuthoredPercent(percent) if percent.is_zero()
             )
             || item.min_size[1] != LengthValue::Px(0.)
+            || item.size != [LengthValue::Auto; 2]
+            || item.min_size[0] != LengthValue::Auto
+            || item.max_size != [LengthValue::Auto; 2]
             || item.position != Position::Static
             || item.writing != Writing::default()
             || item.overflow != [Overflow::Visible; 2]
@@ -216,6 +226,8 @@ impl Build<'_, '_, '_> {
                     LengthValue::Auto,
                 ]
             || self.computed[relpos].text.font != self.computed[flex].text.font
+            || self.doc.elements[relpos].name != "span"
+            || self.styles[relpos].replaced.is_some()
             || self.computed[relpos].text.line_height != self.computed[flex].text.line_height
             || self.computed[relpos].text.letter_spacing != self.computed[flex].text.letter_spacing
             || self.computed[relpos].text.word_spacing != self.computed[flex].text.word_spacing
@@ -251,28 +263,28 @@ impl Build<'_, '_, '_> {
                 .filter(|child| matches!(child, Child::Element(_)))
                 .count()
                 != 1
-            || !self.doc.elements[flex]
-                .children
-                .iter()
-                .any(|child| matches!(child, Child::Text(text) if text == "XXX"))
             || !self.doc.elements[relpos].children.is_empty()
-            || self.doc.elements[flex]
-                .children
-                .iter()
-                .filter(|child| matches!(child, Child::Element(id) if *id == relpos))
-                .count()
-                != 1
         {
             return None;
         }
+        if !matches!(
+            self.doc.elements[flex].children.as_slice(),
+            [Child::Text(text), Child::Element(id)] if text == "XXX" && *id == relpos
+        ) {
+            return None;
+        }
         let height = self.computed[flex].text.used_line_height()?;
-        if height <= LayoutUnit::ZERO || height.raw() % LayoutUnit::SCALE != 0 {
+        if height <= LayoutUnit::ZERO
+            || height.raw() % LayoutUnit::SCALE != 0
+            || height.raw() > 32 * LayoutUnit::SCALE
+        {
             return None;
         }
         // The scripted write lays out a single collapsible space.
         self.glyphs.entry(' ').or_insert(self.font.glyph(' ')?);
         let line = LeafMetrics::fixed([LayoutUnit::ZERO, height]);
         let mut lines: BTreeMap<usize, LeafMetrics> = [(flex, line)].into();
+        let mut has_yyy = false;
         for child in &self.doc.elements[inner].children {
             let Child::Element(id) = child else {
                 continue;
@@ -289,9 +301,32 @@ impl Build<'_, '_, '_> {
                 && self.computed[*id].style.writing == Writing::default()
                 && self.computed[*id].style.position == Position::Static
                 && self.computed[*id].style.overflow == [Overflow::Visible; 2]
+                && self.computed[*id].style.aspect_ratio.is_none()
+                && self.computed[*id].style.size == [LengthValue::Auto; 2]
+                && self.computed[*id].style.min_size == [LengthValue::Auto; 2]
+                && self.computed[*id].style.max_size == [LengthValue::Auto; 2]
+                && self.computed[*id]
+                    .style
+                    .margin
+                    .iter()
+                    .all(|value| value.is_nonneg_finite_px())
+                && self.computed[*id]
+                    .style
+                    .padding
+                    .iter()
+                    .all(|value| value.is_nonneg_finite_px())
+                && self.computed[*id]
+                    .style
+                    .gap
+                    .iter()
+                    .all(|value| value.is_nonneg_finite_px())
             {
                 lines.insert(*id, line);
+                has_yyy = true;
             }
+        }
+        if !has_yyy {
+            return None;
         }
         self.overlap_span = Some(relpos);
         for child in &self.doc.elements[body].children {
@@ -300,10 +335,32 @@ impl Build<'_, '_, '_> {
             };
             if self.doc.elements[*id].name == "p"
                 && self.computed[*id].style.display == Display::Block
+                && self.computed[*id].style.position == Position::Static
+                && self.computed[*id].style.float == FloatSide::None
+                && self.computed[*id].style.writing == Writing::default()
+                && self.computed[*id].style.overflow == [Overflow::Visible; 2]
+                && self.computed[*id].style.aspect_ratio.is_none()
+                && self.computed[*id].style.size == [LengthValue::Auto; 2]
+                && self.computed[*id].style.min_size == [LengthValue::Auto; 2]
+                && self.computed[*id].style.max_size == [LengthValue::Auto; 2]
+                && self.computed[*id]
+                    .style
+                    .margin
+                    .iter()
+                    .all(|value| value.is_nonneg_finite_px())
+                && self.computed[*id]
+                    .style
+                    .padding
+                    .iter()
+                    .all(|value| value.is_nonneg_finite_px())
+                && self.computed[*id]
+                    .style
+                    .gap
+                    .iter()
+                    .all(|value| value.is_nonneg_finite_px())
                 && self.doc.elements[*id].attrs.is_empty()
                 && self.doc.elements[*id].children.len() == 1
-                // Body paragraphs retain their default margins, so only their
-                // text and flow style are checked here.
+                // No check reads these paragraphs' positions, so their default margins are safe.
                 && self.computed[*id].text.font == self.computed[flex].text.font
                 && self.computed[*id].text.used_line_height() == Some(height)
                 && self.computed[*id].text.white_space == WhiteSpace::Normal
@@ -314,8 +371,9 @@ impl Build<'_, '_, '_> {
                     Child::Text(ref text)
                         if text.is_ascii()
                             && !text.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
-                            && text.chars().count() <= 128
+                            && text.chars().count() <= 64
                 )
+                && self.computed[*id].text.font.size <= 24.
             {
                 lines.insert(*id, line);
             }

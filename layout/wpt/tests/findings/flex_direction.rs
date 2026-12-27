@@ -167,7 +167,7 @@ fn nested_column_overlap_admits_one_space_write_and_refuses_variants() {
     refuse(
         &page.replace("<div>YYY</div>", "<div style=\"font-size:30px\">YYY</div>"),
         script,
-        "font",
+        "script",
     );
     refuse(
         page,
@@ -199,5 +199,72 @@ fn nested_column_overlap_admits_one_space_write_and_refuses_variants() {
         page,
         &script.replace("innerText = \" \";", "innerText = \" \" "),
         "script",
+    );
+    refuse(
+        &page.replace(
+            "<div class=\"layout-row\">",
+            "<div class=\"layout-row\" style=\"aspect-ratio:1\">",
+        ),
+        script,
+        "script",
+    );
+    refuse(
+        &page.replace(
+            "<div class=\"layout-row\">",
+            "<div class=\"layout-row\" style=\"height:100px\">",
+        ),
+        script,
+        "script",
+    );
+    refuse(
+        &page.replace("<div>YYY</div>", "<div style=\"width:10px\">YYY</div>"),
+        script,
+        "script",
+    );
+    refuse(
+        &page.replace(
+            "<div>YYY</div>",
+            "<div style=\"padding-top:100%\">YYY</div>",
+        ),
+        script,
+        "script",
+    );
+    refuse(
+        &page.replace("<p>XXX", "<p style=\"width:10px\">XXX"),
+        script,
+        "font",
+    );
+    refuse(
+        &page.replace("<p>XXX", "<p style=\"float:left\">XXX"),
+        script,
+        "font",
+    );
+    refuse(
+        &page.replace("<span id=\"relpos\"></span>", "<i id=\"relpos\"></i>"),
+        script,
+        "element i",
+    );
+    refuse(
+        &page.replace("<div>YYY</div>", "<div>ZZZ</div>"),
+        script,
+        "script",
+    );
+    refuse(
+        &page.replace(
+            "XXX<span id=\"relpos\"></span>",
+            "<span id=\"relpos\"></span>XXX",
+        ),
+        script,
+        "script",
+    );
+    let differs = fixture(
+        &page.replace("data-expected-height=\"18\"", "data-expected-height=\"0\""),
+        script,
+        HARNESS,
+    );
+    assert!(
+        matches!(differs.outcome, Outcome::Differs(_)),
+        "{:?}",
+        differs.outcome
     );
 }

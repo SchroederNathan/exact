@@ -3,7 +3,7 @@
 //! before its repair.
 
 use crate::{
-    seeds::{admit, fixture, refuse, CHECK},
+    seeds::{admit, fixture, refuse, CHECK, HARNESS},
     values::Units,
     Outcome,
 };
