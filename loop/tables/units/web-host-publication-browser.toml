@@ -26,6 +26,8 @@ paths = [
     "modules/packages/barcode-scanner/module.contract",
     "modules/packages/barcode-scanner/src",
     "modules/packages/barcode-scanner/web",
+    "modules/packages/maps/tests",
+    "modules/packages/maps/web",
     "modules/packages/shader",
     "modules/schema/src/local/install/audio",
     "modules/schema/src/local/install/maps",

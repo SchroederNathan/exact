@@ -1,7 +1,9 @@
 package org.maplibre.android.maps
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.PointF
+import android.graphics.RectF
 import android.os.Bundle
 import android.os.Handler
 import android.view.MotionEvent
@@ -16,6 +18,8 @@ import org.maplibre.android.camera.CameraUpdate
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.style.layers.Layer
 import org.maplibre.android.style.sources.Source
+import org.maplibre.geojson.Feature
+import org.maplibre.geojson.Point
 
 class MapLibreMapOptions {
     companion object { fun createFromAttributes(context: Context) = MapLibreMapOptions() }
@@ -44,6 +48,10 @@ class MapView(context: Context, val options: MapLibreMapOptions) : FrameLayout(c
     fun interface OnCameraDidChangeListener { fun onCameraDidChange(animated: Boolean) }
     fun interface OnDidFailLoadingMapListener { fun onDidFailLoadingMap(message: String?) }
     fun interface OnDidFinishLoadingStyleListener { fun onDidFinishLoadingStyle() }
+    fun interface OnStyleImageMissingListener { fun onStyleImageMissing(id: String) }
+
+    val missing = mutableListOf<OnStyleImageMissingListener>()
+    fun addOnStyleImageMissingListener(listener: OnStyleImageMissingListener) { missing += listener }
 
     init {
         check(MapLibre.ready) { "the library was not opened" }
@@ -91,6 +99,17 @@ class UiSettings {
 
 class MapLibreMap(val view: MapView) {
     fun interface OnCameraIdleListener { fun onCameraIdle() }
+    fun interface OnMapClickListener { fun onMapClick(at: LatLng): Boolean }
+
+    /** What the library has drawn, by layer. */
+    val rendered = mutableMapOf<String, List<Feature>>()
+    val clicks = mutableListOf<OnMapClickListener>()
+    fun addOnMapClickListener(listener: OnMapClickListener) { clicks += listener }
+    fun queryRenderedFeatures(box: RectF, vararg layers: String) = layers.flatMap { rendered[it].orEmpty() }.filter {
+        val at = projection.toScreenLocation((it.geometry() as Point).run { LatLng(latitude(), longitude()) })
+        at.x in box.left..box.right && at.y in box.top..box.bottom
+    }
+    fun animateCamera(update: CameraUpdate) = place(update.getCameraPosition(this)!!)
 
     val uiSettings = UiSettings()
     val projection = Projection(this)
@@ -145,13 +164,17 @@ class Style {
 
     val sources = mutableListOf<Source>()
     val layers = mutableListOf<Layer>()
+    val images = mutableMapOf<String, Bitmap>()
+    fun addImage(id: String, image: Bitmap) { images[id] = image }
     fun getSource(id: String) = sources.find { it.id == id }
     fun addSource(source: Source) { check(sources.none { it.id == source.id }); sources += source }
     fun addLayer(layer: Layer) {
         check(layers.none { it.id == layer.id } && sources.any { it.id == layer.sourceId })
+        check(!layer.added) { "a layer went into two styles" }
+        layer.added = true
         layers += layer
     }
-    fun removeLayer(layer: Layer) = layers.remove(layer).also { check(it) }
+    fun removeLayer(layer: Layer) = layers.remove(layer).also { check(it); layer.added = false }
     fun removeSource(source: Source): Boolean {
         check(layers.none { it.sourceId == source.id }) { "a layer still uses the source" }
         return sources.remove(source).also { check(it) }

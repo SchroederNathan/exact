@@ -1,4 +1,4 @@
-use setAppBadge, clearAppBadge, scheduleLocal from "@exact/notifications"
+use PushSubscription, setAppBadge, clearAppBadge, scheduleLocal, subscribePush from "@exact/notifications"
 
 type Badge = {
   shown: number,
@@ -6,6 +6,7 @@ type Badge = {
 
 component App:
   mutation badge as shape Badge
+  mutation phone as shape PushSubscription
   state sent = "Nothing"
   derive answer = match failure(badge) { case some(e) => `${e.code} ${e.message}`, case none => match badge { case some(b) => `Shown ${b.shown}`, case none => "Ready" } }
   action three:
@@ -24,6 +25,9 @@ component App:
   action remind:
     sent = "Remind"
     scheduleLocal(id="read", title="Read", requestPermission=true)
+  action push:
+    sent = "Push"
+    send phone = subscribePush()
   view:
     // A banner covers the top of the page.
     main padding=24 padding-top=140:
@@ -33,5 +37,7 @@ component App:
         button "Both" press=both height=44
         button "Twelve" press=twelve height=44
         button "Remind" press=remind height=44
+        button "Push" press=push height=44
         text answer
+        text `Phone ${failure(phone)?.code ?? "none"}`
         text `Sent ${sent}`

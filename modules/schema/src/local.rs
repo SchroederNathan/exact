@@ -33,7 +33,7 @@ pub use apple::{
     AppleAccess, AppleAccessError, AppleProvider, LAUNCH,
 };
 mod info_keys;
-pub use info_keys::info_keys;
+pub use info_keys::{info_keys, LOCALIZATIONS};
 pub mod install;
 pub mod linked;
 mod linux;

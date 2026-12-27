@@ -196,6 +196,7 @@ public final class GestureHandoffTest {
         PullRefreshTest.run();
         TileReorderTest.run();
         ExitMotionTest.run();
+        SlidingPagesTest.run();
         ScrollClipTest.run();
         KeySurfaceTest.run();
         PhotoTimingTest.run();

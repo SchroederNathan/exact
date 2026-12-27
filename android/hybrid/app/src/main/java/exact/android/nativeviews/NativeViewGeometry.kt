@@ -437,9 +437,12 @@ internal fun punchNativeViewDescendantsGeometry(
 /**
  * Return the scrollable axes bitmask (`SCROLL_MASK_X` / `SCROLL_MASK_Y`) of ancestors of [nodeId],
  * respecting `touch-action` (`node.motion?.touch`: 1 = none, 2 = pan-x, 3 = pan-y) along the chain
- * from [nodeId] upward (matching `CanvasHitResult.include`).
+ * from [nodeId] upward (matching `CanvasHitResult.include`). A drag that goes [down] can also pull a list
+ * that is too short to scroll. The nearest scroller with `refresh` decides, as in `beginPull`.
  */
-internal fun scrollableAncestorAxes(scene: SceneState, nodeId: Int, rootOverride: Int = 0): Int {
+internal fun scrollableAncestorAxes(
+    scene: SceneState, nodeId: Int, rootOverride: Int = 0, down: Boolean = false,
+): Int {
     val node = scene.nodes[nodeId] ?: return 0
     var allowed = SCROLL_MASK_X or SCROLL_MASK_Y
     fun applyTouchAction(touch: Int) {
@@ -454,12 +457,17 @@ internal fun scrollableAncestorAxes(scene: SceneState, nodeId: Int, rootOverride
     if (allowed == 0) return 0
     var pid = if (rootOverride != 0 && nodeId == rootOverride) 0 else node.parentId
     var axes = 0
+    var pulls = PULL_REFRESH && down
     var depth = 0
     while (pid != 0 && depth < MAX_SCENE_DEPTH && allowed != 0) {
         val p = scene.nodes[pid] ?: break
         applyTouchAction(p.motion?.touch ?: 0)
         if (p.canScrollX && (allowed and SCROLL_MASK_X) != 0) axes = axes or SCROLL_MASK_X
         if (p.canScrollY && (allowed and SCROLL_MASK_Y) != 0) axes = axes or SCROLL_MASK_Y
+        if (pulls && p.isScrollable && p.flags and FLAG_REFRESH != 0 && (allowed and SCROLL_MASK_Y) != 0) {
+            pulls = false
+            if (scene.canPull(p)) axes = axes or SCROLL_MASK_Y
+        }
         if (axes == allowed) break
         if (rootOverride != 0 && pid == rootOverride) break
         if (p.isDialogRoot) break

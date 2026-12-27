@@ -651,7 +651,7 @@ class ExactCanvasView(
     internal fun ink(dark: Boolean = isDarkMode): Int = themeState.onSurfaceArgb(dark)
 
     private fun isOccludedByOpaqueChild(node: SceneNode, parentHasRadius: Boolean): Boolean {
-        val pbOutId = if (ExactPredictiveBack.ENABLED && drawPbFrame != null) predictiveBack?.outgoingNodeId ?: 0 else 0
+        val pbOutId = if (ExactPredictiveBack.ENABLED && drawPbFrame != null) predictiveBack?.movingNodeId ?: 0 else 0
         return isNodeOccludedByOpaqueChild(
             scene, node, parentHasRadius, pbOutId, nativeViewsEnabled,
         ) { id -> gestureTransform(id) }
@@ -774,7 +774,8 @@ class ExactCanvasView(
             if (scene.backdrops.recording) return
             ensurePbRender().drawOutgoingPreview(
                 canvas, scene, node, isDarkMode, xPx, yPx, wPx, hPx,
-                colClipWPx, height.toFloat(), pbFrame, hasVideoDescendant,
+                // A page that slides in must not cover what is beside its outlet.
+                if (pb?.sliding == true) wPx else colClipWPx, height.toFloat(), pbFrame, hasVideoDescendant,
             ) { targetCanvas ->
                 drawNodeBody(
                     targetCanvas, node, wPx, hPx,
@@ -1313,7 +1314,7 @@ class ExactCanvasView(
         return super.onTouchEvent(event)
     }
 
-    private val draggingScroll get() = dragging && activeScrollId != 0 && activeScrollAxis != SCROLL_AXIS_NONE
+    internal val draggingScroll get() = dragging && activeScrollId != 0 && activeScrollAxis != SCROLL_AXIS_NONE
     private val capturedScroll get() = if (draggingScroll) activeScrollId else 0
     private val movingScroll get() = if (flinging || wheeling) activeScrollId else gestures.autoScrollListId
 

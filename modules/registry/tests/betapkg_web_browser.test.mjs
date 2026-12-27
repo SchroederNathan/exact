@@ -1331,6 +1331,8 @@ test("published web push registers on demand and forwards receipt and click", as
         // The person dismisses the question. Nothing may ask it again.
         answer("default");
         const ended = [...await Promise.all(cancelled), prompts, window.calls.length];
+        window.permission = "denied";
+        const refused = await adapter.subscribePush().catch(error => error.code);
         window.permission = "granted";
         const workers = navigator.serviceWorker;
         const [own] = await workers.getRegistrations();
@@ -1346,10 +1348,11 @@ test("published web push registers on demand and forwards receipt and click", as
         const sender = new BroadcastChannel(own.active.scriptURL);
         sender.postMessage("after destroy");
         sender.close();
-        return {token, ended, occupied, unavailable, done: (await read).done};
+        return {token, ended, refused, occupied, unavailable, done: (await read).done};
       }, [key, push])).toEqual({
         token: {endpoint: "https://push.example/alerts", keys: {auth: "auth", p256dh: "key"}},
-        ended: ["Cancelled", "Cancelled", 1, 0], occupied: "Unavailable", unavailable: "Unavailable", done: true,
+        ended: ["Cancelled", "Cancelled", 1, 0],
+        refused: "PermissionDenied", occupied: "Unavailable", unavailable: "Unavailable", done: true,
       });
       await page.close();
     });

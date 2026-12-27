@@ -35,23 +35,23 @@
   },
   {
    "property": "draggable",
-   "reason": "link transfers require browser drag delivery"
+   "reason": "link transfers require browser drag delivery. Put a button beside the link, such as Move or Copy"
   },
   {
    "property": "transferText",
-   "reason": "link transfers require browser drag delivery"
+   "reason": "link transfers require browser drag delivery. Put a button beside the link, such as Move or Copy"
   },
   {
    "property": "transferHtml",
-   "reason": "link transfers require browser drag delivery"
+   "reason": "link transfers require browser drag delivery. Put a button beside the link, such as Move or Copy"
   },
   {
    "property": "transferType",
-   "reason": "link transfers require browser drag delivery"
+   "reason": "link transfers require browser drag delivery. Put a button beside the link, such as Move or Copy"
   },
   {
    "property": "transferData",
-   "reason": "link transfers require browser drag delivery"
+   "reason": "link transfers require browser drag delivery. Put a button beside the link, such as Move or Copy"
   },
   {
    "property": "dropReject",
@@ -71,15 +71,15 @@
   },
   {
    "property": "transferPictures",
-   "reason": "link transfers require browser drag delivery"
+   "reason": "link transfers require browser drag delivery. Put a button beside the link, such as Move or Copy"
   },
   {
    "property": "transferFiles",
-   "reason": "link transfers require browser drag delivery"
+   "reason": "link transfers require browser drag delivery. Put a button beside the link, such as Move or Copy"
   },
   {
    "property": "transferNames",
-   "reason": "link transfers require browser drag delivery"
+   "reason": "link transfers require browser drag delivery. Put a button beside the link, such as Move or Copy"
   },
   {
    "property": "scrollInsetAdjustment",
@@ -696,6 +696,10 @@
   {
    "property": "accessibilityActivationPoint",
    "reason": "this property needs host behaviour beyond an HTML attribute"
+  },
+  {
+   "property": "transferEffect",
+   "reason": "link transfers require browser drag delivery. Put a button beside the link, such as Move or Copy"
   }
  ],
  "View": {

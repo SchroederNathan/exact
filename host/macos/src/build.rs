@@ -619,18 +619,22 @@ impl PresentedApp {
         copy_dir_recursive(&app.join("assets"), &dir.join("assets"))?;
         exact_apple_stamp::stamp::bake_svg_images(&dir, &self.map).map_err(|e| e.to_string())?;
         self.resources.stage(contents)?;
-        let icon = contract::Manifest::read(app)?.png_icon(app, "any")?;
+        let manifest = contract::Manifest::read(app)?;
+        let icon = manifest.png_icon(app, "any")?;
         if let Some(png) = &icon {
             let icns = exact_apple_stamp::icons::icns(png)?;
             write(crate::plist::ICON, &icns)?;
         }
+        let mut config = config.clone();
+        let languages = exact_apple_stamp::plist::languages(app, &manifest, &mut config.info_keys)?;
         let plist = render_plan_plist(
-            config,
+            &config,
             fonts && dir.join("assets/fonts").is_dir(),
             &self.plan,
             &self.packages,
             self.framed().then_some(&self.plan_digest),
             icon.is_some(),
+            &languages,
         )?;
         fs::write(contents.join("Info.plist"), plist).map_err(|e| e.to_string())
     }

@@ -278,11 +278,14 @@ impl StylePropId {
             && n.is_finite()
             && (n >= 0. || self.signed_inset() || self == Self::LETTER_SPACING)
     }
+    /// Whether a calculation on this property can hold the live number of a binding. A gap
+    /// takes no calculation.
     pub fn accepts_math_input(self) -> bool {
         self.offset()
             || self.padding_side().is_some()
-            || self.limit().is_some()
-            || matches!(self, Self::WIDTH | Self::HEIGHT | Self::FONT_SIZE)
+            || self.margin_side().is_some()
+            || self.sizing()
+            || self == Self::FONT_SIZE
     }
     fn accepts(self, v: StyleValue) -> bool {
         use StyleValue::*;

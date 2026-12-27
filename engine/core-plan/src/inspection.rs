@@ -619,6 +619,11 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
     let media = links
         .native
         .filter(|t| host == AdmissionHost::Portable && t.desktop_audio);
+    #[cfg(not(exact_core_product))]
+    let keeps_no_drags = matches!(
+        host,
+        UIKit | AppKit | AndroidCanvas | AdmissionHost::AndroidHybrid
+    );
     let has_drag_start = lookup("handlers.event.scrolldragstart").is_some();
     let has_drag_end = lookup("handlers.event.scrolldragend").is_some();
     let has_refresh = lookup("handlers.event.refresh").is_some();
@@ -773,6 +778,14 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
             Some("Pressable") => (false, sites::button_box(p, &n)),
             _ => (false, false),
         };
+        #[cfg(not(exact_core_product))]
+        if keeps_no_drags {
+            if let Some(id) = native_tables::private_item(p, &n) {
+                let key = "value.prop.dataTransfer";
+                site(AdmissionSite::NodeBinding(node_id, id), key);
+                a.count_str(key, 1, true);
+            }
+        }
         for id in n.handlers.iter() {
             if let Some(key) = match p.handler(id).event {
                 E::Contextmenu
@@ -788,6 +801,14 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
                         && p.takes_record(core::iter::once(p.handler(id)), 1, |_| true) =>
                 {
                     Some("handlers.hover-event")
+                }
+                // `dropEffect` is all that the event has, and these hosts send none.
+                #[cfg(not(exact_core_product))]
+                E::Dragend
+                    if keeps_no_drags
+                        && p.takes_record(core::iter::once(p.handler(id)), 0, |_| true) =>
+                {
+                    Some("handlers.dragend-event")
                 }
                 #[cfg(not(exact_core_no_std))]
                 E::Pointerdown | E::Pointerup | E::Pointercancel

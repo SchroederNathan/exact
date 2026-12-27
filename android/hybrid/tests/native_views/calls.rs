@@ -363,7 +363,12 @@ fn a_failed_call_reaches_the_app() {
     let text = std::fs::read_to_string(&source).unwrap();
     assert!(text.contains(greeting));
     let plan = contract::compile_path_source(&source, &text.replace(greeting, problem)).unwrap();
-    for (failure, code) in [(0, "error"), (1, "targetGone"), (2, "TooLarge")] {
+    for (failure, code) in [
+        (0, "error"),
+        (1, "targetGone"),
+        (2, "TooLarge"),
+        (3, "PermissionDenied"),
+    ] {
         let inset = SafeAreaInsets::default();
         let mut session =
             Session::boot(&plan.encode(), 77, viewport(), inset, FixedMeasure).unwrap();

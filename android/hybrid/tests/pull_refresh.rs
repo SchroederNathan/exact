@@ -111,3 +111,52 @@ fn a_scroller_carries_what_it_hears_and_what_the_app_shows() {
     #[cfg(exact_dynamic_colours)]
     assert_eq!(page.node("decks").1.text_color, 0xFFAA_3300);
 }
+
+/// The second pull arrives before the first one's update reaches the canvas.
+#[cfg(exact_list_reveals)]
+#[test]
+fn a_repeated_pull_refreshes_once_and_its_update_can_reveal() {
+    let source = r##"component App:
+  state loading = false
+  state heard = 0
+  action reload:
+    loading = true
+    heard = heard + 1
+    scrollIntoView("last", block="end")
+  view:
+    column:
+      scroll refresh=reload refreshing=loading height=200 testId="decks":
+        column height=500 flex-shrink=0
+        column id="last" height=20 flex-shrink=0 testId="last"
+      text `${heard}` testId="heard"
+"##;
+    let plan = contract::compile(source).unwrap();
+    let mut page = Page {
+        session: Session::boot(
+            &plan.encode(),
+            1,
+            DEFAULT_VIEWPORT,
+            SafeAreaInsets::default(),
+            FixedMeasure,
+        )
+        .unwrap(),
+        scene: wire::Mirror::default(),
+    };
+    page.apply();
+    let (id, node) = page.node("decks");
+    let revision = page.scene.revision;
+    let kind = NativeEvent::Refresh as u32;
+    let sent = [1, 2].map(|now| {
+        page.session
+            .native_event(revision, id, node.generation, kind, String::new(), now)
+    });
+    assert_eq!(sent, [true, false]);
+    let delta = page.session.take_and_acknowledge_delta().unwrap();
+    page.scene.apply(&delta);
+    assert_eq!(page.flags("decks"), HEARS | SHOWS);
+    assert_eq!(page.node("heard").1.text, "1");
+    let last = page.node("last").0;
+    let revealed: Vec<u32> = page.scene.reveals.iter().map(|r| r[0]).collect();
+    assert_eq!(revealed, [last]);
+    assert!(page.session.take_and_acknowledge_delta().is_none());
+}

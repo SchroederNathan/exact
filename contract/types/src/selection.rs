@@ -94,7 +94,7 @@ pub fn event_record(attr: &str) -> Option<&'static str> {
         "panrelease" => Some("PanEvent"),
         "hover" => Some("HoverEvent"),
         "wheel" => Some("WheelEvent"),
-        "drop" | "dragenter" | "dragover" | "dragleave" => Some("DragEvent"),
+        "drop" | "dragenter" | "dragover" | "dragleave" | "dragend" => Some("DragEvent"),
         "atompress" => Some("AtomEvent"),
         "keydown" | "key" | "keycapture" | "keyup" => Some("KeyboardEvent"),
         "scroll" => Some("ScrollEvent"),
@@ -508,6 +508,8 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) {
                 "items".into(),
                 Ty::List(Box::new(Ty::Record("DragDataItem".into()))),
             ),
+            // DOM's `dataTransfer.dropEffect`: what the drag does here, or did at its end.
+            ("dropEffect".into(), Ty::String),
         ])
         .collect(),
     );

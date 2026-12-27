@@ -10,7 +10,7 @@ use crate::{
 };
 use exact_engine_api::{valid_call_failure_code, CallFailure, CallFailureKind};
 use exact_js_api::JsEngine;
-use exact_js_value::{from_json_text, to_json, PlanShapes, Shape};
+use exact_js_value::{from_json_text, json, to_json, PlanShapes, Shape};
 use exact_plan::{Plan, Value};
 use ibex_vm::inspect_hooks::{ProfilerSink, ResolvedFrame};
 use ibex_vm::object::get_prop_result;
@@ -96,6 +96,9 @@ impl TurnHost for Host {
             .ok_or_else(|| format!("undeclared operation {op}"))?;
         let (_, operation) = op.split_once('#').ok_or("invalid local operation")?;
         let args = match options {
+            // The generated TypeScript names each option of a standard package. A plan can hold
+            // fewer: the compiler drops those that no Contract call passes.
+            Some(shape) if op.starts_with("@exact/") => vec![json::project(text, shape)?],
             Some(shape) => vec![from_json_text(text, shape)?],
             None if text == "{}" => Vec::new(),
             None => return Err(format!("{op} takes no arguments")),

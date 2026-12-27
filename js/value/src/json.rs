@@ -78,6 +78,13 @@ pub fn decode(j: &Json, shape: &Shape) -> Result<Value, String> {
     crate::from_lean(j, shape)
 }
 
+/// The text of a record that may name fields its shape lacks, and may leave out an option
+/// ([`crate::project_json`]).
+pub fn project(text: &str, shape: &Shape) -> Result<Value, String> {
+    let json = parse(text.as_bytes()).map_err(|e| e.to_string())?;
+    crate::decode_tree(&json, shape, true)
+}
+
 /// A JSON value.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum Json {

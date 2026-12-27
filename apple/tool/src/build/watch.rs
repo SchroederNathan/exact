@@ -37,7 +37,7 @@ fn platform(simulator: bool) -> Platform {
 }
 
 fn info(phone: &PlistOptions, platform: &Platform) -> Value {
-    json!({
+    let mut info = json!({
         "CFBundleIdentifier": format!("{}.watchkitapp", phone.bundle_id),
         "CFBundleName": phone.bundle_name,
         "CFBundleDisplayName": phone.display_name.as_ref().unwrap_or(&phone.bundle_name),
@@ -52,7 +52,9 @@ fn info(phone: &PlistOptions, platform: &Platform) -> Value {
         "WKApplication": true,
         "WKCompanionAppBundleIdentifier": phone.bundle_id,
         "WKRunsIndependentlyOfCompanionApp": true,
-    })
+    });
+    publication::declare_languages(&mut info, phone);
+    info
 }
 
 /// Refuse before the phone's link, which takes minutes.

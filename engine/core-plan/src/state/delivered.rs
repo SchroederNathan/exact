@@ -423,6 +423,19 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         self.http_answer(cap, body).ok()
     }
 
+    /// The list decoder’s change record, available until the delivery turn consumes it.
+    #[inline(always)]
+    pub fn decoded(&self) -> Option<&Value> {
+        let state = self
+            .state
+            .as_ref()
+            .filter(|_| DATA && SELECT & DELIVERED != 0)?;
+        match state.landing(&self.plan) {
+            landing @ Value::Record(_) => Some(landing),
+            _ => None,
+        }
+    }
+
     /// Whether `body` decodes for the target of `cap`. The session keeps nothing of it.
     pub fn reads_http(&self, cap: Capability, body: &[u8]) -> bool {
         let data = self.state.as_ref().and_then(|state| state.data.as_ref());

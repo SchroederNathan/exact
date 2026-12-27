@@ -12,6 +12,8 @@ use std::sync::Arc;
 pub(crate) mod settings;
 
 pub struct AndroidApp {
+    #[cfg(any(test, exact_android_delivery))]
+    pub(crate) release_sequence: u64,
     #[cfg(any(test, exact_root_settings))]
     pub(crate) settings: Option<Arc<dyn exact_core_plan::RootSettings>>,
     pub app: Arc<exact_core_engine::ExactApp>,
@@ -22,6 +24,8 @@ impl AndroidApp {
         let plan = crate::core_engine::decode(plan_bytes)?;
         Ok(Self {
             app: exact_core_engine::ExactApp::new(plan),
+            #[cfg(any(test, exact_android_delivery))]
+            release_sequence: 0,
             #[cfg(any(test, exact_root_settings))]
             settings: None,
         })

@@ -1,6 +1,19 @@
 use super::verify;
 
 #[test]
+fn a_signed_update_host_needs_the_release_bridge_even_when_the_apk_never_reads_seq() {
+    let plan = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
+    let mut dex = [super::super::delivery::APPLICATION.to_owned()].into();
+    let symbol = "00000100 T Java_exact_android_ExactDelivery_bindRelease";
+    assert!(verify(&plan, false, &dex, symbol).is_err());
+    dex.insert("exact.android.ExactDelivery".to_owned());
+    assert!(verify(&plan, false, &dex, "").is_err());
+    verify(&plan, false, &dex, symbol).unwrap();
+    dex.clear();
+    assert!(verify(&plan, false, &dex, symbol).is_err());
+}
+
+#[test]
 fn a_screen_request_needs_both_sides_of_its_reader_only_when_selected() {
     for (request, class, method) in [
         ("wakelock=\"screen\"", "power.WakeNative", "takeDelta"),

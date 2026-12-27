@@ -833,6 +833,15 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         if !accepts {
             return Verdict::Dropped;
         }
+        // The app can have become busy after the revision that was pulled.
+        if event == EventKind::Refresh
+            && self.session.as_ref().is_some_and(|s| {
+                let row = s.reader().get(id);
+                row.is_some_and(|r| r.properties.flag(PropId::Refreshing as u16) == Some(true))
+            })
+        {
+            return Verdict::Dropped;
+        }
         #[cfg(exact_scroll_drags)]
         if event == EventKind::Scrolldragstart {
             self.receiver.scroll_drag = Some((target.node, target.generation));

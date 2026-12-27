@@ -57,6 +57,7 @@ pub(super) fn bridges(
 ) -> Result<()> {
     let placement = lists::places(plan);
     let settings = plan.root_settings_required();
+    let delivery = dex.contains(super::delivery::APPLICATION);
     let wall_clock = exact_origin_state::time::reads_wall_clock(plan)
         || exact_core_plan::host_facts::reads_bundle_version(plan);
     let sounds = exact_core_plan::sounds_required(plan);
@@ -98,6 +99,7 @@ pub(super) fn bridges(
         ("ExitMotionStubKt", false, &[]),
         ("PlacementNative", placement, &["scale", "answer", "scroll"]),
         ("SettingsNative", settings, &["createApp"]),
+        ("ExactDelivery", delivery, &["bindRelease"]),
         ("LocalCalls", calls, &["take", "complete", "sample"]),
         ("app.GeneratedLocalCalls", calls, &[]),
         (

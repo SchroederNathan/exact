@@ -209,6 +209,21 @@ pub(crate) fn clipboard_app(name: &str) -> (Plan, Vec<u8>, SessionGrants) {
     (plan, serde_json::to_vec(schema).unwrap(), grants)
 }
 
+#[test]
+fn a_refused_permission_has_the_code_of_the_other_hosts() {
+    for (message, code) in [
+        ("PermissionDenied: Allow notifications.", "PermissionDenied"),
+        ("Unavailable: Check the session bus.", "error"),
+    ] {
+        let mail = Arc::new(Mailbox::default());
+        Answer::to(1, mail.clone()).give(Err(message.into()));
+        let Some(Mail::Called(1, Err(error))) = mail.take(true).pop() else {
+            panic!("expected a refusal")
+        };
+        assert_eq!((error.failure_code(), &*error.message), (code, message));
+    }
+}
+
 #[cfg(feature = "clipboard-rich")]
 #[test]
 fn rich_clipboard_writes_need_a_grant_and_the_foreground_and_kinds_neither() {

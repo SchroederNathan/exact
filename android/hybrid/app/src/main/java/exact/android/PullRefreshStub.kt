@@ -7,6 +7,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 internal const val PULL_REFRESH = false
 internal const val FLAG_REFRESH = 0
 typealias PullRefreshHost = SelectHost
+internal fun SceneState.canPull(node: SceneNode) = false
 
 internal fun SceneState.beginPull(
     hit: CanvasHitResult?, lock: ExactCanvasView.ScrollAxisLock, dx: Float, dy: Float, fingers: Int,

@@ -359,7 +359,7 @@ release reaches the app.
 | `production` | `bool` | Whether this is a release build | Android, macOS, Linux |
 | `checkStatus` | `string` | Progress of `deliveryCheck()` on iOS, `"idle"` on Linux. Built Android and macOS apps refuse it at launch even though `exact check` accepts it | Web, and iOS without `delivery.json` |
 | `staged` | `bool` | Whether another release is ready, on iOS and Linux. `false` on Android and macOS | Web |
-| `seq` | `number` | Running release on iOS and Linux. 0 for the embedded app and on Android and macOS | Web |
+| `seq` | `number` | Sequence of the running update on iOS, Android and Linux. 0 for the embedded app and on macOS | Web |
 | `stream` | `string` | `"<channel>/<target>"` with Linux live updates. `"embedded"` otherwise | Web |
 | `embeddedSeq` | `number` | Always 0 | Web |
 | `sunset` | `string` | Always `""` | Web |

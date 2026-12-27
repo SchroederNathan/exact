@@ -11,6 +11,7 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
+import kotlin.math.abs
 
 /**
  * Session-owned Android Tier-2 shaping bridge called by `exact-text-android` over JNI
@@ -141,7 +142,6 @@ class Tier2Shaper(private val fontRegistry: ExactFontRegistry? = null) {
             val gXOff = FloatArray(count)
             val gYOff = FloatArray(count)
             val totalAdvance = shaped.advance
-            var pen = 0f
             var lastWeight = NO_OVERRIDE
             var lastItalic = NO_OVERRIDE
             for (i in 0 until count) {
@@ -158,34 +158,11 @@ class Tier2Shaper(private val fontRegistry: ExactFontRegistry? = null) {
                     lastItalic = ital
                 }
                 gIds[i] = shaped.getGlyphId(i)
-                val gx = shaped.getGlyphX(i)
-                val gy = shaped.getGlyphY(i)
-                // For combining marks / diacritics (e.g. Arabic harakat, Devanagari matras,
-                // Thai tone marks), TextRunShaper can report gx[i+1] < gx[i] or equal gx.
-                // Advance monotonically along the high-water pen so every glyph's visual x
-                // (`pen + xOffset`) reproduces `gx` exactly instead of drifting backward.
-                val nextX = if (i + 1 < count) shaped.getGlyphX(i + 1) else totalAdvance
-                val adv = if (i + 1 == count) {
-                    (totalAdvance - pen).coerceAtLeast(0f)
-                } else {
-                    (nextX - pen).coerceAtLeast(0f)
-                }
-                gAdv[i] = adv
-                gXOff[i] = gx - pen
-                gYOff[i] = -gy
-                pen += adv
+                gXOff[i] = shaped.getGlyphX(i)
+                gYOff[i] = -shaped.getGlyphY(i)
             }
-            // Font fallback shapes left to right. Interpolating across a surrogate
-            // pair can put the next face on the same character and erase the first.
-            val gUtf16 = if (!isRtl && faces.size > 1) {
-                val units = FloatArray(safeLen)
-                measure(units)
-                mixedFontClusters(safeStart, FloatArray(count) { shaped.getGlyphX(it) }, units)
-            } else {
-                IntArray(count) { i ->
-                    val frac = i * safeLen / count
-                    safeStart + if (isRtl) safeLen - 1 - frac else frac
-                }
+            val gUtf16 = glyphUnits(context, safeStart, safeLen, faces.size, isRtl, gXOff, gAdv, totalAdvance) {
+                FloatArray(safeLen).also(::measure)
             }
             return packRun(totalAdvance, faces, gIds, gFaces, gAdv, gXOff, gYOff, gUtf16)
         }
@@ -207,25 +184,89 @@ class Tier2Shaper(private val fontRegistry: ExactFontRegistry? = null) {
         return packRun(total, faces, gIds, gFaces, advances, gXOff, gYOff, gUtf16)
     }
 
-    // PositionedGlyphs has no source indices. Paint assigns the cluster's width to
-    // its first UTF-16 unit, so the sums of those widths are where the clusters begin.
-    // A glyph belongs to the cluster that begins nearest to it. Do not go by advances:
-    // a mark can come before its letter and to its right, as in pointed Hebrew, and
-    // the glyph before the mark then seems to reach into that letter.
-    internal fun mixedFontClusters(start: Int, x: FloatArray, units: FloatArray): IntArray {
-        val edges = FloatArray(units.size)
-        for (i in 1..units.lastIndex) edges[i] = edges[i - 1] + units[i - 1]
-        var unit = 0
-        return IntArray(x.size) { i ->
-            while (unit > 0 && x[i] - edges[unit - 1] < edges[unit] - x[i]) unit--
-            // Units without a width share an edge with the next cluster. Take the last.
-            while (unit < edges.lastIndex &&
-                (edges[unit + 1] == edges[unit] || edges[unit + 1] - x[i] <= x[i] - edges[unit])
-            ) {
-                unit++
+    // PositionedGlyphs has no source indices. Paint puts each cluster's advance on
+    // its first UTF-16 unit. Walk those spans from the left in either direction
+    // and replace the glyph positions in x with offsets from the pen.
+    internal fun glyphUnits(
+        context: String, start: Int, length: Int, fonts: Int, rtl: Boolean,
+        x: FloatArray, advances: FloatArray, total: Float, widths: () -> FloatArray,
+    ): IntArray {
+        if (x.isEmpty()) return IntArray(0)
+        fun unit(i: Int) = if (rtl) length - 1 - i else i
+        // Outside ASCII a ligature and a decomposed letter can cancel in the count.
+        fun asciiLetter(i: Int) = context[i] in 'A'..'Z' || context[i] in 'a'..'z'
+        if (fonts == 1 && x.size == length && (start until start + length).all(::asciiLetter)) {
+            var pen = 0f
+            return IntArray(length) { i ->
+                val right = if (i == x.lastIndex) total else x[i + 1]
+                advances[i] = (right - pen).coerceAtLeast(0f)
+                x[i] -= pen
+                pen += advances[i]
+                start + unit(i)
             }
-            start + unit
         }
+
+        // A left-to-right run draws the marks of these scripts before their base.
+        fun marksLead(i: Int) = when (Character.getDirectionality(context.codePointAt(i))) {
+            Character.DIRECTIONALITY_RIGHT_TO_LEFT, Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC -> true
+            else -> false
+        }
+
+        val measured = widths()
+        val offsets = IntArray(x.size)
+        // Give the width to the glyph at the cluster origin. A point may come
+        // before its base and sit to its right. Its x cannot end the previous cluster.
+        fun place(first: Int, end: Int, source: Int, left: Float, right: Float) {
+            if (first == end) return
+            var base = first
+            for (i in first + 1 until end) {
+                if (abs(x[i] - left) < abs(x[base] - left)) base = i
+            }
+            advances[base] = right - left
+            for (i in first until end) {
+                offsets[i] = source
+                x[i] -= if (i <= base) left else right
+            }
+        }
+
+        var glyph = 0
+        var source = start
+        var left = 0f
+        var edge = 0f
+        var previousWidth = 0f
+        for (i in measured.indices) {
+            val index = unit(i)
+            val width = measured[index]
+            if (width <= 0f) continue
+            if (previousWidth > 0f) {
+                val first = glyph
+                // Allow half a pixel of rounding and a small left overhang on a leading mark.
+                val tolerance = maxOf(0.5f, minOf(previousWidth, width) / 8)
+                while (glyph < x.size && x[glyph] < edge - tolerance) glyph++
+
+                // A trailing mark can sit on or past the next edge. In है दी the
+                // vowel and the space start there. Keep the last glyph for the space.
+                // Before Hebrew or Arabic, a glyph past the edge is the next letter's mark.
+                var mark = start + index - 1
+                while (!rtl && mark > source && glyph + 1 < x.size && !marksLead(start + index) &&
+                    x[glyph + 1] <= maxOf(edge + 0.5f, x[glyph]) &&
+                    Character.getType(context[mark]) == Character.NON_SPACING_MARK.toInt()
+                ) {
+                    glyph++
+                    mark--
+                }
+                if (first < glyph) {
+                    val right = if (glyph == x.size) total else minOf(edge, total)
+                    place(first, glyph, source, left, right)
+                    left = right
+                }
+            }
+            source = start + index
+            edge += width
+            previousWidth = width
+        }
+        place(glyph, x.size, source, left, total)
+        return offsets
     }
 
     private fun packRun(

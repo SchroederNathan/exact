@@ -1198,6 +1198,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let store = self.kept.get_or_insert_with(Default::default);
             store.dirty = true;
             store.image.entries.clear();
+            store.sizes.clear();
         }
     }
 }

@@ -893,10 +893,10 @@
       "x-ios-impact": "stamp-payload"
     },
     "lang": {
-      "description": "BCP 47 tag for the page's initial <html lang> and the macOS bundle's development region. The web page defaults to the base strings table's language, or en without tables. A live page with a setLocale picker always starts in the base language.",
+      "description": "BCP 47 tag for the page's initial <html lang> and, without string tables, the language of the iOS and macOS bundles. The web page defaults to the base strings table's language, or en without tables. A live page with a setLocale picker always starts in the base language.",
       "type": "string",
       "pattern": "^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$",
-      "x-ios-impact": "metadata-only"
+      "x-ios-impact": "stamp-plist"
     },
     "link": {
       "type": "array",
@@ -1849,6 +1849,7 @@
           "properties": {
             "keychainGroups": { "$ref": "#/$defs/keychainGroupsOutsideIos" },
             "appGroups": { "$ref": "#/$defs/appGroupsOutsideIos" },
+            "mailClient": { "$ref": "#/$defs/mailClientOutsideIos" },
             "mcpHttp": { "$ref": "#/$defs/mcpHttpOnWeb" },
             "head": {
               "description": "Extra script, style, link and meta tags in every web document, in order after Exact's tags. Use text for script and style content.",
@@ -2055,6 +2056,11 @@
               },
               "x-ios-impact": "stamp-entitlements"
             },
+            "mailClient": {
+              "type": "boolean",
+              "description": "Let a person choose the app as their default mail app (`com.apple.developer.mail-client`). Apple grants this entitlement on request. Register mailto in every build through protocol_handlers or host.ios.urlSchemes.",
+              "x-ios-impact": "stamp-entitlements"
+            },
             "widgetBundle": {
               "description": "Folder beside app.json with the Swift files and resources of the app's own WidgetKit extension.",
               "type": "string",
@@ -2138,6 +2144,7 @@
             },
             "keychainGroups": { "$ref": "#/$defs/keychainGroupsOutsideIos" },
             "appGroups": { "$ref": "#/$defs/appGroupsOutsideIos" },
+            "mailClient": { "$ref": "#/$defs/mailClientOutsideIos" },
             "mcpHttp": {
               "description": "Let the native store serve local MCP clients over HTTP at this URL.",
               "type": "string",
@@ -2198,6 +2205,7 @@
           "properties": {
             "keychainGroups": { "$ref": "#/$defs/keychainGroupsOutsideIos" },
             "appGroups": { "$ref": "#/$defs/appGroupsOutsideIos" },
+            "mailClient": { "$ref": "#/$defs/mailClientOutsideIos" },
             "mcpHttp": { "$ref": "#/$defs/mcpHttpOnMobile" },
             "applicationId": {
               "type": "string",
@@ -2250,6 +2258,7 @@
           "properties": {
             "keychainGroups": { "$ref": "#/$defs/keychainGroupsOutsideIos" },
             "appGroups": { "$ref": "#/$defs/appGroupsOutsideIos" },
+            "mailClient": { "$ref": "#/$defs/mailClientOutsideIos" },
             "mcpHttp": { "$ref": "#/$defs/mcpHttpOnDesktop" }
           },
           "x-ios-impact": "metadata-only"
@@ -2260,6 +2269,7 @@
           "properties": {
             "keychainGroups": { "$ref": "#/$defs/keychainGroupsOutsideIos" },
             "appGroups": { "$ref": "#/$defs/appGroupsOutsideIos" },
+            "mailClient": { "$ref": "#/$defs/mailClientOutsideIos" },
             "mcpHttp": { "$ref": "#/$defs/mcpHttpOnDesktop" }
           },
           "x-ios-impact": "metadata-only"
@@ -2270,6 +2280,7 @@
           "properties": {
             "keychainGroups": { "$ref": "#/$defs/keychainGroupsOutsideIos" },
             "appGroups": { "$ref": "#/$defs/appGroupsOutsideIos" },
+            "mailClient": { "$ref": "#/$defs/mailClientOutsideIos" },
             "mcpHttp": { "$ref": "#/$defs/mcpHttpOnMobile" }
           },
           "x-ios-impact": "metadata-only"
@@ -2280,6 +2291,7 @@
           "properties": {
             "keychainGroups": { "$ref": "#/$defs/keychainGroupsOutsideIos" },
             "appGroups": { "$ref": "#/$defs/appGroupsOutsideIos" },
+            "mailClient": { "$ref": "#/$defs/mailClientOutsideIos" },
             "mcpHttp": { "$ref": "#/$defs/mcpHttpOnMobile" }
           },
           "x-ios-impact": "metadata-only"
@@ -2776,6 +2788,10 @@
     "keychainGroupsOutsideIos": {
       "not": {},
       "x-hint": "Remove keychainGroups from this host. Only host.ios.keychainGroups configures Keychain sharing."
+    },
+    "mailClientOutsideIos": {
+      "not": {},
+      "x-hint": "Remove mailClient from this host. Only host.ios.mailClient asks for the default mail app entitlement. On other hosts, handle mailto in protocol_handlers."
     },
     "appGroupsOutsideIos": {
       "not": {},

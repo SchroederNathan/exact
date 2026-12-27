@@ -33,8 +33,6 @@ internal fun SceneState.readRouteSources(buf: ByteBuffer) {
  * over its source and settles into place, like a page that a Back let go of.
  */
 internal open class RouteZoom {
-    /** The pages in view at the last change. A push leaves one of them beneath the new page. */
-    private var shown = LongArray(0)
     var zooming = false
         private set
     private var x = 0f
@@ -43,10 +41,10 @@ internal open class RouteZoom {
     private var height = 0f
     private var radius = 0f
 
-    /** The change that lets `page` grow, if it was just pushed over the page that shows its source. */
-    fun growing(scene: SceneState, page: StackTarget?, density: Float, width: Float, height: Float): StackTarget? {
-        val before = shown
-        shown = scene.entries.filter { scene.nodes[it.nodeId]?.isCovered == false }.map { it.visit }.toLongArray()
+    /** The change that lets `page` grow, if it was just pushed over one of the pages in view `before` that shows its source. */
+    fun growing(
+        scene: SceneState, page: StackTarget?, before: LongArray, density: Float, width: Float, height: Float,
+    ): StackTarget? {
         val entry = scene.entryByNode[page?.outgoingNodeId ?: 0]
         if (page == null || entry == null || page.outgoingVisit in before) return null
         val source = scene.nodes[entry.sourceNode] ?: return null

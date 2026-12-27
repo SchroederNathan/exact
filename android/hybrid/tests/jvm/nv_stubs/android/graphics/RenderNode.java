@@ -26,8 +26,13 @@ public final class RenderNode {
     public boolean setScaleY(float value) { scaleY = value; return true; }
     public boolean setRotationZ(float value) { rotation = value; return true; }
     public boolean setAlpha(float value) { alpha = value; return true; }
-    public RecordingCanvas beginRecording() { return recorded; }
-    public RecordingCanvas beginRecording(int width, int height) { return recorded; }
+    public RecordingCanvas beginRecording() {
+        recorded.ops.clear();
+        recorded.drawn.clear();
+        return recorded;
+    }
+    public RecordingCanvas beginRecording(int width, int height) { return beginRecording(); }
     public boolean hasDisplayList() { return true; }
+    public void discardDisplayList() {}
     public void endRecording() {}
 }

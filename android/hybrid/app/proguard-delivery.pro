@@ -5,3 +5,6 @@
 -keep class exact.android.DeliveryNative {
     public static native <methods>;
 }
+-keep class exact.android.ExactDelivery {
+    private native void bindRelease(long, long);
+}

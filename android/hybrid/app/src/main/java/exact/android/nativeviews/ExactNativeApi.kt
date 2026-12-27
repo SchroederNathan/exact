@@ -152,6 +152,9 @@ class ExactTicket internal constructor(onStop: () -> Unit) {
 /** Frame tick delivered to [ExactModuleContext.frames]. */
 data class ExactFrameTick(val now: Double, val dt: Double)
 
+/** The person refused a permission. The app reads the code `PermissionDenied`. [message] stays private. */
+class ExactPermissionDenied(message: String) : SecurityException(message)
+
 /**
  * Session-scoped timing and scheduling surface passed to [ExactModule] (`P12`: zero
  * process-wide mutable state). Safe to invoke `frames()`, `after()`, and `ExactTicket.stop()`

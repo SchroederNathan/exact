@@ -2101,7 +2101,8 @@
     {"id": 375, "name": "alpha", "kind": "str", "_comment": "LLP 1042. On a `video`: `stacked`, when the lower half of its file is the mask of the upper half."},
     {"id": 376, "name": "list", "kind": "str", "_comment": "LLP 1258.001 D1. HTML's `list` on an `input`: the id of the `datalist` that holds its suggestions."},
     {"id": 377, "name": "startTime", "kind": "float", "_comment": "With `endTime`, the part of its file that a `video` plays, in seconds."},
-    {"id": 378, "name": "endTime", "kind": "float"}
+    {"id": 378, "name": "endTime", "kind": "float"},
+    {"id": 379, "name": "transferEffect", "kind": "str", "_comment": "LLP 1263.003 D1. `move` on a typed offer that stays in the app."}
   ],
   "_enums": "Wire discriminant is the 0-based index. An unknown discriminant is a typed decode rejection, never a fallback. refused: keywords the wire carries and the compiler refuses an author, because no presenter builds them (LLP 1043.000 §3 D1); `contract vocab` lists the others. No wire reads it, so it is outside the digest.",
   "enums": {

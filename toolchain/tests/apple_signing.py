@@ -147,6 +147,61 @@ class AppleSigning:
                         with self.assertRaisesRegex(ValueError, "appGroups|unexpected entitlement"):
                             release.distribution(self.root, {**request, "product": product})
 
+    def test_store_mail_client(self):
+        root, meta, app, info = self.unsigned_archive()
+        config = json.loads((self.app / "app.json").read_bytes())
+        identity = {"application-identifier": "T.dev.exact.shop", "get-task-allow": False,
+                    "com.apple.developer.team-identifier": "T"}
+        profile = dict(TeamIdentifier=["T"], UUID="U", DeveloperCertificates=[b"leaf"],
+                       ExpirationDate=release.datetime.datetime(2099, 1, 1))
+
+        def approve(value, **ios):
+            config["host"] = {"ios": {"mailClient": value, **ios}}
+            (self.app / "app.json").write_bytes(release.encode(config))
+            meta["source"] = release.source_id(self.app)
+            return self.preview(root, meta)
+
+        def run(tool, mode, option, *args, **kwargs):
+            if option == "--entitlements":
+                return plistlib.dumps(signed)
+            if option.startswith("--extract-certificates="):
+                Path(option.split("=", 1)[1] + "0").write_bytes(b"leaf")
+
+        with self.assertRaisesRegex(ValueError, "host.ios.mailClient"):
+            approve("yes")
+        self.assertNotIn("mail_client", approve(False))
+        with self.assertRaisesRegex(ValueError, "CFBundleURLTypes.*mailto"):
+            approve(True, urlSchemes=["mailto"])
+        info["CFBundleURLTypes"] = [{"CFBundleURLSchemes": ["shop"]}, {"CFBundleURLSchemes": ["MailTo"]}]
+        (app / "Info.plist").write_bytes(plistlib.dumps(info))
+        with self.assertRaisesRegex(ValueError, "host.ios.mailClient.*mailto"):
+            approve(True)
+        self.assertTrue(approve(True, urlSchemes=["MailTo"])["mail_client"])
+        handler = {"protocol": "mailto", "url": "/compose?to=%s"}
+        config["protocol_handlers"] = [dict(handler, distribution_only=True)]
+        with self.assertRaisesRegex(ValueError, "host.ios.mailClient.*mailto"):
+            approve(True)
+        config["protocol_handlers"] = [handler]
+        request = approve(True)
+        with patch.dict(release.os.environ, dict(EXACT_APPLE_TEAM="T", EXACT_APPLE_PROFILE="U",
+                                                 EXACT_STORE_CERT_SHA256=release.digest(b"leaf"))), \
+             patch.object(release, "run", side_effect=run), \
+             patch.object(release, "check_distribution_leaf"), \
+             patch.object(release, "read_profile", return_value=profile):
+            for product in ("ios", "ios-archive"):
+                profile["Entitlements"] = dict(identity)
+                with self.assertRaisesRegex(ValueError, "Apple grants on request"):
+                    release.profile_grants(profile, {**request, "product": product})
+            expected = {**identity, release.MAIL_CLIENT: True}
+            profile["Entitlements"] = expected
+            self.assertEqual(release.profile_grants(profile, request), expected)
+            for product in ("ios", "ios-archive"):
+                signed = expected
+                release.distribution(self.root, {**request, "product": product})
+                signed = identity
+                with self.assertRaisesRegex(ValueError, "host.ios.mailClient"):
+                    release.distribution(self.root, {**request, "product": product})
+
     def test_a_passkey_app_is_signed_for_its_domain(self):
         root, meta, app, _ = self.unsigned_archive()
         config = json.loads((self.app / "app.json").read_bytes())

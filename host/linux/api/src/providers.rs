@@ -149,7 +149,7 @@ pub(super) fn validate(app: &App, plan: &Plan) -> Result<(), String> {
         })
     {
         return Err(
-            "Use Linux providers for local operations, views, reminders or clipboard writes without streams.".into(),
+            "Use Linux providers for the operations, streams and views of local modules, for local reminders or for the clipboard.".into(),
         );
     }
     if data.collection.is_some() || data.module.is_some() {

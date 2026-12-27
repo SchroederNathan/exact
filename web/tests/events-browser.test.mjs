@@ -367,7 +367,7 @@ test('a file drag enters and leaves each drop target once, and a drop leaves onl
     log = log + "-" + zone
     over = false
   action receive(zone: string, e: DragEvent):
-    log = log + "!" + zone + e.files.map(f => f.path + " " + f.type + " " + f.size.toString()).join(",")
+    log = log + "!" + zone + e.files.map(f => f.path + " " + f.type + " " + f.size.toString()).join(",") + ":" + e.dropEffect
   action clear:
     log = ""
   view:
@@ -423,7 +423,7 @@ test('a file drag enters and leaves each drop target once, and a drop leaves onl
     await drag('dragOver', 'edge', 5, 5);
     await drag('dragOver', 'child', 5, 5);
     await drag('drop', 'child', 5, 5);
-    await logged(String.raw`\+outer\+inner@\S+F0-outer!innerpicked:a\.pdf application/pdf \d+`);
+    await logged(String.raw`\+outer\+inner@\S+F0-outer!innerpicked:a\.pdf application/pdf \d+:copy`);
     const text = {items: [{mimeType: 'text/plain', data: 'words'}], files: []};
     await drag('dragEnter', 'child', 5, 5, text);
     await drag('dragOver', 'inner', 12, 150, text);

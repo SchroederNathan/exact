@@ -1236,6 +1236,7 @@ pub(crate) fn verify_hybrid_with(
                 | "exact.android.ExactModuleContext"
                 | "exact.android.ExactTicket"
                 | "exact.android.ExactFrameTick"
+                | "exact.android.ExactPermissionDenied"
                 | "exact.android.ExactNativeFactory"
                 | "exact.android.ExactNativeApiKt" => !uses_calls,
                 NATIVE_VIEW_HOST_CLASS

@@ -1262,6 +1262,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             }
         }
         let value = answer.as_ref().ok().cloned();
+        let landing = asked_for_kept
+            .as_ref()
+            .and_then(|_| session.decoded())
+            .cloned();
         let now = sampled_now.or_else(|| self.timing.clock.as_mut().map(|clock| clock()));
         let receipt = match if auto_land {
             session.deliver_answer_at(cap.record, answer, now)
@@ -1302,6 +1306,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             if refused || forbids_keep && committed.is_some() {
                 // A no-store or Vary: * reply also scrubs any stale disk entry (LLP 1240.004 D2).
                 if let Some(store) = &mut self.kept {
+                    store.sizes.remove(&i);
                     store.dirty |= store.image.remove_resource(&self.plan, i);
                 }
                 if refused {
@@ -1319,15 +1324,20 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     .as_ref()
                     .and_then(|s| s.image.account_key.as_deref());
                 if let Some(key) = kept::request_key_scoped(&self.plan, i, &args, account) {
-                    let (etag, modified) = kept::extract_validators(&resp_headers);
+                    let (etag, last_modified) = kept::extract_validators(&resp_headers);
+                    let entry = kept::KeptEntry {
+                        key,
+                        value: answer.clone(),
+                        etag,
+                        last_modified,
+                    };
                     let store = self.kept.get_or_insert_with(Default::default);
-                    store.dirty |= store.image.record_with_validators(
+                    store.dirty |= store.image.record_entry(
                         &self.plan,
                         i,
-                        key,
-                        answer.clone(),
-                        etag,
-                        modified,
+                        entry,
+                        &mut store.sizes,
+                        landing.as_ref(),
                     );
                 }
             }

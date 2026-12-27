@@ -60,7 +60,11 @@ pub(super) fn validate(p: &Plan) -> Result<(), String> {
         let names = prop(TransferNames).is_some();
         let typed = prop(TransferType).is_some();
         let data = prop(TransferData).is_some();
-        let card = text.is_some() || html.is_some() || pictures || typed || data;
+        let effect = prop(TransferEffect);
+        let card =
+            text.is_some() || html.is_some() || pictures || typed || data || effect.is_some();
+        // A typed item without a public form never leaves the session.
+        let private = typed && data && text.is_none() && html.is_none() && !pictures;
         if draggable || card || files || names || handles(Dragstart) || handles(Dragend) {
             if kind != Some(NodeType::Pressable) || prop(Href).is_none() || !draggable {
                 return Err("Linux drag sources need a draggable link".into());
@@ -70,7 +74,10 @@ pub(super) fn validate(p: &Plan) -> Result<(), String> {
                     return Err("Linux photo collections require only files and names".into());
                 }
             } else {
-                if text.is_none() || (pictures && html.is_none()) || typed != data {
+                if effect.is_some() && !private {
+                    return Err("On Linux only an item without public data can move".into());
+                }
+                if !private && (text.is_none() || (pictures && html.is_none()) || typed != data) {
                     return Err("Linux cards require text, HTML for pictures and paired local type and data".into());
                 }
                 for b in [text, html].into_iter().flatten() {

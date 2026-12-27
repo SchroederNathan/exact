@@ -330,20 +330,26 @@ impl SessionGrants {
     ) -> Result<(), DoorError> {
         match spec {
             GrantSpec::Capability { name } => {
-                if self.capabilities.contains(name) {
-                    let program = args.get(PROGRAM).and_then(Json::as_str);
-                    match program.filter(|_| name == PROCESS_RUN) {
-                        Some(program) if !self.programs.contains(program) => {
-                            Err(DoorError::ProgramDenied {
-                                capability: name.clone(),
-                                program: program.into(),
-                            })
-                        }
-                        _ => Ok(()),
-                    }
-                } else {
-                    Err(DoorError::GrantDenied {
+                if !self.capabilities.contains(name) {
+                    return Err(DoorError::GrantDenied {
                         capability: name.clone(),
+                    });
+                }
+                if name != PROCESS_RUN {
+                    return Ok(());
+                }
+                let program = args.get(PROGRAM).and_then(Json::as_str).ok_or_else(|| {
+                    DoorError::InvalidArgument {
+                        field: PROGRAM.into(),
+                        reason: "expected program name for granted scope check".into(),
+                    }
+                })?;
+                if self.programs.contains(program) {
+                    Ok(())
+                } else {
+                    Err(DoorError::ProgramDenied {
+                        capability: name.clone(),
+                        program: program.into(),
                     })
                 }
             }
@@ -615,9 +621,13 @@ impl ModuleDoor {
             .get(package_id)
             .and_then(|s| s.slice(slice))
             .is_some_and(|sl| {
-                sl.grants
-                    .iter()
-                    .all(|g| self.grants.check_spec(g, &BTreeMap::new()).is_ok())
+                sl.grants.iter().all(|g| match g {
+                    // No call names its program yet.
+                    GrantSpec::Capability { name } if name == PROCESS_RUN => {
+                        self.grants.capabilities.contains(name) && !self.grants.programs.is_empty()
+                    }
+                    _ => self.grants.check_spec(g, &BTreeMap::new()).is_ok(),
+                })
             });
         AvailabilityState {
             declared_support,

@@ -1013,6 +1013,7 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
             .arg(root.join("app/src/main/java/exact/android/ExactControlsStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/ProgressStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/ExactPickerHostStub.kt"))
+            .arg(root.join("app/src/main/java/exact/android/ExactPredictiveBackStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/SelectMenuStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/TextLanguageStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/ScrollClipStub.kt"))

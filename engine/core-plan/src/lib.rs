@@ -42,9 +42,9 @@ pub use code::bubbling_keys;
 pub use code::declares_text_export;
 pub use code::{
     active_press_cue, binding_closed_values, binding_closed_values_with, binding_literal_value,
-    closed_string_words, closed_values, closed_words, display_toggles, fixed_template,
-    has_press_action, literal_numbers, literal_values, optional_displays, plain_list_border,
-    result_has, result_literals,
+    closed_string_words, closed_values, closed_words, display_toggles, external_slot,
+    fixed_template, has_press_action, literal_numbers, literal_values, optional_displays,
+    plain_list_border, result_has, result_literals,
 };
 mod computed;
 pub mod paint;

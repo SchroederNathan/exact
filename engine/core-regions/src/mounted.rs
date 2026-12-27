@@ -234,6 +234,7 @@ impl Sites {
                 | EventKind::Dragenter
                 | EventKind::Dragover
                 | EventKind::Dragleave
+                | EventKind::Dragend
                 | EventKind::Drop
                 | EventKind::Paste
         ) || params.len() < takes as usize

@@ -27,6 +27,7 @@ ANDROID = "{http://schemas.android.com/apk/res/android}"
 DOMAINS = "com.apple.developer.associated-domains"
 APP_GROUPS = "com.apple.security.application-groups"
 APPLE_SIGN_IN = "com.apple.developer.applesignin"
+MAIL_CLIENT = "com.apple.developer.mail-client"
 HEALTH = "com.apple.developer.healthkit"
 HEALTH_BACKGROUND = HEALTH + ".background-delivery"
 ICLOUD_CONTAINERS = "com.apple.developer.icloud-container-identifiers"
@@ -626,6 +627,11 @@ def profile_grants(profile, meta):
         check(isinstance(allowed, list) and all(group in allowed for group in app_groups),
               "Enable App Groups for the App ID, assign it every group in host.ios.appGroups "
               "and regenerate the distribution profile.")
+    if meta.get("mail_client"):
+        check(permissions.get(MAIL_CLIENT) is True,
+              f"The profile lacks {MAIL_CLIENT}, which Apple grants on request. Ask Apple for the "
+              "default mail app entitlement for the App ID, add it to the distribution profile and "
+              "regenerate the profile, or remove host.ios.mailClient.")
     requested = signed_groups(meta, team)
     if requested:
         groups = permissions.get(KEYCHAIN)
@@ -643,6 +649,8 @@ def profile_grants(profile, meta):
         grants[DOMAINS] = domains
     if app_groups:
         grants[APP_GROUPS] = app_groups
+    if meta.get("mail_client"):
+        grants[MAIL_CLIENT] = True
     if meta.get("push"):
         check(permissions.get("aps-environment") == "production",
               "push requires a production aps-environment in the distribution profile")
@@ -752,6 +760,8 @@ def distribution(app, meta):
     # An imported app can also belong to groups that app.json does not name.
     check(set(meta.get("app_groups", [])) <= set(ent.get(APP_GROUPS, [])),
           f"Rebuild the archive with every group in host.ios.appGroups in {APP_GROUPS}.")
+    check(not meta.get("mail_client") or ent.get(MAIL_CLIENT) is True,
+          f"Rebuild the archive with {MAIL_CLIENT} as requested in host.ios.mailClient.")
     if allowed is not None or meta.get(KEYCHAIN):
         check(ent.get(KEYCHAIN, []) == signed_groups(meta, team),
               f"Rebuild with the approved {KEYCHAIN} entitlement.")
@@ -811,11 +821,20 @@ def require_simple_app(info, signed, entries, selected=()):
           "missing compiled device metadata or AppIcon")
 
 
+def has_mailto(schemes):
+    return isinstance(schemes, list) and any(isinstance(s, str) and s.lower() == "mailto" for s in schemes)
+
+
 def apple_files(app, meta, signed):
     info = plistlib.loads((app / "Info.plist").read_bytes())
     check(info["CFBundleIdentifier"] == meta["id"] and info["CFBundleVersion"] == meta["build"]
           and info["CFBundleShortVersionString"] == meta["version"] and info["CFBundlePackageType"] == "APPL",
           "Apple product identity mismatch")
+    if meta.get("mail_client"):
+        types = info.get("CFBundleURLTypes", [])
+        check(isinstance(types, list) and any(isinstance(t, dict) and has_mailto(t.get("CFBundleURLSchemes"))
+                                              for t in types),
+              "Rebuild the mail app with CFBundleURLTypes registering mailto in Info.plist.")
     executable = info["CFBundleExecutable"]
     check(executable and executable == Path(executable).name, "invalid bundle executable")
     binary = app / executable
@@ -1027,6 +1046,16 @@ def approve(app, root, approval, platform, version, build):
               "Set host.ios.appGroups to distinct names like group.org.example.shared.")
         if app_groups:
             meta["app_groups"] = app_groups
+        mail_client = ios.get("mailClient", False)
+        check(isinstance(mail_client, bool), "Set host.ios.mailClient to true or false.")
+        if mail_client:
+            handlers = config.get("protocol_handlers", [])
+            routes = isinstance(handlers, list) and [h.get("protocol") for h in handlers
+                                                     if isinstance(h, dict) and not h.get("distribution_only")]
+            check(has_mailto(ios.get("urlSchemes")) or has_mailto(routes),
+                  "host.ios.mailClient needs mailto in host.ios.urlSchemes or a protocol_handlers "
+                  "entry without distribution_only. Register it and rebuild.")
+            meta["mail_client"] = True
         domains = ios.get("associatedDomains", False)
         if not isinstance(domains, bool):
             check(isinstance(domains, list) and all(isinstance(v, str) and v for v in domains),

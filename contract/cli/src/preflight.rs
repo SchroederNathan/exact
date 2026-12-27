@@ -821,19 +821,17 @@ impl ModuleRequirements {
             let first_visit = reached.insert(slice_name);
             if let Some(slice) = self.slices.get(&operation.slice) {
                 if first_visit {
-                    let mut refused_targets = 0usize;
+                    let refused = |target: &str| {
+                        self.target_refusals.contains_key(target)
+                            || slice.target_refusals.contains_key(target)
+                    };
                     for target in targets {
                         if let Some(reason) = slice.target_refusals.get(*target) {
-                            refused_targets += 1;
                             let op = &operation.operation.name;
                             if crate::module_targets::clipboard_refusal(name, op, target).is_some()
                             {
                                 continue;
                             }
-                            let refused = |target: &str| {
-                                self.target_refusals.contains_key(target)
-                                    || slice.target_refusals.contains_key(target)
-                            };
                             let kept = Self::on_other_platforms(manifest, refused);
                             issues.diagnostics.push(PreflightDiagnostic {
                                 code: "contract-module-target-unsupported".into(),
@@ -849,7 +847,7 @@ impl ModuleRequirements {
                             });
                         }
                     }
-                    if !targets.is_empty() && refused_targets == targets.len() {
+                    if !targets.is_empty() && targets.iter().all(|target| refused(target)) {
                         refused_slices.insert(slice_name);
                     }
                 }

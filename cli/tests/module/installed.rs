@@ -868,12 +868,13 @@ test "a folder is listed and kept":
 fn the_process_module_checks_for_linux_and_compares_each_program_with_the_grant() {
     let tmp = tempfile::tempdir().unwrap();
     let app = tmp.path();
-    let write = |grants: &str| {
+    let write_for = |hosts: &str, grants: &str| {
         let manifest = format!(
-            r#"{{"app":{{"id":"example.site","name":"Site"}},"packages":["local/process"],"grants":[{grants}]}}"#
+            r#"{{"app":{{"id":"example.site","name":"Site"}},"host":{{{hosts}}},"packages":["local/process"],"grants":[{grants}]}}"#
         );
         fs::write(app.join("app.json"), manifest).unwrap();
     };
+    let write = |grants: &str| write_for("", grants);
     fs::write(
         app.join("app.json"),
         r#"{"app":{"id":"example.site","name":"Site"}}"#,
@@ -890,7 +891,9 @@ fn the_process_module_checks_for_linux_and_compares_each_program_with_the_grant(
     assert_eq!(page, ran);
     let check = |page: &str, host: &str| {
         fs::write(app.join("app.contract"), page).unwrap();
-        let out = exact_cli::run(&["check".into(), host.into()], app);
+        let words = format!("check {host}");
+        let words: Vec<_> = words.split_whitespace().map(String::from).collect();
+        let out = exact_cli::run(&words, app);
         (out.verdict == Verdict::Pass, format!("{:?}", out.findings))
     };
     for (grants, remedy) in [
@@ -926,5 +929,22 @@ fn the_process_module_checks_for_linux_and_compares_each_program_with_the_grant(
             !passed && said.contains("runs programs on Linux") && said.contains(instead),
             "{host}: {said}"
         );
+        // A host that never runs the module needs no grant for it.
+        for grants in ["", r#""process.run git""#] {
+            write(grants);
+            let (passed, said) = check(page, host);
+            assert!(!passed && said.contains("runs programs on Linux"), "{said}");
+            assert!(!said.contains("manifest-grant-missing"), "{host}: {said}");
+        }
+        write(r#""process.run git","process.run node""#);
     }
+    // Without a host in the command, those of app.json count.
+    let widens = "Add `node` to `process.run git`";
+    write_for(r#""macos":{}"#, r#""process.run git""#);
+    let (passed, said) = check(page, "");
+    assert!(!passed && said.contains("runs programs on Linux"), "{said}");
+    assert!(!said.contains(widens), "{said}");
+    write_for(r#""linux":{},"macos":{}"#, r#""process.run git""#);
+    let (passed, said) = check(page, "");
+    assert!(!passed && said.contains(widens), "{said}");
 }

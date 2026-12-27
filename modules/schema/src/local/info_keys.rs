@@ -26,11 +26,28 @@ pub fn info_keys(manifest: &Value, target: Target) -> Result<BTreeMap<String, Va
                  without null or control characters"
             ));
         }
+        if root(key) == LOCALIZATIONS && !is_language_list(value) {
+            return Err(format!(
+                "{field}.{key}: list BCP 47 language tags, as in [\"en\", \"pt-BR\"], \
+                 the one the app falls back to first"
+            ));
+        }
         if target == Target::Ios && root(key) == "NSUbiquitousContainers" {
             apple::ubiquitous_containers(manifest, value)?;
         }
     }
     Ok(keys.clone().into_iter().collect())
+}
+
+/// The app's languages. A build derives them from the string tables or `lang`, and this list
+/// replaces them.
+pub const LOCALIZATIONS: &str = "CFBundleLocalizations";
+
+fn is_language_list(value: &Value) -> bool {
+    let tag = |v: &Value| v.as_str().is_some_and(exact_plan::strings::is_language_tag);
+    value
+        .as_array()
+        .is_some_and(|tags| !tags.is_empty() && tags.iter().all(tag))
 }
 
 /// The key without its variant. In place of `key`, the system reads
@@ -107,7 +124,7 @@ ATSApplicationFontsPath macos
 BGTaskSchedulerPermittedIdentifiers ios background_tasks
 BGTaskSchedulerPermittedIdentifiers macos -
 CADisableMinimumFrameDurationOnPhone ios host.ios.gameMode
-CFBundleDevelopmentRegion macos lang
+CFBundleDevelopmentRegion both strings.base or lang
 CFBundleDisplayName both app.name
 CFBundleDocumentTypes macos host.macos.workspace
 CFBundleExecutable both

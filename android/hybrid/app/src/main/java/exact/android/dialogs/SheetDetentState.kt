@@ -488,11 +488,15 @@ internal class SheetDetentState {
         selectedIndex = detents.indexOf(shown)
     }
 
+    private val reservesHandleSpace get() = implicitDefault && grabberVisible
+
+    // A true result interrupts an active drag or settling animation. An overlay alone leaves both running.
     fun sync(detentsRaw: String, grabber: Int, canDismiss: Boolean = true, routed: Boolean = false): Boolean {
+        val couldDrag = canDrag
+        val hadInset = reservesHandleSpace
         this.routed = routed
-        val mode = grabber.coerceIn(GRABBER_AUTO, GRABBER_HIDDEN)
-        var changed = mode != grabberMode || this.canDismiss != canDismiss
-        grabberMode = mode
+        var changed = this.canDismiss != canDismiss
+        grabberMode = grabber.coerceIn(GRABBER_AUTO, GRABBER_HIDDEN)
         this.canDismiss = canDismiss
         if (appliedRaw != detentsRaw) {
             val prevSelected = detents.getOrNull(selectedIndex)
@@ -512,7 +516,7 @@ internal class SheetDetentState {
             selectedIndex = 0
             changed = true
         }
-        return changed
+        return changed || canDrag != couldDrag || reservesHandleSpace != hadInset
     }
 
     /**
@@ -529,7 +533,7 @@ internal class SheetDetentState {
 
     // Give the default handle its own space without pushing content below the window.
     fun handleInsetPx(contentHeightDp: Float, availHeightPx: Int, density: Float): Int {
-        if (!implicitDefault || !grabberVisible || contentHeightDp <= 0f || !contentHeightDp.isFinite()) return 0
+        if (!reservesHandleSpace || contentHeightDp <= 0f || !contentHeightDp.isFinite()) return 0
         val room = availHeightPx - ceil(contentHeightDp * density).toInt()
         return min((GRABBER_HEIGHT_DP * density).roundToInt(), room.coerceAtLeast(0))
     }

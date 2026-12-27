@@ -90,7 +90,7 @@ internal class SharedElements {
         holders = now
         // Read each start first, while the flights that end here still show how their element looks.
         val starts = ArrayList<Pair<Int, Look>>()
-        if (!whole && !(MOTION_TRANSACTION && scene.still) && (held != null || view?.predictiveBack?.isActive != true)) {
+        if (!whole && !(MOTION_TRANSACTION && scene.still) && (held != null || view?.predictiveBack?.let { it.isActive && !it.sliding } != true)) {
             for ((name, holder) in now) {
                 val old = before[name] ?: continue
                 if (holder == null || holder.id == old.id && holder.generation == old.generation) continue
@@ -106,7 +106,7 @@ internal class SharedElements {
     /** Once the boxes have begun to move, forget the flights that had nothing to animate. */
     fun settle(scene: SceneState) {
         prune(scene)
-        if (held != null && flying) view?.letGoOfPage()
+        if (flying && (held != null || view?.predictiveBack?.sliding == true)) view?.letGoOfPage()
         held = null
     }
 

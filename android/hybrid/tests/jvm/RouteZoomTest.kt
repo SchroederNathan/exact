@@ -34,9 +34,10 @@ object RouteZoomTest {
             now += 100
             back.onSceneUpdated(scene, false, now)
             // The step before may still be growing. A new page ends it.
-            same(false, back.isActive, "$step leaves the last page growing")
-            same(photo != null, back.onPushed(scene, false, false, DENSITY, WIDTH, HEIGHT, now), "$step grows")
-            same(false, calm.onPushed(scene, true, false, DENSITY, WIDTH, HEIGHT, now), "$step grows with less motion")
+            same(false, back.zooming, "$step leaves the last page growing")
+            back.onPagesChanged(scene, false, DENSITY, WIDTH, HEIGHT, now)
+            same(photo != null, back.zooming, "$step grows")
+            same(false, calm.onPagesChanged(scene, true, DENSITY, WIDTH, HEIGHT, now), "$step moves with less motion")
             if (photo == null) continue
             grown++
             fun frame() = back.currentFrame(WIDTH, HEIGHT, DENSITY)!!

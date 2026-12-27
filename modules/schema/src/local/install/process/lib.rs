@@ -127,13 +127,15 @@ fn give(waiting: &mut Vec<u8>, mut send: impl FnMut(String) -> bool) -> bool {
     let mut open = true;
     while open {
         let rest = &waiting[from..];
-        let end = rest.iter().take(LINE).position(|&byte| byte == b'\n');
-        let (line, taken) = match end {
-            Some(end) => (
-                rest[..end].strip_suffix(b"\r").unwrap_or(&rest[..end]),
-                end + 1,
-            ),
-            None if rest.len() > LINE => {
+        let end = rest.iter().take(LINE + 2).position(|&byte| byte == b'\n');
+        let whole = end.map(|end| {
+            let line = &rest[..end];
+            (line.strip_suffix(b"\r").unwrap_or(line), end + 1)
+        });
+        let (line, taken) = match whole.filter(|(line, _)| line.len() <= LINE) {
+            Some(whole) => whole,
+            // After `LINE` bytes, a `\r` can be the first half of the line's end.
+            None if rest.len() > LINE && rest[LINE..] != *b"\r" => {
                 // Do not part a character of several bytes.
                 let mut ends = (LINE - 3..=LINE).rev();
                 let end = ends.find(|&at| rest[at] & 0xc0 != 0x80).unwrap_or(LINE);
@@ -383,7 +385,9 @@ impl Group {
         thread::spawn(move || {
             let (of_process, mut about) = (1, [0u64; 16]);
             // SAFETY: `about` is as large as any system's `siginfo_t`, which the call fills in.
-            unsafe { waitid(of_process, id, about.as_mut_ptr().cast(), WEXITED | WNOWAIT) };
+            while interrupted(unsafe {
+                waitid(of_process, id, about.as_mut_ptr().cast(), WEXITED | WNOWAIT)
+            }) {}
             let _ = tell.write_all(b"x");
         });
         let mut buffer = vec![0; LINE];
@@ -405,11 +409,12 @@ impl Group {
             };
             // SAFETY: `waits` has as many entries as the call says.
             let ready = unsafe { poll(waits.as_mut_ptr(), waits.len() as Count, limit) };
+            let again = interrupted(ready);
             if over() || waits[3].ready != 0 {
                 return Ok(None);
             }
             if ready <= 0 {
-                if last {
+                if last && !again {
                     break;
                 }
                 continue;
@@ -487,6 +492,11 @@ impl Wait {
             ready: 0,
         }
     }
+}
+
+/// Whether a signal ended the system call that gave `result`, before anything else happened.
+fn interrupted(result: i32) -> bool {
+    result < 0 && std::io::Error::last_os_error().kind() == ErrorKind::Interrupted
 }
 
 /// The type of a count of files.

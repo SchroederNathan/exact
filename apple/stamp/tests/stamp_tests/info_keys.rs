@@ -82,13 +82,68 @@ fn seeded_an_app_cannot_replace_a_key_that_the_ios_build_writes() {
     most.live_activities = true;
     most.background_modes = vec![text()];
     most.background_task_identifiers = vec![text()];
+    most.languages = vec![text()];
     most.sdk = Some(HostPackManifest::default_for(SdkTarget::Device).sdk);
     let written = top_level_keys(&render_info_plist(&most));
     assert!(written.len() > 40, "{written:?}");
-    for key in written {
+    // An app's own list of languages replaces the derived one before rendering.
+    let replaced = |key: &String| key != exact_module_schema::local::LOCALIZATIONS;
+    for key in written.into_iter().filter(replaced) {
         let doc =
             serde_json::json!({ "host": { "ios": { "infoPlist": { (key.clone()): true } } } });
         let refused = exact_module_schema::local::info_keys(&doc, exact_module_schema::Target::Ios);
         assert!(refused.is_err(), "an app can replace {key}");
     }
+}
+
+#[test]
+fn seeded_an_apple_bundle_declares_the_languages_of_the_app() {
+    let app = TempDir::new().unwrap();
+    let manifest = |extra: serde_json::Value| {
+        let mut json = serde_json::json!({"app": {"id": "org.example.words", "name": "Words"}});
+        json.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        write_hello_app(app.path(), json);
+        contract::Manifest::read(app.path()).unwrap()
+    };
+    let plist = |manifest: &contract::Manifest| {
+        PlistOptions::minimal("org.example.words", "Words")
+            .with_manifest(manifest)
+            .and_then(|opts| opts.with_languages(app.path(), manifest))
+            .map(|opts| render_info_plist(&opts))
+    };
+    let declared = |tags: &[&str]| {
+        let list: String = (tags.iter().map(|tag| format!("<string>{tag}</string>"))).collect();
+        format!(
+            "<key>CFBundleDevelopmentRegion</key><string>{}</string>\n\
+             <key>CFBundleLocalizations</key><array>{list}</array>\n",
+            tags[0]
+        )
+    };
+    let own = |tags| serde_json::json!({"lang": "de", "host": {"ios": {"infoPlist": {"CFBundleLocalizations": tags}}}});
+
+    let plain = plist(&manifest(serde_json::json!({}))).unwrap();
+    assert!(!plain.contains("CFBundleDevelopmentRegion"), "{plain}");
+    assert!(!plain.contains("CFBundleLocalizations"), "{plain}");
+    let japanese = plist(&manifest(serde_json::json!({"lang": "ja"}))).unwrap();
+    assert!(japanese.contains(&declared(&["ja"])), "{japanese}");
+    let listed = plist(&manifest(own(["ja", "en"]))).unwrap();
+    assert!(listed.contains(&declared(&["ja", "en"])), "{listed}");
+    assert_eq!(listed.matches("CFBundleLocalizations").count(), 1);
+
+    let strings = app.path().join("strings");
+    fs::create_dir(&strings).unwrap();
+    for name in ["ar", "en", "pt-BR"] {
+        fs::write(strings.join(format!("{name}.json")), "{}").unwrap();
+    }
+    let tables = manifest(serde_json::json!({"lang": "de"}));
+    let xml = plist(&tables).unwrap();
+    assert!(xml.contains(&declared(&["en", "ar", "pt-BR"])), "{xml}");
+    let based = plist(&manifest(serde_json::json!({"strings": {"base": "pt-BR"}}))).unwrap();
+    assert!(based.contains(&declared(&["pt-BR", "ar", "en"])), "{based}");
+
+    fs::write(strings.join("japanese language.json"), "{}").unwrap();
+    let error = plist(&tables).unwrap_err();
+    assert!(error.message.contains("BCP 47"), "{error}");
 }

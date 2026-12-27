@@ -1,11 +1,15 @@
 package exact.android
 
 import android.os.SystemClock
+import android.view.View
 
 // The canvas view's part of a predictive back gesture. Its state stays in the view.
 
 private fun ExactCanvasView.ensurePredictiveBack(): PredictiveBackController =
-    predictiveBack ?: PredictiveBackController().also { predictiveBack = it }
+    predictiveBack ?: PredictiveBackController().also {
+        predictiveBack = it
+        scene.beforeRemovals = ::keepLeavingPage
+    }
 
 internal fun ExactCanvasView.ensurePbRender(): ExactPredictiveBackRenderer =
     pbRender ?: ExactPredictiveBackRenderer(density) {
@@ -60,7 +64,11 @@ internal fun ExactCanvasView.outgoingHasRenderConflict(pb: PredictiveBackControl
     ) {
         return true
     }
-    val gt = gestures.transformFor(outId)
+    return hasTransform(outId)
+}
+
+private fun ExactCanvasView.hasTransform(id: Int): Boolean {
+    val gt = gestures.transformFor(id)
     return gt != null && (gt.hasNonIdentity() || !gt.heightOverride.isNaN())
 }
 
@@ -165,9 +173,26 @@ internal fun ExactCanvasView.lastPredictiveBackExpectedVisit(): Long =
         ExactPredictiveBack.UNSET_VISIT
     }
 
+private fun ExactCanvasView.movesPages() =
+    isShown && windowVisibility == View.VISIBLE && isHardwareAccelerated && !ExactPredictiveBack.isReducedMotion()
+
+/** A change is about to remove these nodes. Keep how the top page looks if it is one of them and slides away. */
+internal fun ExactCanvasView.keepLeavingPage(removed: IntArray) {
+    if (!ExactPredictiveBack.ENABLED || removed.isEmpty() || !movesPages()) return
+    val pb = predictiveBack ?: return
+    val page = pb.leavingPage(scene, removed, density) ?: return
+    // The picture has neither the turn nor the offset of the page.
+    if (scene.transforms.hasTransform(page.id) || hasTransform(page.id)) return pb.forgetLeavingPage()
+    val width = page.shownWidth * density
+    val height = page.shownHeight * density
+    ensurePbRender().recordLeaving(width, height) {
+        drawNodeBody(it, page, width, height, childrenCanCache = true, suppressVideoPunch = true)
+    }
+}
+
 internal fun ExactCanvasView.onPredictiveBackSceneUpdated(hasOpenDialog: Boolean) {
     if (!ExactPredictiveBack.ENABLED) return
-    val pb = (if (ROUTE_ZOOM) ensurePredictiveBack() else predictiveBack) ?: return
+    val pb = ensurePredictiveBack()
     val transitioned = pb.onSceneUpdated(scene, hasOpenDialog, SystemClock.uptimeMillis(), previewConflictCheck())
     if (pb.phase != ExactPredictiveBack.Phase.COMMITTING) {
         clearCommitSafetyTimer()
@@ -184,23 +209,17 @@ internal fun ExactCanvasView.onPredictiveBackSceneUpdated(hasOpenDialog: Boolean
         pbRender?.discardExitSnapshot()
         pb.suppressVisualPreviewKeepSwipe()
     }
-    if (ROUTE_ZOOM &&
-        pb.onPushed(
-            scene,
-            ExactPredictiveBack.isReducedMotion(),
-            hasOpenDialog,
-            density,
-            width.toFloat(),
-            height.toFloat(),
-            SystemClock.uptimeMillis(),
-        )
-    ) {
-        if (outgoingHasRenderConflict(pb) || SHARED_ELEMENTS && scene.shared.flying) {
+    val still = hasOpenDialog || MOTION_TRANSACTION && scene.still || SHARED_ELEMENTS && scene.shared.flying || !movesPages()
+    if (pb.onPagesChanged(scene, still, density, width.toFloat(), height.toFloat(), SystemClock.uptimeMillis())) {
+        clearCommitSafetyTimer()
+        if (outgoingHasRenderConflict(pb)) {
             pb.suppressVisualPreviewKeepSwipe()
         } else {
+            if (pressedId != 0 || draggingScroll) cancelActiveInteractionForPredictiveBack()
             postOnAnimation(ensurePbRender().stepRunnable)
         }
     }
+    pbRender?.settleLeaving(pb.sliding && pb.outgoingNodeId == 0)
     notifyPredictiveBackTransform()
 }
 
@@ -243,6 +262,8 @@ internal fun ExactCanvasView.cancelPredictiveBackImmediate(clearGestureFence: Bo
     if (!ExactPredictiveBack.ENABLED) return
     clearCommitSafetyTimer()
     pbRender?.stepRunnable?.let { removeCallbacks(it) }
+    // Also a page kept for a change that then failed.
+    pbRender?.settleLeaving(false)
     pbRender?.discardExitSnapshot()
     swallowingTouchForPredictiveBack = false
     val pb = predictiveBack ?: return

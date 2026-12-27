@@ -1,21 +1,56 @@
 use crate::*;
 
 pub const PACKAGE_ID: &str = "@exact/maps";
-pub fn web(layers: bool) -> String {
+
+/// How much of the map an app links. Each level includes the ones before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    Camera,
+    /// Markers, lines and areas.
+    Layers,
+    /// The points of a file.
+    Points,
+}
+
+impl Level {
+    /// How the extension of the placed view starts. The digest of the declaration follows.
+    pub const fn prefix(self) -> &'static str {
+        match self {
+            Self::Camera => CAMERA,
+            Self::Layers => OVERLAYS,
+            Self::Points => POINTS,
+        }
+    }
+
+    pub fn of(plan: &exact_plan::Plan) -> Self {
+        let mut maps = plan.views.iter();
+        let map = maps.find(|v| plan.str(v.package) == super::MAPS_PROVIDER);
+        let extension = map.map_or("", |v| plan.str(v.extension));
+        [Self::Points, Self::Layers]
+            .into_iter()
+            .find(|level| extension.starts_with(level.prefix()))
+            .unwrap_or(Self::Camera)
+    }
+}
+
+pub fn web(level: Level) -> String {
     // The installed view uses every block. Camera builds skip each marked pair.
-    include_str!("../../../schema/src/local/install/maps/index.mjs")
+    let mut source: String = include_str!("../../../schema/src/local/install/maps/index.mjs")
         .split("/*layers*/")
-        .step_by(if layers { 1 } else { 2 })
-        .collect()
+        .step_by(if level >= Level::Layers { 1 } else { 2 })
+        .collect();
+    if level == Level::Points {
+        source.push_str(include_str!("../web/points.mjs"));
+    }
+    source
 }
 
 pub const CAMERA: &str = "local/@exact/maps:camera:";
 pub const OVERLAYS: &str = "local/@exact/maps:layers:";
+pub const POINTS: &str = "local/@exact/maps:points:";
 
 pub fn has_layers(plan: &exact_plan::Plan) -> bool {
-    plan.views.iter().any(|v| {
-        plan.str(v.package) == super::MAPS_PROVIDER && plan.str(v.extension).starts_with(OVERLAYS)
-    })
+    Level::of(plan) >= Level::Layers
 }
 
 pub const PROVIDER: &str = "mapkit";
@@ -102,18 +137,25 @@ fn maplibre(target: Target) -> TargetSupport {
 }
 
 pub fn schema() -> ModuleSchema {
-    projected(true)
+    projected(Level::Points)
 }
 
-pub fn projected(layers: bool) -> ModuleSchema {
+pub fn projected(level: Level) -> ModuleSchema {
+    let layers = level >= Level::Layers;
     let apple = [Target::Ios, Target::Macos];
     let latitude = number(-90., 90.);
     let longitude = number(-180., 180.);
     let center = field("center", named("MapCenter"));
     let zoom = field("zoom", number(0., 22.));
     let sources = |target, folder: &str, extension: &str| {
-        let files = ["MapProvider", "MapLayers"];
-        let linked = files.into_iter().take(if layers { 2 } else { 1 });
+        let files = ["MapProvider", "MapLayers", "MapPoints"];
+        // MapKit draws no points yet.
+        let level = if extension == "kt" {
+            level
+        } else {
+            level.min(Level::Layers)
+        };
+        let linked = files.into_iter().take(level as usize + 1);
         BundleContribution::AdapterSources {
             target,
             paths: linked
@@ -275,5 +317,57 @@ pub fn projected(layers: bool) -> ModuleSchema {
         &["center", "bottom"],
         "A point of a marker image.",
     ));
+    if level == Level::Points {
+        points(&mut schema);
+    }
     schema
+}
+
+fn points(schema: &mut ModuleSchema) {
+    let list = |item| TypeRef::List {
+        item: Box::new(item),
+        max_len: None,
+    };
+    schema.shapes.extend([
+        ShapeDecl {
+            name: "MapFilter".into(),
+            fields: vec![field("property", TEXT), field("values", list(TEXT))],
+            doc: "Shows the points whose text property has one of the values.".into(),
+        },
+        ShapeDecl {
+            name: "MapPoints".into(),
+            fields: vec![
+                field("src", TEXT),
+                optional(
+                    "cluster",
+                    TypeRef::Bool,
+                    "Draws near points as one circle with their number.",
+                ),
+                optional(
+                    "color",
+                    TEXT,
+                    "`AccentColor`, the default, a hex color or a `light-dark()` of two.",
+                ),
+                optional(
+                    "filter",
+                    named("MapFilter"),
+                    "The points to show. The default is all of them.",
+                ),
+            ],
+            doc: "The points of a GeoJSON file, on Android and the web.".into(),
+        },
+    ]);
+    let view = &mut schema.views[0];
+    view.props.push(optional(
+        "points",
+        TypeRef::Option {
+            inner: Box::new(list(named("MapPoints"))),
+        },
+        "Files of points, on Android and the web.",
+    ));
+    view.events.push(ViewEventDecl {
+        name: "pointpress".into(),
+        payload: TEXT,
+        doc: "Sends the ID of a pressed point.".into(),
+    });
 }

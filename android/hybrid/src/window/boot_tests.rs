@@ -12,6 +12,46 @@ mod frames;
 mod launches;
 
 #[test]
+fn each_window_reads_the_running_update_before_its_first_frame() {
+    let plan = contract::compile(
+        r#"type Release = { seq: number }
+component App:
+  resource release = exactDelivery() as shape Release
+  view:
+    text `Update ${release.seq}`
+"#,
+    )
+    .unwrap()
+    .encode();
+    for sequence in [0, 47] {
+        let mut app = super::AndroidApp::from_bytes(&plan).unwrap();
+        app.release_sequence = sequence;
+        for id in [1, 2] {
+            let mut window = Session::new_in_app(
+                &app,
+                id,
+                id == 1,
+                false,
+                "/",
+                None,
+                exact_engine_api::DEFAULT_VIEWPORT,
+                Default::default(),
+                crate::FixedMeasure,
+                || {},
+            )
+            .unwrap();
+            window.take_and_acknowledge_delta().unwrap();
+            let texts = window.snapshot().tables().sides.texts;
+            let expected = format!("Update {sequence}");
+            assert!(
+                texts.values().any(|(_, text)| text == &expected),
+                "{texts:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn window_preferences_are_known_when_the_first_state_is_initialized() {
     let plan = contract::compile(
         r#"type Media = { prefersReducedMotion: bool, prefersColorScheme: string }

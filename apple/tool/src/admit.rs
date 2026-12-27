@@ -100,6 +100,8 @@ pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
         ("handlers.scrolldragend-target", "attach `scrolldragend=` to a `scroll` or `list`"),
         ("handlers.scrolldragstart-target", "attach `scrolldragstart=` to a `scroll` or `list`"),
         ("handlers.drop-target", "Add `dropAccept` with one type of your app, such as `x-exact/card`. On macOS, `x-exact/file` takes files from Finder."),
+        ("handlers.dragend-event", "Take no `DragEvent` in this action. On Linux it carries `dropEffect`. Here, let the `drop` action record what happened."),
+        ("value.prop.dataTransfer", "Only Linux keeps a dragged item inside the app. Add `text` to `DataTransfer` and remove `effectAllowed` for a copy that other apps can also take, or offer a Move button here."),
         ("value.prop.dropAccept", "Use one type of your app here, such as `x-exact/card`. On macOS, `x-exact/file` takes files from Finder. Only the web takes other types and lists of them."),
         ("handlers.player-target", "Put this handler on a `video` or an `audio`."),
         ("handlers.picture-target", "Put this handler on a `video`."),
@@ -337,6 +339,72 @@ pub(crate) fn canvas_hosts(plan: &Plan, resident: bool) -> impl Iterator<Item = 
     ]
     .into_iter()
     .filter_map(|(used, name)| used.then(|| canvas_conflict(name)))
+}
+
+/// Use the same provider rows as `Selected::select_app_providers`, including
+/// standard packages that the compiler binds to a local Swift provider.
+fn beside_drawing(plan: &Plan, manifest: &contract::Manifest) -> Vec<IosAdmissionRefusal> {
+    if !local::has_calls(plan) && !local::has_views(plan) {
+        return Vec::new();
+    }
+    let keys: Vec<_> = manifest
+        .rust_drawing_keys()
+        .map(|key| format!("`{key}`"))
+        .collect();
+    let drawing = match keys.is_empty() {
+        true => "each `canvas` that `data/` draws".into(),
+        false => format!("{} from app.json", keys.join(" and ")),
+    };
+    let refusal = |key: &str, what: String, package| {
+        let package = modules::provider_interface(plan.str(package));
+        let guidance = if manifest.linked_locals().any(|id| id == package) {
+            format!("Remove `{package}` from `link` in app.json and remove its uses, or remove {drawing}.")
+        } else {
+            format!("Remove {what} or {drawing}.")
+        };
+        IosAdmissionRefusal {
+            key: Some(key.into()),
+            message: format!(
+                "{what} from `{package}` requires a standalone UIKit app without Rust drawing."
+            ),
+            guidance: Some(guidance),
+            ..Default::default()
+        }
+    };
+    let calls = local::calls(plan).map(|row| IosAdmissionRefusal {
+        site: Some(AdmissionSite::ModuleSource(
+            plan.sources[row.source.0 as usize].name,
+        )),
+        ..refusal(
+            "modules.send",
+            format!("`{}`", plan.str(row.declared)),
+            row.package,
+        )
+    });
+    let mut placements = BTreeMap::<_, Vec<_>>::new();
+    if local::has_views(plan) {
+        for (id, node) in (0u32..).map(NodesId).zip(plan.nodes.iter()) {
+            if let Some(tag) =
+                exact_core_plan::literal_text(plan, &node, PropId::NativeViewModuleName)
+            {
+                placements.entry(tag).or_default().push(id);
+            }
+        }
+    }
+    let views = local::views(plan).map(|view| {
+        let tag = plan.str(view.tag);
+        let prefix = modules::view_tag(plan.str(view.package), "");
+        let name = tag.strip_prefix(&prefix).unwrap_or(tag);
+        IosAdmissionRefusal {
+            nodes: placements.remove(tag).unwrap_or_default(),
+            ..refusal(
+                "host.ios.native-views",
+                format!("the `{name}` view"),
+                view.package,
+            )
+        }
+    });
+    calls.chain(views).collect()
 }
 
 /// A linked window can start at an in-app path. Keep redirects, parameter
@@ -600,10 +668,14 @@ pub fn check_ios_plan(
         check(exact_apple_stamp::classify::unlinked_atom_faces(plan));
         check(exact_apple_stamp::classify::unlinked_orientationlock(plan));
         check(exact_apple_stamp::classify::unlinked_pane_choice(plan));
+    }
+    if is_origin {
         refusals.extend(
             exact_module_schema::local::standalone_ios_refusals(plan)
                 .map(|(message, fix)| app_error(Some("modules.send".into()), message, Some(fix))),
         );
+    } else if !standalone {
+        refusals.extend(beside_drawing(plan, &manifest));
     }
     if let Some((node, message)) = build::button_metrics::target_error(plan, &manifest) {
         let binding = plan
@@ -1171,6 +1243,7 @@ pub(crate) fn check_product(
     app_dir: &Path,
     canvas: bool,
     has_world: bool,
+    drawing: Option<&contract::Manifest>,
     other: Vec<String>,
     fix: &[&str],
 ) -> crate::Result<(bool, local::Packages)> {
@@ -1181,6 +1254,9 @@ pub(crate) fn check_product(
     }
     let mut scene = inspect_scene(plan, canvas, has_world);
     scene.refusals.extend(paste_refusals(plan, canvas, false));
+    if let Some(manifest) = drawing {
+        scene.refusals.extend(beside_drawing(plan, manifest));
+    }
     match ios_packages(plan, app_dir) {
         Ok(packages) if scene.refusals.is_empty() && other.is_empty() => {
             return Ok((scene.bar_menus, packages));

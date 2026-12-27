@@ -24,7 +24,7 @@ All catalog verification and plural/select rule compilation happen at build time
 
 ## 1. One locale manifest declaration (`app.json`)
 
-The beta compiler discovers the available tables from `strings/<locale>.json`. The base table is `en` unless `strings.base` in `app.json` names another. The manifest checker rejects the top-level `locales` key.
+The beta compiler discovers the available tables from `strings/<locale>.json`. The base table is `en` unless `strings.base` in `app.json` names another. The manifest checker rejects the top-level `locales` key. The iOS and macOS builds write the names of the tables to `CFBundleLocalizations`, in the app and in its extensions and watch app, and the base to `CFBundleDevelopmentRegion`. An app without tables declares its `lang`. A `CFBundleLocalizations` list in `host.ios.infoPlist` or `host.macos.infoPlist` replaces the derived one, for an app whose text is not in tables.
 
 The 1.0 design declares supported locales once in `app.json` under `"locales"` (`LLP 1198` D4), with the first entry naming the base fallback locale (for example, `["en", "ja", "ar"]`):
 

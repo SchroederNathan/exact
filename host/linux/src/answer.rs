@@ -177,7 +177,12 @@ impl Answer {
     }
 
     pub(crate) fn fail_or(self, value: Result<Vec<u8>, String>, kind: CallFailureKind) {
-        self.complete(value.map_err(|message| CallFailure::new(kind, message)));
+        self.complete(value.map_err(|message| {
+            // The word that the other hosts give for it (LLP 1172.008.003 D4).
+            let denied = message.starts_with("PermissionDenied: ");
+            let code = denied.then(|| "PermissionDenied".to_owned());
+            CallFailure::with_source_code(kind, message, code)
+        }));
     }
 
     pub(crate) fn complete(mut self, reply: Result<Vec<u8>, CallFailure>) {

@@ -311,7 +311,7 @@ impl Session {
     }
 
     /// The error is the code of the failure, if the call has one.
-    pub(crate) fn answer_local_call(
+    pub fn answer_local_call(
         &mut self,
         id: u64,
         bytes: Result<Vec<u8>, Option<&str>>,

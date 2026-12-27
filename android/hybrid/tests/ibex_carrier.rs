@@ -540,6 +540,80 @@ component App:
         }
     }
 
+    #[cfg(all(exact_native, exact_local_calls, feature = "app-modules"))]
+    #[test]
+    fn a_refused_permission_keeps_its_code_through_typescript() {
+        use super::wire;
+        use exact_plan::Value;
+
+        let app = tempfile::tempdir().unwrap();
+        for (name, text) in [
+            ("app.json", r#"{"app":{"id":"example.probe","name":"Probe"},"packages":["local/probe"]}"#),
+            ("modules/probe/module.contract", "module:\n  async read(label: string) -> string\n"),
+            ("app.ts", "import { read } from \"local/probe\"\nexport function ask(): Promise<string> { return read({ label: \"A\" }) }"),
+            ("app.contract", r#"component App:
+  mutation asked as shape string
+  action press:
+    send asked = ask()
+  view:
+    button press=press testId="ask":
+      text `${asked ?? "none"} ${failure(asked)?.code ?? "no code"}`
+"#),
+        ] {
+            let path = app.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let plan = contract::compile_path(&app.path().join("app.contract")).unwrap();
+        // What `exact-ts-build` makes of the import above.
+        let ibc = compile_module(
+            "app.ts",
+            r#"let settle
+export function ask() {
+  __exact_turn_host("local/probe#read", JSON.stringify({ label: "A" }))
+  return new Promise((resolve, reject) => { settle = { resolve, reject } })
+}
+export function __exactLocalPump() {
+  const reply = __exact_turn_host("poll", "")
+  if (!reply) return false
+  const text = reply.slice(3)
+  if (reply[2] === "!") settle.reject(Object.assign(new Error("refused"), { code: text.split(" ")[0] }))
+  else settle.resolve(JSON.parse(text))
+  return true
+}"#,
+        )
+        .unwrap();
+        let mut session = Session::boot_with_kept_and_ibc(
+            &plan.encode(),
+            1,
+            viewport(),
+            SafeAreaInsets::default(),
+            FixedMeasure,
+            None,
+            Some(ibc.bytes),
+        )
+        .unwrap();
+        let mut mirror = wire::Mirror::default();
+        mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+        for (answer, text) in [
+            (Ok(Value::from("A").to_bytes()), "A no code"),
+            (Err(Some("PermissionDenied")), "A PermissionDenied"),
+        ] {
+            let node = mirror.by_test_id("ask").unwrap();
+            let generation = mirror.nodes[&node].generation;
+            assert!(session.press(mirror.revision, node, generation, 1));
+            let (ticket, _) = wire::local_call(
+                &session.take_local_calls(),
+                "local/probe",
+                "read",
+                Value::list(vec![Value::record(vec![Value::from("A")])]),
+            );
+            assert!(session.answer_local_call(ticket, answer, 2));
+            mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+            assert_eq!(mirror.texts_under(mirror.roots[0]), [text]);
+        }
+    }
+
     #[test]
     fn http_to_source_to_http_chain_pumps_without_extra_events() {
         const CHAIN_CONTRACT: &str = r#"

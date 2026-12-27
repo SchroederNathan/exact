@@ -795,5 +795,9 @@ mod orientationlock_tests;
 mod audio_tests;
 
 #[cfg(test)]
+#[path = "beside_drawing_tests.rs"]
+mod beside_drawing_tests;
+
+#[cfg(test)]
 #[path = "hatches_tests.rs"]
 mod hatches_tests;

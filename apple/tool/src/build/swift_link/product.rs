@@ -272,7 +272,9 @@ pub(super) fn link_and_finalize(
         ctx.multiple_scenes,
         ctx.hooks.app_fonts.clone(),
         ctx.manifest,
-    )?;
+    )?
+    .with_languages(ctx.app_dir, ctx.manifest)
+    .map_err(|error| Failure::check(error.message))?;
     names.apply(&mut opts);
     opts.app_accent = ctx.hooks.app_accent;
     if let Some((version, build)) = &ctx.versions {
@@ -381,7 +383,8 @@ pub(in crate::build) fn entitle_simulator(
         && (!entitlements.keychain_access_groups.is_empty()
             || !entitlements.associated_domains.is_empty()
             || entitlements.aps_environment.is_some()
-            || !entitlements.application_groups.is_empty())
+            || !entitlements.application_groups.is_empty()
+            || entitlements.mail_client)
     {
         account_origin::entitle(args, bundle, entitlements)?;
         let dir = bundle

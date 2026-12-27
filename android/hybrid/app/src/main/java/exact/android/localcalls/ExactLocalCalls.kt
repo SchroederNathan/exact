@@ -26,6 +26,7 @@ internal fun localCallHost(context: Activity) = LocalCalls(context)
 private fun failure(error: Throwable?) = when {
     error is ExactTargetGone -> 1
     error is TransactionTooLargeException || error?.cause is TransactionTooLargeException -> 2
+    error is ExactPermissionDenied -> 3
     else -> 0
 }
 

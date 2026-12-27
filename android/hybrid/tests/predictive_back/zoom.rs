@@ -44,11 +44,8 @@ component App:
 "##;
 
 /// Each step's change, and the photo that its page grows out of.
-pub(super) fn steps(source: &str) -> Vec<(&'static str, Option<u8>, Vec<u8>)> {
-    let mut session = boot_session(source);
-    let mut mirror = Mirror::default();
-    let mut now = 0;
-    [
+fn steps(source: &str) -> Vec<(&'static str, Option<u8>, Vec<u8>)> {
+    let photos = [
         ("open", None),
         ("photo-2", Some(2)),
         ("next", None),
@@ -62,9 +59,19 @@ pub(super) fn steps(source: &str) -> Vec<(&'static str, Option<u8>, Vec<u8>)> {
         ("photo-8", None),
         ("back", None),
         ("write", None),
-    ]
-    .into_iter()
-    .map(|(step, photo)| {
+    ];
+    play(source, &photos)
+}
+
+/// The change that each step sends, beside what the test expects of it.
+pub(super) fn play<T: Copy>(
+    source: &str,
+    steps: &[(&'static str, T)],
+) -> Vec<(&'static str, T, Vec<u8>)> {
+    let mut session = boot_session(source);
+    let mut mirror = Mirror::default();
+    let mut now = 0;
+    let change = |&(step, expected): &(&'static str, T)| {
         now += 10;
         match step {
             "open" => {}
@@ -81,9 +88,9 @@ pub(super) fn steps(source: &str) -> Vec<(&'static str, Option<u8>, Vec<u8>)> {
         let delta = session.take_and_acknowledge_delta().expect(step);
         assert_eq!(session.last_error(), "", "{step}");
         mirror.apply(&delta);
-        (step, photo, delta)
-    })
-    .collect()
+        (step, expected, delta)
+    };
+    steps.iter().map(change).collect()
 }
 
 fn names_sources(delta: &[u8]) -> bool {
@@ -125,15 +132,16 @@ fn only_a_page_whose_source_is_beneath_it_sends_one() {
 
 /// The changes as `RouteZoomTest` reads them.
 pub(super) fn fixture() -> Vec<u8> {
+    write(&steps(PHOTOS), |photo| photo.as_slice())
+}
+
+pub(super) fn write<T>(steps: &[(&str, T, Vec<u8>)], expected: impl Fn(&T) -> &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
-    let mut field = |bytes: &[u8]| {
-        out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-        out.extend_from_slice(bytes);
-    };
-    for (step, photo, delta) in steps(PHOTOS) {
-        field(step.as_bytes());
-        field(photo.as_slice());
-        field(&delta);
+    for (step, value, delta) in steps {
+        for bytes in [step.as_bytes(), expected(value), delta] {
+            out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+            out.extend_from_slice(bytes);
+        }
     }
     out
 }

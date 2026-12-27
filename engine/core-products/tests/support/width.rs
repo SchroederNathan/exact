@@ -85,6 +85,7 @@ fn computed_box_math_matches_dynamic_layout_on_mount_and_update() {
             }
             drain_scene(engine, scene);
             press(engine, "save");
+            press(engine, "join");
             drain_scene(engine, scene);
         }
         advance(&mut dynamic, &mut scenes[0], step);
@@ -118,6 +119,25 @@ fn computed_box_math_matches_dynamic_layout_on_mount_and_update() {
             ("child", [238., 225.]),
             ("filtered", [158., 145.]),
             ("received", [158., 145.]),
+            ("inner", [176., 136.]),
+            ("unit", [13., 28.]),
+            ("arm", [32., 141.6875]),
+            ("function", [2., 32.]),
+            ("late", [10., 141.796875]),
+            ("joined", [158., 145.]),
+            ("percent", [30., 238.]),
+            ("rem", [32., 253.]),
+            ("viewport", [7.796875, 58.5]),
+            ("points", [3.65625, 21.]),
+            ("lines", [41.796875, 307.]),
+            ("columns", [16., 120.]),
+            ("zero-percent", [40., 40.]),
+            ("zero-scaled", [40., 40.]),
+            ("bare-percent", [40., 40.]),
+            ("quotient", [160., 21.328125]),
+            ("factor", [16., 120.]),
+            ("margin", [92., 105.]),
+            ("basis", [12., 25.]),
             ("indefinite", [40., 40.]),
             ("title", [40., 40.]),
             ("bound", [158., 145.]),
@@ -135,12 +155,42 @@ fn computed_box_math_matches_dynamic_layout_on_mount_and_update() {
             match id {
                 "call" => assert_eq!(got[..2], [[150.796875, 1.], [18.296875, -131.5]][step]),
                 "zero" => assert_eq!(got[3], [16., 19.][step]),
-                "indefinite" | "title" => assert_eq!(got[3], 32.),
+                "indefinite" | "title" | "zero-percent" | "zero-scaled" | "bare-percent" => {
+                    assert_eq!(got[3], 32.)
+                }
                 "bounds" => assert_eq!(got[3], [8., 15.][step]),
                 "compare" => assert_eq!(got[3], [9.1875, 141.6875][step]),
                 _ => {}
             }
         }
+    }
+}
+
+// Hostless native builds select UIKit through the iOS column.
+#[cfg(not(exact_native))]
+#[test]
+fn a_chosen_theme_length_in_an_ios_product_is_as_long_as_a_written_one() {
+    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/theme-choice.with.rs"));
+    let plan = include_bytes!(concat!(env!("OUT_DIR"), "/theme-choice.plan"));
+    let plan = Plan::decode(plan).unwrap();
+    let links = Links {
+        native: Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST),
+        ..LINKS.in_column(StyleColumn::Web)
+    };
+    let mut inputs = measured();
+    inputs.column = StyleColumn::Ios;
+    let mut engine = CoreEngine::selected(&plan, 7, inputs, links).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    drain_scene(&mut engine, &mut scene);
+    for (id, height) in [
+        ("written", 24.),
+        ("closed", 24.),
+        ("open", 24.),
+        ("sum", 25.),
+    ] {
+        let node = find(&mut engine, id);
+        assert_eq!(scene.item(node).unwrap().node.height, height, "{id}");
     }
 }
 

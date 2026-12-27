@@ -257,6 +257,8 @@ class SceneState : MotionOwner() {
     var vectorTailHook: ((ByteBuffer, (Int) -> Unit) -> Unit)? = null
     var vectorClearHook: (() -> Unit)? = null
     var vectorRemoveHook: ((Int) -> Unit)? = null
+    /** Called with the nodes that a change is about to remove. */
+    internal var beforeRemovals: ((IntArray) -> Unit)? = null
     var nativeViewTailHook: ((ByteBuffer, Boolean) -> Unit)? = null
     var nativeViewClearHook: ((Boolean) -> Unit)? = null
     var nativeViewLayoutSeq: Int = 0
@@ -490,6 +492,7 @@ class SceneState : MotionOwner() {
         if (!whole && generation != previousGeneration) {
             for (node in nodes.values) node.inputToken = null
         }
+        if (ExactPredictiveBack.ENABLED && !whole) beforeRemovals?.invoke(removedIds)
         if (SHARED_ELEMENTS && !whole) {
             shared.leave(this, removedIds)
             shared.leave(this, renewedIds)

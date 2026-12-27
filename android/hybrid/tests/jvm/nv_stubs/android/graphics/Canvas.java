@@ -80,6 +80,8 @@ public class Canvas {
         return true;
     }
 
+    public boolean clipRect(RectF box) { return clipRect(box.left, box.top, box.right, box.bottom); }
+
     public boolean clipPath(Path path) {
         RectF rr = path != null ? path.lastRoundRect : null;
         ops.add(new DrawOp("clipPath", rr != null ? rr.left : 0, rr != null ? rr.top : 0,

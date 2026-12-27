@@ -504,6 +504,54 @@ fn seeded_macos_account_windows_leave_together() {
 }
 
 #[test]
+fn staged_bundle_declares_the_apps_languages() {
+    use super::{compile_presented_app, MacosAppConfig};
+    use serde_json::json;
+
+    let work = tempfile::tempdir().unwrap();
+    let app = work.path();
+    let contents = app.join("Contents");
+    fs::create_dir_all(contents.join("Resources")).unwrap();
+    fs::write(
+        app.join("app.contract"),
+        "component App:\n  view:\n    text \"Shop\"\n",
+    )
+    .unwrap();
+    let stage = |keys, expected: &[&str]| {
+        let doc = json!({
+            "app": {"id": "com.example.shop", "name": "Shop"}, "lang": "de",
+            "host": {"macos": {"infoPlist": keys}}
+        });
+        fs::write(app.join("app.json"), doc.to_string()).unwrap();
+        let config = MacosAppConfig::load(app).unwrap();
+        let presented = compile_presented_app(app, None, false).unwrap();
+        presented.stage(app, &contents, &config).unwrap();
+        let xml = fs::read_to_string(contents.join("Info.plist")).unwrap();
+        let strings: String = expected
+            .iter()
+            .map(|tag| format!("<string>{tag}</string>"))
+            .collect();
+        let languages = format!("<key>CFBundleLocalizations</key><array>{strings}</array>");
+        let region = format!(
+            "<key>CFBundleDevelopmentRegion</key><string>{}</string>",
+            expected[0]
+        );
+        assert_eq!(xml.matches("<key>CFBundleLocalizations</key>").count(), 1);
+        assert!(xml.contains(&languages) && xml.contains(&region), "{xml}");
+    };
+    stage(json!({}), &["de"]);
+    fs::create_dir(app.join("strings")).unwrap();
+    for tag in ["en", "ja"] {
+        fs::write(app.join(format!("strings/{tag}.json")), "{}").unwrap();
+    }
+    stage(json!({}), &["en", "ja"]);
+    stage(
+        json!({"CFBundleLocalizations": ["fr", "ja"]}),
+        &["fr", "ja"],
+    );
+}
+
+#[test]
 fn seeded_an_app_sets_only_the_keys_that_the_mac_build_does_not_write() {
     use crate::{plist::render_plan_plist, MacosAppConfig};
     let app = |keys: serde_json::Value| {
@@ -528,7 +576,15 @@ fn seeded_an_app_sets_only_the_keys_that_the_mac_build_does_not_write() {
     let mut packages = exact_apple_tool::build::native_views::local::Packages::default();
     packages.callbacks.insert("shop-login".into());
     let config = app(keys.clone()).unwrap();
-    let xml = render_plan_plist(&config, true, &plan, &packages, Some("d"), true).unwrap();
+    let render = |languages: &[String]| {
+        render_plan_plist(&config, true, &plan, &packages, Some("d"), true, languages).unwrap()
+    };
+    let region = "<key>CFBundleDevelopmentRegion</key>";
+    let undeclared = render(&[]);
+    assert!(undeclared.contains(&format!("{region}\n  <string>de</string>")));
+    assert!(!undeclared.contains("CFBundleLocalizations"));
+    let xml = render(&["en".into(), "ja".into()]);
+    assert_eq!(xml.matches(region).count(), 1);
     let work = tempfile::tempdir().unwrap();
     let path = work.path().join("Info.plist");
     fs::write(&path, xml).unwrap();
@@ -550,7 +606,12 @@ fn seeded_an_app_sets_only_the_keys_that_the_mac_build_does_not_write() {
     let local = serde_json::json!({"NSAllowsLocalNetworking": true});
     assert_eq!(written["NSAppTransportSecurity"], local);
     assert!(written.len() > 18, "{written:?}");
-    for key in written.keys().filter(|key| keys.get(key).is_none()) {
+    assert_eq!(written["CFBundleDevelopmentRegion"], "en");
+    // An app's own list of languages replaces the derived one before rendering.
+    let localizations = "CFBundleLocalizations";
+    assert_eq!(written[localizations], serde_json::json!(["en", "ja"]));
+    let fixed = |key: &&String| *key != localizations && keys.get(key).is_none();
+    for key in written.keys().filter(fixed) {
         let error = app(serde_json::json!({(key.clone()): "x"})).err();
         assert!(error.is_some(), "an app can replace {key}");
     }

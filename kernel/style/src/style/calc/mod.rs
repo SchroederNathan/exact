@@ -153,8 +153,8 @@ pub enum EnvTerm {
     Bar(bool),
     /// Source, inline end and optional fallback in f32 bits. The box resolves direction.
     Inline(env::InlineInset, bool, Option<u32>),
-    /// The pixel term supplied by a binding in a generated calculation.
-    InputPx,
+    /// The number supplied by a binding in a generated calculation, in its unit.
+    Input(Unit),
 }
 
 impl EnvTerm {
@@ -176,7 +176,7 @@ impl EnvTerm {
             | EnvTerm::Bar(_)
             | EnvTerm::KeyboardBottom
             | EnvTerm::LocalRegion(..)
-            | EnvTerm::InputPx => None,
+            | EnvTerm::Input(_) => None,
         }
     }
 }
@@ -257,10 +257,13 @@ impl Node {
     }
 
     fn font_operands(&self, id: StyleId) -> bool {
-        !self.any(&|n| {
-            matches!(n, Node::Env(term) if *term != EnvTerm::InputPx)
-                || matches!(n, Node::Value(_, Unit::Container(_) | Unit::Lh))
-                || (id == StyleId::LineHeight && matches!(n, Node::Value(_, Unit::Percent)))
+        !self.any(&|n| match n {
+            Node::Value(_, unit) | Node::Env(EnvTerm::Input(unit)) => {
+                matches!(unit, Unit::Container(_) | Unit::Lh)
+                    || (id == StyleId::LineHeight && *unit == Unit::Percent)
+            }
+            Node::Env(_) => true,
+            _ => false,
         })
     }
 
@@ -408,7 +411,7 @@ fn env_dimension(term: EnvTerm, plus: f32) -> Option<Dimension> {
         | EnvTerm::Inline(..)
         | EnvTerm::Bar(_)
         | EnvTerm::KeyboardBottom
-        | EnvTerm::InputPx => return None,
+        | EnvTerm::Input(_) => return None,
     })
 }
 
@@ -798,17 +801,33 @@ mod tests {
     }
 
     #[test]
-    fn a_font_template_marks_only_the_complete_interpolated_pixel_token() {
+    fn a_font_template_marks_only_the_complete_interpolated_token() {
         assert_eq!(
             font_size_template("max(0px, ", "px)"),
             Some(Node::Max(vec![
                 Node::Value(0., Unit::Px),
-                Node::Env(EnvTerm::InputPx)
+                Node::Env(EnvTerm::Input(Unit::Px))
             ]))
         );
+        for (suffix, unit) in [("rem", Unit::Rem), ("%", Unit::Percent)] {
+            assert_eq!(
+                font_size_template("max(0px, ", &format!("{suffix})")),
+                Some(Node::Max(vec![
+                    Node::Value(0., Unit::Px),
+                    Node::Env(EnvTerm::Input(unit))
+                ]))
+            );
+        }
+        let width = Node::Env(EnvTerm::Input(Unit::Viewport(ViewportUnit::Vw)));
+        assert_eq!(font_size_template("", "vw"), Some(width));
         for (prefix, suffix) in [
+            ("1", "vw"),
+            ("", "cqw"),
             ("calc(1", "px)"),
-            ("min(0px, ", "rem)"),
+            ("min(0px, ", "em)"),
+            ("min(0px, ", "cqw)"),
+            ("min(0px, ", ".5px)"),
+            ("min(0px, ", "e2rem)"),
             ("calc(0px /* ", "px */)"),
             ("max(env(safe-area-inset-top), ", "px)"),
         ] {
