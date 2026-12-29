@@ -829,6 +829,8 @@ refuse lost matches by name, and the ordinary replay names new matches.
 
   Use half an em per digit for wrapping and `ch` widths in plain blocks
   directly under the body. Every block and span must contain digits.
+  Exclude adjacent ones, even across inline boundaries. The browser
+  can kern the pair to 61.625 px at 64 px, so it fits in a 62 px block.
   Spans can change wrapping and must share the block’s font and explicit
   whole-pixel line height. Require a line height of at least one em
   because shorter lines can leave text outside the viewport.

@@ -75,23 +75,32 @@ fn plain_runs(doc: &Document<'_>, styles: &[Resolved]) -> bool {
         && crate::compare::only_box_sizes(doc, |i, _| block(i))
         && doc.elements[body].children.iter().all(|child| match child {
             Child::Text(text) => css_whitespace(text),
-            Child::Element(i) => block(*i) || metadata(&doc.elements[*i].name),
+            Child::Element(i) => {
+                metadata(&doc.elements[*i].name)
+                    || block(*i) && digit_run(doc, styles, *i, &mut false)
+            }
         })
-        && doc
-            .elements
-            .iter()
-            .enumerate()
-            .skip(body + 1)
-            .all(|(i, node)| {
-                metadata(&node.name)
-                    || styles[i].digit_style != Style::Other
-                        && (block(i) || styles[i].display == Display::Inline)
-                        && !node.children.is_empty()
-                        && node.children.iter().all(|child| match child {
-                            Child::Element(j) => doc.elements[*j].name == "span",
-                            Child::Text(t) => {
-                                !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit())
-                            }
-                        })
-            })
+}
+
+// The regular serif face can kern two ones across span boundaries.
+// At 64 px the pair measures 61.625 px, less than two half-em advances.
+fn digit_run(doc: &Document<'_>, styles: &[Resolved], i: usize, after_one: &mut bool) -> bool {
+    let node = &doc.elements[i];
+    styles[i].digit_style != Style::Other
+        && !node.children.is_empty()
+        && node.children.iter().all(|child| match child {
+            Child::Element(j) => {
+                doc.elements[*j].name == "span"
+                    && styles[*j].display == Display::Inline
+                    && digit_run(doc, styles, *j, after_one)
+            }
+            Child::Text(text) => {
+                !text.is_empty()
+                    && text.bytes().all(|b| {
+                        let kerned = *after_one && b == b'1';
+                        *after_one = b == b'1';
+                        b.is_ascii_digit() && !kerned
+                    })
+            }
+        })
 }

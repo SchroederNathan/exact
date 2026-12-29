@@ -67,6 +67,34 @@ fn serif_digit_advances_and_ch_agree_at_the_wrap_boundary() {
 }
 
 #[test]
+fn serif_digit_kerning_crosses_inline_boundaries() {
+    let page = |text| {
+        format!(
+            r#"<div id="t" style="font:64px/1 serif;width:62px;word-wrap:anywhere"
+                data-expected-height="64">{text}</div>"#
+        )
+    };
+    for text in [
+        "11",
+        "1<!-- split -->1",
+        "1<span>1</span>",
+        "<span>1</span>1",
+        r#"<span>1</span><span style="overflow-wrap:break-word">1</span>"#,
+        "<span><span>1</span></span><span>1</span>",
+    ] {
+        refuse(&page(text), CHECK, "font");
+    }
+    admit(
+        &page("10").replace("height=\"64\"", "height=\"128\""),
+        CHECK,
+    );
+    admit(
+        &format!(r#"{}<div style="font:64px/1 serif">1</div>"#, page("1")),
+        CHECK,
+    );
+}
+
+#[test]
 fn character_widths_need_a_verified_paragraph_even_without_text() {
     refuse(
         r#"<div><div id="t" style="line-height:16px;width:5ch" data-expected-width="40"></div></div>"#,
