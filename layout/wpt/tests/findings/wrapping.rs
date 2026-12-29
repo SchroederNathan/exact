@@ -204,6 +204,29 @@ fn an_interleaved_float_can_split_a_text_line() {
 }
 
 #[test]
+fn preserved_spaces_and_inline_boxes_can_straddle_a_float() {
+    let page = |space, before, after| {
+        format!(
+            r#"{AHEM}<div id="t" style="font:8px/2 Ahem;white-space:{space};width:80px;word-wrap:normal"
+                data-expected-height="16">{before}<span style="float:left"></span>{after}</div>"#
+        )
+    };
+    admit(&page("normal", "1", "&#32;"), READY);
+    admit(&page("pre", "", "2"), READY);
+    let space = r#"<span style="white-space:pre">&#32;</span>"#;
+    let atom = r#"<span style="display:inline-block;width:8px;height:8px"></span>"#;
+    for input in [
+        page("pre", "1", "&#32;"),
+        page("pre-wrap", "&#32;", "1"),
+        page("break-spaces", "&#32;", "&#32;"),
+        page("normal", space, space),
+        page("normal", atom, atom),
+    ] {
+        refuse(&input, READY, "inline float");
+    }
+}
+
+#[test]
 fn short_lines_can_extend_serif_text_beyond_the_viewport() {
     let page = |before, line| {
         format!(

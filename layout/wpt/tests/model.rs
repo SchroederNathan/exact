@@ -654,9 +654,7 @@ impl Build<'_, '_, '_> {
                 Child::Element(id) => {
                     if verified_font
                         && self.styles[*id].float != FloatSide::None
-                        && self.inline_neighbor(children[..child_index].iter().rev())
-                        && self.inline_neighbor(children[child_index + 1..].iter())
-                        && self.subtree_needs_text_metrics(index)
+                        && self.between_inlines(&children, child_index, maintained_space)
                     {
                         return Err("inline float".into());
                     }
@@ -682,8 +680,7 @@ impl Build<'_, '_, '_> {
                         || (atomic(style.display) && css_whitespace(text))
                         || (collapsible
                             && style.display != Display::Inline
-                            && (!self.inline_neighbor(children[..child_index].iter().rev())
-                                || !self.inline_neighbor(children[child_index + 1..].iter())))
+                            && !self.between_inlines(&children, child_index, maintained_space))
                     {
                         continue;
                     }

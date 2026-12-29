@@ -110,20 +110,24 @@ impl Build<'_, '_, '_> {
             })
     }
 
-    pub(super) fn inline_neighbor<'a>(&self, children: impl Iterator<Item = &'a Child>) -> bool {
-        children
-            .filter_map(|child| match child {
-                Child::Text(text) => (!css_whitespace(text)).then_some(true),
-                Child::Element(id) => {
-                    let style = &self.styles[*id];
-                    let is_clear_br =
-                        self.doc.elements[*id].name == "br" && style.clear != ClearSide::None;
-                    (!style.hidden && !style.positioned && style.float == FloatSide::None)
-                        .then_some(inline(style.display) && !is_clear_br)
-                }
-            })
-            .next()
-            .unwrap_or(false)
+    pub(super) fn between_inlines(
+        &self,
+        children: &[Child],
+        index: usize,
+        maintained_space: bool,
+    ) -> bool {
+        let neighbor = |child: &Child| match child {
+            Child::Text(text) => (maintained_space || !css_whitespace(text)).then_some(true),
+            Child::Element(id) => {
+                let style = &self.styles[*id];
+                let is_clear_br =
+                    self.doc.elements[*id].name == "br" && style.clear != ClearSide::None;
+                (!style.hidden && !style.positioned && style.float == FloatSide::None)
+                    .then_some(inline(style.display) && !is_clear_br)
+            }
+        };
+        children[..index].iter().rev().find_map(neighbor) == Some(true)
+            && children[index + 1..].iter().find_map(neighbor) == Some(true)
     }
 
     pub(super) fn check_unverified_row(&mut self, index: usize) -> Result<(), String> {

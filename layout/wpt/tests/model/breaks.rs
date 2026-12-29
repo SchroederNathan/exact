@@ -10,8 +10,8 @@ fn break_run(run: &str) -> bool {
 }
 
 impl Build<'_, '_, '_> {
-    // Across a placeholder or a white-space boundary the solver can
-    // take the wrong style for a break. Only anywhere counts emergency
+    // An empty inline, an out-of-flow placeholder or a change in white-space
+    // can give a break the wrong style. Only anywhere counts emergency
     // breaks toward min-content.
     pub(super) fn validate_inline_wrapping(&self) -> Result<(), String> {
         let anywhere = |i: usize| self.computed[i].text.overflow_wrap == OverflowWrap::Anywhere;
