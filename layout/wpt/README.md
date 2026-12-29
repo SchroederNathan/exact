@@ -15,9 +15,12 @@ git -C "$EXACT_WPT_DIR" remote add wpt https://github.com/web-platform-tests/wpt
 git -C "$EXACT_WPT_DIR" fetch --depth=1 --filter=blob:none wpt "$(head -n 1 layout/wpt/manifest.txt)"
 git -C "$EXACT_WPT_DIR" sparse-checkout set resources fonts css/support css/CSS2 \
     css/css-flexbox css/css-grid css/css-sizing css/css-position css/css-align \
-    css/css-box css/css-display css/css-values
+    css/css-box css/css-display css/css-values css/css-text
 git -C "$EXACT_WPT_DIR" checkout --detach FETCH_HEAD
 ```
+
+For a sparse checkout at the same revision that lacks CSS Text, run
+`git -C "$EXACT_WPT_DIR" sparse-checkout add css/css-text`.
 
 The manifest pins the Git commit and SHA-256 of every selected file. For
 each file in bytewise path order, the digest reads the UTF-8 relative path,
