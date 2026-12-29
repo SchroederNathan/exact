@@ -116,6 +116,7 @@ mod subgrid;
 mod tables;
 mod track_pairs;
 pub(crate) mod track_resizing;
+mod wrapping;
 
 const AHEM: &str = r#"<link rel="stylesheet" href="/fonts/ahem.css">"#;
 const READY: &str = "<script>document.fonts.ready.then(()=>checkLayout('#t'))</script>";

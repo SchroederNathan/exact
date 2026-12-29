@@ -443,6 +443,10 @@ fn basis_only(word: &str) -> bool {
 }
 
 pub fn expand_static(name: &str, value: &str) -> Result<Declarations, String> {
+    // CSS Text 3 §5.5 gives both spellings one place in the cascade.
+    if name == "word-wrap" {
+        return expand("overflow-wrap", value);
+    }
     if matches!(name, "flex" | "-webkit-flex") {
         // Flexbox §7.1 groups the factors. A basis between them invalidates
         // all three longhands before the cascade compares priorities.

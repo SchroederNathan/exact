@@ -815,6 +815,10 @@ refuse lost matches by name, and the ordinary replay names new matches.
   require uniform `white-space` within each run. Mixing preserved and
   collapsed spaces can change line breaks or count a hanging tab twice.
 
+  Cascade the legacy [`word-wrap` alias](https://www.w3.org/TR/css-text-3/#overflow-wrap-property)
+  as `overflow-wrap`. Both names accept `normal`, `anywhere` and `break-word`
+  in static declarations.
+
   Once ready, `ch` uses the pinned face’s zero advance and `ex` its
   x-height. At a CSS font size of 7.009 px, `100ch` is 700 px and
   `100ex` is 560 px. If truncation leaves the face with zero x-height,
