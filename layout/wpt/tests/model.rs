@@ -354,7 +354,7 @@ pub fn convert_with_overrides(
     add.validate_stretched_parts()?;
     add.flex_progress = add.flex_progress_log();
     add.node(0, None, false)?;
-    add.validate_inline_wrapping()?;
+    add.validate_inline_wrapping(0)?;
     let (lines, flex_progress) = (add.lines, add.flex_progress);
     controls::validate_box_sizing_edits(doc, &styles)?;
     trim::apply(doc, &styles, &nodes, &mut tree)?;

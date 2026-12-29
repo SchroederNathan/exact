@@ -826,6 +826,11 @@ refuse lost matches by name, and the ordinary replay names new matches.
   measured inline runs because they can displace or split a line. Preserved
   whitespace and inline boxes can each form a run without visible text.
 
+  Where measured Ahem text touches an atomic inline, require an ASCII
+  letter, digit or CSS white space at the join. The browser and solver
+  can disagree on a break next to punctuation or a nonbreaking space.
+  Check across nested spans, hidden elements and out-of-flow boxes.
+
   For regular horizontal serif at each whole size from 6 to 64 px,
   check `10ch` and the maximum content width of the ten ASCII digits
   against five ems. Check each digit paired with zero against one em.

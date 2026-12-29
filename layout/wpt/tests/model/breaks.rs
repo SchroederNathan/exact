@@ -15,51 +15,100 @@ struct ParagraphWrapping {
     mixed_anywhere: bool,
     bidi: bool,
     mixed_rules: bool,
+    edge: RunEdge,
+}
+
+#[derive(Default)]
+enum RunEdge {
+    #[default]
+    Plain,
+    Atom,
+    Other,
+}
+
+impl RunEdge {
+    fn text(ch: char) -> Self {
+        if ch.is_ascii_alphanumeric() || inline_spacing::collapsible_space(ch) {
+            Self::Plain
+        } else {
+            Self::Other
+        }
+    }
+
+    // The solver and browser can disagree on a break between an atomic
+    // inline and punctuation or a nonbreaking space, even across spans.
+    fn append(&mut self, first: Self, last: Self) -> Result<(), String> {
+        if matches!(
+            (&*self, first),
+            (Self::Atom, Self::Other) | (Self::Other, Self::Atom)
+        ) {
+            return Err("inline wrapping".into());
+        }
+        *self = last;
+        Ok(())
+    }
 }
 
 impl Build<'_, '_, '_> {
     // At an interruption the solver can read the wrong style for a
     // min-content break. Bidi controls also participate in line breaking
     // at definite widths, where break-word and white-space matter too.
-    pub(super) fn validate_inline_wrapping(&self) -> Result<(), String> {
-        let mut paragraphs = BTreeMap::<_, ParagraphWrapping>::new();
-        for (i, node) in self.doc.elements.iter().enumerate() {
+    pub(super) fn validate_inline_wrapping(&self, block: usize) -> Result<(), String> {
+        let mut run = ParagraphWrapping::default();
+        self.inline_children(block, &mut run)?;
+        if run.interrupted && run.mixed_anywhere || run.bidi && run.mixed_rules {
+            return Err("inline wrapping".into());
+        }
+        Ok(())
+    }
+
+    fn inline_children(&self, parent: usize, run: &mut ParagraphWrapping) -> Result<(), String> {
+        let outer = &self.computed[parent].text;
+        for child in &self.doc.elements[parent].children {
+            let i = match child {
+                Child::Text(text) if self.styles[parent].font.ready(self.doc) => {
+                    if let (Some(first), Some(last)) =
+                        (text.chars().next(), text.chars().next_back())
+                    {
+                        run.edge.append(RunEdge::text(first), RunEdge::text(last))?;
+                    }
+                    continue;
+                }
+                Child::Text(_) => continue,
+                Child::Element(i) => *i,
+            };
             let s = &self.styles[i];
+            if s.hidden {
+                continue;
+            }
+            let node = &self.doc.elements[i];
             let placeholder = s.positioned || s.float != FloatSide::None;
-            let inline = s.display == Display::Inline && s.replaced.is_none() && node.name != "br";
-            if s.hidden || !(placeholder || inline) {
+            let span = s.display == Display::Inline && s.replaced.is_none() && node.name != "br";
+            if span || placeholder {
+                let empty = node.children.iter().all(|child| match child {
+                    Child::Element(id) => self.styles[*id].hidden,
+                    Child::Text(text) => text.is_empty(),
+                });
+                let text = &self.computed[i].text;
+                let space_changes = text.white_space != outer.white_space;
+                run.interrupted |= placeholder || empty || space_changes;
+                run.mixed_anywhere |= (text.overflow_wrap == OverflowWrap::Anywhere)
+                    != (outer.overflow_wrap == OverflowWrap::Anywhere);
+                run.bidi |= span && s.bidi != UnicodeBidi::Normal;
+                run.mixed_rules |= space_changes || text.overflow_wrap != outer.overflow_wrap;
+            }
+            if span {
+                self.inline_children(i, run)?;
                 continue;
             }
-            let parent = node.parent.expect("the root is a block");
-            let empty = node.children.iter().all(|child| match child {
-                Child::Element(id) => self.styles[*id].hidden,
-                Child::Text(text) => text.is_empty(),
-            });
-            let text = &self.computed[i].text;
-            let outer = &self.computed[parent].text;
-            let space_changes = text.white_space != outer.white_space;
-            let interrupted = placeholder || empty || space_changes;
-            let mixed_rules = space_changes || text.overflow_wrap != outer.overflow_wrap;
-            let bidi = inline && s.bidi != UnicodeBidi::Normal;
-            if !interrupted && !mixed_rules && !bidi {
-                continue;
+            if !placeholder {
+                if inline(s.display) && node.name != "br" {
+                    run.edge.append(RunEdge::Atom, RunEdge::Atom)?;
+                } else {
+                    run.edge = RunEdge::Plain;
+                }
             }
-            let block = self
-                .doc
-                .ancestors(i)
-                .find(|&p| self.styles[p].display != Display::Inline)
-                .expect("the root is a block");
-            let paragraph = paragraphs.entry(block).or_default();
-            paragraph.interrupted |= interrupted;
-            paragraph.mixed_anywhere |= (text.overflow_wrap == OverflowWrap::Anywhere)
-                != (outer.overflow_wrap == OverflowWrap::Anywhere);
-            paragraph.bidi |= bidi;
-            paragraph.mixed_rules |= mixed_rules;
-            if paragraph.interrupted && paragraph.mixed_anywhere
-                || paragraph.bidi && paragraph.mixed_rules
-            {
-                return Err("inline wrapping".into());
-            }
+            self.validate_inline_wrapping(i)?;
         }
         Ok(())
     }
