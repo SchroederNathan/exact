@@ -417,6 +417,12 @@ pub(super) fn compute(
                 }
                 "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height"
                 | "flex-basis" => {
+                    if let ("width", digits::Style::WidthInCh(count)) = (name.as_str(), digit_style)
+                    {
+                        let px = units.px(count * crate::ahem::SERIF_DIGIT_EM, "em")?;
+                        emit("width", &format!("{px}px"));
+                        continue;
+                    }
                     if let Some(keyword) = size_keyword(value) {
                         let axis =
                             usize::from(name.ends_with("height")) ^ usize::from(mode.is_vertical());
@@ -566,11 +572,6 @@ pub(super) fn compute(
                     }
                 }
                 "flex-grow" | "flex-shrink" | "order" | "aspect-ratio" => value.clone(),
-                "width" if digit_style && value.ends_with("ch") => {
-                    let (count, _) = values::dimension(value).ok_or("font")?;
-                    let px = units.px(count * crate::ahem::SERIF_DIGIT_EM, "em")?;
-                    format!("{px}px")
-                }
                 "top" | "right" | "bottom" | "left" => units.translate_length(value, true)?,
                 _ if name.starts_with("margin-") => units.translate_length(value, true)?,
                 // An absolutely positioned box has a definite percentage

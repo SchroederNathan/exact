@@ -171,6 +171,16 @@ mod seeds {
         );
         let area = simple("", crate::findings::grid_position::AREA);
         let digits = simple("", crate::findings::wrapping::DIGITS);
+        let mut sizes = String::new();
+        for size in 6..=64 {
+            for width in ["10ch", "max-content"] {
+                sizes.push_str(&format!(
+                    r#"<div class="digits" style="font:{size}px/2px serif;width:{width}"
+                      data-expected-width="{}">0123456789</div>"#,
+                    size * 5
+                ));
+            }
+        }
         let aligned = page("", AHEM, crate::findings::grid_position::ALIGNED, READY);
         let clamped = page(
             "",
@@ -325,6 +335,11 @@ mod seeds {
         vec![
             same("control", control.clone(), "pass"),
             same("serif-digits", digits.clone(), "pass"),
+            same(
+                "serif-digit-sizes",
+                page("", "", &sizes, "checkLayout('.digits')"),
+                "pass",
+            ),
             same(
                 "five-digit-line",
                 simple("", &crate::findings::wrapping::ten_digits("5ch", 32)),

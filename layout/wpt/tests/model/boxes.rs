@@ -8,7 +8,7 @@ impl Resolved {
             reading: String::new(),
             unstyled: false,
             only_margins: false,
-            digit_style: false,
+            digit_style: digits::Style::Other,
             normal_flow_path: false,
             nested_grid_box: None,
             font: parent.map_or(FontStyle::default(), |p| p.font),

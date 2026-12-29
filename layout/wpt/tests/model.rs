@@ -79,7 +79,7 @@ struct Resolved {
     reading: String,
     unstyled: bool,
     only_margins: bool,
-    digit_style: bool,
+    digit_style: digits::Style,
     normal_flow_path: bool,
     nested_grid_box: Option<first_line::NestedGridBox>,
     font: FontStyle,
@@ -321,7 +321,7 @@ pub fn convert_with_overrides(
             !styles[i].hidden && computed[i].style.position == Position::Sticky
         }),
         independent_text,
-        digit_paragraphs: !generated && digits::paragraphs(doc, &styles),
+        digit_paragraphs: digits::paragraphs(doc, &styles, generated)?,
         flex_progress: None,
         lines: flow::line_checks(doc, &styles, generated),
         styles: &styles,
@@ -493,7 +493,7 @@ impl Build<'_, '_, '_> {
             computed.text.white_space,
             WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::PreLine | WhiteSpace::BreakSpaces
         );
-        let digits = self.digit_paragraphs && style.digit_style;
+        let digits = self.digit_paragraphs && style.digit_style != digits::Style::Other;
         let verified_font = style.font.ready(self.doc) || digits;
         let local_scroll =
             node.name == "body" && !maintained_space && self.local_scroll_checks(index);

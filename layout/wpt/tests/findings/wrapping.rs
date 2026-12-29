@@ -54,9 +54,41 @@ pub(crate) fn ten_digits(width: &str, height: u32) -> String {
 
 #[test]
 fn serif_digit_advances_and_ch_agree_at_the_wrap_boundary() {
-    for (width, height) in [("5ch", 32), ("40px", 32), ("39px", 48), ("10ch", 16)] {
+    for (width, height) in [
+        ("5ch", 32),
+        ("40px", 32),
+        ("39px", 48),
+        ("10ch", 16),
+        ("stretch", 16),
+        ("-webkit-fill-available", 16),
+    ] {
         admit(&ten_digits(width, height), CHECK);
     }
+}
+
+#[test]
+fn character_widths_need_a_verified_paragraph_even_without_text() {
+    refuse(
+        r#"<div><div id="t" style="line-height:16px;width:5ch" data-expected-width="40"></div></div>"#,
+        CHECK,
+        "font",
+    );
+}
+
+#[test]
+fn digit_runs_exclude_empty_spans_with_their_own_wrapping_rules() {
+    let run = r#"<div id="t" style="font:16px/1 serif;width:min-content;overflow-wrap:anywhere"
+           data-expected-width="8" data-expected-height="64">1<span style="word-wrap:normal"></span>234</div>"#;
+    admit(
+        &run.replace(r#"<span style="word-wrap:normal"></span>"#, ""),
+        CHECK,
+    );
+    refuse(run, CHECK, "font");
+    refuse(
+        &run.replace("</span>", "<span></span></span>"),
+        CHECK,
+        "font",
+    );
 }
 
 #[test]

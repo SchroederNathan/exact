@@ -3,19 +3,26 @@
 //! the baseline cannot affect the checked block sizes.
 use super::*;
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Style {
+    Other,
+    Run,
+    WidthInCh(f32),
+}
+
 pub(super) fn style(
     name: &str,
     rules: &BTreeMap<String, String>,
     font: FontStyle,
     writing: Writing,
-) -> bool {
+) -> Style {
     let height = match font.line_height {
         LineHeight::Factor(n) => n * font.size,
         LineHeight::Px(px) => px,
-        LineHeight::Normal => return false,
+        LineHeight::Normal => return Style::Other,
     };
     let block = matches!(name, "div" | "p");
-    (block || name == "span")
+    let eligible = (block || name == "span")
         && font.family == Family::Serif
         && font.weight == 400
         && writing == Writing::default()
@@ -27,10 +34,33 @@ pub(super) fn style(
             "overflow-wrap" => true,
             "width" | "font-size" | "line-height" | "font-family" | "font-weight" => block,
             _ => false,
-        })
+        });
+    if !eligible {
+        return Style::Other;
+    }
+    match rules.get("width").and_then(|v| values::dimension(v)) {
+        Some((n, "ch")) => Style::WidthInCh(n),
+        _ => Style::Run,
+    }
 }
 
-pub(super) fn paragraphs(doc: &Document<'_>, styles: &[Resolved]) -> bool {
+pub(super) fn paragraphs(
+    doc: &Document<'_>,
+    styles: &[Resolved],
+    generated: bool,
+) -> Result<bool, String> {
+    let verified = !generated && plain_runs(doc, styles);
+    if !verified
+        && styles
+            .iter()
+            .any(|s| matches!(s.digit_style, Style::WidthInCh(_)))
+    {
+        return Err("font".into());
+    }
+    Ok(verified)
+}
+
+fn plain_runs(doc: &Document<'_>, styles: &[Resolved]) -> bool {
     let Some(body) = doc.elements.iter().position(|node| node.name == "body") else {
         return false;
     };
@@ -54,11 +84,14 @@ pub(super) fn paragraphs(doc: &Document<'_>, styles: &[Resolved]) -> bool {
             .skip(body + 1)
             .all(|(i, node)| {
                 metadata(&node.name)
-                    || styles[i].digit_style
+                    || styles[i].digit_style != Style::Other
                         && (block(i) || styles[i].display == Display::Inline)
+                        && !node.children.is_empty()
                         && node.children.iter().all(|child| match child {
-                            Child::Element(_) => true,
-                            Child::Text(t) => t.bytes().all(|b| b.is_ascii_digit()),
+                            Child::Element(j) => doc.elements[*j].name == "span",
+                            Child::Text(t) => {
+                                !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit())
+                            }
                         })
             })
 }
