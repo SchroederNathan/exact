@@ -132,6 +132,7 @@ pub(super) fn compute(
             weight,
             line_height,
         };
+        let digit_style = digits::style(name, &rules, font, writing);
         let default = default_display(name).expect("admitted element");
         let mut display = get("display").map(display_from).unwrap_or(default);
         let table = tables::resolve(name, default, display, &rules, units, parent)?;
@@ -565,6 +566,11 @@ pub(super) fn compute(
                     }
                 }
                 "flex-grow" | "flex-shrink" | "order" | "aspect-ratio" => value.clone(),
+                "width" if digit_style && value.ends_with("ch") => {
+                    let (count, _) = values::dimension(value).ok_or("font")?;
+                    let px = units.px(count * crate::ahem::SERIF_DIGIT_EM, "em")?;
+                    format!("{px}px")
+                }
                 "top" | "right" | "bottom" | "left" => units.translate_length(value, true)?,
                 _ if name.starts_with("margin-") => units.translate_length(value, true)?,
                 // An absolutely positioned box has a definite percentage
@@ -656,6 +662,7 @@ pub(super) fn compute(
             reading,
             unstyled: rules.is_empty(),
             only_margins: rules.keys().all(|key| flow::margin(key)),
+            digit_style,
             normal_flow_path: flow::normal_path(name, viewport, &rules),
             nested_grid_box,
             font,

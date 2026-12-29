@@ -170,6 +170,7 @@ mod seeds {
             </div>"#
         );
         let area = simple("", crate::findings::grid_position::AREA);
+        let digits = simple("", crate::findings::wrapping::DIGITS);
         let aligned = page("", AHEM, crate::findings::grid_position::ALIGNED, READY);
         let clamped = page(
             "",
@@ -323,6 +324,25 @@ mod seeds {
         let pair = r#"<div class="t" style="height:10px" data-expected-height="10"></div><div class="t" id="u" data-expected-height="0"></div>"#;
         vec![
             same("control", control.clone(), "pass"),
+            same("serif-digits", digits.clone(), "pass"),
+            same(
+                "five-digit-line",
+                simple("", &crate::findings::wrapping::ten_digits("5ch", 32)),
+                "pass",
+            ),
+            same(
+                "four-digit-line",
+                simple("", &crate::findings::wrapping::ten_digits("39px", 48)),
+                "pass",
+            ),
+            Seed {
+                edit: Some(("overflow-wrap:anywhere", "overflow-wrap:normal")),
+                ..same("lost-word-wrap", digits.clone(), "reading-differs")
+            },
+            Seed {
+                edit: Some(("width:24px", "width:48px")),
+                ..same("full-em-digit", digits, "reading-differs")
+            },
             same(
                 "late-body",
                 format!("<!doctype html>{HARNESS}{}", crate::findings::LATE_BODY),

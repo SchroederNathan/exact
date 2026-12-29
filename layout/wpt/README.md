@@ -819,7 +819,16 @@ refuse lost matches by name, and the ordinary replay names new matches.
   as `overflow-wrap`. Both names accept `normal`, `anywhere` and `break-word`
   in static declarations.
 
-  Once ready, `ch` uses the pinned face’s zero advance and `ex` its
+  For regular horizontal serif at whole sizes from 6 to 64 px, the
+  pinned browser measures each ASCII digit at half an em. Use that
+  advance for `ch` widths and for wrapping digit runs in plain blocks
+  under the body. Spans can change wrapping and must share the block’s
+  font and explicit positive whole-pixel line height. Check only block
+  sizes in a single static call. Exclude generated boxes and first-line
+  styles. At 13 px, six digits have a minimum content width of 6.5 px
+  with `anywhere` and 39 px with `break-word`.
+
+  Once Ahem is ready, `ch` uses the pinned face’s zero advance and `ex` its
   x-height. At a CSS font size of 7.009 px, `100ch` is 700 px and
   `100ex` is 560 px. If truncation leaves the face with zero x-height,
   `ex` falls back to half the CSS font size. At 0.009 px, `1000ex`

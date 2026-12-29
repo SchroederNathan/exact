@@ -28,3 +28,80 @@ fn word_wrap_and_overflow_wrap_cascade_as_one_property() {
         "value overflow-wrap",
     );
 }
+
+pub(crate) const DIGITS: &str = r#"<div id="t" style="font-size:12px;line-height:1.5;width:4ch"
+    data-expected-width="24" data-expected-height="36">654321<span style="word-wrap:anywhere">78</span></div>"#;
+
+#[test]
+fn serif_digits_wrap_across_inline_boundaries_in_character_widths() {
+    admit(DIGITS, CHECK);
+    let unwrapped = DIGITS.replace("anywhere", "normal");
+    let result = fixture(&unwrapped, CHECK, HARNESS);
+    assert!(
+        matches!(&result.outcome, Outcome::Differs(d)
+            if d.attribute == "data-expected-height" && d.got == "18"),
+        "{:?}",
+        result.outcome
+    );
+}
+
+pub(crate) fn ten_digits(width: &str, height: u32) -> String {
+    format!(
+        r#"<div id="t" style="font:16px/1 serif;width:{width};word-wrap:break-word"
+            data-expected-height="{height}">01<span>234<span>56</span></span>789</div>"#
+    )
+}
+
+#[test]
+fn serif_digit_advances_and_ch_agree_at_the_wrap_boundary() {
+    for (width, height) in [("5ch", 32), ("40px", 32), ("39px", 48), ("10ch", 16)] {
+        admit(&ten_digits(width, height), CHECK);
+    }
+}
+
+#[test]
+fn only_anywhere_reduces_the_min_content_width_of_a_number() {
+    for (wrap, width, height) in [("anywhere", 6.5, 78), ("break-word", 39., 13)] {
+        let page = format!(
+            r#"<div id="t" style="font-size:13px;line-height:1;width:min-content;word-wrap:{wrap}"
+              data-expected-bounding-client-rect-width="{width}" data-expected-height="{height}">012<span>345</span></div>"#
+        );
+        admit(&page, CHECK);
+    }
+}
+
+#[test]
+fn serif_digit_metrics_do_not_cover_other_glyphs_or_baselines() {
+    for (from, to) in [
+        ("654321", "65432a"),
+        ("78", "7 8"),
+        ("12px", "12.5px"),
+        ("12px", "4px"),
+        ("12px", "66px"),
+        ("12px", "12px;font-family:monospace"),
+        ("12px", "12px;font-weight:bold"),
+        ("line-height:1.5", "line-height:normal"),
+        ("line-height:1.5", "line-height:19.5px"),
+        ("4ch", "4ex"),
+        ("anywhere", "anywhere;font-size:14px"),
+        ("anywhere", "anywhere;line-height:2"),
+        ("anywhere", "anywhere;font-weight:bold"),
+        ("anywhere", "anywhere;position:relative"),
+        ("anywhere", "anywhere;white-space:nowrap"),
+        ("<span", r#"<span data-offset-y="0""#),
+        ("<span", r#"<span data-expected-height="14""#),
+    ] {
+        assert!(DIGITS.contains(from));
+        refuse(&DIGITS.replace(from, to), CHECK, "font");
+    }
+    refuse(
+        &format!(r#"<style>span::before {{ content:""; display:block }}</style>{DIGITS}"#),
+        CHECK,
+        "font",
+    );
+    refuse(
+        DIGITS,
+        "<script>checkLayout('#t', false);checkLayout('#t')</script>",
+        "font",
+    );
+}

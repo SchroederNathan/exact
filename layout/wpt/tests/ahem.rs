@@ -5,6 +5,10 @@ use ttf_parser::Face;
 pub const AHEM_FACE: FontId = FontId::custom_stack(0, false);
 pub const DEFAULT_SERIF: FontId = FontId::generic(1, false);
 
+// The pinned regular serif face has tabular ASCII digits. The advance
+// of U+0030 supplies both the digit width and the CSS ch unit.
+pub const SERIF_DIGIT_EM: f32 = 0.5;
+
 // Chrome truncates the face size to hundredths of a pixel. The CSS
 // font size still supplies em lengths and unitless line heights.
 pub fn face_size(css_px: f32) -> f32 {
@@ -50,6 +54,16 @@ pub fn line_metrics(font: FontId) -> FontMetrics {
 pub struct GlyphMetric {
     id: u32,
     advance: f32,
+}
+
+impl GlyphMetric {
+    pub fn serif_digit(ch: char) -> Self {
+        assert!(ch.is_ascii_digit());
+        Self {
+            id: ch.into(),
+            advance: SERIF_DIGIT_EM,
+        }
+    }
 }
 
 pub struct Font<'a>(Option<Face<'a>>);

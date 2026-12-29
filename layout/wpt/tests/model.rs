@@ -29,6 +29,7 @@ mod compute;
 mod containment;
 mod controls;
 mod definite;
+mod digits;
 mod fieldset;
 mod first_line;
 mod flex_overlap;
@@ -78,6 +79,7 @@ struct Resolved {
     reading: String,
     unstyled: bool,
     only_margins: bool,
+    digit_style: bool,
     normal_flow_path: bool,
     nested_grid_box: Option<first_line::NestedGridBox>,
     font: FontStyle,
@@ -319,6 +321,7 @@ pub fn convert_with_overrides(
             !styles[i].hidden && computed[i].style.position == Position::Sticky
         }),
         independent_text,
+        digit_paragraphs: !generated && digits::paragraphs(doc, &styles),
         flex_progress: None,
         lines: flow::line_checks(doc, &styles, generated),
         styles: &styles,
@@ -404,6 +407,7 @@ struct Build<'a, 'doc, 'font> {
     first_float: Option<usize>,
     checks_sticky_offset: bool,
     independent_text: BTreeSet<usize>,
+    digit_paragraphs: bool,
     flex_progress: Option<usize>,
     lines: flow::LineChecks,
     styles: &'a [Resolved],
@@ -489,7 +493,8 @@ impl Build<'_, '_, '_> {
             computed.text.white_space,
             WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::PreLine | WhiteSpace::BreakSpaces
         );
-        let verified_font = style.font.ready(self.doc);
+        let digits = self.digit_paragraphs && style.digit_style;
+        let verified_font = style.font.ready(self.doc) || digits;
         let local_scroll =
             node.name == "body" && !maintained_space && self.local_scroll_checks(index);
         let mut independent_labels = self.independent_text.contains(&index)
@@ -690,8 +695,10 @@ impl Build<'_, '_, '_> {
                         if self.glyphs.contains_key(&ch) {
                             continue;
                         }
-                        let Some(glyph) = self.font.glyph(ch) else {
-                            return Err("font missing glyph".into());
+                        let glyph = if digits && ch.is_ascii_digit() {
+                            GlyphMetric::serif_digit(ch)
+                        } else {
+                            self.font.glyph(ch).ok_or("font missing glyph")?
                         };
                         self.glyphs.insert(ch, glyph);
                     }
