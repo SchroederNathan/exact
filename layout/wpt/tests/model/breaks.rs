@@ -10,9 +10,9 @@ fn break_run(run: &str) -> bool {
 }
 
 impl Build<'_, '_, '_> {
-    // At an inline boundary the solver can read a placeholder or a bidi
-    // control instead of the preceding glyph. Only anywhere counts
-    // emergency breaks toward min-content.
+    // An empty inline, an out-of-flow placeholder, a bidi control or a
+    // change in white-space can give a break the wrong style. Only
+    // anywhere counts emergency breaks toward min-content.
     pub(super) fn validate_inline_wrapping(&self) -> Result<(), String> {
         let anywhere = |i: usize| self.computed[i].text.overflow_wrap == OverflowWrap::Anywhere;
         let mut paragraphs = BTreeMap::new();

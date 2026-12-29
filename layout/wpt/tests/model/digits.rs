@@ -1,6 +1,6 @@
-//! CSS Text §5.5. With one face and an explicit line height throughout
-//! each paragraph, glyph advances determine wrapping and the position of
-//! the baseline cannot affect the checked block sizes.
+//! At a given width, digit advances and `overflow-wrap` (CSS Text §5.5)
+//! determine the line breaks. With one face and one explicit line height
+//! per paragraph, the baseline cannot affect the checked block sizes.
 use super::*;
 
 #[derive(Clone, Copy, PartialEq)]
