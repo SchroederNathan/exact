@@ -204,6 +204,31 @@ fn bidi_controls_cannot_supply_the_wrap_rule_of_an_adjacent_digit() {
 }
 
 #[test]
+fn bidi_controls_can_change_emergency_breaks_at_a_fixed_width() {
+    let opening = r#"<div id="t" style="font:16px/1 serif;width:24px;overflow-wrap:normal"
+        data-expected-height="16">123<span dir="ltr" style="word-wrap:break-word">4</span></div>"#;
+    admit(&opening.replace(r#" dir="ltr""#, ""), CHECK);
+    refuse(opening, CHECK, "inline wrapping");
+
+    let closing = format!(
+        r#"{AHEM}<div id="t" style="font:8px/2 Ahem;width:8px;overflow-wrap:break-word"
+            data-expected-height="48">1<span dir="ltr" style="word-wrap:normal">2</span>3</div>"#
+    );
+    admit(&closing.replace("normal", "break-word"), READY);
+    refuse(&closing, READY, "inline wrapping");
+}
+
+#[test]
+fn nowrap_in_a_directional_isolate_can_suppress_a_break() {
+    let page = format!(
+        r#"{AHEM}<div id="t" style="font:8px/2 Ahem;width:8px;word-wrap:break-word"
+            data-expected-height="48">1<span dir="ltr" style="white-space:nowrap">2</span>3</div>"#
+    );
+    admit(&page.replace(r#" dir="ltr""#, ""), READY);
+    refuse(&page, READY, "inline wrapping");
+}
+
+#[test]
 fn nowrap_spans_cannot_switch_intrinsic_breaks() {
     for (outer, inner, width) in [("break-word", "anywhere", 40), ("anywhere", "normal", 8)] {
         let text = format!(r#"1<span style="word-wrap:{inner};white-space:nowrap">2</span>345"#);

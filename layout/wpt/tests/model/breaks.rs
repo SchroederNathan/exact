@@ -9,13 +9,20 @@ fn break_run(run: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || *ch == b' ')
 }
 
+#[derive(Default)]
+struct ParagraphWrapping {
+    interrupted: bool,
+    mixed_anywhere: bool,
+    bidi: bool,
+    mixed_rules: bool,
+}
+
 impl Build<'_, '_, '_> {
-    // An empty inline, an out-of-flow placeholder, a bidi control or a
-    // change in white-space can give a break the wrong style. Only
-    // anywhere counts emergency breaks toward min-content.
+    // At an interruption the solver can read the wrong style for a
+    // min-content break. Bidi controls also participate in line breaking
+    // at definite widths, where break-word and white-space matter too.
     pub(super) fn validate_inline_wrapping(&self) -> Result<(), String> {
-        let anywhere = |i: usize| self.computed[i].text.overflow_wrap == OverflowWrap::Anywhere;
-        let mut paragraphs = BTreeMap::new();
+        let mut paragraphs = BTreeMap::<_, ParagraphWrapping>::new();
         for (i, node) in self.doc.elements.iter().enumerate() {
             let s = &self.styles[i];
             let placeholder = s.positioned || s.float != FloatSide::None;
@@ -28,23 +35,30 @@ impl Build<'_, '_, '_> {
                 Child::Element(id) => self.styles[*id].hidden,
                 Child::Text(text) => text.is_empty(),
             });
-            let boundary = placeholder
-                || empty
-                || s.bidi != UnicodeBidi::Normal
-                || self.computed[i].text.white_space != self.computed[parent].text.white_space;
-            let changes = anywhere(i) != anywhere(parent);
-            if boundary || changes {
-                let block = self
-                    .doc
-                    .ancestors(i)
-                    .find(|&p| self.styles[p].display != Display::Inline)
-                    .expect("the root is a block");
-                let (interrupted, mixed) = paragraphs.entry(block).or_insert((false, false));
-                *interrupted |= boundary;
-                *mixed |= changes;
-                if *interrupted && *mixed {
-                    return Err("inline wrapping".into());
-                }
+            let text = &self.computed[i].text;
+            let outer = &self.computed[parent].text;
+            let space_changes = text.white_space != outer.white_space;
+            let interrupted = placeholder || empty || space_changes;
+            let mixed_rules = space_changes || text.overflow_wrap != outer.overflow_wrap;
+            let bidi = inline && s.bidi != UnicodeBidi::Normal;
+            if !interrupted && !mixed_rules && !bidi {
+                continue;
+            }
+            let block = self
+                .doc
+                .ancestors(i)
+                .find(|&p| self.styles[p].display != Display::Inline)
+                .expect("the root is a block");
+            let paragraph = paragraphs.entry(block).or_default();
+            paragraph.interrupted |= interrupted;
+            paragraph.mixed_anywhere |= (text.overflow_wrap == OverflowWrap::Anywhere)
+                != (outer.overflow_wrap == OverflowWrap::Anywhere);
+            paragraph.bidi |= bidi;
+            paragraph.mixed_rules |= mixed_rules;
+            if paragraph.interrupted && paragraph.mixed_anywhere
+                || paragraph.bidi && paragraph.mixed_rules
+            {
+                return Err("inline wrapping".into());
             }
         }
         Ok(())
