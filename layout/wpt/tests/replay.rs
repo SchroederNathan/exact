@@ -1051,24 +1051,22 @@ mod seeds {
     }
 
     fn digit_pages() -> Vec<String> {
-        let mut pages = Vec::new();
-        let mut body = String::new();
-        let mut height = 0;
-        let finish = |body: &str| page("", "", body, "checkLayout('.digits')");
-        for size in 6..=64 {
+        let mut pages: Vec<(i32, String)> = Vec::new();
+        for size in (6..=64).rev() {
             let mut check = |text: &str, width: i32, offer: &str, lines| {
-                // The default body margins leave 584 px at the pinned viewport.
                 let block = lines * size;
-                if height + block > 584 {
-                    pages.push(finish(&body));
-                    body.clear();
-                    height = 0;
-                }
-                height += block;
-                body.push_str(&format!(
+                let html = format!(
                     r#"<div class="digits" style="font:{size}px/1 serif;width:{offer};overflow-wrap:anywhere"
                        data-expected-width="{width}" data-expected-height="{block}">{text}</div>"#
-                ));
+                );
+                // Smaller runs fill gaps left by taller ones. Body margins
+                // leave 584 px per page in the pinned viewport.
+                if let Some((height, body)) = pages.iter_mut().find(|(h, _)| h + block <= 584) {
+                    *height += block;
+                    body.push_str(&html);
+                } else {
+                    pages.push((block, html));
+                }
             };
             let digits = "0123456789";
             for offer in ["10ch", "max-content"] {
@@ -1085,8 +1083,10 @@ mod seeds {
                 }
             }
         }
-        pages.push(finish(&body));
         pages
+            .into_iter()
+            .map(|(_, body)| page("", "", &body, "checkLayout('.digits')"))
+            .collect()
     }
 
     /// A bad reading must change the browser's boxes, drop a declaration
