@@ -184,6 +184,26 @@ fn out_of_flow_placeholders_cannot_supply_intrinsic_breaks() {
 }
 
 #[test]
+fn bidi_controls_cannot_supply_the_wrap_rule_of_an_adjacent_digit() {
+    let isolated = r#"123<span dir="ltr" style="word-wrap:anywhere">45</span>"#;
+    let plain = r#"123<span style="word-wrap:anywhere">45</span>"#;
+    admit(&intrinsic("normal", plain, 32), READY);
+    admit(&intrinsic("anywhere", isolated, 8), READY);
+    refuse(&intrinsic("normal", isolated, 32), READY, "inline wrapping");
+    let inner = r#"1<span style="unicode-bidi:isolate;word-wrap:normal">2</span>345"#;
+    refuse(&intrinsic("anywhere", inner, 8), READY, "inline wrapping");
+
+    let digits = |text| {
+        format!(
+            r#"<div id="t" style="font:16px/1 serif;width:min-content"
+                data-expected-width="32" data-expected-height="32">{text}</div>"#
+        )
+    };
+    admit(&digits(plain), CHECK);
+    refuse(&digits(isolated), CHECK, "inline wrapping");
+}
+
+#[test]
 fn nowrap_spans_cannot_switch_intrinsic_breaks() {
     for (outer, inner, width) in [("break-word", "anywhere", 40), ("anywhere", "normal", 8)] {
         let text = format!(r#"1<span style="word-wrap:{inner};white-space:nowrap">2</span>345"#);

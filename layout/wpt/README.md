@@ -818,8 +818,8 @@ refuse lost matches by name, and the ordinary replay names new matches.
   Cascade the legacy [`word-wrap` alias](https://www.w3.org/TR/css-text-3/#overflow-wrap-property)
   as `overflow-wrap`. Both names accept `normal`, `anywhere` and `break-word`
   in static declarations. In a block with empty inlines, out-of-flow
-  boxes or changes in `white-space`, exclude changes into or out of
-  `anywhere`. The solver can take the wrong rule at a break when it
+  boxes, inline bidi controls or changes in `white-space`, exclude changes
+  into or out of `anywhere`. The solver can take the wrong rule when it
   computes the minimum content width. Exclude floats inside or between
   measured inline runs because they can displace or split a line. Preserved
   whitespace and inline boxes can each form a run without visible text.
