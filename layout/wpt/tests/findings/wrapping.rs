@@ -92,6 +92,38 @@ fn digit_runs_exclude_empty_spans_with_their_own_wrapping_rules() {
 }
 
 #[test]
+fn empty_inlines_need_uniform_intrinsic_wrapping_in_their_block() {
+    let page = |outer, inner, width| {
+        format!(
+            r#"{AHEM}<div id="t" style="font:8px/2 Ahem;width:min-content;overflow-wrap:{outer}"
+                data-expected-width="{width}">1<span style="{inner}"></span>234</div>"#
+        )
+    };
+    let anywhere = page("anywhere", "word-wrap:normal", 8);
+    admit(&anywhere.replace("normal", "anywhere"), READY);
+    admit(&anywhere.replace(r#" style="word-wrap:normal""#, ""), READY);
+    let mixed =
+        r#"<span style="word-wrap:anywhere">1</span><span style="word-wrap:anywhere">234</span>"#;
+    let adjacent = page("normal", "word-wrap:normal", 8)
+        .replace(r#"1<span style="word-wrap:normal"></span>234"#, mixed);
+    admit(
+        &format!(r#"{adjacent}<div style="font:8px/2 Ahem"><span></span></div>"#),
+        READY,
+    );
+    for input in [
+        adjacent.replace("</span><span", "</span><span></span><span"),
+        anywhere.replace("word-wrap", "overflow-wrap"),
+        anywhere.replace("normal", "break-word"),
+        anywhere.replace("</span>", "<span></span></span>"),
+        anywhere.replace("</span>", r#"<span style="display:none">2</span></span>"#),
+        page("break-word", "word-wrap:anywhere", 32),
+        anywhere,
+    ] {
+        refuse(&input, READY, "inline wrapping");
+    }
+}
+
+#[test]
 fn short_lines_can_extend_serif_text_beyond_the_viewport() {
     let page = |before, line| {
         format!(

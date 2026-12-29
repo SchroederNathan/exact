@@ -10,6 +10,39 @@ fn break_run(run: &str) -> bool {
 }
 
 impl Build<'_, '_, '_> {
+    // An empty inline can lend its style to the preceding character's
+    // emergency break. Only anywhere counts that break for min-content.
+    pub(super) fn validate_inline_wrapping(&self) -> Result<(), String> {
+        let anywhere = |i: usize| self.computed[i].text.overflow_wrap == OverflowWrap::Anywhere;
+        let mut paragraphs = BTreeMap::new();
+        for (i, node) in self.doc.elements.iter().enumerate() {
+            let s = &self.styles[i];
+            if s.hidden || s.display != Display::Inline || s.replaced.is_some() || node.name == "br"
+            {
+                continue;
+            }
+            let empty = node.children.iter().all(|child| match child {
+                Child::Element(id) => self.styles[*id].hidden,
+                Child::Text(text) => text.is_empty(),
+            });
+            let changes = node.parent.is_some_and(|p| anywhere(i) != anywhere(p));
+            if empty || changes {
+                let block = self
+                    .doc
+                    .ancestors(i)
+                    .find(|&p| self.styles[p].display != Display::Inline)
+                    .expect("the root is a block");
+                let (has_empty, mixed) = paragraphs.entry(block).or_insert((false, false));
+                *has_empty |= empty;
+                *mixed |= changes;
+                if *has_empty && *mixed {
+                    return Err("inline wrapping".into());
+                }
+            }
+        }
+        Ok(())
+    }
+
     // At zero line height a single tall atom can determine the height
     // of the whole line without measuring any text.
     pub(super) fn atomic_lines(&self, index: usize, children: &[Child]) -> bool {
