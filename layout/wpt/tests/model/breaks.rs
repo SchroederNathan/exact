@@ -28,7 +28,7 @@ enum RunEdge {
 
 impl RunEdge {
     fn text(ch: char) -> Self {
-        if ch.is_ascii_alphanumeric() || inline_spacing::collapsible_space(ch) {
+        if ch.is_ascii_alphanumeric() {
             Self::Plain
         } else {
             Self::Other
@@ -36,7 +36,8 @@ impl RunEdge {
     }
 
     // The solver and browser can disagree on a break between an atomic
-    // inline and punctuation or a nonbreaking space, even across spans.
+    // inline and punctuation or a nonbreaking space, even across spaces
+    // and spans.
     fn append(&mut self, first: Self, last: Self) -> Result<(), String> {
         if matches!(
             (&*self, first),
@@ -55,18 +56,19 @@ impl Build<'_, '_, '_> {
     // at definite widths, where break-word and white-space matter too.
     pub(super) fn validate_inline_wrapping(&self, block: usize) -> Result<(), String> {
         let mut run = ParagraphWrapping::default();
-        self.inline_children(block, &mut run)?;
+        self.walk_inline_runs(block, &mut run)?;
         if run.interrupted && run.mixed_anywhere || run.bidi && run.mixed_rules {
             return Err("inline wrapping".into());
         }
         Ok(())
     }
 
-    fn inline_children(&self, parent: usize, run: &mut ParagraphWrapping) -> Result<(), String> {
+    fn walk_inline_runs(&self, parent: usize, run: &mut ParagraphWrapping) -> Result<(), String> {
         let outer = &self.computed[parent].text;
         for child in &self.doc.elements[parent].children {
             let i = match child {
                 Child::Text(text) if self.styles[parent].font.ready(self.doc) => {
+                    let text = text.trim_matches(inline_spacing::collapsible_space);
                     if let (Some(first), Some(last)) =
                         (text.chars().next(), text.chars().next_back())
                     {
@@ -98,7 +100,7 @@ impl Build<'_, '_, '_> {
                 run.mixed_rules |= space_changes || text.overflow_wrap != outer.overflow_wrap;
             }
             if span {
-                self.inline_children(i, run)?;
+                self.walk_inline_runs(i, run)?;
                 continue;
             }
             if !placeholder {

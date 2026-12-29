@@ -264,6 +264,16 @@ fn atomic_inlines_need_plain_text_at_wrap_boundaries() {
 }
 
 #[test]
+fn spaces_do_not_separate_an_atom_from_punctuation_for_wrapping() {
+    let atom = r#"<span style="display:inline-block;width:8px;height:8px"></span>"#;
+    admit(&intrinsic("normal", &format!("1{atom} 023"), 24), READY);
+    for gap in [" ", "<span> </span>"] {
+        let text = format!("1{atom}{gap}!23");
+        refuse(&intrinsic("normal", &text, 24), READY, "inline wrapping");
+    }
+}
+
+#[test]
 fn an_interleaved_float_can_split_a_text_line() {
     for side in ["left", "right"] {
         let page = format!(
