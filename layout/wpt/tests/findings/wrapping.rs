@@ -47,8 +47,8 @@ fn serif_digits_wrap_across_inline_boundaries_in_character_widths() {
 
 pub(crate) fn ten_digits(width: &str, height: u32) -> String {
     format!(
-        r#"<div id="t" style="font:16px/1 serif;width:{width};word-wrap:break-word"
-            data-expected-height="{height}">01<span>234<span>56</span></span>789</div>"#
+        r#"<p id="t" style="font:16px/1 serif;width:{width};word-wrap:break-word"
+            data-expected-height="{height}">01<span>234<span>56</span></span>789</p>"#
     )
 }
 
@@ -214,6 +214,15 @@ fn short_lines_can_extend_serif_text_beyond_the_viewport() {
     refuse(&page(560, 1), CHECK, "font");
     admit(&page(520, 64), CHECK);
     refuse(&page(521, 64), CHECK, "scrollbar geometry");
+
+    let paragraph = |line| {
+        format!(
+            r#"<p id="t" style="font:64px/{line}px serif;width:2ch;word-wrap:anywhere"
+                data-expected-height="{line}">23</p>"#
+        )
+    };
+    admit(&paragraph(472), CHECK);
+    refuse(&paragraph(473), CHECK, "scrollbar geometry");
 }
 
 #[test]

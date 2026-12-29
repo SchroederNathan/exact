@@ -111,8 +111,8 @@ mod seeds {
     const AHEM: &str = r#"<link rel="stylesheet" href="/fonts/ahem.css">"#;
     const READY: &str = "document.fonts.ready.then(()=>checkLayout('#t'))";
 
-    struct Seed<'a> {
-        name: &'a str,
+    struct Seed {
+        name: &'static str,
         /// The document the browser grades.
         original: String,
         /// A document the converter reads as it read the original before the
@@ -128,7 +128,7 @@ mod seeds {
         format!("<!DOCTYPE html><html{root}>{HARNESS}{head}<body>{body}<script>{check}</script></body></html>")
     }
 
-    fn seeds(batches: &[(String, String)]) -> Vec<Seed<'_>> {
+    fn seeds() -> Vec<Seed> {
         let simple = |head: &str, body: &str| page("", head, body, "checkLayout('#t')");
         let same = |name, original: String, status| Seed {
             name,
@@ -322,7 +322,7 @@ mod seeds {
         };
         // Both select two elements; the record tells one call from two.
         let pair = r#"<div class="t" style="height:10px" data-expected-height="10"></div><div class="t" id="u" data-expected-height="0"></div>"#;
-        let mut cases = vec![
+        vec![
             same("control", control.clone(), "pass"),
             same("serif-digits", digits.clone(), "pass"),
             same(
@@ -1047,29 +1047,20 @@ mod seeds {
                 edit: None,
                 status: "fails",
             },
-        ];
-        cases.extend(
-            batches
-                .iter()
-                .map(|(name, html)| same(name, html.clone(), "pass")),
-        );
-        cases
+        ]
     }
 
-    fn digit_pages() -> Vec<(String, String)> {
+    fn digit_pages() -> Vec<String> {
         let mut pages = Vec::new();
         let mut body = String::new();
         let mut height = 0;
-        let finish = |pages: &mut Vec<_>, body: &str| {
-            let name = format!("digits-{}", pages.len());
-            pages.push((name, page("", "", body, "checkLayout('.digits')")));
-        };
+        let finish = |body: &str| page("", "", body, "checkLayout('.digits')");
         for size in 6..=64 {
             let mut check = |text: &str, width: i32, offer: &str, lines| {
                 // The default body margins leave 584 px at the pinned viewport.
                 let block = lines * size;
                 if height + block > 584 {
-                    finish(&mut pages, &body);
+                    pages.push(finish(&body));
                     body.clear();
                     height = 0;
                 }
@@ -1094,13 +1085,12 @@ mod seeds {
                 }
             }
         }
-        finish(&mut pages, &body);
+        pages.push(finish(&body));
         pages
     }
 
-    /// Each reader's example is admitted by a converter that misreads it, and
-    /// the replay refuses it: the browser computes other boxes for the
-    /// converter's reading, drops a declaration of it, or fails the original.
+    /// A bad reading must change the browser's boxes, drop a declaration
+    /// or fail the original. Positive controls must also match in layout.
     #[test]
     #[ignore = "requires the pinned checkout in EXACT_WPT_DIR and EXACT_WPT_BROWSER"]
     fn seeded_reading_replay_refuses_each_misreading() {
@@ -1118,8 +1108,7 @@ mod seeds {
         let font = Font::read(Some(&face)).unwrap();
         let mut pages = Vec::new();
         let mut expected = "file\tbrowser\tharness-tests\tcalls\n".to_owned();
-        let digits = digit_pages();
-        for seed in seeds(&digits) {
+        for seed in seeds() {
             let path = format!("css/exact-seed/{}.html", seed.name);
             let run = evaluate(&seed.believed, &path, &files, &font, |_| true);
             assert!(
@@ -1141,6 +1130,20 @@ mod seeds {
             expected.push_str(&format!("{path}\t{}\t{tests}\t{calls}\n", seed.status));
             files.insert(path.clone(), seed.original.into_bytes());
             pages.push((path, html, run.check_ahem_at_load));
+        }
+        for (i, original) in digit_pages().into_iter().enumerate() {
+            let path = format!("css/exact-seed/digits-{i}.html");
+            let run = evaluate(&original, &path, &files, &font, |_| true);
+            assert!(
+                matches!(run.outcome, Outcome::Matched),
+                "{path}: {:?}",
+                run.outcome
+            );
+            let tests = run.reading.harness_tests;
+            assert_eq!(run.reading.expectations, 2 * tests, "{path}");
+            expected.push_str(&format!("{path}\tpass\t{tests}\t1\n"));
+            files.insert(path.clone(), original.into_bytes());
+            pages.push((path, run.html.unwrap(), run.check_ahem_at_load));
         }
         let pages: Vec<_> = pages
             .iter()
