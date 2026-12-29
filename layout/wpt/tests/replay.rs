@@ -1048,24 +1048,50 @@ mod seeds {
                 status: "fails",
             },
         ];
-        // The two blocks at each font size must fit in the 584 px body.
+        // Five lines per size must fit in the 584 px body.
         for (name, sizes) in [
-            ("digits-6", 6..=24),
-            ("digits-25", 25..=33),
-            ("digits-34", 34..=40),
-            ("digits-41", 41..=46),
-            ("digits-47", 47..=51),
-            ("digits-52", 52..=56),
-            ("digits-57", 57..=60),
-            ("digits-61", 61..=64),
+            ("digits-6", 6..=15),
+            ("digits-16", 16..=21),
+            ("digits-22", 22..=25),
+            ("digits-26", 26..=29),
+            ("digits-30", 30..=32),
+            ("digits-33", 33..=35),
+            ("digits-36", 36..=38),
+            ("digits-39", 39..=40),
+            ("digits-41", 41..=42),
+            ("digits-43", 43..=44),
+            ("digits-45", 45..=46),
+            ("digits-47", 47..=48),
+            ("digits-49", 49..=50),
+            ("digits-51", 51..=52),
+            ("digits-53", 53..=54),
+            ("digits-55", 55..=56),
+            ("digits-57", 57..=58),
+            ("digits-59", 59..=59),
+            ("digits-60", 60..=60),
+            ("digits-61", 61..=61),
+            ("digits-62", 62..=62),
+            ("digits-63", 63..=63),
+            ("digits-64", 64..=64),
         ] {
             let mut body = String::new();
             for size in sizes {
-                for width in ["10ch", "max-content"] {
+                let width = size * 5;
+                // A line can exceed its offer by one layout unit.
+                let narrower = |units| {
+                    let delta = exact_layout::LayoutUnit::from_raw(units).to_f64();
+                    format!("{}px", f64::from(width) - delta)
+                };
+                for (offer, lines) in [
+                    ("10ch".to_owned(), 1),
+                    ("max-content".to_owned(), 1),
+                    (narrower(1), 1),
+                    (narrower(2), 2),
+                ] {
                     body.push_str(&format!(
-                        r#"<div class="digits" style="font:{size}px/1 serif;width:{width}"
-                          data-expected-width="{}" data-expected-height="{size}">0123456789</div>"#,
-                        size * 5
+                        r#"<div class="digits" style="font:{size}px/1 serif;width:{offer};overflow-wrap:anywhere"
+                          data-expected-width="{width}" data-expected-height="{}">0123456789</div>"#,
+                        lines * size
                     ));
                 }
             }

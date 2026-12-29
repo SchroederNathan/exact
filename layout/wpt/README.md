@@ -760,9 +760,8 @@ refuse lost matches by name, and the ordinary replay names new matches.
 - **Fonts.** Measure text with the pinned regular Ahem face or, for the
   digit paragraphs below, regular serif. Ahem requires its stylesheet.
   The page can wait for `document.fonts.ready`. A static single-axis
-  subgrid or a flex line
-  can also check geometry in a load handler. Since the font set may
-  still be loading, require the sole
+  subgrid or a flex line can also check geometry in a load handler.
+  Since the font set may still be loading, require the sole
   [font face](https://www.w3.org/TR/css-font-loading-3/#dom-fontface-status)
   to be Ahem with status `loaded` at the start of every checker call in
   both documents. Observe the face without requesting it or delaying
@@ -822,15 +821,19 @@ refuse lost matches by name, and the ordinary replay names new matches.
   into or out of `anywhere`. The solver can apply the empty inline’s rule
   to the preceding character when it computes the minimum content width.
 
-  For regular horizontal serif at whole sizes from 6 to 64 px, the
-  browser replay checks that both `10ch` and the ten ASCII digits
-  measure five ems. Use half an em per digit for wrapping and `ch`
-  widths in plain blocks directly under the body. Every block and span
-  must contain digits. Spans can change wrapping and must share the
-  block’s font and explicit whole-pixel line height. Require at least
-  one em of line height because shorter
-  lines can leave text outside the viewport. Check only block sizes in a
-  single static call. Exclude generated boxes and first-line styles.
+  For regular horizontal serif at each whole size from 6 to 64 px,
+  check `10ch` and the maximum content width of the ten ASCII digits
+  against five ems. With `anywhere`, the digits still fit if the block
+  is 1/64 px narrower and wrap if it is 2/64 px narrower. Require the
+  solver and the browser to agree on both line counts.
+
+  Use half an em per digit for wrapping and `ch` widths in plain blocks
+  directly under the body. Every block and span must contain digits.
+  Spans can change wrapping and must share the block’s font and explicit
+  whole-pixel line height. Require a line height of at least one em
+  because shorter lines can leave text outside the viewport.
+  Check only block sizes in a single static call. Exclude generated
+  boxes and first-line styles.
   At 13 px, six digits have a minimum content width of 6.5 px with
   `anywhere` and 39 px with `break-word`.
 
