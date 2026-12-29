@@ -825,11 +825,12 @@ refuse lost matches by name, and the ordinary replay names new matches.
   widths in plain blocks directly under the body. Every block and span
   must contain digits. An empty inline can change which wrapping rule
   the solver uses for the minimum content width. Spans can change
-  wrapping and must share the block’s font and explicit positive
-  whole-pixel line height. Check only block sizes in a single static
-  call. Exclude generated boxes and first-line styles. At 13 px, six
-  digits have a minimum content width of 6.5 px with `anywhere` and
-  39 px with `break-word`.
+  wrapping and must share the block’s font and explicit whole-pixel
+  line height. Require at least one em of line height because shorter
+  lines can leave text outside the viewport. Check only block sizes in a
+  single static call. Exclude generated boxes and first-line styles.
+  At 13 px, six digits have a minimum content width of 6.5 px with
+  `anywhere` and 39 px with `break-word`.
 
   Once Ahem is ready, `ch` uses the pinned face’s zero advance and `ex` its
   x-height. At a CSS font size of 7.009 px, `100ch` is 700 px and

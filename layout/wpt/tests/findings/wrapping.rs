@@ -92,6 +92,19 @@ fn digit_runs_exclude_empty_spans_with_their_own_wrapping_rules() {
 }
 
 #[test]
+fn short_lines_can_extend_serif_text_beyond_the_viewport() {
+    let page = |before, line| {
+        format!(
+            r#"<div style="font:16px/{before}px serif">1</div>
+            <div id="t" style="font:64px/{line}px serif" data-expected-height="{line}"><span>0</span></div>"#
+        )
+    };
+    refuse(&page(560, 1), CHECK, "font");
+    admit(&page(520, 64), CHECK);
+    refuse(&page(521, 64), CHECK, "scrollbar geometry");
+}
+
+#[test]
 fn only_anywhere_reduces_the_min_content_width_of_a_number() {
     for (wrap, width, height) in [("anywhere", 6.5, 78), ("break-word", 39., 13)] {
         let page = format!(

@@ -28,7 +28,7 @@ pub(super) fn style(
         && writing == Writing::default()
         && (6.0..=64.0).contains(&font.size)
         && font.size.fract() == 0.
-        && height > 0.
+        && height >= font.size
         && height.fract() == 0.
         && rules.keys().all(|key| match key.as_str() {
             "overflow-wrap" => true,

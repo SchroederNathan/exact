@@ -171,16 +171,6 @@ mod seeds {
         );
         let area = simple("", crate::findings::grid_position::AREA);
         let digits = simple("", crate::findings::wrapping::DIGITS);
-        let mut sizes = String::new();
-        for size in 6..=64 {
-            for width in ["10ch", "max-content"] {
-                sizes.push_str(&format!(
-                    r#"<div class="digits" style="font:{size}px/2px serif;width:{width}"
-                      data-expected-width="{}">0123456789</div>"#,
-                    size * 5
-                ));
-            }
-        }
         let aligned = page("", AHEM, crate::findings::grid_position::ALIGNED, READY);
         let clamped = page(
             "",
@@ -332,14 +322,9 @@ mod seeds {
         };
         // Both select two elements; the record tells one call from two.
         let pair = r#"<div class="t" style="height:10px" data-expected-height="10"></div><div class="t" id="u" data-expected-height="0"></div>"#;
-        vec![
+        let mut cases = vec![
             same("control", control.clone(), "pass"),
             same("serif-digits", digits.clone(), "pass"),
-            same(
-                "serif-digit-sizes",
-                page("", "", &sizes, "checkLayout('.digits')"),
-                "pass",
-            ),
             same(
                 "five-digit-line",
                 simple("", &crate::findings::wrapping::ten_digits("5ch", 32)),
@@ -1062,7 +1047,35 @@ mod seeds {
                 edit: None,
                 status: "fails",
             },
-        ]
+        ];
+        // The two blocks at each font size must fit in the 584 px body.
+        for (name, sizes) in [
+            ("digits-6", 6..=24),
+            ("digits-25", 25..=33),
+            ("digits-34", 34..=40),
+            ("digits-41", 41..=46),
+            ("digits-47", 47..=51),
+            ("digits-52", 52..=56),
+            ("digits-57", 57..=60),
+            ("digits-61", 61..=64),
+        ] {
+            let mut body = String::new();
+            for size in sizes {
+                for width in ["10ch", "max-content"] {
+                    body.push_str(&format!(
+                        r#"<div class="digits" style="font:{size}px/1 serif;width:{width}"
+                          data-expected-width="{}" data-expected-height="{size}">0123456789</div>"#,
+                        size * 5
+                    ));
+                }
+            }
+            cases.push(same(
+                name,
+                page("", "", &body, "checkLayout('.digits')"),
+                "pass",
+            ));
+        }
+        cases
     }
 
     /// Each reader's example is admitted by a converter that misreads it, and
