@@ -241,13 +241,21 @@ fn atomic_inlines_need_plain_text_at_wrap_boundaries() {
     let atom =
         r#"<span style="display:inline-block;word-wrap:normal;width:8px;height:8px"></span>"#;
     admit(&intrinsic("normal", &format!("1{atom}0.23"), 32), READY);
-    let mixed = format!(
+    let canvas = format!(
         r#"{AHEM}<div id="t" style="font:8px/2 Ahem;width:min-content;overflow-wrap:normal"
             data-expected-height="32">1<canvas style="word-wrap:anywhere;width:8px;height:8px"></canvas>.23</div>"#
     );
-    refuse(&mixed, READY, "inline wrapping");
+    refuse(&canvas, READY, "inline wrapping");
     let nested = format!("1<span>{atom}</span><span>.23</span>");
     refuse(&intrinsic("normal", &nested, 24), READY, "inline wrapping");
+    for between in [
+        r#"<span style="display:none">0</span>"#,
+        r#"<span style="position:absolute"></span>"#,
+        "<span></span>",
+    ] {
+        let text = format!("1{atom}{between}.23");
+        refuse(&intrinsic("normal", &text, 24), READY, "inline wrapping");
+    }
     let before = format!(
         r#"{AHEM}<div id="t" style="font:8px/2 Ahem;width:8px;overflow-wrap:normal"
             data-expected-height="48">1&nbsp;{atom}23</div>"#
