@@ -823,9 +823,10 @@ refuse lost matches by name, and the ordinary replay names new matches.
 
   For regular horizontal serif at each whole size from 6 to 64 px,
   check `10ch` and the maximum content width of the ten ASCII digits
-  against five ems. With `anywhere`, the digits still fit if the block
-  is 1/64 px narrower and wrap if it is 2/64 px narrower. Require the
-  solver and the browser to agree on both line counts.
+  against five ems. Check each digit paired with zero against one em.
+  With `anywhere`, each run still fits if the block is 1/64 px narrower
+  and wraps if it is 2/64 px narrower. Require the solver and the
+  browser to agree on both line counts.
 
   Use half an em per digit for wrapping and `ch` widths in plain blocks
   directly under the body. Every block and span must contain digits.

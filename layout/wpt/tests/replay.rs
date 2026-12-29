@@ -111,8 +111,8 @@ mod seeds {
     const AHEM: &str = r#"<link rel="stylesheet" href="/fonts/ahem.css">"#;
     const READY: &str = "document.fonts.ready.then(()=>checkLayout('#t'))";
 
-    struct Seed {
-        name: &'static str,
+    struct Seed<'a> {
+        name: &'a str,
         /// The document the browser grades.
         original: String,
         /// A document the converter reads as it read the original before the
@@ -128,7 +128,7 @@ mod seeds {
         format!("<!DOCTYPE html><html{root}>{HARNESS}{head}<body>{body}<script>{check}</script></body></html>")
     }
 
-    fn seeds() -> Vec<Seed> {
+    fn seeds(batches: &[(String, String)]) -> Vec<Seed<'_>> {
         let simple = |head: &str, body: &str| page("", head, body, "checkLayout('#t')");
         let same = |name, original: String, status| Seed {
             name,
@@ -1048,60 +1048,54 @@ mod seeds {
                 status: "fails",
             },
         ];
-        // Five lines per size must fit in the 584 px body.
-        for (name, sizes) in [
-            ("digits-6", 6..=15),
-            ("digits-16", 16..=21),
-            ("digits-22", 22..=25),
-            ("digits-26", 26..=29),
-            ("digits-30", 30..=32),
-            ("digits-33", 33..=35),
-            ("digits-36", 36..=38),
-            ("digits-39", 39..=40),
-            ("digits-41", 41..=42),
-            ("digits-43", 43..=44),
-            ("digits-45", 45..=46),
-            ("digits-47", 47..=48),
-            ("digits-49", 49..=50),
-            ("digits-51", 51..=52),
-            ("digits-53", 53..=54),
-            ("digits-55", 55..=56),
-            ("digits-57", 57..=58),
-            ("digits-59", 59..=59),
-            ("digits-60", 60..=60),
-            ("digits-61", 61..=61),
-            ("digits-62", 62..=62),
-            ("digits-63", 63..=63),
-            ("digits-64", 64..=64),
-        ] {
-            let mut body = String::new();
-            for size in sizes {
-                let width = size * 5;
-                // A line can exceed its offer by one layout unit.
-                let narrower = |units| {
-                    let delta = exact_layout::LayoutUnit::from_raw(units).to_f64();
-                    format!("{}px", f64::from(width) - delta)
-                };
-                for (offer, lines) in [
-                    ("10ch".to_owned(), 1),
-                    ("max-content".to_owned(), 1),
-                    (narrower(1), 1),
-                    (narrower(2), 2),
-                ] {
-                    body.push_str(&format!(
-                        r#"<div class="digits" style="font:{size}px/1 serif;width:{offer};overflow-wrap:anywhere"
-                          data-expected-width="{width}" data-expected-height="{}">0123456789</div>"#,
-                        lines * size
-                    ));
+        cases.extend(
+            batches
+                .iter()
+                .map(|(name, html)| same(name, html.clone(), "pass")),
+        );
+        cases
+    }
+
+    fn digit_pages() -> Vec<(String, String)> {
+        let mut pages = Vec::new();
+        let mut body = String::new();
+        let mut height = 0;
+        let finish = |pages: &mut Vec<_>, body: &str| {
+            let name = format!("digits-{}", pages.len());
+            pages.push((name, page("", "", body, "checkLayout('.digits')")));
+        };
+        for size in 6..=64 {
+            let mut check = |text: &str, width: i32, offer: &str, lines| {
+                // The default body margins leave 584 px at the pinned viewport.
+                let block = lines * size;
+                if height + block > 584 {
+                    finish(&mut pages, &body);
+                    body.clear();
+                    height = 0;
+                }
+                height += block;
+                body.push_str(&format!(
+                    r#"<div class="digits" style="font:{size}px/1 serif;width:{offer};overflow-wrap:anywhere"
+                       data-expected-width="{width}" data-expected-height="{block}">{text}</div>"#
+                ));
+            };
+            let digits = "0123456789";
+            for offer in ["10ch", "max-content"] {
+                check(digits, size * 5, offer, 1);
+            }
+            // A line can exceed its offer by one layout unit. Pair each
+            // digit with zero so two different advances cannot cancel.
+            for (units, lines) in [(1, 1), (2, 2)] {
+                let delta = exact_layout::LayoutUnit::from_raw(units).to_f64();
+                let offer = |width| format!("{}px", f64::from(width) - delta);
+                check(digits, size * 5, &offer(size * 5), lines);
+                for digit in digits.chars() {
+                    check(&format!("0{digit}"), size, &offer(size), lines);
                 }
             }
-            cases.push(same(
-                name,
-                page("", "", &body, "checkLayout('.digits')"),
-                "pass",
-            ));
         }
-        cases
+        finish(&mut pages, &body);
+        pages
     }
 
     /// Each reader's example is admitted by a converter that misreads it, and
@@ -1124,7 +1118,8 @@ mod seeds {
         let font = Font::read(Some(&face)).unwrap();
         let mut pages = Vec::new();
         let mut expected = "file\tbrowser\tharness-tests\tcalls\n".to_owned();
-        for seed in seeds() {
+        let digits = digit_pages();
+        for seed in seeds(&digits) {
             let path = format!("css/exact-seed/{}.html", seed.name);
             let run = evaluate(&seed.believed, &path, &files, &font, |_| true);
             assert!(
