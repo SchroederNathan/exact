@@ -274,6 +274,40 @@ fn spaces_do_not_separate_an_atom_from_punctuation_for_wrapping() {
 }
 
 #[test]
+fn a_break_after_an_atom_depends_on_the_surrounding_wrap_mode() {
+    let page = |mode, text: &str, height| {
+        format!(
+            r#"{AHEM}<div id="t" style="font:8px/2 Ahem;width:8px;white-space:{mode};word-wrap:anywhere"
+                data-expected-height="{height}">{text}</div>"#
+        )
+    };
+    let atom = |mode| {
+        format!(
+            r#"<span style="display:inline-block;width:8px;height:8px;white-space:{mode}"></span>"#
+        )
+    };
+    let wrap = atom("normal");
+    let nowrap = atom("nowrap");
+    admit(&page("normal", &format!("{wrap}2"), 32), READY);
+    admit(&page("normal", &format!("1{nowrap}"), 32), READY);
+    admit(&page("nowrap", &format!("{nowrap}{nowrap}"), 16), READY);
+    admit(&page("pre-line", &format!("{nowrap}&#10;2"), 32), READY);
+    let nested = format!(r#"<span style="white-space:nowrap">{nowrap}</span>{nowrap}"#);
+    let preserved = format!(r#"{wrap}<span style="white-space:pre">&#32;</span>"#);
+    for input in [
+        page("normal", &format!("{nowrap}2"), 32),
+        page("normal", &format!("{nowrap}&#10;2"), 32),
+        page("normal", &format!("{}2", atom("pre")), 32),
+        page("nowrap", &format!("{wrap}{wrap}"), 16),
+        page("normal", &nested, 32),
+        page("normal", &preserved, 32),
+        page("break-spaces", &format!("{nowrap}&#32;"), 32),
+    ] {
+        refuse(&input, READY, "inline wrapping");
+    }
+}
+
+#[test]
 fn an_interleaved_float_can_split_a_text_line() {
     for side in ["left", "right"] {
         let page = format!(

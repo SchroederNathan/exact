@@ -830,7 +830,10 @@ refuse lost matches by name, and the ordinary replay names new matches.
   character other than CSS white space to be an ASCII letter or digit.
   The browser and solver can disagree on a break next to punctuation or
   a nonbreaking space. Check across nested spans, hidden elements and
-  out-of-flow boxes.
+  out-of-flow boxes. Where measured text, a preserved space or another
+  atom follows before a forced break, require the atom and adjoining
+  spans to agree with the surrounding box on whether lines can wrap.
+  The solver can take this rule from the atom.
 
   For regular horizontal serif at each whole size from 6 to 64 px,
   check `10ch` and the maximum content width of the ten ASCII digits

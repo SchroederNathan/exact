@@ -23,6 +23,7 @@ enum RunEdge {
     #[default]
     Plain,
     Atom,
+    MixedAtom,
     Other,
 }
 
@@ -35,13 +36,43 @@ impl RunEdge {
         }
     }
 
-    // The solver and browser can disagree on a break between an atomic
-    // inline and punctuation or a nonbreaking space, even across spaces
-    // and spans.
+    // A break after an atom can use the atom's wrapping mode instead of
+    // the enclosing box's. A trailing atom needs no such break.
+    fn cross_mode(&mut self, a: WhiteSpace, b: WhiteSpace) {
+        let wraps = |mode| !matches!(mode, WhiteSpace::Pre | WhiteSpace::Nowrap);
+        if matches!(self, Self::Atom) && wraps(a) != wraps(b) {
+            *self = Self::MixedAtom;
+        }
+    }
+
+    fn append_text(&mut self, text: &str, mode: WhiteSpace) -> Result<(), String> {
+        let keeps_breaks = !matches!(mode, WhiteSpace::Normal | WhiteSpace::Nowrap);
+        let forced = |c| keeps_breaks && matches!(c, '\n' | '\r');
+        for (index, line) in text.split(forced).enumerate() {
+            if index != 0 {
+                *self = Self::Plain;
+            }
+            let trimmed = line.trim_matches(inline_spacing::collapsible_space);
+            if let (Some(first), Some(last)) = (trimmed.chars().next(), trimmed.chars().next_back())
+            {
+                self.append(Self::text(first), Self::text(last))?;
+            } else if matches!(self, Self::MixedAtom)
+                && !line.is_empty()
+                && keeps_breaks
+                && mode != WhiteSpace::PreLine
+            {
+                return Err("inline wrapping".into());
+            }
+        }
+        Ok(())
+    }
+
+    // Punctuation and nonbreaking spaces can change the break next to
+    // an atom even when ordinary spaces or span edges intervene.
     fn append(&mut self, first: Self, last: Self) -> Result<(), String> {
         if matches!(
             (&*self, first),
-            (Self::Atom, Self::Other) | (Self::Other, Self::Atom)
+            (Self::MixedAtom, _) | (Self::Atom, Self::Other) | (Self::Other, Self::Atom)
         ) {
             return Err("inline wrapping".into());
         }
@@ -68,12 +99,7 @@ impl Build<'_, '_, '_> {
         for child in &self.doc.elements[parent].children {
             let i = match child {
                 Child::Text(text) if self.styles[parent].font.ready(self.doc) => {
-                    let text = text.trim_matches(inline_spacing::collapsible_space);
-                    if let (Some(first), Some(last)) =
-                        (text.chars().next(), text.chars().next_back())
-                    {
-                        run.edge.append(RunEdge::text(first), RunEdge::text(last))?;
-                    }
+                    run.edge.append_text(text, outer.white_space)?;
                     continue;
                 }
                 Child::Text(_) => continue,
@@ -84,6 +110,7 @@ impl Build<'_, '_, '_> {
                 continue;
             }
             let node = &self.doc.elements[i];
+            let text = &self.computed[i].text;
             let placeholder = s.positioned || s.float != FloatSide::None;
             let span = s.display == Display::Inline && s.replaced.is_none() && node.name != "br";
             if span || placeholder {
@@ -91,7 +118,6 @@ impl Build<'_, '_, '_> {
                     Child::Element(id) => self.styles[*id].hidden,
                     Child::Text(text) => text.is_empty(),
                 });
-                let text = &self.computed[i].text;
                 let space_changes = text.white_space != outer.white_space;
                 run.interrupted |= placeholder || empty || space_changes;
                 run.mixed_anywhere |= (text.overflow_wrap == OverflowWrap::Anywhere)
@@ -100,17 +126,20 @@ impl Build<'_, '_, '_> {
                 run.mixed_rules |= space_changes || text.overflow_wrap != outer.overflow_wrap;
             }
             if span {
+                run.edge.cross_mode(outer.white_space, text.white_space);
                 self.walk_inline_runs(i, run)?;
-                continue;
-            }
-            if !placeholder {
-                if inline(s.display) && node.name != "br" {
-                    run.edge.append(RunEdge::Atom, RunEdge::Atom)?;
-                } else {
-                    run.edge = RunEdge::Plain;
+            } else {
+                self.validate_inline_wrapping(i)?;
+                if placeholder {
+                    continue;
                 }
+                if !inline(s.display) || node.name == "br" {
+                    run.edge = RunEdge::Plain;
+                    continue;
+                }
+                run.edge.append(RunEdge::Atom, RunEdge::Atom)?;
             }
-            self.validate_inline_wrapping(i)?;
+            run.edge.cross_mode(text.white_space, outer.white_space);
         }
         Ok(())
     }
