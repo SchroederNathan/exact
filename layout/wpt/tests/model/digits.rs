@@ -82,7 +82,7 @@ fn plain_runs(doc: &Document<'_>, styles: &[Resolved]) -> bool {
         })
 }
 
-// The regular serif face can kern two ones across span boundaries.
+// The regular serif face can kern `11` across span boundaries.
 // At 64 px the pair measures 61.625 px, less than two half-em advances.
 fn digit_run(doc: &Document<'_>, styles: &[Resolved], i: usize, after_one: &mut bool) -> bool {
     let node = &doc.elements[i];
