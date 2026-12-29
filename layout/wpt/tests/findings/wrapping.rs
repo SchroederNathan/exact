@@ -119,35 +119,87 @@ fn digit_runs_exclude_empty_spans_with_their_own_wrapping_rules() {
     );
 }
 
+fn intrinsic(wrap: &str, text: &str, width: u32) -> String {
+    format!(
+        r#"{AHEM}<div id="t" style="font:8px/2 Ahem;width:min-content;overflow-wrap:{wrap}"
+            data-expected-width="{width}">{text}</div>"#
+    )
+}
+
 #[test]
 fn empty_inlines_need_uniform_intrinsic_wrapping_in_their_block() {
-    let page = |outer, inner, width| {
-        format!(
-            r#"{AHEM}<div id="t" style="font:8px/2 Ahem;width:min-content;overflow-wrap:{outer}"
-                data-expected-width="{width}">1<span style="{inner}"></span>234</div>"#
-        )
-    };
-    let anywhere = page("anywhere", "word-wrap:normal", 8);
-    admit(&anywhere.replace("normal", "anywhere"), READY);
-    admit(&anywhere.replace(r#" style="word-wrap:normal""#, ""), READY);
-    let mixed =
-        r#"<span style="word-wrap:anywhere">1</span><span style="word-wrap:anywhere">234</span>"#;
-    let adjacent = page("normal", "word-wrap:normal", 8)
-        .replace(r#"1<span style="word-wrap:normal"></span>234"#, mixed);
+    let mixed = intrinsic(
+        "anywhere",
+        r#"1<span style="word-wrap:normal"></span>234"#,
+        8,
+    );
+    admit(&mixed.replace("normal", "anywhere"), READY);
+    admit(&intrinsic("anywhere", "1<span></span>234", 8), READY);
+    let adjacent = intrinsic(
+        "normal",
+        r#"<span style="word-wrap:anywhere">1</span><span style="word-wrap:anywhere">234</span>"#,
+        8,
+    );
     admit(
         &format!(r#"{adjacent}<div style="font:8px/2 Ahem"><span></span></div>"#),
         READY,
     );
     for input in [
         adjacent.replace("</span><span", "</span><span></span><span"),
-        anywhere.replace("word-wrap", "overflow-wrap"),
-        anywhere.replace("normal", "break-word"),
-        anywhere.replace("</span>", "<span></span></span>"),
-        anywhere.replace("</span>", r#"<span style="display:none">2</span></span>"#),
-        page("break-word", "word-wrap:anywhere", 32),
-        anywhere,
+        mixed.replace("word-wrap", "overflow-wrap"),
+        mixed.replace("normal", "break-word"),
+        mixed.replace("</span>", "<span></span></span>"),
+        mixed.replace("</span>", r#"<span style="display:none">2</span></span>"#),
+        intrinsic(
+            "break-word",
+            r#"1<span style="word-wrap:anywhere"></span>234"#,
+            32,
+        ),
+        mixed,
     ] {
         refuse(&input, READY, "inline wrapping");
+    }
+}
+
+#[test]
+fn out_of_flow_placeholders_cannot_supply_intrinsic_breaks() {
+    admit(
+        &intrinsic(
+            "break-word",
+            r#"1<span style="position:absolute">2</span>345"#,
+            32,
+        ),
+        READY,
+    );
+    for text in [
+        r#"1<span style="word-wrap:anywhere;position:absolute">2</span>345"#,
+        r#"1<span style="word-wrap:anywhere;position:fixed"></span>345"#,
+        r#"1<span style="word-wrap:anywhere"><span style="position:absolute">2</span></span>345"#,
+        r#"1<span style="word-wrap:anywhere"><span style="float:left"></span></span>345"#,
+    ] {
+        refuse(&intrinsic("break-word", text, 32), READY, "inline wrapping");
+    }
+    let text =
+        r#"1<span style="word-wrap:break-word">2</span><span style="position:absolute"></span>345"#;
+    refuse(&intrinsic("anywhere", text, 16), READY, "inline wrapping");
+}
+
+#[test]
+fn nowrap_spans_cannot_switch_intrinsic_breaks() {
+    for (outer, inner, width) in [("break-word", "anywhere", 40), ("anywhere", "normal", 8)] {
+        let text = format!(r#"1<span style="word-wrap:{inner};white-space:nowrap">2</span>345"#);
+        refuse(&intrinsic(outer, &text, width), READY, "inline wrapping");
+    }
+}
+
+#[test]
+fn an_interleaved_float_can_split_a_text_line() {
+    for side in ["left", "right"] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="font:8px/2 Ahem;width:min-content;word-wrap:normal"
+                data-expected-height="16">1<span style="float:{side}"></span>345</div>"#
+        );
+        refuse(&page, READY, "inline float");
     }
 }
 

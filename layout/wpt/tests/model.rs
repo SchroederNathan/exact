@@ -652,6 +652,14 @@ impl Build<'_, '_, '_> {
                     self.nodes[*id] = bkey;
                 }
                 Child::Element(id) => {
+                    if verified_font
+                        && self.styles[*id].float != FloatSide::None
+                        && self.inline_neighbor(children[..child_index].iter().rev())
+                        && self.inline_neighbor(children[child_index + 1..].iter())
+                        && self.subtree_needs_text_metrics(index)
+                    {
+                        return Err("inline float".into());
+                    }
                     if local_geometry {
                         self.fixed_grids[*id] =
                             grid_labels::independent(self.doc, self.computed, *id);

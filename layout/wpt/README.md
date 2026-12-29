@@ -761,7 +761,7 @@ refuse lost matches by name, and the ordinary replay names new matches.
   digit paragraphs below, regular serif. Ahem requires its stylesheet.
   The page can wait for `document.fonts.ready`. A static single-axis
   subgrid or a flex line can also check geometry in a load handler.
-  Since the font set may still be loading, require the sole
+  For Ahem checks at load, require the sole
   [font face](https://www.w3.org/TR/css-font-loading-3/#dom-fontface-status)
   to be Ahem with status `loaded` at the start of every checker call in
   both documents. Observe the face without requesting it or delaying
@@ -817,9 +817,11 @@ refuse lost matches by name, and the ordinary replay names new matches.
 
   Cascade the legacy [`word-wrap` alias](https://www.w3.org/TR/css-text-3/#overflow-wrap-property)
   as `overflow-wrap`. Both names accept `normal`, `anywhere` and `break-word`
-  in static declarations. In a block with an empty inline, exclude changes
-  into or out of `anywhere`. The solver can apply the empty inline’s rule
-  to the preceding character when it computes the minimum content width.
+  in static declarations. In a block with empty inlines, out-of-flow
+  boxes or changes in `white-space`, exclude changes into or out of
+  `anywhere`. The solver can take the wrong rule at a break when it
+  computes the minimum content width. Exclude floats between measured
+  inline runs because they can split a single line into two.
 
   For regular horizontal serif at each whole size from 6 to 64 px,
   check `10ch` and the maximum content width of the ten ASCII digits
