@@ -654,7 +654,8 @@ impl Build<'_, '_, '_> {
                 Child::Element(id) => {
                     if verified_font
                         && self.styles[*id].float != FloatSide::None
-                        && self.between_inlines(&children, child_index, maintained_space)
+                        && (style.display == Display::Inline
+                            || self.between_inlines(&children, child_index, maintained_space))
                     {
                         return Err("inline float".into());
                     }

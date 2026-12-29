@@ -820,8 +820,8 @@ refuse lost matches by name, and the ordinary replay names new matches.
   in static declarations. In a block with empty inlines, out-of-flow
   boxes or changes in `white-space`, exclude changes into or out of
   `anywhere`. The solver can take the wrong rule at a break when it
-  computes the minimum content width. Exclude floats between measured
-  inline runs because they can split a single line into two. Preserved
+  computes the minimum content width. Exclude floats inside or between
+  measured inline runs because they can displace or split a line. Preserved
   whitespace and inline boxes can each form a run without visible text.
 
   For regular horizontal serif at each whole size from 6 to 64 px,

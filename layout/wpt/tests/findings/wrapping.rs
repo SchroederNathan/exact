@@ -175,7 +175,6 @@ fn out_of_flow_placeholders_cannot_supply_intrinsic_breaks() {
         r#"1<span style="word-wrap:anywhere;position:absolute">2</span>345"#,
         r#"1<span style="word-wrap:anywhere;position:fixed"></span>345"#,
         r#"1<span style="word-wrap:anywhere"><span style="position:absolute">2</span></span>345"#,
-        r#"1<span style="word-wrap:anywhere"><span style="float:left"></span></span>345"#,
     ] {
         refuse(&intrinsic("break-word", text, 32), READY, "inline wrapping");
     }
@@ -200,6 +199,27 @@ fn an_interleaved_float_can_split_a_text_line() {
                 data-expected-height="16">1<span style="float:{side}"></span>345</div>"#
         );
         refuse(&page, READY, "inline float");
+    }
+}
+
+#[test]
+fn a_float_inside_a_span_can_displace_the_line_that_contains_it() {
+    let page = |text| {
+        format!(
+            r#"{AHEM}<div id="t" style="font:8px/2 Ahem;width:min-content;word-wrap:normal"
+                data-expected-width="32" data-expected-height="16">{text}</div>"#
+        )
+    };
+    admit(&page(r#"1345<span style="float:left">2</span>"#), READY);
+    let empty = r#"1<span style="word-wrap:anywhere"><span style="float:left"></span></span>345"#;
+    refuse(&intrinsic("break-word", empty, 32), READY, "inline float");
+    for text in [
+        r#"1<span><span style="float:left">2</span></span>345"#,
+        r#"1<span><span style="float:right">2</span>3</span>45"#,
+        r#"<span>1<span><span style="float:left">2</span></span>345</span>"#,
+        r#"1345<span><span style="float:right;width:8px;height:16px"></span></span>"#,
+    ] {
+        refuse(&page(text), READY, "inline float");
     }
 }
 
