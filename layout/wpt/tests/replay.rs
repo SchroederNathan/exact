@@ -99,7 +99,7 @@ fn seeded_browser_resolves_against_the_workspace_and_must_be_a_file() {
 #[cfg(test)]
 mod seeds {
     use super::*;
-    use crate::{evaluate, Font};
+    use crate::{evaluate, Font, Outcome};
 
     const HARNESS: &str = concat!(
         r#"<script src="/resources/testharness.js"></script>"#,
@@ -1101,7 +1101,13 @@ mod seeds {
         for seed in seeds() {
             let path = format!("css/exact-seed/{}.html", seed.name);
             let run = evaluate(&seed.believed, &path, &files, &font, |_| true);
-            assert!(run.outcome.state() <= 1, "{}: {:?}", seed.name, run.outcome);
+            assert!(
+                matches!(run.outcome, Outcome::Matched)
+                    || seed.status != "pass" && matches!(run.outcome, Outcome::Differs(_)),
+                "{}: {:?}",
+                seed.name,
+                run.outcome
+            );
             let mut html = run.html.unwrap();
             if let Some((from, to)) = seed.edit {
                 assert_eq!(html.matches(from).count(), 1, "{}: edit anchor", seed.name);
