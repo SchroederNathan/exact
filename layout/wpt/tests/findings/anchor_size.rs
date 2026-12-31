@@ -281,3 +281,29 @@ fn a_zoomed_anchor_can_change_a_zero_width_across_boxes() {
         refuse(&zoomed, CHECK, "zoom geometry");
     }
 }
+
+#[test]
+fn appending_the_harness_log_can_change_which_margins_get_trimmed() {
+    let content = r#"<div class="t" style="position:relative;height:12px">
+        <div style="anchor-name:--a;width:41px;height:1px"></div>
+        <div style="position:absolute;width:anchor-size(--a)" data-expected-width="41"></div>
+    </div><div class="t" style="margin-top:30px" data-offset-y="12"></div>"#;
+    for host in ["html", "body"] {
+        for trim in ["block-end", "block"] {
+            let page = format!("<style>body{{margin:0}}{host}{{margin-trim:{trim}}}</style>");
+            admit(
+                &format!("{page}<body>{content}"),
+                "<script>checkLayout('.t')</script>",
+            );
+            let load = format!(r#"{page}<body onload="checkLayout('.t')">{content}"#);
+            refuse(&load, "", "anchor harness geometry");
+        }
+        let start = format!(
+            r#"<style>body{{margin:0}}{host}{{margin-trim:block-start}}</style><body onload="checkLayout('.t')">{content}"#
+        );
+        admit(
+            &start.replace(r#"data-offset-y="12""#, r#"data-offset-y="42""#),
+            "",
+        );
+    }
+}

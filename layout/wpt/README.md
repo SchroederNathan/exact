@@ -503,10 +503,10 @@ refuse lost matches by name, and the ordinary replay names new matches.
   in tree order (LLP 1186.000 S8.2). Keep queries in the browser reading.
   Require independent anchors, explicit containing blocks and one static
   check. Exclude zoom and boxless queries. After parsing, keep absolute
-  positioning inside the body and exclude document sizes that the harness
-  log can change. The pinned helper can follow the three harness scripts
-  for one literal `checkLayoutForAnchorPos` call on body load. Refuse
-  other scripts and IDs that can delay or mask the call.
+  positioning inside the body. Exclude document sizes and block-end
+  trimming that the harness log can change. The pinned helper can follow
+  the three harness scripts for one literal `checkLayoutForAnchorPos` call
+  on body load. Refuse other scripts and IDs that can delay or mask it.
 - **Scripts.** The pinned `testharness.js`, `testharnessreport.js`, and
   `check-layout-th.js` must load in that order before a check. A literal checker
   sequence can run at the end of the body, from the body's load event, or inside a
