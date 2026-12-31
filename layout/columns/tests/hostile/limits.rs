@@ -1474,3 +1474,18 @@ fn a_static_block_cannot_hold_its_sibling_back_for_a_float() {
         ))
     );
 }
+
+#[test]
+fn a_negative_margin_cannot_hide_a_forced_break_after_an_oversized_box() {
+    for margin in [-30., -31.] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, Some(20.), ColumnFill::Balance));
+        let first = tree.insert(Some(root), force_after(contained(30.), margin));
+        let last = tree.insert(Some(root), block(Some(5.)));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let width = 300 * 64;
+        assert_eq!(geometry(&job, id, first), [(0, 0, 0, width, 30 * 64)]);
+        assert_eq!(geometry(&job, id, last), [(0, width, 0, width, 5 * 64)]);
+    }
+}

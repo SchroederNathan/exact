@@ -1349,7 +1349,12 @@ impl Cutter<'_, '_> {
         }
         // A definite block can fit while an inner forced break still
         // lies beyond this column. Take the earlier cut to reach it.
-        let pending = self.candidates.last().is_some_and(|c| c.at.leaves_tail());
+        // A negative margin can also lift the next run to or above
+        // this origin. The forced break still advances by sibling.
+        let pending = self
+            .candidates
+            .last()
+            .is_some_and(|c| c.at.leaves_tail() || c.forced && c.pos <= self.start);
         if content_end <= self.end && !pending {
             return None;
         }
@@ -1460,15 +1465,9 @@ pub fn column_in(
         lifted: false,
     };
     let children = pieces.children(content, Z, start, segment)?;
-    // A maximum can hide an oversized child from the row's fit
-    // test. Its forced break still separates the following sibling.
-    if purpose.placing()
-        && chosen.is_none()
-        && cutter
-            .candidates
-            .last()
-            .is_some_and(|c| c.forced && c.pos > start)
-    {
+    // A maximum or negative margin can hide an oversized child. Its
+    // forced break still separates siblings even at the column origin.
+    if purpose.placing() && chosen.is_none() && cutter.candidates.last().is_some_and(|c| c.forced) {
         return Err(refuse("uncut forced break inside a fitting row"));
     }
     if let Some(needed) = pieces.required_growth {
