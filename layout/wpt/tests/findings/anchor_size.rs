@@ -307,3 +307,15 @@ fn appending_the_harness_log_can_change_which_margins_get_trimmed() {
         );
     }
 }
+
+#[test]
+fn the_implicit_anchor_axis_follows_the_mapped_longhand() {
+    let page = r#"<div id="t" style="position:relative">
+        <div style="anchor-name:--a;width:41px;height:23px"></div>
+        <div style="position:absolute;writing-mode:vertical-rl;inline-size:anchor-size(--a)"
+            data-expected-height="23"></div>
+        <div style="position:absolute;writing-mode:vertical-rl;inline-size:anchor-size(--a inline)"
+            data-expected-height="41"></div>
+    </div>"#;
+    admit(page, CHECK);
+}
