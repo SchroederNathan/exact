@@ -92,3 +92,24 @@ fn logical_anchor_sizes_follow_the_target_and_its_container() {
         );
     }
 }
+
+#[test]
+fn anchor_sizes_keep_subpixel_edges_until_the_caller_reads_them() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(
+        None,
+        BoxStyle {
+            position: Position::Relative,
+            ..block()
+        },
+    );
+    let anchor = tree.insert(Some(root), sized(21.015625, 14.));
+    let query = tree.insert(Some(root), absolute());
+    let mut job = session(tree);
+    let root = run(&mut job, root, 200, 1).root;
+    let scope = AnchorSizes::from_layout(&job, root).unwrap();
+    assert_eq!(
+        scope.resolve(query, &[anchor], AnchorAxis::Width),
+        Ok(Some(px(21) + LayoutUnit::from_raw(1)))
+    );
+}
