@@ -18,6 +18,7 @@ struct Block {
     /// The parent for a box in flow, or the absolute containing block.
     container: Option<NodeKey>,
     absolute: bool,
+    contains_fixed: bool,
     size: Option<LayoutSize>,
 }
 
@@ -67,6 +68,7 @@ impl<'a> AnchorSizes<'a> {
                     order: blocks.len(),
                     container,
                     absolute,
+                    contains_fixed: style.contains_fixed,
                     size: None,
                 },
             );
@@ -107,6 +109,10 @@ impl<'a> AnchorSizes<'a> {
     /// eligible box in tree order even when the draft prefers an ancestor
     /// (LLP 1186.000 S8.2). A missing anchor leaves the declaration to its
     /// fallback or the invalid-at-computed-value rule.
+    ///
+    /// A fixed containing block between the winning anchor (inclusive)
+    /// and the query's containing block (exclusive) can transform the
+    /// border box. Without a coordinate mapping this returns an error.
     pub fn resolve(
         &self,
         target: NodeKey,
@@ -120,24 +126,32 @@ impl<'a> AnchorSizes<'a> {
             .ok_or("anchor containing block")?;
         // At the shared containing block, an in-flow subtree is already
         // laid out. An absolute subtree must precede the query.
-        let acceptable = |mut node: NodeKey| {
-            while let Some(block) = self.blocks.get(&node) {
-                let Some(parent) = block.container else { break };
+        let available = |node: &NodeKey| {
+            let candidate = self.blocks.get(node)?;
+            let mut block = candidate;
+            let mut crosses_space = false;
+            loop {
+                crosses_space |= block.contains_fixed;
+                let parent = block.container?;
                 if parent == container {
-                    return !block.absolute || block.order < query.order;
+                    return (!block.absolute || block.order < query.order)
+                        .then_some((candidate, crosses_space));
                 }
-                node = parent;
+                block = self.blocks.get(&parent)?;
             }
-            false
         };
-        let Some(anchor) = candidates
+        let Some((anchor, crosses_space)) = candidates
             .iter()
-            .filter(|&&node| acceptable(node))
-            .filter_map(|node| self.blocks.get(node))
-            .max_by_key(|block| block.order)
+            .filter_map(available)
+            .max_by_key(|(block, _)| block.order)
         else {
             return Ok(None);
         };
+        // A fixed containing block can transform the anchor's border box.
+        // Only the winner needs a mapping into the query's containing block.
+        if crosses_space {
+            return Err("anchor coordinate space");
+        }
         let size = anchor.size.ok_or("missing anchor fragment")?;
         let vertical = |node| self.tree.style(node).writing.mode.is_vertical();
         let height = match axis {

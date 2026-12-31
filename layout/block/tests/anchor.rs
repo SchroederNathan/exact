@@ -212,3 +212,39 @@ fn stale_anchor_fragments_cannot_supply_a_new_width() {
         Ok(Some(px(36)))
     );
 }
+
+#[test]
+fn the_winning_anchor_must_share_coordinates_with_the_containing_block() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(
+        None,
+        BoxStyle {
+            position: Position::Relative,
+            ..block()
+        },
+    );
+    let early = tree.insert(Some(root), sized(16., 15.));
+    let transformed = tree.insert(
+        Some(root),
+        BoxStyle {
+            contains_fixed: true,
+            ..sized(50., 50.)
+        },
+    );
+    let nested = tree.insert(Some(transformed), sized(20., 31.));
+    let late = tree.insert(Some(root), sized(45., 23.));
+    let target = tree.insert(Some(root), absolute());
+    let mut job = session(tree);
+    run(&mut job, root, 250, 5);
+    let scope = AnchorSizes::from_layout(&job).unwrap();
+    for anchor in [transformed, nested] {
+        assert_eq!(
+            scope.resolve(target, &[early, anchor], AnchorAxis::Width),
+            Err("anchor coordinate space")
+        );
+        assert_eq!(
+            scope.resolve(target, &[late, anchor], AnchorAxis::Width),
+            Ok(Some(px(45)))
+        );
+    }
+}
